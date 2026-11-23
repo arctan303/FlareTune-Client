@@ -88,6 +88,7 @@ import com.arcinks.flaretune.ui.theme.FlareTokens
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.text.DateFormat
+import java.text.Collator
 import java.util.Date
 
 @Composable
@@ -340,6 +341,8 @@ internal fun ListeningAlbumSearchSheet(state: ClientUiState, actions: ClientActi
 @Composable
 internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, loader: ImageLoader?, topInset: Dp, bottomInset: Dp) {
     val artist = state.selectedArtist ?: return
+    val libraryRef = artist.libraryRef()
+    val saved = state.personalLibrary?.hasItem(libraryRef)
     var subview by rememberSaveable(artist.name, artist.id) { mutableStateOf("overview") }
     BackHandler(enabled = LocalSecondaryPageActive.current && subview != "overview") { subview = "overview" }
     val interaction = LocalListeningInteractions.current
@@ -620,9 +623,21 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                                 Icon(ClientIcons.Plus, stringResource(R.string.ft_listening_add_to_playlist), Modifier.size(20.dp))
                                             }
                                         }
+                                        if (saved != null) {
+                                            val label = stringResource(if (saved) R.string.ft_personal_library_remove else R.string.ft_personal_library_add)
+                                            FilledTonalIconButton(
+                                                onClick = { actions.setLibraryItemSaved(libraryRef, !saved) },
+                                                enabled = state.offline.connected && !state.libraryMutationBusy,
+                                                modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("artist_toggle_library")
+                                                    .semantics { selected = saved },
+                                            ) { Icon(if (saved) ClientIcons.StarFilled else ClientIcons.Star, label) }
+                                        }
                                     }
                                 }
                             }
+                        }
+                        if (state.libraryItemMutationRef?.key == libraryRef.key && state.libraryMutationNotice != null) {
+                            item(key = "artist_library_notice") { Notice(state.libraryMutationNotice, Modifier.padding(horizontal = 16.dp)) }
                         }
 
                         if (state.artistLoading || state.artistAlbumsLoading) {
@@ -1915,6 +1930,20 @@ private data class LibraryRowModel(
     val moreTag: String?,
     val onOpen: () -> Unit,
     val onMore: (() -> Unit)?,
+    val kind: LibraryItemKind = LibraryItemKind.PLAYLIST,
+)
+
+private enum class PersonalLibrarySort(val label: Int) {
+    CUSTOM(R.string.ft_playlist_sort_custom),
+    NAME(R.string.ft_playlist_sort_name),
+    ADDED(R.string.ft_personal_library_recently_added),
+}
+
+private data class LibraryOrderRow(
+    val key: String,
+    val name: String,
+    val playlist: PlaylistSummary? = null,
+    val addedAt: Long? = null,
 )
 
 @Composable
@@ -1928,7 +1957,9 @@ internal fun ListeningLibraryOverview(
     onOpenDownloads: () -> Unit = {},
 ) {
     val interaction = LocalListeningInteractions.current
-    var editShelf by remember { mutableStateOf(false) }
+    var editShelf by remember(state.instanceUrl, state.username) { mutableStateOf(false) }
+    var filter by rememberSaveable(state.instanceUrl, state.username) { mutableStateOf<LibraryItemKind?>(null) }
+    var personalSort by rememberSaveable(state.instanceUrl, state.username) { mutableStateOf(PersonalLibrarySort.CUSTOM) }
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     LaunchedEffect(scrollToTopNonce) {
@@ -1944,7 +1975,9 @@ internal fun ListeningLibraryOverview(
         sortPlaylists(raw, state.playlistSortMode, state.playlistShelf)
     }
     var sortMenuOpen by remember { mutableStateOf(false) }
-    val libraryEntries = buildList {
+    val mixed = state.personalLibrary.takeIf { state.offline.connected }
+    val useMixedSort = mixed != null && filter != LibraryItemKind.PLAYLIST
+    val playlistRows = buildList {
         if (state.offline.connected && playlists.none { it.kind == "favorite" }) {
             add(
                 LibraryRowModel(
@@ -1979,6 +2012,57 @@ internal fun ListeningLibraryOverview(
         }
     }
 
+    val playlistRowsById = playlistRows.associateBy { it.key }
+    val mixedEntries = mixed?.items.orEmpty().map { item ->
+        val ref = item.ref
+        val kindLabel = stringResource(when (ref.kind) {
+            LibraryItemKind.PLAYLIST -> R.string.ft_playlist_label
+            LibraryItemKind.ALBUM -> R.string.ft_album_label
+            LibraryItemKind.ARTIST -> R.string.ft_artist_label
+        })
+        val knownPlaylist = if (ref.kind == LibraryItemKind.PLAYLIST) playlistRowsById[ref.id] else null
+        val localArtist = ref.kind == LibraryItemKind.ARTIST && ref.source == LibraryItemSource.LOCAL
+        val title = item.title ?: if (localArtist) ref.id else kindLabel
+        if (knownPlaylist != null) knownPlaylist.copy(key = ref.key)
+        else LibraryRowModel(
+            key = ref.key,
+            name = title,
+            subtitle = listOfNotNull(kindLabel, item.subtitle).joinToString(" · "),
+            customCoverUrl = item.coverUrl,
+            previewCovers = emptyList(),
+            isFavorite = false,
+            cardTag = "library_item_${ref.key}",
+            moreTag = null,
+            onOpen = {
+                when (ref.kind) {
+                    LibraryItemKind.PLAYLIST -> actions.openPlaylist(PlaylistSummary(ref.id, title, "regular"))
+                    LibraryItemKind.ALBUM -> actions.openAlbum(Album(ref.id, title, item.subtitle.orEmpty(), item.coverUrl, knownTrackCount = null))
+                    LibraryItemKind.ARTIST -> actions.openArtist(Artist(
+                        if (localArtist) ref.id else title,
+                        photoUrl = item.coverUrl, id = ref.id.takeUnless { localArtist },
+                        knownSongCount = null, knownAlbumCount = null,
+                    ))
+                }
+            },
+            onMore = null,
+            kind = ref.kind,
+        )
+    }
+    val libraryEntries = if (mixed == null || filter == LibraryItemKind.PLAYLIST) playlistRows else {
+        val visible = mixedEntries.filter { filter == null || it.kind == filter }
+        when (personalSort) {
+            PersonalLibrarySort.CUSTOM -> visible
+            PersonalLibrarySort.NAME -> {
+                val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
+                visible.sortedWith { left, right -> collator.compare(left.name, right.name) }
+            }
+            PersonalLibrarySort.ADDED -> {
+                val addedAt = mixed.items.associate { it.ref.key to it.addedAt }
+                visible.sortedByDescending { addedAt[it.key] ?: 0 }
+            }
+        }
+    }
+
     FrostedHeaderScaffold(
         topInset = topInset,
         modifier = Modifier.fillMaxSize().testTag("library_page"),
@@ -2005,7 +2089,7 @@ internal fun ListeningLibraryOverview(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                stringResource(R.string.ft_personal_library),
+                                stringResource(if (mixed == null) R.string.ft_personal_library else R.string.ft_mixed_personal_library),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimary,
@@ -2013,6 +2097,9 @@ internal fun ListeningLibraryOverview(
                             )
                         }
                     }
+                }
+                if (mixed != null) item(key = "library_filter_pill") {
+                    LibraryKindFilter(filter) { filter = it }
                 }
                 if (state.offline.connected) item(key = "library_create_pill") {
                     Box(
@@ -2041,10 +2128,14 @@ internal fun ListeningLibraryOverview(
                     }
                 }
                 if (state.offline.connected) item(key = "library_order_pill") {
-                    val orderEnabled = state.playlistShelf != null && playlists.isNotEmpty() && !state.libraryMutationBusy
+                    val orderEnabled = (mixed?.items?.isNotEmpty() ?: (state.playlistShelf != null && playlists.isNotEmpty())) &&
+                        !state.libraryMutationBusy
                     Box(
                         Modifier.heightIn(min = 48.dp)
-                            .clickable(enabled = orderEnabled, role = Role.Button) { editShelf = true }
+                            .clickable(enabled = orderEnabled, role = Role.Button) {
+                                actions.dismissLibraryMutationNotice()
+                                editShelf = true
+                            }
                             .testTag("edit_shelf"),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2067,7 +2158,7 @@ internal fun ListeningLibraryOverview(
                 }
                 if (state.offline.connected) item(key = "library_sort_pill") {
                     val sortLabel = stringResource(
-                        when (state.playlistSortMode) {
+                        if (useMixedSort) personalSort.label else when (state.playlistSortMode) {
                             PlaylistSortMode.CUSTOM -> R.string.ft_playlist_sort_custom
                             PlaylistSortMode.RECENTLY_UPDATED -> R.string.ft_playlist_sort_recent
                             PlaylistSortMode.NAME -> R.string.ft_playlist_sort_name
@@ -2103,24 +2194,36 @@ internal fun ListeningLibraryOverview(
                             expanded = sortMenuOpen,
                             onDismissRequest = { sortMenuOpen = false },
                         ) {
-                            val options = listOf(
-                                PlaylistSortMode.CUSTOM to R.string.ft_playlist_sort_custom,
-                                PlaylistSortMode.RECENTLY_UPDATED to R.string.ft_playlist_sort_recent,
-                                PlaylistSortMode.NAME to R.string.ft_playlist_sort_name,
-                                PlaylistSortMode.TRACK_COUNT to R.string.ft_playlist_sort_count,
-                            )
-                            options.forEach { (mode, labelRes) ->
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(labelRes)) },
-                                    trailingIcon = if (state.playlistSortMode == mode) {
-                                        { Icon(ClientIcons.Check, null, Modifier.size(18.dp)) }
-                                    } else null,
-                                    onClick = {
-                                        actions.selectPlaylistSort(mode)
-                                        sortMenuOpen = false
-                                    },
-                                    modifier = Modifier.heightIn(min = 48.dp).testTag("library_sort_option_${mode.name}"),
+                            if (useMixedSort) {
+                                PersonalLibrarySort.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(option.label)) },
+                                        trailingIcon = if (option == personalSort) ({ Icon(ClientIcons.Check, null) }) else null,
+                                        onClick = { personalSort = option; sortMenuOpen = false },
+                                        modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin)
+                                            .testTag("library_sort_option_${option.name}"),
+                                    )
+                                }
+                            } else {
+                                val options = listOf(
+                                    PlaylistSortMode.CUSTOM to R.string.ft_playlist_sort_custom,
+                                    PlaylistSortMode.RECENTLY_UPDATED to R.string.ft_playlist_sort_recent,
+                                    PlaylistSortMode.NAME to R.string.ft_playlist_sort_name,
+                                    PlaylistSortMode.TRACK_COUNT to R.string.ft_playlist_sort_count,
                                 )
+                                options.forEach { (mode, labelRes) ->
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(labelRes)) },
+                                        trailingIcon = if (state.playlistSortMode == mode) {
+                                            { Icon(ClientIcons.Check, null, Modifier.size(18.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            actions.selectPlaylistSort(mode)
+                                            sortMenuOpen = false
+                                        },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("library_sort_option_${mode.name}"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -2130,8 +2233,9 @@ internal fun ListeningLibraryOverview(
     ) { topClearance ->
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val useListLayout = maxWidth < 600.dp
-            val showEmptyHint = !state.playlistsLoading && playlists.none { it.kind != "favorite" }
-            val emptyHint = stringResource(R.string.ft_empty_playlists)
+            val showEmptyHint = !state.playlistsLoading &&
+                if (useMixedSort) libraryEntries.none { !it.isFavorite } else playlists.none { it.kind != "favorite" }
+            val emptyHint = stringResource(if (useMixedSort) R.string.ft_personal_library_empty else R.string.ft_empty_playlists)
 
             if (useListLayout) {
                 LazyColumn(
@@ -2150,6 +2254,11 @@ internal fun ListeningLibraryOverview(
                     if (state.offline.connected && state.playlistsNotice != null) {
                         item(key = "library-playlists-retry") {
                             ListeningRetry(state.playlistsNotice, actions::refreshPlaylists)
+                        }
+                    }
+                    if (state.offline.connected && state.personalLibraryNotice != null) {
+                        item(key = "personal-library-retry") {
+                            ListeningRetry(state.personalLibraryNotice, actions::refreshPersonalLibrary, "personal_library_retry")
                         }
                     }
                     state.libraryMutationNotice?.let { notice ->
@@ -2191,6 +2300,11 @@ internal fun ListeningLibraryOverview(
                             ListeningRetry(state.playlistsNotice, actions::refreshPlaylists)
                         }
                     }
+                    if (state.offline.connected && state.personalLibraryNotice != null) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "personal-library-retry") {
+                            ListeningRetry(state.personalLibraryNotice, actions::refreshPersonalLibrary, "personal_library_retry")
+                        }
+                    }
                     state.libraryMutationNotice?.let { notice ->
                         item(span = { GridItemSpan(maxLineSpan) }, key = "library-mutation-notice") {
                             Notice(notice)
@@ -2216,7 +2330,55 @@ internal fun ListeningLibraryOverview(
             }
         }
     }
-    if (editShelf && state.offline.connected) ListeningShelfOrderSheet(state, actions, customPlaylists) { editShelf = false }
+    if (editShelf && state.offline.connected) {
+        if (mixed != null) {
+            val refsByKey = mixed.items.associate { it.ref.key to it.ref }
+            val addedAt = mixed.items.associate { it.ref.key to it.addedAt }
+            ListeningShelfOrderSheet(
+                state, mixedEntries.map { LibraryOrderRow(it.key, it.name, addedAt = addedAt[it.key]) }, mixed.revision,
+                mixed = true,
+                onSave = { keys, revision ->
+                    if (revision != null) actions.replacePersonalLibraryOrder(keys.map { refsByKey.getValue(it) }, revision)
+                },
+                close = { editShelf = false },
+            )
+        } else ListeningShelfOrderSheet(
+            state, customPlaylists.map { LibraryOrderRow(it.id, it.name, playlist = it) }, state.playlistShelf?.revision,
+            onSave = { keys, _ -> actions.replacePlaylistShelfOrder(keys) },
+            close = { editShelf = false },
+        )
+    }
+}
+
+@Composable
+private fun LibraryKindFilter(filter: LibraryItemKind?, select: (LibraryItemKind?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val options = listOf(
+        null to R.string.ft_all,
+        LibraryItemKind.PLAYLIST to R.string.ft_library_page,
+        LibraryItemKind.ALBUM to R.string.ft_albums,
+        LibraryItemKind.ARTIST to R.string.ft_listening_artists,
+    )
+    Box {
+        FilterChip(
+            selected = filter != null,
+            onClick = { open = true },
+            label = { Text(stringResource(options.first { it.first == filter }.second)) },
+            trailingIcon = { Icon(ClientIcons.ChevronDown, null, Modifier.size(15.dp)) },
+            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("library_filter_button"),
+        )
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { (kind, label) ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(label)) },
+                    trailingIcon = if (filter == kind) ({ Icon(ClientIcons.Check, null) }) else null,
+                    onClick = { select(kind); open = false },
+                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin)
+                        .testTag("library_filter_${kind?.wire ?: "all"}"),
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -2239,7 +2401,8 @@ private fun PlaylistListRow(
             isFavorite = item.isFavorite,
             loader = loader,
             modifier = Modifier.size(58.dp),
-            radius = 10.dp,
+            radius = if (item.kind == LibraryItemKind.ARTIST) 29.dp else 10.dp,
+            fallbackIcon = libraryItemIcon(item.kind),
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -2299,7 +2462,8 @@ private fun PlaylistGridCard(
                 isFavorite = item.isFavorite,
                 loader = loader,
                 modifier = Modifier.fillMaxSize(),
-                radius = 14.dp,
+                radius = if (item.kind == LibraryItemKind.ARTIST) 240.dp else 14.dp,
+                fallbackIcon = libraryItemIcon(item.kind),
             )
             if (item.onMore != null && item.moreTag != null) {
                 IconButton(
@@ -2347,19 +2511,21 @@ private fun PlaylistGridCard(
 @Composable
 private fun ListeningShelfOrderSheet(
     state: ClientUiState,
-    actions: ClientActions,
-    playlists: List<PlaylistSummary>,
+    rows: List<LibraryOrderRow>,
+    revision: Long?,
+    mixed: Boolean = false,
+    onSave: (List<String>, Long?) -> Unit,
     close: () -> Unit,
 ) {
-    val original = remember { playlists.map { it.id } }
-    val baseRevision = remember { state.playlistShelf?.revision }
+    val original = remember { rows.map { it.key } }
+    val baseRevision = remember { revision }
     var draft by remember { mutableStateOf(original) }
     var submitted by remember { mutableStateOf<Long?>(null) }
     val dismissHandle = remember { FlareSheetDismissHandle() }
-    val stale = state.playlistShelf?.revision != baseRevision || playlists.map { it.id }.toSet() != original.toSet() || state.libraryMutationConflict
+    val stale = revision != baseRevision || rows.map { it.key }.toSet() != original.toSet() || state.libraryMutationConflict
     var draggedId by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
-    val playlistById = remember(playlists) { playlists.associateBy { it.id } }
+    val rowsByKey = remember(rows) { rows.associateBy { it.key } }
     val canEdit = !state.libraryMutationBusy && !stale
     val reorder = rememberListReorderState(
         listState = listState,
@@ -2388,7 +2554,7 @@ private fun ListeningShelfOrderSheet(
         Column(Modifier.fillMaxWidth().heightIn(max = 640.dp).navigationBarsPadding().nestedScroll(absorbBottom)) {
             FlareSheetHeader(
                 title = stringResource(R.string.ft_listening_shelf_order),
-                subtitle = pluralStringResource(R.plurals.ft_listening_tracks_count, draft.size, draft.size),
+                subtitle = if (mixed) null else pluralStringResource(R.plurals.ft_listening_tracks_count, draft.size, draft.size),
                 onClose = close,
                 closeEnabled = !state.libraryMutationBusy,
             )
@@ -2403,8 +2569,19 @@ private fun ListeningShelfOrderSheet(
             ) {
                 val quickEnabled = canEdit && draggedId == null && draft.size > 1
                 fun applyQuickSort(mode: PlaylistSortMode) {
-                    val currentItems = draft.mapNotNull { playlistById[it] }
-                    draft = sortPlaylists(currentItems, mode, state.playlistShelf).map { it.id }
+                    if (mixed) {
+                        val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
+                        draft = when (mode) {
+                            PlaylistSortMode.NAME -> draft.sortedWith { left, right ->
+                                collator.compare(rowsByKey[left]?.name.orEmpty(), rowsByKey[right]?.name.orEmpty())
+                            }
+                            PlaylistSortMode.RECENTLY_UPDATED -> draft.sortedByDescending { rowsByKey[it]?.addedAt ?: 0 }
+                            else -> draft
+                        }
+                    } else {
+                        val currentItems = draft.mapNotNull { rowsByKey[it]?.playlist }
+                        draft = sortPlaylists(currentItems, mode, state.playlistShelf).map { it.id }
+                    }
                 }
                 OutlinedButton(
                     onClick = { applyQuickSort(PlaylistSortMode.NAME) },
@@ -2412,7 +2589,7 @@ private fun ListeningShelfOrderSheet(
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("shelf_quick_name"),
                 ) { Text(stringResource(R.string.ft_quick_sort_by_name), maxLines = 1) }
-                OutlinedButton(
+                if (!mixed) OutlinedButton(
                     onClick = { applyQuickSort(PlaylistSortMode.TRACK_COUNT) },
                     enabled = quickEnabled,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -2423,7 +2600,7 @@ private fun ListeningShelfOrderSheet(
                     enabled = quickEnabled,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("shelf_quick_recent"),
-                ) { Text(stringResource(R.string.ft_quick_sort_by_recent), maxLines = 1) }
+                ) { Text(stringResource(if (mixed) R.string.ft_personal_library_recently_added else R.string.ft_quick_sort_by_recent), maxLines = 1) }
             }
             LazyColumn(
                 state = listState,
@@ -2433,7 +2610,7 @@ private fun ListeningShelfOrderSheet(
                     .testTag("shelf_order_list"),
             ) {
                 itemsIndexed(draft, key = { _, id -> id }) { index, id ->
-                    val name = playlistById[id]?.name.orEmpty()
+                    val name = rowsByKey[id]?.name.orEmpty()
                     val dragging = draggedId == id
                     Box(Modifier.fillMaxWidth()
                         .animateItem(fadeInSpec = null, fadeOutSpec = null,
@@ -2458,7 +2635,7 @@ private fun ListeningShelfOrderSheet(
                                     modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("shelf_down_" + id),
                                     onClick = { draft = draft.toMutableList().apply { add(index + 1, removeAt(index)) } },
                                 ) { Text(stringResource(R.string.ft_listening_down)) }
-                                val dragLabel = stringResource(R.string.ft_listening_drag_playlist, name)
+                                val dragLabel = stringResource(if (mixed) R.string.ft_personal_library_drag_item else R.string.ft_listening_drag_playlist, name)
                                 Box(
                                     Modifier.size(FlareTokens.TouchTargetMin).testTag("shelf_drag_" + id)
                                         .semantics { contentDescription = dragLabel; if (!canEdit) disabled() }
@@ -2490,12 +2667,18 @@ private fun ListeningShelfOrderSheet(
                     modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("shelf_order_save"),
                     onClick = {
                         submitted = state.libraryMutationVersion
-                        actions.replacePlaylistShelfOrder(draft)
+                        onSave(draft, baseRevision)
                     },
                 ) { Text(stringResource(R.string.ft_listening_save)) }
             }
         }
     }
+}
+
+private fun libraryItemIcon(kind: LibraryItemKind) = when (kind) {
+    LibraryItemKind.PLAYLIST -> ClientIcons.Music
+    LibraryItemKind.ALBUM -> ClientIcons.Disc
+    LibraryItemKind.ARTIST -> ClientIcons.Artist
 }
 
 @Composable

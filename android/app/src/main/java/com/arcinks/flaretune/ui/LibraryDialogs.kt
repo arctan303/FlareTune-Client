@@ -109,6 +109,7 @@ fun SongActionsSheet(
     onDeleteDownload: (() -> Unit)? = null,
     online: Boolean = true,
     localPlayable: Boolean = song.canPlay,
+    onAdjustTimeline: (() -> Unit)? = null,
 ) {
     var showFavoriteGuidance by remember(song.id) { mutableStateOf(false) }
     val subtitle = remember(song.artist, song.durationSeconds) {
@@ -214,6 +215,9 @@ fun SongActionsSheet(
             }
         }
         LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && localPlayable, "song_action_enqueue", onEnqueue)
+        onAdjustTimeline?.let {
+            LibraryActionRow(R.string.ft_timeline_title, ClientIcons.Lyrics, !busy, "song_action_lyric_timeline", it)
+        }
         when {
             downloadUnsupported -> {
                 LibraryActionRow(
@@ -852,6 +856,10 @@ internal fun AlbumActionsSheet(
     onAddToPlaylist: (() -> Unit)?,
     onDismiss: () -> Unit,
     dismissHandle: FlareSheetDismissHandle? = null,
+    savedToLibrary: Boolean? = null,
+    saveToLibraryEnabled: Boolean = false,
+    onToggleLibrary: () -> Unit = {},
+    saveLibraryNotice: ClientNotice? = null,
 ) {
     val hasTracks = trackCount > 0 && !loading
     val metaParts = listOfNotNull(
@@ -912,6 +920,14 @@ internal fun AlbumActionsSheet(
             )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        if (savedToLibrary != null) {
+            val label = if (savedToLibrary) R.string.ft_personal_library_remove else R.string.ft_personal_library_add
+            LibraryActionRow(
+                label, if (savedToLibrary) ClientIcons.StarFilled else ClientIcons.Star,
+                saveToLibraryEnabled, "album_toggle_library", onToggleLibrary,
+            )
+            saveLibraryNotice?.let { Notice(it) }
+        }
         if (downloadUnsupported) {
             LibraryActionRow(
                 R.string.ft_offline_download_unsupported,

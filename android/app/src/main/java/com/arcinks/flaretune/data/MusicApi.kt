@@ -16,6 +16,9 @@ interface MusicApi {
     fun resolveSongs(ids: List<String>): List<Song> = ids.map { song(it) }
     fun lyrics(songId: String, resultRef: String? = null): LyricDocument = throw ApiFailure(Failure.REQUEST)
     fun translateLyrics(resultRef: String): LyricDocument = throw ApiFailure(Failure.REQUEST)
+    fun lyricTimeline(songId: String): LyricTimeline = throw ApiFailure(Failure.REQUEST)
+    fun saveLyricTimeline(songId: String, deltaMs: Int, etag: String): LyricTimeline =
+        throw ApiFailure(Failure.REQUEST)
 
     fun createPlaylist(name: String, description: String = "", songIds: List<String> = emptyList(), idempotencyKey: String? = null): PlaylistMutationResult = throw ApiFailure(Failure.REQUEST)
     fun updatePlaylist(id: String, expectedRevision: Long, name: String? = null, description: String? = null): PlaylistMutationResult = throw ApiFailure(Failure.REQUEST)
@@ -25,6 +28,9 @@ interface MusicApi {
     fun addPlaylistSongs(targets: List<PlaylistTarget>, songIds: List<String>): PlaylistAddResult = throw ApiFailure(Failure.REQUEST)
     fun playlistShelf(): PlaylistShelf = throw ApiFailure(Failure.REQUEST)
     fun updatePlaylistShelf(items: List<ShelfItem>, expectedRevision: Long): ShelfMutationResult = throw ApiFailure(Failure.REQUEST)
+    fun personalLibrary(): PersonalLibrary? = null
+    fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean): PersonalLibrary = throw ApiFailure(Failure.REQUEST)
+    fun updatePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long): PersonalLibrary = throw ApiFailure(Failure.REQUEST)
     /** Client composition of the modern index and complete favorite detail, not a new server route. */
     fun favoriteMembership(songIds: List<String>): FavoriteMembership = throw ApiFailure(Failure.REQUEST)
 

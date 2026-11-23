@@ -1,0 +1,19 @@
+<resources>
+    <string name="ft_timeline_title">歌詞のタイミングを調整</string>
+    <string name="ft_timeline_shared">保存すると、このサーバーを利用する全員の歌詞に反映されます。</string>
+    <string name="ft_timeline_loading">保存済みの歌詞を読み込み中…</string>
+    <string name="ft_timeline_unavailable">この曲にはタイミングを調整できる保存済みの歌詞がありません。</string>
+    <string name="ft_timeline_load_failed">保存済みの歌詞を読み込めませんでした。</string>
+    <string name="ft_timeline_early_amount">%1$d ミリ秒早く</string>
+    <string name="ft_timeline_late_amount">%1$d ミリ秒遅く</string>
+    <string name="ft_timeline_no_shift">調整なし</string>
+    <string name="ft_timeline_earlier">50 ミリ秒早く</string>
+    <string name="ft_timeline_later">50 ミリ秒遅く</string>
+    <string name="ft_timeline_bounds">調整後の時刻が許容範囲を超えています。</string>
+    <string name="ft_timeline_conflict">共有の歌詞が更新されました。再読み込みして調整内容を確認してから保存してください。</string>
+    <string name="ft_timeline_save_failed">調整を保存できませんでした。</string>
+    <string name="ft_timeline_saving">保存中…</string>
+    <string name="ft_timeline_save">保存</string>
+    <string name="ft_timeline_saved">歌詞のタイミングを保存しました</string>
+    <string name="ft_timeline_saved_offline_error">サーバーに保存しましたが、オフラインの歌詞は更新できませんでした。</string>
+</resources>

@@ -81,6 +81,8 @@ internal fun ListeningInteractionHost(
     content: @Composable () -> Unit,
 ) {
     var song by remember { mutableStateOf<SongMenuTarget?>(null) }
+    var timelineSong by remember(state.navigationIdentity, state.screen, state.playback.current?.id,
+        state.playback.current?.audioVersion) { mutableStateOf<Song?>(null) }
     var downloadToDelete by remember(state.navigationIdentity, state.screen) { mutableStateOf<String?>(null) }
     var targetSongs by remember { mutableStateOf<List<Song>?>(null) }
     var playlistOptions by remember { mutableStateOf<PlaylistSummary?>(null) }
@@ -274,6 +276,22 @@ internal fun ListeningInteractionHost(
     CompositionLocalProvider(LocalListeningInteractions provides interactions) { content() }
     if (state.screen != ClientScreen.LIBRARY) return
 
+    timelineSong?.let { selected ->
+        val saved = stringResource(R.string.ft_timeline_saved)
+        val offlineError = stringResource(R.string.ft_timeline_saved_offline_error)
+        LyricTimelineDialog(
+            song = selected,
+            positionMs = state.playback.positionMs,
+            load = { actions.loadLyricTimeline(selected) },
+            save = { delta, etag -> actions.saveLyricTimeline(selected, delta, etag) },
+            onDismiss = { timelineSong = null },
+            onSaved = { result ->
+                timelineSong = null
+                onFeedback(if (result.offlineCopyUpdated) saved else offlineError)
+            },
+        )
+    }
+
     song?.let { target ->
         val selected = target.song
         val online = state.offline.connected
@@ -366,6 +384,17 @@ internal fun ListeningInteractionHost(
                 }
             },
             onDismiss = { if (!state.libraryMutationBusy) song = null },
+            onAdjustTimeline = if (online && state.playback.current?.id == selected.id &&
+                state.lyricState.songId == selected.id && state.lyricState.status == LyricStatus.READY &&
+                state.lyricState.syncMode in setOf("line", "word")
+            ) {
+                {
+                    songActionsDismiss.dismiss {
+                        song = null
+                        timelineSong = latestState.playback.current?.takeIf { it.id == selected.id }
+                    }
+                }
+            } else null,
             removeLabel = removeLabel,
             onRemoveFromPlaylist = removeLabel?.let {
                 {

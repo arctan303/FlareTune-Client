@@ -145,6 +145,68 @@ class HostMusicApiContractsTest {
         assertEquals("member", body.getJSONArray("items").getJSONObject(0).getString("kind"))
     }
 
+    private fun libraryEntry(ref: LibraryItemRef, title: String = ref.id) = JSONObject()
+        .put("kind", ref.kind.wire).put("source", ref.source.wire).put("id", ref.id)
+        .put("title", title).put("addedAt", 1_000L)
+
+    private fun mixedLibrary(revision: Long, vararg items: JSONObject) =
+        member(JSONObject().put("revision", revision).put("items", JSONArray(items.toList())))
+
+    @Test fun personalLibraryMutationsKeepMixedKeysAndUseAuthenticatedWrites() {
+        val playlist = LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, "shared-id")
+        val artist = LibraryItemRef(LibraryItemKind.ARTIST, LibraryItemSource.LOCAL, "Shared-ID")
+        val album = LibraryItemRef(LibraryItemKind.ALBUM, LibraryItemSource.YOUTUBE, "yt:album:MPREb_album")
+        val alias = artist.copy(id = "shared-id")
+        enqueue(mixedLibrary(1, libraryEntry(playlist), libraryEntry(artist)))
+        val initial = api.personalLibrary()!!
+        assertTrue(initial.hasItem(alias))
+        assertFalse(initial.hasItem(album))
+        assertEquals(2, initial.items.map { it.ref.key }.distinct().size)
+        assertEquals("/api/account/library", take().path)
+        enqueue(mixedLibrary(2, libraryEntry(playlist), libraryEntry(artist), libraryEntry(album).put("coverUrl", "/media/a.jpg")))
+        val saved = api.setLibraryItemSaved(album, true)
+        val add = take(); assertWrite(add, "POST", "/api/account/library/items")
+        assertEquals("youtube", JSONObject(add.body.readUtf8()).getString("source"))
+        assertEquals(server.url("/media/a.jpg").toString(), saved.items.last().coverUrl)
+        val refs = listOf(album, playlist, artist)
+        enqueue(mixedLibrary(3, *refs.map { libraryEntry(it) }.toTypedArray()))
+        assertEquals(refs, api.updatePersonalLibraryOrder(refs, saved.revision).items.map { it.ref })
+        val write = take(); assertWrite(write, "PUT", "/api/account/library/order")
+        val body = JSONObject(write.body.readUtf8())
+        assertEquals(2L, body.getLong("expectedRevision"))
+        assertEquals(listOf("album", "playlist", "artist"), refs.indices.map {
+            body.getJSONArray("items").getJSONObject(it).getString("kind")
+        })
+        enqueue(mixedLibrary(4, libraryEntry(album), libraryEntry(playlist)))
+        val removed = api.setLibraryItemSaved(alias, false)
+        assertFalse(removed.hasItem(artist))
+        val remove = take(); assertWrite(remove, "DELETE", "/api/account/library/items")
+        assertEquals("shared-id", JSONObject(remove.body.readUtf8()).getString("id"))
+    }
+
+    @Test fun oldHostFallsBackWithoutConflatingMigrationAndServerFailure() {
+        enqueue(JSONObject().put("error", "phase_not_ready"), 503)
+        assertNull(api.personalLibrary())
+        take()
+        enqueue(JSONObject().put("error", "LIBRARY_MIGRATION_REQUIRED"), 503)
+        assertEquals("LIBRARY_MIGRATION_REQUIRED", assertThrows(ApiFailure::class.java) { api.personalLibrary() }.code)
+        take()
+    }
+
+    @Test fun duplicateLocalArtistAliasesAndIncompleteReorderReceiptsAreRejected() {
+        val one = LibraryItemRef(LibraryItemKind.ARTIST, LibraryItemSource.LOCAL, "Singer")
+        val two = one.copy(id = "singer")
+        enqueue(mixedLibrary(1, libraryEntry(one), libraryEntry(two)))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.personalLibrary() }.failure)
+        take()
+        val before = server.requestCount
+        assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.updatePersonalLibraryOrder(listOf(one, two), 1) }.failure)
+        assertEquals(before, server.requestCount)
+        enqueue(mixedLibrary(2))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.updatePersonalLibraryOrder(listOf(one), 1) }.failure)
+        take()
+    }
+
     @Test fun mutationLimitsAndUtf8BodyBudgetRejectLocallyWithoutSendingPartialWrites() {
         val before = server.requestCount
         for (work in listOf<() -> Unit>(

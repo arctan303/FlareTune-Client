@@ -327,6 +327,24 @@ class OfflineMediaRepository(context: Context) {
         }
     }
 
+    suspend fun saveCalibratedLyrics(connection: ActiveConnection, song: Song, document: LyricDocument) =
+        withContext(Dispatchers.IO) {
+            val active = capture(connection) ?: return@withContext
+            update(active) { index ->
+                val current = index.downloads[song.id] ?: return@update index
+                val cached = document.copy(resultRef = null, translationSupported = false)
+                val revised = when {
+                    current.song.audioVersion == song.audioVersion -> current.copy(
+                        lyricsStatus = OfflineLyricsStatus.COMPLETE, lyricsReference = null, lyrics = cached,
+                    )
+                    current.previousSong != null && current.previousSong.audioVersion == song.audioVersion ->
+                        current.copy(previousLyrics = cached)
+                    else -> return@update index
+                }
+                index.copy(downloads = index.downloads + (song.id to revised))
+            }
+        }
+
     suspend fun savePlaylist(detail: PlaylistDetail, connection: ActiveConnection? = null) = withContext(Dispatchers.IO) {
         val active = capture(connection) ?: return@withContext
         savePlaylist(active, detail)

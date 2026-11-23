@@ -1,8 +1,49 @@
 package com.arcinks.flaretune.model
 
+import java.util.Locale
+
 /** Host listening DTOs. Revisions, image-slot revisions and server acknowledgements stay distinct. */
 data class ShelfItem(val id: String, val kind: String = "member")
 data class PlaylistShelf(val revision: Long, val updatedAt: Long = 0, val items: List<ShelfItem> = emptyList())
+
+enum class LibraryItemKind(val wire: String) {
+    PLAYLIST("playlist"), ALBUM("album"), ARTIST("artist"),
+}
+
+enum class LibraryItemSource(val wire: String) {
+    LOCAL("local"), YOUTUBE("youtube"),
+}
+
+data class LibraryItemRef(val kind: LibraryItemKind, val source: LibraryItemSource, val id: String) {
+    val key: String get() {
+        val canonical = if (kind == LibraryItemKind.ARTIST && source == LibraryItemSource.LOCAL) id.lowercase(Locale.ROOT) else id
+        return "${kind.wire}:${source.wire}:$canonical"
+    }
+}
+
+data class LibraryItem(
+    val ref: LibraryItemRef,
+    val title: String?,
+    val subtitle: String?,
+    val coverUrl: String?,
+    val addedAt: Long?,
+)
+
+data class PersonalLibrary(val revision: Long, val items: List<LibraryItem>) {
+    fun hasItem(ref: LibraryItemRef) = items.any { it.ref.key == ref.key }
+}
+
+internal fun Album.libraryRef() = LibraryItemRef(
+    LibraryItemKind.ALBUM,
+    if (id.startsWith("yt:album:")) LibraryItemSource.YOUTUBE else LibraryItemSource.LOCAL,
+    id,
+)
+
+internal fun Artist.libraryRef() = LibraryItemRef(
+    LibraryItemKind.ARTIST,
+    if (id == null) LibraryItemSource.LOCAL else LibraryItemSource.YOUTUBE,
+    id ?: name,
+)
 data class PlaylistTarget(val playlistId: String, val expectedRevision: Long)
 data class PlaylistMutationResult(
     val playlist: PlaylistSummary,

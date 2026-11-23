@@ -82,6 +82,7 @@ import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.isCurrentAlbumTrack
+import com.arcinks.flaretune.model.libraryRef
 import com.arcinks.flaretune.ui.theme.FlareTokens
 
 @Composable
@@ -754,6 +755,8 @@ internal fun AlbumGrid(
 @Composable
 internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: ImageLoader?, topInset: Dp, bottomInset: Dp) {
     val album = state.selectedAlbum ?: return
+    val libraryRef = album.libraryRef()
+    val saved = state.personalLibrary?.hasItem(libraryRef)
     val interaction = LocalListeningInteractions.current
     val multiSelect = rememberSongMultiSelectState()
     var albumMenuOpen by rememberSaveable(album.id) { mutableStateOf(false) }
@@ -879,6 +882,10 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                 }
             } else null,
             downloadUnsupported = album.id.startsWith("yt:"),
+            savedToLibrary = saved,
+            saveToLibraryEnabled = state.offline.connected && !state.libraryMutationBusy,
+            onToggleLibrary = { if (saved != null) actions.setLibraryItemSaved(libraryRef, !saved) },
+            saveLibraryNotice = state.libraryMutationNotice.takeIf { state.libraryItemMutationRef?.key == libraryRef.key },
             onMultiSelect = {
                 albumMenuDismiss.dismiss {
                     albumMenuOpen = false

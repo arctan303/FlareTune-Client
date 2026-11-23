@@ -111,6 +111,15 @@ class LyricsCoordinator(
         startLocked(active, currentSong.id, reference, translate = true)
     }
 
+    fun refreshAfterCalibration(active: ActiveConnection, adjustedSong: Song, document: LyricDocument) = synchronized(lock) {
+        val current = song ?: return@synchronized
+        if (!sameIdentity(connection, active) || !active.network.isActive ||
+            current.id != adjustedSong.id || current.audioVersion != adjustedSong.audioVersion
+        ) return@synchronized
+        showDocumentLocked(current.id, document, false)
+        startLocked(active, current.id, reference = null, translate = false, savedCalibration = document)
+    }
+
     fun clear() = synchronized(lock) { clearLocked() }
 
     private fun languageKey(language: String?) = language?.takeUnless { it.isBlank() }
@@ -174,14 +183,17 @@ class LyricsCoordinator(
         }
     }
 
-    private fun startLocked(active: ActiveConnection, songId: String, reference: String?, translate: Boolean) {
+    private fun startLocked(
+        active: ActiveConnection, songId: String, reference: String?, translate: Boolean,
+        savedCalibration: LyricDocument? = null,
+    ) {
         invalidateRequestLocked()
         val ticket = generation
         mutableState.value = mutableState.value.copy(polling = translate, notice = null)
         // Lazy start installs the owner before an immediate dispatcher can run it.
         val next = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                readAndPoll(active, songId, ticket, reference, translate)
+                readAndPoll(active, songId, ticket, reference, translate, savedCalibration)
             } finally {
                 synchronized(lock) {
                     if (currentLocked(ticket, active, songId)) {
@@ -201,6 +213,7 @@ class LyricsCoordinator(
         ticket: Long,
         initialReference: String?,
         initialTranslation: Boolean,
+        savedCalibration: LyricDocument?,
     ) {
         var reference = initialReference
         var translate = initialTranslation
@@ -209,7 +222,7 @@ class LyricsCoordinator(
         var failedGraceAttempts = 0
         var laneWaitAttempts = 0
         val maxFailedGraceChecks = minOf(maxPollAttempts, 4)
-        if (!initialTranslation && initialReference == null) {
+        if (!initialTranslation && initialReference == null && savedCalibration == null) {
             val currentSong = synchronized(lock) { song?.takeIf { currentLocked(ticket, active, songId) } }
             val local = if (currentSong == null) null else try { savedLyrics(active, currentSong) }
                 catch (cancelled: CancellationException) { throw cancelled }
@@ -258,7 +271,7 @@ class LyricsCoordinator(
                 val failure = error as? ApiFailure
                 if (!translate && !initialTranslation && reference == null && failure?.failure in setOf(Failure.NETWORK, Failure.NOT_READY)) {
                     val currentSong = synchronized(lock) { song?.takeIf { currentLocked(ticket, active, songId) } }
-                    val saved = if (currentSong == null) null else try { savedLyrics(active, currentSong) }
+                    val saved = savedCalibration ?: if (currentSong == null) null else try { savedLyrics(active, currentSong) }
                         catch (cancelled: CancellationException) { throw cancelled }
                         catch (_: Exception) { null }
                     if (saved != null) {

@@ -758,6 +758,7 @@ internal fun ListeningShell(
                         ShellNavigationOrMultiSelectDock(
                             dockMultiSelectHost = dockMultiSelectHost,
                             destination = state.destination,
+                            mixedLibrary = state.personalLibrary != null,
                             navigate = navigateMain,
                             dockHeight = dockHeight,
                             wideStyle = true,
@@ -840,6 +841,7 @@ internal fun ListeningShell(
                         ShellNavigationOrMultiSelectDock(
                             dockMultiSelectHost = dockMultiSelectHost,
                             destination = state.destination,
+                            mixedLibrary = state.personalLibrary != null,
                             navigate = navigateMain,
                             dockHeight = dockHeight,
                             wideStyle = false,
@@ -932,6 +934,7 @@ internal fun ListeningShell(
 private fun ShellNavigationOrMultiSelectDock(
     dockMultiSelectHost: DockMultiSelectHost,
     destination: MainDestination,
+    mixedLibrary: Boolean,
     navigate: (MainDestination) -> Unit,
     modifier: Modifier = Modifier,
     dockHeight: Dp = FlareTokens.CompactNavHeight,
@@ -957,6 +960,7 @@ private fun ShellNavigationOrMultiSelectDock(
         } else {
             MainNavigation(
                 destination = destination,
+                mixedLibrary = mixedLibrary,
                 navigate = navigate,
                 dockHeight = dockHeight,
                 wideStyle = wideStyle,
@@ -968,6 +972,7 @@ private fun ShellNavigationOrMultiSelectDock(
 @Composable
 private fun MainNavigation(
     destination: MainDestination,
+    mixedLibrary: Boolean,
     navigate: (MainDestination) -> Unit,
     modifier: Modifier = Modifier,
     dockHeight: Dp = FlareTokens.CompactNavHeight,
@@ -1026,7 +1031,7 @@ private fun MainNavigation(
                 selected = destination,
                 selectedIcon = ClientIcons.Library,
                 unselectedIcon = ClientIcons.Library,
-                label = stringResource(R.string.ft_library_page),
+                label = stringResource(if (mixedLibrary) R.string.ft_mixed_personal_library else R.string.ft_library_page),
                 tag = "nav_library",
                 wideStyle = wideStyle,
                 navigate = navigate,

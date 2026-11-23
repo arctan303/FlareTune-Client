@@ -122,6 +122,9 @@ class ClientViewModel(
     private var detailJob: Job? = null
     private var playlistsRevision = 0L
     private var playlistsJob: Job? = null
+    private var personalLibraryJob: Job? = null
+    private var personalLibraryRequest = 0L
+    private var personalLibraryUnsupported = false
     private var playlistRevision = 0L
     private var playlistJob: Job? = null
     private var favoritesRevision = 0L
@@ -280,6 +283,10 @@ class ClientViewModel(
         playlistsRevision++; playlistRevision++; favoritesRevision++; playRevision++
         requestJob?.cancel(); albumJob?.cancel(); detailJob?.cancel()
         playlistsJob?.cancel(); playlistJob?.cancel(); favoritesJob?.cancel(); playJob?.cancel()
+        personalLibraryRequest++
+        personalLibraryJob?.cancel()
+        personalLibraryJob = null
+        personalLibraryUnsupported = false
         historyJob?.cancel()
         queueRestoreRevision++; queueRestoreJob?.cancel()
         queueNoticeJob?.cancel()
@@ -1601,6 +1608,7 @@ class ClientViewModel(
                 if (mutable.value.tab != LibraryTab.CATALOG) selectTab(LibraryTab.CATALOG)
                 else if (mutable.value.query.isNotBlank()) search("")
                 if (!playlistsLoadedOnce || mutable.value.playlistsNotice != null) refreshPlaylists()
+                else ensurePersonalLibrary()
             }
         }
     }
@@ -1772,6 +1780,7 @@ class ClientViewModel(
     override fun openAlbum(album: Album) {
         val connection = current() ?: return
         if (!validYouTubeAlbumReference(album.id) && !validLocalAlbumReference(album.id)) return
+        ensurePersonalLibrary()
         val canonical = (mutable.value.albums + mutable.value.searchAlbums + mutable.value.artistAlbums).find { it.id == album.id }
             ?: mutable.value.selectedAlbum?.takeIf { it.id == album.id } ?: album
         closePlaylist()
@@ -1888,6 +1897,7 @@ class ClientViewModel(
 
     override fun refreshPlaylists() {
         val connection = current() ?: return
+        refreshPersonalLibrary()
         val ticket = identity
         val revision = ++playlistsRevision
         playlistsJob?.cancel()
@@ -1922,6 +1932,33 @@ class ClientViewModel(
                 if (valid(ticket, connection) && revision == playlistsRevision) {
                     mutable.value = mutable.value.copy(playlistsLoading = false, playlistsNotice = notice(error))
                     refreshFavorites()
+                }
+            }
+        }
+    }
+
+    private fun ensurePersonalLibrary() {
+        if (!personalLibraryUnsupported && mutable.value.personalLibrary == null && personalLibraryJob?.isActive != true) {
+            refreshPersonalLibrary()
+        }
+    }
+
+    override fun refreshPersonalLibrary() {
+        val connection = current() ?: return
+        if (!online(connection) || mutable.value.libraryMutationBusy) return
+        val ticket = identity
+        val request = ++personalLibraryRequest
+        personalLibraryJob?.cancel()
+        personalLibraryJob = viewModelScope.launch {
+            try {
+                val result = withContext(ioDispatcher) { connection.api.personalLibrary() }
+                if (!valid(ticket, connection) || request != personalLibraryRequest) return@launch
+                personalLibraryUnsupported = result == null
+                mutable.value = mutable.value.copy(personalLibrary = result, personalLibraryNotice = null)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (valid(ticket, connection) && request == personalLibraryRequest) {
+                    mutable.value = mutable.value.copy(personalLibraryNotice = notice(error))
                 }
             }
         }
@@ -2838,6 +2875,7 @@ class ClientViewModel(
 
     private fun openArtistInternal(artist: Artist, recordSearchEntity: Boolean) {
         if (current() == null || artist.name.isBlank()) return
+        ensurePersonalLibrary()
         val searchOrigin = recordSearchEntity && isSearchRootActive(mutable.value)
         if (searchOrigin) rememberSearchEntity(SearchEntity.fromArtist(artist.name, artist.id), allowed = true)
         closeAlbum(); closePlaylist(); closeArtist()
@@ -3026,6 +3064,7 @@ class ClientViewModel(
         val results: List<PlaylistTargetResult> = emptyList(),
         val complete: Boolean = true,
         val refreshRemote: Boolean = true,
+        val personalLibrary: PersonalLibrary? = null,
     )
 
     override fun dismissLibraryMutationNotice() {
@@ -3035,12 +3074,14 @@ class ClientViewModel(
             libraryMutationConflict = false, libraryMutationResults = emptyList())
     }
 
-    private fun mutateLibrary(operation: suspend (ActiveConnection) -> LibraryUpdate) {
+    private fun mutateLibrary(itemRef: LibraryItemRef? = null, operation: suspend (ActiveConnection) -> LibraryUpdate) {
         val connection = current() ?: return
         if (mutable.value.libraryMutationBusy) return
         val ticket = identity
+        personalLibraryRequest++
+        personalLibraryJob?.cancel()
         mutable.value = mutable.value.copy(libraryMutationBusy = true, libraryMutationNotice = null,
-            libraryMutationConflict = false, libraryMutationResults = emptyList())
+            libraryMutationConflict = false, libraryMutationResults = emptyList(), libraryItemMutationRef = itemRef)
         mutationJob = viewModelScope.launch {
             try {
                 val result = withContext(ioDispatcher) { operation(connection) }
@@ -3048,6 +3089,9 @@ class ClientViewModel(
                 result.summary?.let(::mergePlaylist)
                 result.detail?.let(::publishPlaylist)
                 result.shelf?.let { mutable.value = mutable.value.copy(playlistShelf = it) }
+                result.personalLibrary?.let {
+                    mutable.value = mutable.value.copy(personalLibrary = it, personalLibraryNotice = null)
+                }
                 if (result.deletedId != null) {
                     if (mutable.value.selectedPlaylist?.id == result.deletedId) closePlaylist()
                     mutable.value = mutable.value.copy(playlists = mutable.value.playlists.filterNot { it.id == result.deletedId })
@@ -3080,6 +3124,26 @@ class ClientViewModel(
                     mutable.value.selectedPlaylist?.let(::openPlaylist)
                 }
             }
+        }
+    }
+
+    override fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean) {
+        val connection = current() ?: return
+        val library = mutable.value.personalLibrary ?: return
+        if (!online(connection) || ref.kind == LibraryItemKind.PLAYLIST || library.hasItem(ref) == saved) return
+        mutateLibrary(itemRef = ref) {
+            LibraryUpdate(personalLibrary = it.api.setLibraryItemSaved(ref, saved), refreshRemote = false)
+        }
+    }
+
+    override fun replacePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long) {
+        val connection = current() ?: return
+        val library = mutable.value.personalLibrary ?: return
+        val original = library.items.map { it.ref }
+        if (!online(connection) || library.revision != expectedRevision || items == original ||
+            items.size != original.size || items.toSet() != original.toSet()) return
+        mutateLibrary {
+            LibraryUpdate(personalLibrary = it.api.updatePersonalLibraryOrder(items.toList(), expectedRevision))
         }
     }
 
@@ -3961,6 +4025,54 @@ class ClientViewModel(
     }
     override fun retryLyrics() = lyrics.retry()
     override fun requestLyricTranslation() = lyrics.requestTranslation()
+
+    private val lyricTimelineSaveMutex = Mutex()
+
+    private fun timelineConnection(song: Song): ActiveConnection {
+        val connection = current() ?: throw ApiFailure(Failure.SESSION_EXPIRED)
+        if (!online(connection)) throw ApiFailure(Failure.NETWORK)
+        val playing = mutable.value.playback.current
+        if (playing?.id != song.id || playing.audioVersion != song.audioVersion) throw ApiFailure(Failure.RETIRED)
+        return connection
+    }
+
+    override suspend fun loadLyricTimeline(song: Song): LyricTimeline {
+        val connection = timelineConnection(song)
+        val preview = withContext(ioDispatcher) { connection.api.lyricTimeline(song.id) }
+        if (timelineConnection(song) !== connection) throw ApiFailure(Failure.RETIRED)
+        return preview
+    }
+
+    override suspend fun saveLyricTimeline(song: Song, deltaMs: Int, etag: String): LyricTimelineSave {
+        val connection = timelineConnection(song)
+        val ticket = identity
+        // A confirmed write must refresh its offline copy even if the player advances.
+        val pending = viewModelScope.async {
+            try {
+                lyricTimelineSaveMutex.withLock {
+                    if (!valid(ticket, connection) || timelineConnection(song) !== connection) throw ApiFailure(Failure.RETIRED)
+                    val saved = withContext(ioDispatcher) { connection.api.saveLyricTimeline(song.id, deltaMs, etag) }
+                    if (!valid(ticket, connection)) throw ApiFailure(Failure.RETIRED)
+                    val offlineCopyUpdated = try {
+                        offlineMedia?.lyricRequests?.invalidateCalibratedSong(connection, song.id)
+                        offlineMedia?.saveCalibratedLyrics(connection, song, saved.document)
+                        true
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        false
+                    }
+                    lyrics.refreshAfterCalibration(connection, song, saved.document)
+                    Result.success(LyricTimelineSave(offlineCopyUpdated))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+        }
+        return pending.await().getOrThrow()
+    }
 
     private data class PendingDownload(val id: Long, val owner: ActiveConnection, val songs: List<Song>)
 

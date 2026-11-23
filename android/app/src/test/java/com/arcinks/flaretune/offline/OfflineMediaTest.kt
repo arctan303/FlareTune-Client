@@ -91,6 +91,41 @@ class OfflineMediaTest {
         SessionNetwork(InstanceAddress.parse(origin)), api, AuthSession(Account(id, id, id), "csrf", false),
     )
 
+    @Test fun calibrationReplacesOnlyTheSameOwnersDownloadedRecordingLyrics() = runBlocking<Unit> {
+        val context = RuntimeEnvironment.getApplication()
+        val repo = OfflineMediaRepository(context)
+        val track = song("calibrated", "current")
+        val previous = song("calibrated", "old")
+        val owner = connection("timeline-owner")
+        val nextOwner = connection("different-owner")
+        val store = OfflineStore(context.noBackupFilesDir.resolve("offline_media_v1")
+            .resolve(OfflineMediaRepository.identityKey(HistoryIdentity(origin, owner.auth.account.id))))
+        val original = LyricDocument(lines = listOf(LyricLine("Line", timeSeconds = 2.0)))
+        val adjusted = original.copy(lines = listOf(LyricLine("Line", timeSeconds = 2.2)), resultRef = "network-only")
+        store.write(OfflineIndex(downloads = mapOf(track.id to DownloadRecord(track,
+            OfflineDownloadStatus.COMPLETE, OfflineLyricsStatus.COMPLETE, "old-reference", original,
+            completedBytes = 4, previousSong = previous, previousLyrics = original))))
+        owner.network.setOnlineVerified(false)
+        nextOwner.network.setOnlineVerified(false)
+        repo.attach(owner)
+        try {
+            repo.saveCalibratedLyrics(owner, track, adjusted)
+            assertEquals(adjusted.lines, repo.savedLyrics(owner, track)?.lines)
+            assertEquals(original.lines, repo.savedLyrics(owner, previous)?.lines)
+            val stored = store.read().downloads.getValue(track.id)
+            assertEquals(4L, stored.completedBytes)
+            assertNull(stored.lyricsReference)
+            assertNull(stored.lyrics?.resultRef)
+
+            repo.attach(nextOwner)
+            repo.saveCalibratedLyrics(owner, track, original)
+            assertNull(repo.savedLyrics(nextOwner, track))
+            assertEquals(adjusted.lines, store.read().downloads.getValue(track.id).lyrics?.lines)
+        } finally {
+            repo.detach()
+        }
+    }
+
     @Test fun completeMediaIsScopedToOwnerAndValidatedEvenOnAnAlreadyOpenSource() {
         val context = RuntimeEnvironment.getApplication()
         val repo = OfflineMediaRepository(context)

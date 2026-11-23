@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_mixed_personal_library">資料庫</string>
+    <string name="ft_personal_library_add">加入資料庫</string>
+    <string name="ft_personal_library_remove">從資料庫移除</string>
+    <string name="ft_personal_library_recently_added">最近加入</string>
+    <string name="ft_personal_library_empty">這裡還沒有已儲存的專輯、歌手或播放清單。</string>
+    <string name="ft_personal_library_drag_item">拖曳 %1$s 調整順序</string>
+</resources>

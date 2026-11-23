@@ -371,6 +371,66 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         return ShelfMutationResult(outcome, shelf)
     }
 
+    override fun personalLibrary(): PersonalLibrary? = try {
+        parsePersonalLibrary(memberData(request("/api/account/library")))
+    } catch (error: ApiFailure) {
+        if (error.httpStatus in setOf(404, 405) || error.httpStatus == 503 && error.code == "phase_not_ready") null
+        else throw error
+    }
+
+    override fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean): PersonalLibrary {
+        if (ref.kind == LibraryItemKind.PLAYLIST || !validLibraryRef(ref)) throw ApiFailure(Failure.REQUEST)
+        val result = parsePersonalLibrary(memberData(mutation(
+            address.endpoint("/api/account/library/items"), if (saved) "POST" else "DELETE", libraryRefBody(ref),
+        )))
+        if (result.hasItem(ref) != saved) invalidResponse()
+        return result
+    }
+
+    override fun updatePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long): PersonalLibrary {
+        if (items.size > 151 || items.map { it.key }.toSet().size != items.size || items.any { !validLibraryRef(it) }) {
+            throw ApiFailure(Failure.REQUEST)
+        }
+        val body = revisionBody(expectedRevision).put("items", JSONArray(items.map(::libraryRefBody)))
+        val result = parsePersonalLibrary(memberData(mutation(
+            address.endpoint("/api/account/library/order"), "PUT", body, maxBodyBytes = 512 * 1024,
+        )))
+        if (result.items.map { it.ref } != items) invalidResponse()
+        return result
+    }
+
+    private fun libraryRefBody(ref: LibraryItemRef) = JSONObject()
+        .put("kind", ref.kind.wire).put("source", ref.source.wire).put("id", ref.id)
+
+    private fun validLibraryRef(ref: LibraryItemRef): Boolean = when (ref.kind) {
+        LibraryItemKind.PLAYLIST -> ref.source == LibraryItemSource.LOCAL && ref.id.length in 1..240 &&
+            ref.id == ref.id.trim() && ref.id.none { it.code < 32 || it.code == 127 }
+        LibraryItemKind.ALBUM -> if (ref.source == LibraryItemSource.YOUTUBE) validYouTubeAlbumId(ref.id)
+            else !ref.id.startsWith("yt:") && validAlbumId(ref.id)
+        LibraryItemKind.ARTIST -> if (ref.source == LibraryItemSource.YOUTUBE) validYouTubeArtistId(ref.id)
+            else ref.id.length in 1..300 && ref.id == ref.id.trim() && !ref.id.startsWith("yt:") &&
+                ref.id != "." && ref.id != ".." && ref.id.none { it.code < 32 || it.code == 127 }
+    }
+
+    private fun parsePersonalLibrary(data: JSONObject): PersonalLibrary {
+        val rows = data.optJSONArray("items") ?: invalidResponse()
+        if (rows.length() > 151) invalidResponse()
+        val items = (0 until rows.length()).map { index ->
+            val row = rows.optJSONObject(index) ?: invalidResponse()
+            val kind = LibraryItemKind.entries.firstOrNull { it.wire == row.opt("kind") } ?: invalidResponse()
+            val source = LibraryItemSource.entries.firstOrNull { it.wire == row.opt("source") } ?: invalidResponse()
+            val ref = LibraryItemRef(kind, source, requiredString(row, "id"))
+            if (!validLibraryRef(ref)) invalidResponse()
+            LibraryItem(
+                ref, nullableString(row, "title"), nullableString(row, "subtitle"),
+                nullableString(row, "coverUrl")?.let(address::media),
+                if (row.isNull("addedAt")) null else nonNegativeLong(row, "addedAt"),
+            )
+        }
+        if (items.map { it.ref.key }.toSet().size != items.size) invalidResponse()
+        return PersonalLibrary(nonNegativeLong(data, "revision"), items)
+    }
+
     override fun favoriteMembership(songIds: List<String>): FavoriteMembership {
         // The host has no separate membership endpoint; complete detail retains unplayable members too.
         val favorite = playlists().singleOrNull { it.kind == "favorite" } ?: invalidResponse()
@@ -387,9 +447,9 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         }.build()
     }
 
-    private fun mutation(url: HttpUrl, method: String, body: JSONObject): JSONObject {
+    private fun mutation(url: HttpUrl, method: String, body: JSONObject, maxBodyBytes: Int = 64 * 1024): JSONObject {
         requireMutationSession()
-        if (body.toString().toByteArray(Charsets.UTF_8).size > 64 * 1024) throw ApiFailure(Failure.REQUEST)
+        if (body.toString().toByteArray(Charsets.UTF_8).size > maxBodyBytes) throw ApiFailure(Failure.REQUEST)
         return request(url, body, method = method)
     }
 
@@ -782,6 +842,51 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     override fun translateLyrics(resultRef: String): LyricDocument {
         checkRef(resultRef)
         return lyricPayload("translation") { request("/api/lyrics/translation", JSONObject().put("resultRef", resultRef), "translation") }
+    }
+
+    override fun lyricTimeline(songId: String): LyricTimeline =
+        parseLyricTimeline(catalogData(request(lyricTimelineUrl(songId))))
+
+    override fun saveLyricTimeline(songId: String, deltaMs: Int, etag: String): LyricTimeline {
+        if (deltaMs !in -5000..5000 || !validTimelineTag(etag)) throw ApiFailure(Failure.REQUEST)
+        val body = JSONObject().put("deltaMs", deltaMs).put("etag", etag)
+        return parseLyricTimeline(catalogData(mutation(lyricTimelineUrl(songId), "PATCH", body)))
+    }
+
+    private fun lyricTimelineUrl(songId: String): HttpUrl {
+        checkId(songId, 128)
+        return address.endpoint("/api/lyrics").newBuilder().addPathSegment(songId).addPathSegment("timeline").build()
+    }
+
+    private fun validTimelineTag(value: String) =
+        value.length in 1..256 && value.none { it.code < 32 || it.code == 127 }
+
+    private fun parseLyricTimeline(data: JSONObject): LyricTimeline {
+        val etag = requiredString(data, "etag").also { if (!validTimelineTag(it)) invalidResponse() }
+        val mode = requiredString(data, "syncMode").also { if (it !in setOf("line", "word")) invalidResponse() }
+        val rows = data.optJSONArray("lines") ?: invalidResponse()
+        if (rows.length() !in 1..2000) invalidResponse()
+        var wordsRead = 0
+        val lines = List(rows.length()) { index ->
+            val row = rows.optJSONObject(index) ?: invalidResponse()
+            val text = requiredString(row, "text").also { if (it.length > 4000) invalidResponse() }
+            fun time(key: String): Double? = if (row.isNull(key)) null else lyricTime(row.opt(key)) ?: invalidResponse()
+            val start = time("time")
+            val end = time("endTime")
+            if (end != null && (start == null || end < start)) invalidResponse()
+            val rawWords = row.optJSONArray("words")
+            if (!row.isNull("words") && rawWords == null) invalidResponse()
+            wordsRead += rawWords?.length() ?: 0
+            if (wordsRead > 20000) invalidResponse()
+            val words = parseWords(rawWords, text, start, end)
+            if ((rawWords?.length() ?: 0) != words.size) invalidResponse()
+            LyricLine(text, nullableString(row, "tlyric"), start, end, words)
+        }
+        if (lines.none { it.timeSeconds != null }) invalidResponse()
+        val translated = lines.any { !it.translation.isNullOrBlank() }
+        return LyricTimeline(etag, LyricDocument(lines = lines, syncMode = mode,
+            translationState = if (translated) LyricTranslationStatus.READY else LyricTranslationStatus.UNAVAILABLE,
+            translationLanguage = nullableString(data, "translationLanguage")))
     }
 
     private fun lyricPayload(operation: String, load: () -> JSONObject): LyricDocument {

@@ -1,0 +1,19 @@
+<resources>
+    <string name="ft_timeline_title">调整歌词时间</string>
+    <string name="ft_timeline_shared">保存后会更新此实例中所有人看到的歌词。</string>
+    <string name="ft_timeline_loading">正在读取已保存的歌词…</string>
+    <string name="ft_timeline_unavailable">这首歌没有可调整时间的已保存歌词。</string>
+    <string name="ft_timeline_load_failed">无法读取已保存的歌词。</string>
+    <string name="ft_timeline_early_amount">提前 %1$d 毫秒</string>
+    <string name="ft_timeline_late_amount">延后 %1$d 毫秒</string>
+    <string name="ft_timeline_no_shift">未调整</string>
+    <string name="ft_timeline_earlier">提前 50 毫秒</string>
+    <string name="ft_timeline_later">延后 50 毫秒</string>
+    <string name="ft_timeline_bounds">调整后的时间超出允许范围。</string>
+    <string name="ft_timeline_conflict">共享歌词已更新。请重新读取并确认调整后再保存。</string>
+    <string name="ft_timeline_save_failed">无法保存歌词时间。</string>
+    <string name="ft_timeline_saving">正在保存…</string>
+    <string name="ft_timeline_save">保存</string>
+    <string name="ft_timeline_saved">已保存歌词时间</string>
+    <string name="ft_timeline_saved_offline_error">服务器已保存歌词时间，本机离线歌词更新失败。</string>
+</resources>

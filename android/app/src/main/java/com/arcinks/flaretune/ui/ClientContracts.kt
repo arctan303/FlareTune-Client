@@ -130,6 +130,9 @@ data class ClientUiState(
     val favoriteSongIds: Set<String> = emptySet(),
     val selectedPlaylistEntries: List<PlaylistSong> = emptyList(),
     val playlistShelf: PlaylistShelf? = null,
+    val personalLibrary: PersonalLibrary? = null,
+    val personalLibraryNotice: ClientNotice? = null,
+    val libraryItemMutationRef: LibraryItemRef? = null,
     val libraryMutationBusy: Boolean = false,
     val libraryMutationNotice: ClientNotice? = null,
     val libraryMutationConflict: Boolean = false,
@@ -386,6 +389,9 @@ interface ClientActions {
     fun replacePlaylistOrder(songIds: List<String>) {}
     fun movePlaylistShelf(fromIndex: Int, toIndex: Int) {}
     fun replacePlaylistShelfOrder(ids: List<String>) {}
+    fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean) {}
+    fun replacePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long) {}
+    fun refreshPersonalLibrary() {}
     fun selectPlaylistSort(mode: PlaylistSortMode) {}
     fun selectPlaylistSongSort(mode: PlaylistSongSortMode) {}
     fun addFavorites(songs: List<Song>) {}
@@ -451,6 +457,10 @@ interface ClientActions {
     fun setTranslationEnabled(enabled: Boolean) {}
     fun retryLyrics() {}
     fun requestLyricTranslation() {}
+    suspend fun loadLyricTimeline(song: Song): LyricTimeline =
+        throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)
+    suspend fun saveLyricTimeline(song: Song, deltaMs: Int, etag: String): LyricTimelineSave =
+        throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)
     fun refreshPlaylists() {}
     fun openPlaylist(playlist: PlaylistSummary) {}
     fun closePlaylist() {}

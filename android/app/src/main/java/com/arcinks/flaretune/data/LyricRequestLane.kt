@@ -31,6 +31,20 @@ class LyricRequestLane internal constructor(
     private var pending: Pending? = null
     private val recent = linkedMapOf<String, Result>()
 
+    internal suspend fun invalidateCalibratedSong(connection: ActiveConnection, song: String) {
+        lock.withLock {
+            withContext(io) {
+                if (!connection.network.isActive) return@withContext
+                if (owner === connection) {
+                    recent.remove(song)
+                    if (pending?.song == song) savePending(connection, null)
+                } else if (restorePending(connection)?.first == song) {
+                    rememberPending(connection, null)
+                }
+            }
+        }
+    }
+
     internal suspend fun read(
         connection: ActiveConnection,
         song: String,

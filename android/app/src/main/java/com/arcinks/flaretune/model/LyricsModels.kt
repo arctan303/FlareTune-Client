@@ -11,6 +11,20 @@ data class LyricLine(
     val words: List<LyricWord> = emptyList(),
 )
 
+data class LyricTimeline(val etag: String, val document: LyricDocument) {
+    private val bounds = document.lines.flatMap { line ->
+        listOfNotNull(line.timeSeconds, line.endTimeSeconds) +
+            line.words.flatMap { listOf(it.startTimeSeconds, it.endTimeSeconds) }
+    }.let { (it.minOrNull() ?: 0.0) to (it.maxOrNull() ?: 0.0) }
+
+    fun allows(deltaMs: Int): Boolean {
+        val seconds = deltaMs / 1000.0
+        return deltaMs in -5000..5000 && bounds.first + seconds >= 0 && bounds.second + seconds <= 86400
+    }
+}
+
+data class LyricTimelineSave(val offlineCopyUpdated: Boolean)
+
 enum class LyricStatus { IDLE, LOADING, INSTRUMENTAL, READY, EMPTY, FAILED }
 enum class LyricTranslationStatus { IDLE, PENDING, READY, FAILED, UNAVAILABLE, NOT_NEEDED }
 

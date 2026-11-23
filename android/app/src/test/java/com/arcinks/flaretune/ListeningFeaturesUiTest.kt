@@ -248,6 +248,37 @@ class ListeningFeaturesUiTest {
         rule.runOnIdle { assertEquals(listOf("commute", "liked-real"), controller.shelf) }
     }
 
+    @Test fun mixedLibraryFiltersAndSavesTheCompleteOrderAcrossEntityTypes() {
+        val favoriteRef = LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, favorites.id)
+        val artistRef = artist.libraryRef()
+        val albumRef = Album("yt:album:MPREb_blue", "Blue hour", "The Slow Hours").libraryRef()
+        val items = listOf(
+            LibraryItem(favoriteRef, favorites.name, null, null, 1),
+            LibraryItem(artistRef, artist.name, null, null, 2),
+            LibraryItem(albumRef, album.title, album.artist, null, 3),
+        )
+        render(fixture().copy(personalLibrary = PersonalLibrary(8, items)))
+        rule.onNodeWithTag("library_item_${artistRef.key}").assertExists()
+        screenshot("mixed-library-items")
+        rule.onNodeWithTag("library_filter_button").performClick()
+        rule.onNodeWithTag("library_filter_album").performClick()
+        rule.onNodeWithTag("library_item_${artistRef.key}").assertDoesNotExist()
+        rule.onNodeWithTag("library_item_${albumRef.key}").assertExists()
+        rule.onNodeWithTag("edit_shelf").performScrollTo().performClick()
+        rule.onNodeWithTag("shelf_up_${artistRef.key}").performClick()
+        rule.onNodeWithTag("shelf_order_save").performClick()
+        rule.runOnIdle {
+            assertEquals(listOf(artistRef, favoriteRef, albumRef) to 8L, controller.mixedOrder)
+        }
+        rule.onNodeWithTag("library_item_${albumRef.key}").performClick()
+        rule.onNodeWithTag("album_more_${albumRef.id}").performClick()
+        rule.onNodeWithTag("album_toggle_library").performClick()
+        rule.runOnIdle {
+            assertEquals(albumRef to false, controller.savedLibraryChange)
+            assertFalse(controller.state.value.personalLibrary!!.hasItem(albumRef))
+        }
+    }
+
     @Test fun threeSearchTypesDispatchTheSameQueryToTheirOwnActions() {
         render(fixture(MainDestination.SEARCH))
         rule.onNodeWithTag("search_field").performTextInput("blue")
@@ -967,6 +998,8 @@ private class FeatureActions(
     var orderWrites = 0
     var deleted: String? = null
     var shelf: List<String>? = null
+    var mixedOrder: Pair<List<LibraryItemRef>, Long>? = null
+    var savedLibraryChange: Pair<LibraryItemRef, Boolean>? = null
     var enqueued: List<String>? = null
     var removedHistory: String? = null
     var removedHistoryBatch: List<String>? = null
@@ -1010,6 +1043,21 @@ private class FeatureActions(
     override fun replacePlaylistOrder(songIds:List<String>) { order=songIds; orderWrites++; success { it.copy(selectedPlaylistEntries=songIds.map { id->PlaylistSong(songs.first { it.id==id }) }) } }
     override fun deletePlaylist(playlist:PlaylistSummary) { deleted=playlist.id; success { it.copy(playlists=it.playlists.filterNot { row->row.id==playlist.id },selectedPlaylist=null,selectedPlaylistEntries=emptyList()) } }
     override fun replacePlaylistShelfOrder(ids:List<String>) { shelf=ids; success() }
+    override fun replacePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long) {
+        mixedOrder = items to expectedRevision
+        success { current ->
+            val library = checkNotNull(current.personalLibrary)
+            val byRef = library.items.associateBy { it.ref }
+            current.copy(personalLibrary = PersonalLibrary(library.revision + 1, items.map { byRef.getValue(it) }))
+        }
+    }
+    override fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean) {
+        savedLibraryChange = ref to saved
+        val library = checkNotNull(state.value.personalLibrary)
+        val items = if (saved) library.items + LibraryItem(ref, ref.id, null, null, null)
+            else library.items.filterNot { it.ref.key == ref.key }
+        success { it.copy(personalLibrary = PersonalLibrary(library.revision + 1, items)) }
+    }
     override fun searchPlaylistSongs(query:String) { pickerQuery=query; pickerOwners += state.value.selectedPlaylist?.id
         state.value=state.value.copy(pickerQuery=query,pickerSongs=if(state.value.selectedPlaylist!=null) songs.filter { it.canPlay } else emptyList()) }
     override fun playHistorySong(song:Song) { historyPlayed=song.id }
