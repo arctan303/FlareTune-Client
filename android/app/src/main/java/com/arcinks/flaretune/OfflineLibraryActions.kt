@@ -10,7 +10,7 @@ import com.arcinks.flaretune.ui.ClientUiState
 import com.arcinks.flaretune.ui.DownloadTarget
 
 internal fun OfflineLibraryState.withoutActiveCatalog() = OfflineLibraryState(
-    connected = connected, cacheEnabled = cacheEnabled, cacheLimitBytes = cacheLimitBytes, retained = retained,
+    connected = connected, wifi = wifi, cacheEnabled = cacheEnabled, cacheLimitBytes = cacheLimitBytes, retained = retained,
 )
 
 internal fun ClientUiState.showCachedPlaylist(playlist: PlaylistSummary, offline: OfflineLibraryState): ClientUiState {

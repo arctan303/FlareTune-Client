@@ -227,6 +227,8 @@ private fun ClientAppContent(
                 stringResource(R.string.ft_playback_track_skipped)
             PlaybackFeedbackKind.FAVORITE_NEEDS_NETWORK ->
                 stringResource(R.string.ft_offline_favorite_needs_network)
+            PlaybackFeedbackKind.NETWORK_REQUIRED ->
+                stringResource(R.string.ft_offline_needs_network)
             PlaybackFeedbackKind.QUEUE_RESTORE_UNAVAILABLE ->
                 stringResource(R.string.ft_feedback_queue_restore_unavailable)
         }

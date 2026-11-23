@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.*
+import com.arcinks.flaretune.offline.OfflineDownloadStatus
 import com.arcinks.flaretune.offline.OfflineMediaRepository
 import java.util.Locale
 
@@ -279,6 +280,17 @@ internal fun ListeningInteractionHost(
         val playable = if (online) selected.takeIf { it.canPlay }
             else state.offline.playableSongs.firstOrNull { it.id == selected.id }
         val downloadSupported = OfflineMediaRepository.isSelfHosted(selected)
+        val isDownloaded = state.offline.downloadedSongs.any {
+            it.id == selected.id && (selected.audioVersion == null || it.audioVersion == selected.audioVersion)
+        }
+        val activeDownload = state.offline.downloads.firstOrNull {
+            it.song.id == selected.id && it.status != OfflineDownloadStatus.COMPLETE
+        }
+        val canRetryDownload = activeDownload?.status in setOf(
+            OfflineDownloadStatus.PAUSED,
+            OfflineDownloadStatus.FAILED,
+            OfflineDownloadStatus.NO_SPACE,
+        )
         val relatedArtists = selected.relatedArtists()
         val relatedAlbum = selected.relatedAlbum() ?: if (!selected.isYouTube) {
             // Legacy local rows may omit the reference; use only an already loaded local entity.
@@ -384,7 +396,7 @@ internal fun ListeningInteractionHost(
                 songActionsDismiss.dismiss { song = null }
             },
             dismissHandle = songActionsDismiss,
-            onDownload = if (downloadSupported && (online || playable != null)) {
+            onDownload = if (!isDownloaded && activeDownload == null && downloadSupported && (online || playable != null)) {
                 {
                     songActionsDismiss.dismiss {
                         song = null
@@ -393,7 +405,17 @@ internal fun ListeningInteractionHost(
                 }
             } else null,
             downloadUnsupported = !downloadSupported,
-            onDeleteDownload = if (state.offline.downloadedSongs.any { it.id == selected.id }) {
+            downloadStatus = activeDownload?.status,
+            onRetryDownload = if (canRetryDownload && online) {
+                {
+                    songActionsDismiss.dismiss {
+                        song = null
+                        actions.retryDownload(selected.id)
+                    }
+                }
+            } else null,
+            isDownloaded = isDownloaded,
+            onDeleteDownload = if (isDownloaded) {
                 {
                     songActionsDismiss.dismiss {
                         song = null

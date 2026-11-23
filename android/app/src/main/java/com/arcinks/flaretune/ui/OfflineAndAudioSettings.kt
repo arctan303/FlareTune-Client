@@ -54,7 +54,7 @@ internal fun OfflineStorageSettings(state: ClientUiState, actions: ClientActions
     val cacheLimits = listOf(256L, 512L, 1024L, 2048L, 4096L, 8192L, 20480L).map { it * mib }
     val limits = (cacheLimits + offline.cacheLimitBytes).distinct().sorted()
     SettingsDropdownRow(
-        icon = ClientIcons.Settings,
+        icon = ClientIcons.Storage,
         title = stringResource(R.string.ft_offline_cache_limit),
         selected = offline.cacheLimitBytes,
         options = limits.map { value ->
@@ -67,6 +67,7 @@ internal fun OfflineStorageSettings(state: ClientUiState, actions: ClientActions
         },
         rowTag = "settings_audio_cache_limit",
         triggerTag = "settings_audio_cache_limit_trigger",
+        enabled = offline.cacheEnabled,
         onSelect = { actions.setAudioCachePolicy(offline.cacheEnabled, it) },
     )
     SettingsDivider()
@@ -209,7 +210,10 @@ internal fun RemoveSavedAccountDialog(account: SavedAccountSummary, actions: Cli
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.ft_remove_account_confirm)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+            ) {
                 Text(stringResource(R.string.ft_remove_account_body, label))
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -250,7 +254,7 @@ internal fun AudioPlaybackSettingsRows(settings: AudioPlaybackSettings, actions:
     )
     SettingsDivider()
     SettingsSwitchRow(
-        icon = ClientIcons.Sequence,
+        icon = ClientIcons.Crossfade,
         title = stringResource(R.string.ft_audio_crossfade),
         subtitle = stringResource(R.string.ft_audio_crossfade_description),
         checked = settings.crossfadeEnabled,
@@ -270,7 +274,7 @@ internal fun AudioPlaybackSettingsRows(settings: AudioPlaybackSettings, actions:
     }
     SettingsDivider()
     SettingsDropdownRow(
-        icon = ClientIcons.Music,
+        icon = ClientIcons.Equalizer,
         title = stringResource(R.string.ft_audio_effects),
         selected = settings.effectPreset,
         options = AudioEffectPreset.entries.map { preset ->
@@ -307,9 +311,24 @@ private fun AudioSettingsSlider(
     onCommit: (Float) -> Unit,
 ) {
     var draft by remember(value) { mutableFloatStateOf(value) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
-        Text(valueText(draft), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Column(Modifier.fillMaxWidth().padding(start = 50.dp, end = 16.dp, top = 2.dp, bottom = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                valueText(draft),
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         Slider(
             value = draft,
             onValueChange = { draft = it },

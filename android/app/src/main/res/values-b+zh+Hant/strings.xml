@@ -296,7 +296,7 @@
     <string name="ft_offline_audio_status">音訊 · %1$s</string>
     <string name="ft_offline_available_space">可用空間 %1$s</string>
     <string name="ft_offline_cache_description">邊聽邊快取，加快再次播放</string>
-    <string name="ft_offline_cache_enable">串流音訊快取</string>
+    <string name="ft_offline_cache_enable">邊聽邊存</string>
     <string name="ft_offline_cache_limit">音訊快取上限</string>
     <string name="ft_offline_cache_usage">音訊快取使用量 %1$s</string>
     <string name="ft_offline_cancel_download">取消下載</string>
@@ -363,6 +363,16 @@
     <string name="ft_crash_share">分享當機記錄</string>
     <string name="ft_crash_share_desc">分享儲存在此裝置上的診斷記錄</string>
     <string name="ft_playback_track_skipped">已略過無法播放的歌曲</string>
+    <string name="ft_offline_mode_banner">離線模式 · 僅顯示此裝置可播放的歌曲</string>
+    <string name="ft_offline_network_browse_hint">連線至網路即可瀏覽與搜尋完整曲庫，或前往查看已下載的歌曲。</string>
+    <string name="ft_offline_open_downloads">查看已下載</string>
+    <string name="ft_offline_download_start">開始下載</string>
+    <string name="ft_offline_wifi_ready">已連線 Wi-Fi · 可立即下載</string>
+    <string name="ft_offline_mobile_policy">目前未使用 Wi-Fi，預設將等待連線 Wi-Fi 後下載。</string>
+    <string name="ft_offline_status_in_queue">下載佇列中 · %1$s</string>
+    <string name="ft_offline_already_downloaded">已下載至此裝置</string>
+    <string name="ft_offline_online_actions_unavailable">離線模式 · 部分線上操作需連線使用</string>
+    <string name="ft_offline_cached_playlists">已快取歌單</string>
     <plurals name="ft_offline_download_count">
         <item quantity="other">將下載 %1$d 首歌曲</item>
     </plurals>

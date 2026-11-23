@@ -1940,8 +1940,8 @@ internal fun ListeningLibraryOverview(
         sortPlaylists(state.playlists, PlaylistSortMode.CUSTOM, state.playlistShelf)
     }
     val playlists = remember(state.playlists, state.playlistSortMode, state.playlistShelf, state.offline.connected, state.offline.playlists) {
-        if (state.offline.connected) sortPlaylists(state.playlists, state.playlistSortMode, state.playlistShelf)
-        else state.offline.playlists.map { it.playlist }
+        val raw = if (state.offline.connected) state.playlists else state.offline.playlists.map { it.playlist }
+        sortPlaylists(raw, state.playlistSortMode, state.playlistShelf)
     }
     var sortMenuOpen by remember { mutableStateOf(false) }
     val libraryEntries = buildList {
@@ -2141,7 +2141,11 @@ internal fun ListeningLibraryOverview(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     item(key = "library_downloads_entry") {
-                        LibraryDownloadEntry(onOpenDownloads)
+                        LibraryDownloadEntry(
+                            downloadedCount = state.offline.downloadedSongs.size,
+                            downloadBytes = state.offline.downloadBytes,
+                            onClick = onOpenDownloads,
+                        )
                     }
                     if (state.offline.connected && state.playlistsNotice != null) {
                         item(key = "library-playlists-retry") {
@@ -2176,7 +2180,11 @@ internal fun ListeningLibraryOverview(
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "library_downloads_entry") {
-                        LibraryDownloadEntry(onOpenDownloads)
+                        LibraryDownloadEntry(
+                            downloadedCount = state.offline.downloadedSongs.size,
+                            downloadBytes = state.offline.downloadBytes,
+                            onClick = onOpenDownloads,
+                        )
                     }
                     if (state.offline.connected && state.playlistsNotice != null) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "library-playlists-retry") {
@@ -2601,11 +2609,6 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
                 ) {
                     Icon(ClientIcons.Shuffle, stringResource(R.string.ft_listening_shuffle_playlist), Modifier.size(24.dp))
                 }
-                CollectionDownloadButton(
-                    enabled = !state.playlistLoading && !state.libraryMutationBusy,
-                    tag = "playlist_download",
-                    onClick = { actions.requestDownload(DownloadTarget.Playlist(playlist)) },
-                )
             }
         },
         loading = state.playlistLoading || state.libraryMutationBusy,

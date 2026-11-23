@@ -499,7 +499,8 @@ class ClientViewModel(
         } else if (!before.offline.connected && before.playbackReady) {
             val account = connection.auth.account
             mutable.value = mutable.value.copy(username = account.username, accountName = account.displayName,
-                avatarUrl = account.avatarUrl, avatarRevision = account.avatarRevision, offlineNotice = null)
+                avatarUrl = account.avatarUrl, avatarRevision = account.avatarRevision,
+                offlineNotice = null, audioSettingsNotice = null, crashLogNotice = null)
             refreshCatalogAndPlaylists()
             loadListeningOverview()
             refreshAvatarSlot(connection, identity)
@@ -1662,7 +1663,7 @@ class ClientViewModel(
         val connection = current() ?: return
         if (!online(connection)) {
             mutable.value.selectedPlaylist?.let { openCachedPlaylist(it, mutable.value.offline) }
-            mutable.value = mutable.value.copy(offlineNotice = ClientNotice.NETWORK)
+            emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
             return
         }
         offlineMedia?.let { media ->
@@ -4036,23 +4037,25 @@ class ClientViewModel(
     }
 
     override fun setAudioSettings(settings: AudioPlaybackSettings) {
+        mutable.value = mutable.value.copy(audioSettingsNotice = null)
         viewModelScope.launch {
             try { withContext(ioDispatcher) { player.setAudioSettings(settings) } }
             catch (error: Exception) {
                 if (error is CancellationException) throw error
-                mutable.value = mutable.value.copy(offlineNotice = ClientNotice.STORAGE_FAILED)
+                mutable.value = mutable.value.copy(audioSettingsNotice = ClientNotice.STORAGE_FAILED)
             }
         }
     }
 
     override fun exportCrashLogs() {
+        mutable.value = mutable.value.copy(crashLogNotice = null)
         viewModelScope.launch {
             val shared = try { shareCrashLogs() }
             catch (error: Exception) {
                 if (error is CancellationException) throw error
                 false
             }
-            if (!shared) mutable.value = mutable.value.copy(offlineNotice = ClientNotice.STORAGE_FAILED,
+            if (!shared) mutable.value = mutable.value.copy(crashLogNotice = ClientNotice.STORAGE_FAILED,
                 crashLogAvailable = hasCrashLogs())
         }
     }

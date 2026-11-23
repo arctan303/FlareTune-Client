@@ -329,7 +329,9 @@ class BatchCUiTest {
             )
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("album_multiselect").performScrollTo().performClick()
+        rule.onNodeWithTag("album_more_alb-1").performClick()
+        rule.onNodeWithTag("album_actions_sheet").assertIsDisplayed()
+        rule.onNodeWithTag("album_multiselect").performClick()
         rule.onNodeWithTag("batch_action_remove").assertDoesNotExist()
         rule.onNodeWithTag("album_multiselect_select_all").performClick()
         actions.failNextPlaylistAdd = true
@@ -381,9 +383,11 @@ class BatchCUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("album_shuffle").performScrollTo().performClick()
         rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3"), actions.playedList?.first?.map { it.id }) }
-        rule.onNodeWithTag("album_enqueue").performScrollTo().assertExists()
-        rule.onNodeWithTag("album_add_to_playlist").performScrollTo().assertHeightIsAtLeast(48.dp)
-        rule.onNodeWithTag("album_multiselect").performScrollTo().performClick()
+        rule.onNodeWithTag("album_more_alb-1").performClick()
+        rule.onNodeWithTag("album_actions_sheet").assertIsDisplayed()
+        rule.onNodeWithTag("album_enqueue").assertExists()
+        rule.onNodeWithTag("album_add_to_playlist").assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("album_multiselect").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("album_multiselect_bar").assertIsDisplayed()
         rule.onNodeWithTag("batch_song_action_bar").assertIsDisplayed()

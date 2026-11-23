@@ -31,6 +31,7 @@ data class RetainedDownloads(val storageKey: String, val bytes: Long)
 
 data class OfflineLibraryState(
     val connected: Boolean = true,
+    val wifi: Boolean = false,
     val cacheEnabled: Boolean = true,
     val cacheLimitBytes: Long = DEFAULT_AUDIO_CACHE_BYTES,
     val cacheBytes: Long = 0,

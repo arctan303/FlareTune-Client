@@ -363,6 +363,16 @@
     <string name="ft_crash_share">分享崩溃日志</string>
     <string name="ft_crash_share_desc">分享保存在此设备上的诊断日志</string>
     <string name="ft_playback_track_skipped">已跳过无法播放的歌曲</string>
+    <string name="ft_offline_mode_banner">离线模式 · 仅显示本机可播歌曲</string>
+    <string name="ft_offline_network_browse_hint">联网后即可浏览和搜索完整曲库，也可前往查看本机已下载歌曲。</string>
+    <string name="ft_offline_open_downloads">查看已下载</string>
+    <string name="ft_offline_download_start">开始下载</string>
+    <string name="ft_offline_wifi_ready">已连接 Wi-Fi · 可立即下载</string>
+    <string name="ft_offline_mobile_policy">当前未使用 Wi-Fi，默认将在连接 Wi-Fi 后下载。</string>
+    <string name="ft_offline_status_in_queue">下载队列中 · %1$s</string>
+    <string name="ft_offline_already_downloaded">已下载到本机</string>
+    <string name="ft_offline_online_actions_unavailable">离线模式 · 部分在线操作需联网使用</string>
+    <string name="ft_offline_cached_playlists">已缓存歌单</string>
     <plurals name="ft_offline_download_count">
         <item quantity="other">将下载 %1$d 首歌曲</item>
     </plurals>

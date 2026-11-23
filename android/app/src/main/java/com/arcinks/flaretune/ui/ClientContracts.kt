@@ -200,6 +200,8 @@ data class ClientUiState(
     val audioSettings: AudioPlaybackSettings = AudioPlaybackSettings(),
     val downloadPrompt: DownloadPrompt? = null,
     val offlineNotice: ClientNotice? = null,
+    val audioSettingsNotice: ClientNotice? = null,
+    val crashLogNotice: ClientNotice? = null,
     val crashLogAvailable: Boolean = false,
 
 ) {
@@ -221,6 +223,7 @@ enum class PlaybackFeedbackKind {
     TRACK_UNAVAILABLE,
     TRACK_SKIPPED,
     FAVORITE_NEEDS_NETWORK,
+    NETWORK_REQUIRED,
     QUEUE_RESTORE_UNAVAILABLE,
 }
 

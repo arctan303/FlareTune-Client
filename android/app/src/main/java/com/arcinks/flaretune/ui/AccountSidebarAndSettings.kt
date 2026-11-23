@@ -1979,7 +1979,7 @@ private fun SettingsDetailPane(
         SettingsCategory.PLAYBACK -> {
             SettingsSectionCard(tag = "ft_settings_section_playback") {
                 AudioPlaybackSettingsRows(state.audioSettings, actions)
-                state.offlineNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                state.audioSettingsNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
                 SettingsDivider()
                 SettingsSwitchRow(
                     icon = ClientIcons.Translate,
@@ -2113,7 +2113,7 @@ private fun SettingsDetailPane(
                     titleMaxLines = 2,
                     onClick = actions::exportCrashLogs,
                 )
-                state.offlineNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                state.crashLogNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
             }
         }
     }
@@ -2187,11 +2187,13 @@ internal fun <T> SettingsDropdownRow(
     options: List<SettingsDropdownOption<T>>,
     rowTag: String,
     triggerTag: String,
+    enabled: Boolean = true,
     onSelect: (T) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selectedOption = options.firstOrNull { it.value == selected } ?: options.first()
     val fontScale = LocalDensity.current.fontScale
+    val rowAlpha = if (enabled) 1f else 0.45f
 
     Row(
         Modifier
@@ -2205,7 +2207,7 @@ internal fun <T> SettingsDropdownRow(
             icon,
             contentDescription = null,
             modifier = Modifier.padding(top = 14.dp).size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
         )
         Spacer(Modifier.width(14.dp))
         BoxWithConstraints(Modifier.weight(1f)) {
@@ -2217,6 +2219,7 @@ internal fun <T> SettingsDropdownRow(
                         title,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
                         modifier = Modifier.fillMaxWidth().testTag("${rowTag}_title"),
                     )
                     if (!subtitle.isNullOrBlank()) {
@@ -2224,7 +2227,7 @@ internal fun <T> SettingsDropdownRow(
                         Text(
                             subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = rowAlpha),
                         )
                     }
                 }
@@ -2233,7 +2236,7 @@ internal fun <T> SettingsDropdownRow(
                 Box(
                     Modifier
                         .heightIn(min = 48.dp)
-                        .clickable(role = Role.DropdownList) { expanded = true }
+                        .clickable(enabled = enabled, role = Role.DropdownList) { expanded = true }
                         .testTag(triggerTag),
                     contentAlignment = Alignment.Center,
                 ) {

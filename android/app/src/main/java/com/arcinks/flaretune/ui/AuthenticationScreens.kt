@@ -366,6 +366,7 @@ private fun ConnectionFormCard(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 1.dp,
     ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         AnimatedContent(
             targetState = state.connectStep,
             transitionSpec = {
@@ -610,7 +611,16 @@ private fun ConnectionFormCard(
                     }
                 }
             }
-            RetainedDownloadsLoginEntry(state, actions)
+        }
+        if (state.offline.retained.isNotEmpty()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = contentPadding, vertical = 4.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                RetainedDownloadsLoginEntry(state, actions)
+            }
+        }
         }
     }
 }

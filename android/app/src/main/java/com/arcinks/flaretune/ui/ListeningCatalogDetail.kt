@@ -114,6 +114,8 @@ internal fun CatalogScreen(
         val previewCovers = remember(state.favoriteSongs) {
             state.favoriteSongs.mapNotNull { it.coverUrl?.takeIf(String::isNotBlank) }.distinct().take(4)
         }
+        var favMenuOpen by rememberSaveable { mutableStateOf(false) }
+        val favMenuDismiss = remember { FlareSheetDismissHandle() }
         CollectionDetailScaffold(
             kindLabel = stringResource(R.string.ft_playlist_label),
             title = stringResource(R.string.ft_liked_songs),
@@ -128,24 +130,35 @@ internal fun CatalogScreen(
             testTag = "library_page",
             backTag = "library_tab_catalog",
             onBack = { actions.selectTab(LibraryTab.CATALOG) },
+            headerExtraActions = {
+                ActionIcon(
+                    ClientIcons.More,
+                    stringResource(R.string.ft_more_options),
+                    { favMenuOpen = true },
+                    modifier = Modifier.testTag("favorites_more"),
+                )
+            },
             primaryActions = {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledIconButton(
                         onClick = actions::playFavorites,
                         enabled = state.favoriteSongs.isNotEmpty() && !state.favoritesLoading,
                         shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
-                        modifier = Modifier.testTag("favorites_play_all"),
+                        modifier = Modifier.size(64.dp).testTag("favorites_play_all"),
                     ) {
-                        Icon(ClientIcons.Play, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.ft_play_all))
+                        Icon(ClientIcons.Play, stringResource(R.string.ft_play_all), Modifier.size(30.dp))
                     }
-                    CollectionDownloadButton(
-                        enabled = !state.favoritesLoading,
-                        tag = "favorites_download",
-                        onClick = { actions.requestDownload(DownloadTarget.Favorites) },
-                    )
+                    FilledTonalIconButton(
+                        onClick = { actions.playSongs(state.favoriteSongs, 0, shuffle = true) },
+                        enabled = state.favoriteSongs.size > 1 && !state.favoritesLoading,
+                        shape = CircleShape,
+                        modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("favorites_shuffle"),
+                    ) {
+                        Icon(ClientIcons.Shuffle, stringResource(R.string.ft_quick_shuffle), Modifier.size(24.dp))
+                    }
                 }
             },
             loading = state.favoritesLoading && state.favoriteSongs.isEmpty(),
@@ -166,6 +179,28 @@ internal fun CatalogScreen(
                     modifier = Modifier.testTag("song_" + song.id),
                 ) { actions.playSong(song) }
             }
+        }
+        if (favMenuOpen) {
+            FavoritesActionsSheet(
+                trackCount = state.favoriteSongs.size,
+                previewCovers = previewCovers,
+                leadCover = favLeadCover,
+                loading = state.favoritesLoading,
+                online = state.offline.connected,
+                loader = loader,
+                onDownload = {
+                    favMenuDismiss.dismiss {
+                        favMenuOpen = false
+                        actions.requestDownload(DownloadTarget.Favorites)
+                    }
+                },
+                onEnqueue = {
+                    actions.enqueue(state.favoriteSongs)
+                    favMenuDismiss.dismiss { favMenuOpen = false }
+                },
+                onDismiss = { favMenuOpen = false },
+                dismissHandle = favMenuDismiss,
+            )
         }
         return
     }
@@ -721,7 +756,9 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
     val album = state.selectedAlbum ?: return
     val interaction = LocalListeningInteractions.current
     val multiSelect = rememberSongMultiSelectState()
-    LaunchedEffect(album.id) { multiSelect.exit() }
+    var albumMenuOpen by rememberSaveable(album.id) { mutableStateOf(false) }
+    val albumMenuDismiss = remember { FlareSheetDismissHandle() }
+    LaunchedEffect(album.id) { multiSelect.exit(); albumMenuOpen = false }
     LaunchedEffect(state.albumSongs) { multiSelect.prune(state.albumSongs.map { it.id }.toSet()) }
     BackHandler(enabled = LocalSecondaryPageActive.current && multiSelect.active) { multiSelect.exit() }
     BindBatchSongActions(
@@ -735,6 +772,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
     )
 
     val playLabel = stringResource(R.string.ft_play_album)
+    val trackCount = state.albumSongs.size.takeIf { it > 0 } ?: (album.knownTrackCount ?: 0)
     CollectionDetailScaffold(
         kindLabel = stringResource(R.string.ft_album),
         title = album.title,
@@ -764,73 +802,34 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                 )
             }
         } else null,
+        headerExtraActions = {
+            ActionIcon(
+                ClientIcons.More,
+                stringResource(R.string.ft_more_options),
+                { albumMenuOpen = true },
+                modifier = Modifier.testTag("album_more_" + album.id),
+            )
+        },
         primaryActions = {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Button(
+                FilledIconButton(
                     onClick = { state.albumSongs.firstOrNull()?.let(actions::playSong) },
                     enabled = state.albumSongs.isNotEmpty() && !state.albumLoading,
                     shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
-                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("album_play").semantics { contentDescription = playLabel },
+                    modifier = Modifier.size(64.dp).testTag("album_play").semantics { contentDescription = playLabel },
                 ) {
-                    Icon(ClientIcons.Play, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.ft_play_all))
-                }
-                FilledTonalButton(
-                    onClick = { actions.playSongs(state.albumSongs, 0, shuffle = true) },
-                    enabled = state.albumSongs.isNotEmpty() && !state.albumLoading,
-                    shape = CircleShape,
-                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("album_shuffle"),
-                ) {
-                    Icon(ClientIcons.Shuffle, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.ft_quick_shuffle))
+                    Icon(ClientIcons.Play, playLabel, Modifier.size(30.dp))
                 }
                 FilledTonalIconButton(
-                    onClick = { actions.enqueue(state.albumSongs) },
-                    enabled = state.albumSongs.isNotEmpty() && !state.albumLoading,
-                    modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("album_enqueue"),
+                    onClick = { actions.playSongs(state.albumSongs, 0, shuffle = true) },
+                    enabled = state.albumSongs.size > 1 && !state.albumLoading,
+                    shape = CircleShape,
+                    modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("album_shuffle"),
                 ) {
-                    Icon(
-                        ClientIcons.Queue,
-                        stringResource(R.string.ft_listening_enqueue),
-                        Modifier.size(20.dp),
-                    )
-                }
-                if (!multiSelect.active) {
-                    if (album.id.startsWith("yt:")) {
-                        Text(
-                            stringResource(R.string.ft_offline_download_unsupported),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(8.dp),
-                        )
-                    } else {
-                        CollectionDownloadButton(
-                            enabled = state.offline.connected && !state.albumLoading,
-                            tag = "album_download",
-                            onClick = { actions.requestDownload(DownloadTarget.Album(album)) },
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { multiSelect.enter() },
-                        enabled = state.albumSongs.isNotEmpty() && !state.albumLoading,
-                        shape = CircleShape,
-                        modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("album_multiselect"),
-                    ) {
-                        Text(stringResource(R.string.ft_multiselect))
-                    }
-                }
-                if (interaction != null && state.albumSongs.isNotEmpty()) {
-                    FilledTonalIconButton(
-                        onClick = { interaction.addToPlaylists(state.albumSongs) },
-                        modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("album_add_to_playlist"),
-                    ) {
-                        Icon(ClientIcons.Plus, stringResource(R.string.ft_listening_add_to_playlist), Modifier.size(20.dp))
-                    }
+                    Icon(ClientIcons.Shuffle, stringResource(R.string.ft_quick_shuffle), Modifier.size(24.dp))
                 }
             }
         },
@@ -858,6 +857,45 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                 else actions.playSong(song)
             }
         }
+    }
+    if (albumMenuOpen) {
+        AlbumActionsSheet(
+            album = album,
+            coverSong = state.albumSongs.firstOrNull(),
+            trackCount = trackCount,
+            loading = state.albumLoading,
+            online = state.offline.connected,
+            loader = loader,
+            onEnqueue = {
+                actions.enqueue(state.albumSongs)
+                albumMenuDismiss.dismiss { albumMenuOpen = false }
+            },
+            onDownload = if (!album.id.startsWith("yt:")) {
+                {
+                    albumMenuDismiss.dismiss {
+                        albumMenuOpen = false
+                        actions.requestDownload(DownloadTarget.Album(album))
+                    }
+                }
+            } else null,
+            downloadUnsupported = album.id.startsWith("yt:"),
+            onMultiSelect = {
+                albumMenuDismiss.dismiss {
+                    albumMenuOpen = false
+                    multiSelect.enter()
+                }
+            },
+            onAddToPlaylist = interaction?.let { host ->
+                {
+                    albumMenuDismiss.dismiss {
+                        albumMenuOpen = false
+                        host.addToPlaylists(state.albumSongs)
+                    }
+                }
+            },
+            onDismiss = { albumMenuOpen = false },
+            dismissHandle = albumMenuDismiss,
+        )
     }
 }
 

@@ -164,7 +164,10 @@ class OfflineMediaRepository(context: Context) {
     }
 
     private fun emptyState() = OfflineLibraryState(
-        connected = connectivity.value.connected, cacheEnabled = cacheEnabled, cacheLimitBytes = cacheLimit,
+        connected = connectivity.value.connected,
+        wifi = connectivity.value.wifi,
+        cacheEnabled = cacheEnabled,
+        cacheLimitBytes = cacheLimit,
     )
 
     private fun authorized(active: Binding): Boolean = binding === active && active.owner !in revoked &&
@@ -735,7 +738,7 @@ class OfflineMediaRepository(context: Context) {
                 },
             )
         }
-        return OfflineLibraryState(connected, cacheEnabled, cacheLimit, audioCache.bytes(active.owner),
+        return OfflineLibraryState(connected, status.wifi, cacheEnabled, cacheLimit, audioCache.bytes(active.owner),
             bytesIn(active.store.downloads), downloads, ready.values.toList(), downloaded.values.toList(), playlists)
     }
 

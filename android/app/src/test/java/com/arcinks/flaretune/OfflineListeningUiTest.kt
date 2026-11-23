@@ -15,10 +15,13 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -121,8 +124,27 @@ class OfflineListeningUiTest {
         screenshot("listening-roadmap-offline-playlist-version-390")
         rule.onNodeWithTag("offline_member_three").performClick()
         rule.runOnIdle { assertEquals(listOf(first, last) to 1, actions.played) }
-        rule.onNodeWithText("Play all", ignoreCase = true).performClick()
+        rule.onNodeWithContentDescription("Play all").performClick()
         rule.runOnIdle { assertEquals(listOf(first, last) to 0, actions.played) }
+    }
+
+    @Test fun wifiDownloadConfirmationHidesMobileChoiceAndStartsDirectDownload() {
+        val actions = TestOfflineActions()
+        val estimate = OfflineDownloadEstimate(
+            totalBytes = 3_100_000L, availableBytes = 52_000_000_000L, unknownSizeCount = 0,
+            unsupportedCount = 0, downloadCount = 1,
+        )
+        val prompt = DownloadPrompt(99, DownloadTarget.Track(first), estimate)
+        render {
+            DownloadConfirmation(
+                ClientUiState(offline = OfflineLibraryState(wifi = true), downloadPrompt = prompt),
+                actions,
+            )
+        }
+        rule.onNodeWithTag("download_wifi").assertIsDisplayed()
+        rule.onNodeWithTag("download_mobile_once").assertDoesNotExist()
+        rule.onNodeWithTag("download_wifi").performClick()
+        rule.runOnIdle { assertEquals(99L to false, actions.confirmed) }
     }
 
     @Test fun spaceEstimateBlocksSubmissionAndMobileRequiresExplicitChoice() {
@@ -187,7 +209,10 @@ class OfflineListeningUiTest {
             offline = OfflineLibraryState(retained = listOf(RetainedDownloads("old-opaque-key", 128_000_000))),
         )
         render { ClientApp(state, actions) }
-        rule.onNodeWithTag("login_retained_downloads").performScrollTo().performClick()
+        val retainedBounds = rule.onNodeWithTag("login_retained_downloads").performScrollTo().getBoundsInRoot()
+        val checkBounds = rule.onNodeWithTag("connect_check").getBoundsInRoot()
+        assertTrue("Retained downloads entry must sit below the login action button", retainedBounds.top >= checkBounds.bottom)
+        rule.onNodeWithTag("login_retained_downloads").performClick()
         rule.onNodeWithTag("retained_downloads_0").performClick()
         rule.onNodeWithTag("confirm_retained_downloads_clear").assertIsDisplayed()
         rule.onNodeWithText("Cancel").performClick()
@@ -214,6 +239,86 @@ class OfflineListeningUiTest {
         rule.onNodeWithTag("settings_crossfade_duration").performScrollTo()
             .performSemanticsAction(SemanticsActions.SetProgress) { it(12f) }
         rule.runOnIdle { assertEquals(options.copy(crossfadeSeconds = 12), actions.writtenAudioSettings) }
+    }
+
+    @Test fun downloadedTrackMenuOmitsDuplicateDownloadAndOffersDelete() {
+        val actions = TestOfflineActions()
+        val state = ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            destination = MainDestination.LIBRARY,
+            offline = fixture.copy(connected = true),
+        )
+        render {
+            com.arcinks.flaretune.ui.ListeningInteractionHost(state, actions, null, onFeedback = {}) {
+                val interactions = com.arcinks.flaretune.ui.LocalListeningInteractions.current
+                androidx.compose.material3.Button(
+                    onClick = { interactions?.song?.invoke(first) },
+                    modifier = Modifier.testTag("open_song_menu"),
+                ) { androidx.compose.material3.Text("Open") }
+            }
+        }
+        rule.onNodeWithTag("open_song_menu").performClick()
+        rule.onNodeWithTag("song_action_delete_download").assertIsDisplayed()
+        rule.onNodeWithTag("song_action_download").assertDoesNotExist()
+    }
+
+    @Test fun settingsPlaybackDoesNotLeakOfflineStorageNotice() {
+        val actions = TestOfflineActions()
+        val state = ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            offlineNotice = com.arcinks.flaretune.model.ClientNotice.NETWORK,
+        )
+        render {
+            com.arcinks.flaretune.ui.SettingsScreen(
+                state = state,
+                actions = actions,
+                topInset = 24.dp,
+                bottomInset = 24.dp,
+                onBack = {},
+                onOpenSleepTimer = {},
+            )
+        }
+        rule.onNodeWithTag("settings_category_playback").performClick()
+        rule.onNodeWithTag("settings_normalize_volume").assertIsDisplayed()
+        rule.onNodeWithTag("notice_NETWORK").assertDoesNotExist()
+    }
+
+    @Test fun albumDetailKeepsOnlyIconPlayShuffleBelowCoverAndMovesDownloadToOverflowMenu() {
+        val actions = TestOfflineActions()
+        val albumState = mutableStateOf(
+            ClientUiState(
+                screen = ClientScreen.LIBRARY,
+                destination = MainDestination.DISCOVER,
+                selectedAlbum = Album("alb-local", "City Between", "Night Lines", knownTrackCount = 2),
+                albumSongs = listOf(first, last),
+                offline = OfflineLibraryState(connected = true),
+            ),
+        )
+        render { ClientApp(albumState.value, actions) }
+
+        rule.onNodeWithTag("album_play").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("album_shuffle").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("album_download").assertDoesNotExist()
+        rule.onNodeWithTag("album_enqueue").assertDoesNotExist()
+        rule.onNodeWithTag("album_multiselect").assertDoesNotExist()
+
+        rule.onNodeWithTag("album_more_alb-local").performClick()
+        rule.onNodeWithTag("album_actions_sheet").assertIsDisplayed()
+        rule.onNodeWithTag("album_download").assertIsDisplayed()
+        rule.onNodeWithTag("album_enqueue").assertIsDisplayed()
+        rule.onNodeWithTag("album_multiselect").assertIsDisplayed()
+        rule.onNodeWithTag("album_add_to_playlist").assertIsDisplayed()
+        rule.onNodeWithTag("album_actions_close").performClick()
+        rule.waitForIdle()
+
+        albumState.value = albumState.value.copy(
+            selectedAlbum = Album("yt:live-1", "Live at Taipei Arena", "sodagreen", knownTrackCount = 2),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("album_download").assertDoesNotExist()
+        rule.onNodeWithTag("album_more_yt:live-1").performClick()
+        rule.onNodeWithTag("album_actions_sheet").assertIsDisplayed()
+        rule.onNodeWithTag("album_download").assertIsDisplayed().assertIsNotEnabled()
     }
 
     private fun render(fontScale: Float = 1f, content: @Composable () -> Unit) {

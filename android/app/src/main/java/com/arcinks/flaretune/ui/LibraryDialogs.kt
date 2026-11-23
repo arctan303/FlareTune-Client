@@ -56,11 +56,13 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import com.arcinks.flaretune.R
+import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.PlaylistSong
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.PlaylistTargetResult
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.offline.OfflineDownloadStatus
 import com.arcinks.flaretune.ui.theme.FlareTokens
 
 /** Formats "Title - Artist" (or just title if artist is blank) for one-click song sharing/copying. */
@@ -101,6 +103,9 @@ fun SongActionsSheet(
     removeLabel: Int? = R.string.ft_library_remove_song,
     onDownload: (() -> Unit)? = null,
     downloadUnsupported: Boolean = false,
+    downloadStatus: OfflineDownloadStatus? = null,
+    onRetryDownload: (() -> Unit)? = null,
+    isDownloaded: Boolean = false,
     onDeleteDownload: (() -> Unit)? = null,
     online: Boolean = true,
     localPlayable: Boolean = song.canPlay,
@@ -179,29 +184,93 @@ fun SongActionsSheet(
                 modifier = Modifier.weight(1f),
             )
         }
-        if (showFavoriteGuidance && !online) {
-            Text(
-                text = stringResource(R.string.ft_offline_favorite_needs_network),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
-            )
+        if (!online) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        ClientIcons.Offline,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = stringResource(
+                            if (showFavoriteGuidance) R.string.ft_offline_favorite_needs_network
+                            else R.string.ft_offline_online_actions_unavailable,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
         }
         LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && localPlayable, "song_action_enqueue", onEnqueue)
-        if (downloadUnsupported || onDownload != null) {
-            LibraryActionRow(
-                if (downloadUnsupported) R.string.ft_offline_download_unsupported else R.string.ft_offline_download,
-                ClientIcons.Download,
-                !busy && onDownload != null,
-                "song_action_download",
-                { onDownload?.invoke() },
-            )
+        when {
+            downloadUnsupported -> {
+                LibraryActionRow(
+                    R.string.ft_offline_download_unsupported,
+                    ClientIcons.Download,
+                    false,
+                    "song_action_download",
+                    {},
+                )
+            }
+            downloadStatus != null -> {
+                val statusLabel = stringResource(
+                    R.string.ft_offline_status_in_queue,
+                    stringResource(downloadStatusLabel(downloadStatus)),
+                )
+                Row(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = FlareTokens.TouchTargetMin)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = !busy && onRetryDownload != null, role = Role.Button) {
+                            onRetryDownload?.invoke()
+                        }
+                        .padding(horizontal = 4.dp, vertical = 10.dp)
+                        .testTag("song_action_download"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val rowAlpha = if (!busy && onRetryDownload != null) 1f else 0.55f
+                    Icon(
+                        ClientIcons.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
+                    )
+                    Text(
+                        statusLabel,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            onDownload != null -> {
+                LibraryActionRow(
+                    R.string.ft_offline_download,
+                    ClientIcons.Download,
+                    !busy,
+                    "song_action_download",
+                    onDownload,
+                )
+            }
         }
-        onDeleteDownload?.let {
-            LibraryActionRow(R.string.ft_offline_delete_download, ClientIcons.Trash, !busy, "song_action_delete_download", it, destructive = true)
+        if (isDownloaded && onDeleteDownload != null) {
+            LibraryActionRow(R.string.ft_offline_delete_download, ClientIcons.Trash, !busy, "song_action_delete_download", onDeleteDownload, destructive = true)
         }
-        if (artistAvailable && online) LibraryActionRow(R.string.ft_library_view_artist, ClientIcons.Artist, !busy, "song_action_artist", onArtist)
-        if (albumAvailable && online) LibraryActionRow(R.string.ft_library_view_album, ClientIcons.Disc, !busy, "song_action_album", onAlbum)
+        if (artistAvailable) LibraryActionRow(R.string.ft_library_view_artist, ClientIcons.Artist, !busy && online, "song_action_artist", onArtist)
+        if (albumAvailable) LibraryActionRow(R.string.ft_library_view_album, ClientIcons.Disc, !busy && online, "song_action_album", onAlbum)
         if (removeLabel != null && onRemoveFromPlaylist != null) {
             LibraryActionRow(removeLabel, ClientIcons.Trash, !busy, "song_action_remove", onRemoveFromPlaylist)
         }
@@ -702,7 +771,7 @@ internal fun PlaylistActionsSheet(
         val trackCount = detailTracks?.size ?: playlist.songCount
         val canManageTracks = !busy && !detailLoading
         onDownload?.let {
-            LibraryActionRow(R.string.ft_offline_download, ClientIcons.Download, canManageTracks, "playlist_menu_download", it)
+            LibraryActionRow(R.string.ft_offline_download, ClientIcons.Download, canManageTracks && trackCount > 0, "playlist_menu_download", it)
         }
         if (detailTracks != null) {
             LibraryActionRow(
@@ -765,6 +834,171 @@ internal fun PlaylistActionsSheet(
             }
         }
         LibraryBusy(busy)
+    }
+}
+
+@Composable
+internal fun AlbumActionsSheet(
+    album: Album,
+    coverSong: Song?,
+    trackCount: Int,
+    loading: Boolean,
+    online: Boolean,
+    loader: ImageLoader?,
+    onEnqueue: () -> Unit,
+    onDownload: (() -> Unit)?,
+    downloadUnsupported: Boolean,
+    onMultiSelect: () -> Unit,
+    onAddToPlaylist: (() -> Unit)?,
+    onDismiss: () -> Unit,
+    dismissHandle: FlareSheetDismissHandle? = null,
+) {
+    val hasTracks = trackCount > 0 && !loading
+    val metaParts = listOfNotNull(
+        album.artist.takeIf { it.isNotBlank() },
+        trackCount.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.ft_library_song_count, it, it) },
+    ).joinToString(" · ")
+    LibrarySheet(false, onDismiss, "album_actions_sheet", dismissHandle = dismissHandle) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = FlareTokens.SpaceXs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
+        ) {
+            if (coverSong != null) {
+                Artwork(
+                    song = coverSong.copy(coverUrl = album.coverUrl ?: coverSong.coverUrl),
+                    loader = loader,
+                    modifier = Modifier.size(56.dp),
+                    radius = 10.dp,
+                    placeholderSize = 24.dp,
+                    decodeSize = 56.dp,
+                )
+            } else {
+                PlaylistCoverArt(
+                    name = album.title,
+                    customCoverUrl = album.coverUrl,
+                    previewCovers = emptyList(),
+                    isFavorite = false,
+                    loader = loader,
+                    fallbackIcon = ClientIcons.Disc,
+                    modifier = Modifier.size(56.dp),
+                    radius = 10.dp,
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    album.title,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (metaParts.isNotBlank()) {
+                    Text(
+                        metaParts,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            val sheetDismiss = LocalFlareSheetDismiss.current
+            ActionIcon(
+                icon = ClientIcons.Close,
+                description = stringResource(R.string.ft_close),
+                onClick = { sheetDismiss?.invoke(onDismiss) ?: onDismiss() },
+                modifier = Modifier.testTag("album_actions_close"),
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        if (downloadUnsupported) {
+            LibraryActionRow(
+                R.string.ft_offline_download_unsupported,
+                ClientIcons.Download,
+                false,
+                "album_download",
+                {},
+            )
+        } else if (onDownload != null) {
+            LibraryActionRow(
+                R.string.ft_offline_download,
+                ClientIcons.Download,
+                online && hasTracks,
+                "album_download",
+                onDownload,
+            )
+        }
+        LibraryActionRow(R.string.ft_listening_enqueue, ClientIcons.Queue, hasTracks, "album_enqueue", onEnqueue)
+        LibraryActionRow(R.string.ft_multiselect_manage, ClientIcons.Check, hasTracks, "album_multiselect", onMultiSelect)
+        if (onAddToPlaylist != null) {
+            LibraryActionRow(
+                R.string.ft_listening_add_to_playlist,
+                ClientIcons.PlaylistAdd,
+                online && hasTracks,
+                "album_add_to_playlist",
+                onAddToPlaylist,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun FavoritesActionsSheet(
+    trackCount: Int,
+    previewCovers: List<String>,
+    leadCover: String?,
+    loading: Boolean,
+    online: Boolean,
+    loader: ImageLoader?,
+    onDownload: () -> Unit,
+    onEnqueue: () -> Unit,
+    onDismiss: () -> Unit,
+    dismissHandle: FlareSheetDismissHandle? = null,
+) {
+    val hasTracks = trackCount > 0 && !loading
+    LibrarySheet(false, onDismiss, "favorites_actions_sheet", dismissHandle = dismissHandle) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = FlareTokens.SpaceXs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
+        ) {
+            PlaylistCoverArt(
+                name = stringResource(R.string.ft_liked_songs),
+                customCoverUrl = if (previewCovers.size >= 4) null else leadCover,
+                previewCovers = previewCovers,
+                isFavorite = true,
+                loader = loader,
+                fallbackIcon = ClientIcons.Heart,
+                modifier = Modifier.size(56.dp),
+                radius = 10.dp,
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(R.string.ft_liked_songs),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    pluralStringResource(R.plurals.ft_library_song_count, trackCount, trackCount),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
+            val sheetDismiss = LocalFlareSheetDismiss.current
+            ActionIcon(
+                icon = ClientIcons.Close,
+                description = stringResource(R.string.ft_close),
+                onClick = { sheetDismiss?.invoke(onDismiss) ?: onDismiss() },
+                modifier = Modifier.testTag("favorites_actions_close"),
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        LibraryActionRow(R.string.ft_offline_download, ClientIcons.Download, online && hasTracks, "favorites_download", onDownload)
+        LibraryActionRow(R.string.ft_listening_enqueue, ClientIcons.Queue, hasTracks, "favorites_enqueue", onEnqueue)
     }
 }
 

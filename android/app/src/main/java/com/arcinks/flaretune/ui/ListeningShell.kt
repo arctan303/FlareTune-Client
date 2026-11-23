@@ -195,6 +195,8 @@ internal fun ListeningShell(
     val openStats: () -> Unit = remember(actions) {
         {
             drawerOpen = false
+            downloadsOpen = false
+            returnToStorage = false
             settingsOpen = false
             historyOpen = false
             statsOpen = true
@@ -260,6 +262,7 @@ internal fun ListeningShell(
         LaunchedEffect(drawerVisible, settingsRequested) {
             if (!drawerVisible && settingsRequested) {
                 settingsRequested = false
+                downloadsOpen = false
                 historyOpen = false
                 statsOpen = false
                 returnToStorage = false
@@ -358,7 +361,7 @@ internal fun ListeningShell(
         BackHandler(enabled = historyOpen && !detailOpen && !drawerOpen) {
             historyOpen = false
         }
-        BackHandler(enabled = settingsOpen && !detailOpen && !historyOpen && !drawerOpen) {
+        BackHandler(enabled = settingsOpen && !downloadsOpen && !detailOpen && !historyOpen && !drawerOpen) {
             settingsOpen = false
             returnToStorage = false
         }
@@ -504,7 +507,15 @@ internal fun ListeningShell(
                         ) {
                             when (tab) {
                                 MainDestination.HOME -> if (!state.offline.connected) {
-                                    OfflineHomePage(state, actions, imageLoader, topInset, contentBottomInset, homeScrollNonce)
+                                    OfflineHomePage(
+                                        state = state,
+                                        actions = actions,
+                                        loader = imageLoader,
+                                        topInset = topInset,
+                                        bottomInset = contentBottomInset,
+                                        scrollToTopNonce = homeScrollNonce,
+                                        onOpenDownloads = { downloadsOpen = true },
+                                    )
                                 } else HomeScreen(
                                     state = state,
                                     actions = actions,
@@ -520,7 +531,14 @@ internal fun ListeningShell(
                                     scrollToTopNonce = homeScrollNonce,
                                 )
                                 MainDestination.DISCOVER -> if (!state.offline.connected) {
-                                    OfflineNetworkRequiredPage(state, actions, topInset)
+                                    OfflineNetworkRequiredPage(
+                                        state = state,
+                                        actions = actions,
+                                        topInset = topInset,
+                                        bottomInset = contentBottomInset,
+                                        title = stringResource(R.string.ft_discover_page),
+                                        onOpenDownloads = { downloadsOpen = true },
+                                    )
                                 } else DiscoverScreen(
                                     state = state,
                                     actions = actions,
@@ -532,7 +550,14 @@ internal fun ListeningShell(
                                     scrollToTopNonce = discoverScrollNonce,
                                 )
                                 MainDestination.SEARCH -> if (!state.offline.connected) {
-                                    OfflineNetworkRequiredPage(state, actions, topInset)
+                                    OfflineNetworkRequiredPage(
+                                        state = state,
+                                        actions = actions,
+                                        topInset = topInset,
+                                        bottomInset = contentBottomInset,
+                                        title = stringResource(R.string.ft_search_page),
+                                        onOpenDownloads = { downloadsOpen = true },
+                                    )
                                 } else ListeningSearchPage(
                                     state = state,
                                     actions = actions,
@@ -591,15 +616,22 @@ internal fun ListeningShell(
                                 } else {
                                     ListeningPlaylistDetailPage(pageState, actions, imageLoader, topInset, contentBottomInset)
                                 }
-                                activeOverlay.startsWith("downloads") -> DownloadsPage(
-                                    state = pageState,
-                                    actions = actions,
-                                    loader = imageLoader,
-                                    topInset = topInset,
-                                    bottomInset = if (activeOverlay == "downloads:settings") compactBottomClearance else contentBottomInset,
-                                    onBack = { downloadsOpen = false },
-                                    initialTab = if (activeOverlay == "downloads:settings") DownloadsTab.QUEUE else DownloadsTab.SONGS,
-                                )
+                                activeOverlay.startsWith("downloads") -> {
+                                    val hasActiveQueue = pageState.offline.downloads.any {
+                                        it.status != com.arcinks.flaretune.offline.OfflineDownloadStatus.COMPLETE ||
+                                            it.lyricsStatus == com.arcinks.flaretune.offline.OfflineLyricsStatus.PAUSED ||
+                                            it.lyricsStatus == com.arcinks.flaretune.offline.OfflineLyricsStatus.PENDING
+                                    }
+                                    DownloadsPage(
+                                        state = pageState,
+                                        actions = actions,
+                                        loader = imageLoader,
+                                        topInset = topInset,
+                                        bottomInset = if (activeOverlay == "downloads:settings") compactBottomClearance else contentBottomInset,
+                                        onBack = { downloadsOpen = false },
+                                        initialTab = if (activeOverlay == "downloads:settings" && hasActiveQueue) DownloadsTab.QUEUE else DownloadsTab.SONGS,
+                                    )
+                                }
                                 activeOverlay == "history" -> PlayHistoryPage(
                                     state = pageState,
                                     actions = actions,
@@ -860,6 +892,8 @@ internal fun ListeningShell(
                     onClose = closeDrawer,
                     onOpenStats = openStats,
                     onOpenHistory = {
+                        downloadsOpen = false
+                        returnToStorage = false
                         settingsOpen = false
                         statsOpen = false
                         historyTabIndex = 0
