@@ -295,7 +295,6 @@ class FavoriteRefreshConcurrencyTest {
             update(snapshot(songs, currentIndex, positionMs).copy(shuffle = shuffle, repeatMode = repeatMode))
         }
         override fun stopAndClear() = update(PlaybackSnapshot())
-        override fun setVolume(volume: Float) = Unit
         override fun togglePlay() = Unit
         override fun next() = Unit
         override fun previous() = Unit

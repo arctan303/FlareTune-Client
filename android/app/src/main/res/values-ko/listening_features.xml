@@ -83,13 +83,22 @@
     <string name="ft_batch_add_to_playlist">재생목록에 추가</string>
     <string name="ft_batch_favorite">즐겨찾기</string>
     <string name="ft_batch_remove">제거</string>
+    <string name="ft_batch_dock_enqueue">대기열 추가</string>
+    <string name="ft_batch_dock_add_to_playlist">재생목록 추가</string>
+    <string name="ft_batch_dock_remove_playlist">목록 제거</string>
+    <string name="ft_batch_dock_unfavorite">즐겨찾기 해제</string>
+    <string name="ft_batch_dock_remove_history">기록 삭제</string>
     <plurals name="ft_listening_remove_songs_message">
         <item quantity="other">이 재생목록에서 선택한 %1$d곡을 제거할까요?</item>
+    </plurals>
+    <plurals name="ft_listening_remove_favorites_message">
+        <item quantity="other">선택한 %1$d곡을 즐겨찾기에서 제거할까요?</item>
     </plurals>
     <string name="ft_feedback_play_batch_next">다음 곡으로 추가했습니다</string>
     <string name="ft_feedback_enqueued_batch">대기열에 추가했습니다</string>
     <string name="ft_feedback_favorited_batch">즐겨찾기에 추가했습니다</string>
     <string name="ft_feedback_removed_playlist_songs">재생목록에서 제거했습니다</string>
+    <string name="ft_feedback_removed_favorites">즐겨찾기에서 제거했습니다</string>
     <string name="ft_quick_play_all">전체 재생</string>
     <string name="ft_quick_shuffle">셔플</string>
     <string name="ft_quick_enqueue">대기열에 추가</string>

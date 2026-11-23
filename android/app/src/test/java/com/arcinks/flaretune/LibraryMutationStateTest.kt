@@ -393,30 +393,6 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
-    @Test fun playerGainRestoresImmediatelyAndRapidChangesOnlyPersistTheLastDeviceValue() = runTest {
-        val preferences = object : TranslationPreferences {
-            var gain = .35f
-            val writes = mutableListOf<Float>()
-            override fun read() = false
-            override fun write(enabled: Boolean) = Unit
-            override fun readVolume() = gain
-            override fun writeVolume(volume: Float) { gain = volume; writes += volume }
-        }
-        val f = LibraryFixture(this, preferences = preferences)
-        try {
-            advanceUntilIdle()
-            assertEquals(.35f, f.player.state.value.volume, .0001f)
-            f.model.setVolume(.2f); f.model.setVolume(.6f); f.model.setVolume(.8f)
-            assertEquals(.8f, f.player.state.value.volume, .0001f)
-            assertTrue(preferences.writes.isEmpty())
-            advanceUntilIdle()
-            assertEquals(listOf(.8f), preferences.writes)
-            assertEquals(.8f, preferences.gain, .0001f)
-            f.model.setVolume(Float.NaN); advanceUntilIdle()
-            assertEquals(listOf(.8f), preferences.writes)
-        } finally { f.close() }
-    }
-
     @Test fun clearQueueCancelsPendingRestoreWithoutRetiringConnection() = runTest {
         val f = LibraryFixture(this)
         try {
@@ -434,7 +410,7 @@ class LibraryMutationStateTest {
 private fun librarySong(id: String) = Song(id, id, artist = "Singer", durationSeconds = 60.0, audioUrl = "https://music.example/media/$id")
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private class LibraryFixture(scope: TestScope, val storage: HistoryStorage? = null, preferences: TranslationPreferences? = null) {
+private class LibraryFixture(scope: TestScope, val storage: HistoryStorage? = null) {
     val dispatcher = StandardTestDispatcher(scope.testScheduler)
     val api = LibraryApi()
     val cache = storage?.let(::DiscoveryCache)
@@ -444,7 +420,7 @@ private class LibraryFixture(scope: TestScope, val storage: HistoryStorage? = nu
     val model: ClientViewModel
     init {
         Dispatchers.setMain(dispatcher)
-        model = ClientViewModel(connections, player, dispatcher, translationPreferences = preferences, coverImageProcessor = CoverImageProcessor {
+        model = ClientViewModel(connections, player, dispatcher, coverImageProcessor = CoverImageProcessor {
             api.coverCalls += "process"
             byteArrayOf(1, 2, 3)
         }, searchHistoryStore = storage?.let(::SearchHistoryStore), discoveryCache = cache)
@@ -592,7 +568,6 @@ private class LibraryPlayer : PlaybackGateway {
     override suspend fun connect(connection: ActiveConnection) = Unit
     override fun play(songs: List<Song>, index: Int) { state.value = PlaybackSnapshot(songs[index], songs, index, playing = true) }
     override fun clearQueue() { clears++; state.value = PlaybackSnapshot() }
-    override fun setVolume(volume: Float) { state.value = state.value.copy(volume = volume) }
     override fun togglePlay() = Unit
     override fun next() = Unit
     override fun previous() = Unit

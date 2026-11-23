@@ -30,12 +30,11 @@ class PlaybackSleepTimer {
     private var attachment: Attachment? = null
     private var job: Job? = null
     private var revision = 0L
-    private var originalVolume: Float? = null
-    val isFading: Boolean get() = originalVolume != null
-    val displayedVolume: Float? get() = originalVolume
+    private var preFadeGain: Float? = null
+    internal val isFading: Boolean get() = preFadeGain != null
 
     internal interface Target {
-        var volume: Float
+        var gain: Float
         var pauseAtEndOfTrack: Boolean
         fun pause()
     }
@@ -119,8 +118,8 @@ class PlaybackSleepTimer {
         job = null
         attachment?.let { attached ->
             // Restore synchronously, before a new timer or identity can use the same player.
-            originalVolume?.let { attached.target.volume = it }
-            originalVolume = null
+            preFadeGain?.let { attached.target.gain = it }
+            preFadeGain = null
             attached.target.pauseAtEndOfTrack = false
             attached.releaseWakeLock()
         }
@@ -146,20 +145,20 @@ class PlaybackSleepTimer {
     }
 
     private suspend fun fadeAndPause(attached: Attachment, ticket: Long, durationMs: Long) {
-        val saved = attached.target.volume
-        originalVolume = saved
+        val saved = attached.target.gain
+        preFadeGain = saved
         try {
             val steps = 12
             repeat(steps) { index ->
                 delay((durationMs / steps).coerceAtLeast(1))
                 if (ticket != revision || attachment !== attached) return
-                attached.target.volume = saved * (steps - index - 1).toFloat() / steps
+                attached.target.gain = saved * (steps - index - 1).toFloat() / steps
             }
             if (ticket == revision && attachment === attached) attached.target.pause()
         } finally {
             if (ticket == revision && attachment === attached) {
-                attached.target.volume = saved
-                originalVolume = null
+                attached.target.gain = saved
+                preFadeGain = null
                 attached.target.pauseAtEndOfTrack = false
                 attached.releaseWakeLock()
                 job = null

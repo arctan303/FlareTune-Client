@@ -17,10 +17,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionError
 import com.arcinks.flaretune.ClientApplication
 import com.arcinks.flaretune.MainActivity
 import com.arcinks.flaretune.R
@@ -30,9 +32,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 class PlaybackService : MediaSessionService() {
@@ -53,6 +57,10 @@ class PlaybackService : MediaSessionService() {
     private var hasBluetoothAudioOutput: Boolean = false
     private var bluetoothLyricsController: BluetoothLyricsController? = null
     private var coverPrewarmer: CoverArtworkPrewarmer? = null
+    private var recovery: PlaybackRecovery? = null
+    private var connectivity: PlaybackConnectivity? = null
+    private var crossfade: PlaybackCrossfade? = null
+    private var focus: PlaybackAudioFocus? = null
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val bitmapScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // A newly created empty Player must not erase the queue being loaded from disk.
@@ -77,15 +85,75 @@ class PlaybackService : MediaSessionService() {
             },
         )
         val dataSource = OkHttpDataSource.Factory(connection.network.mediaClient)
-        val engine = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(dataSource))
-            .setWakeMode(C.WAKE_MODE_LOCAL)
-            .build().apply {
-                setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
-                setHandleAudioBecomingNoisy(true)
-            }
+        val capturedId = connection.auth.account.id
+        val isCurrent = {
+            runtime.connection?.network === connection.network && connection.network.isActive &&
+                connection.auth.account.id == capturedId && !connection.auth.mustChangePassword
+        }
+        val audioDataSource = runtime.offlineMedia?.playbackDataSource(connection, dataSource, isCurrent) ?: dataSource
+        val playbackSources = PlaybackSourceOverrides(audioDataSource)
+        val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+        fun createLane(): PlaybackLane {
+            val audio = PlaybackAudioProcessor()
+            val renders = PlaybackRenderers(this, audio)
+            val player = ExoPlayer.Builder(this, renders)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(this).setDataSourceFactory(playbackSources.factory)
+                    .setLoadErrorHandlingPolicy(PlaybackLoadErrorPolicy))
+                .setWakeMode(C.WAKE_MODE_LOCAL)
+                .setAudioAttributes(attributes, false)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+            val lane = PlaybackLane(player, audio)
+            player.addAnalyticsListener(object : AnalyticsListener {
+                override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+                    val age = System.currentTimeMillis() - playoutStartSystemTimeMs
+                    if (age in 0L..1_000L) this@PlaybackService.crossfade?.observeOutputStart(lane, SystemClock.elapsedRealtime() - age)
+                }
+            })
+            return lane
+        }
+        val firstLane = createLane()
+        val engine = firstLane.player.apply { preloadConfiguration = ExoPlayer.PreloadConfiguration(3_000_000L) }
         val player = PersistentTransportPlayer(engine)
+        val recovery = PlaybackRecovery(connection, persistenceScope,
+            networkAvailable = { connection.network.onlineVerified.value && (connectivity?.isAvailable ?: true) },
+            isCurrent = isCurrent,
+            onWaitingChanged = player::invalidateSystemMetadata,
+            onTrackFailed = {
+                runtime.reportTrackFailure(connection, it)
+                mediaSession?.sendError(SessionError(SessionError.ERROR_IO, getString(R.string.ft_playback_track_skipped)))
+            },
+            refreshSource = playbackSources::refresh,
+        ).also {
+            this.recovery = it
+            it.attach(engine)
+            player.recovery = it
+        }
+        connectivity = PlaybackConnectivity(this, recovery::onConnectivityChanged)
+        var audibleHandoff: AudibleHandoff? = null
+        val transitionWakeups = Channel<Unit>(Channel.CONFLATED)
+        val crossfade = PlaybackCrossfade(firstLane, ::createLane, SystemClock::elapsedRealtime, isCurrent,
+            onTickRequested = { transitionWakeups.trySend(Unit) }) { incoming, heard ->
+            observeListening(player)
+            audibleHandoff = heard
+            recovery.attach(incoming.player)
+            player.adoptPlayer(incoming.player)
+        }.also {
+            this.crossfade = it
+            player.crossfade = it
+            it.adopt(runtime.audioSettings.value)
+        }
+        val focus = PlaybackAudioFocus(this, attributes, player, { crossfade.focusGain = it }, crossfade::invalidate).also {
+            this.focus = it
+            player.focus = it
+        }
+        runtime.registerAuthorityRevocation(this) {
+            recovery.close()
+            crossfade.close()
+            focus.stopped()
+            crossfade.active.player.run { pause(); stop(); clearMediaItems() }
+        }
         val btController = BluetoothLyricsController(persistenceScope) {
             player.invalidateSystemMetadata()
         }.also { bluetoothLyricsController = it }
@@ -108,13 +176,13 @@ class PlaybackService : MediaSessionService() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "FlareTune:SleepTimer").apply { setReferenceCounted(false) }
         sleepTimer = runtime.sleepTimer.also { timer ->
             timer.attach(this, persistenceScope, object : PlaybackSleepTimer.Target {
-                override var volume: Float
-                    get() = engine.volume
-                    set(value) { engine.volume = value }
+                override var gain: Float
+                    get() = crossfade.sleepGain
+                    set(value) { crossfade.sleepGain = value }
                 override var pauseAtEndOfTrack: Boolean
-                    get() = engine.pauseAtEndOfMediaItems
-                    set(value) { engine.setPauseAtEndOfMediaItems(value) }
-                override fun pause() { engine.pause() }
+                    get() = crossfade.active.player.pauseAtEndOfMediaItems
+                    set(value) { crossfade.setSleepBoundary(value) }
+                override fun pause() { player.pause() }
             }, SystemClock::elapsedRealtime,
                 acquireWakeLock = { timeoutMs -> timerWakeLock.acquire(timeoutMs) },
                 releaseWakeLock = { if (timerWakeLock.isHeld) timerWakeLock.release() })
@@ -123,8 +191,10 @@ class PlaybackService : MediaSessionService() {
             runtime.connection?.network === connection.network
         }
         val historyTracker = PlayedTrackTracker { song ->
-            if (runtime.connection?.network === connection.network && connection.network.isActive)
+            if (isCurrent()) {
                 runtime.history?.record(song)
+                runtime.offlineMedia?.rememberSong(connection, song)
+            }
         }
         qualifiedListening = QualifiedListeningTracker { song ->
             if (runtime.connection?.network === connection.network && connection.network.isActive) runtime.playEvents?.record(song)
@@ -140,6 +210,8 @@ class PlaybackService : MediaSessionService() {
                 }
                 historyTracker.onMediaItemTransition()
                 qualifiedListening?.onMediaItemTransition()
+                audibleHandoff?.takeIf { it.song.id == mediaItem?.mediaId }?.let { qualifiedListening?.seedAudibleHandoff(it) }
+                audibleHandoff = null
                 syncBluetoothLyricsActivation(player)
                 refreshBluetoothLyricsMetadata(player)
             }
@@ -148,14 +220,17 @@ class PlaybackService : MediaSessionService() {
                 syncBluetoothLyricsActivation(player)
             }
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady && !focus.suspended) focus.stopped()
                 if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM)
                     sleepTimer?.onTrackEnded(this@PlaybackService)
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED) sleepTimer?.onTrackEnded(this@PlaybackService)
+                if (playbackState == Player.STATE_ENDED) {
+                    focus.stopped()
+                    sleepTimer?.onTrackEnded(this@PlaybackService)
+                }
             }
             override fun onEvents(player: Player, events: Player.Events) {
-                if (sleepTimer?.isFading == true && events.size() == 1 && events.contains(Player.EVENT_VOLUME_CHANGED)) return
                 if (events.size() == 1 && events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) return
                 historyTracker.observe(player.currentMediaItem?.song(), player.isPlaying)
                 saveQueue(player)
@@ -205,11 +280,20 @@ class PlaybackService : MediaSessionService() {
                 refreshBluetoothLyricsMetadata(player)
             }
         }
+        persistenceScope.launch { runtime.audioSettings.collect(crossfade::adopt) }
+        persistenceScope.launch { connection.network.onlineVerified.collect { recovery.onConnectivityChanged() } }
+        persistenceScope.launch {
+            while (isActive) {
+                crossfade.tick()
+                withTimeoutOrNull(crossfade.nextTickMs) { transitionWakeups.receive() }
+            }
+        }
         persistenceScope.launch {
             var ticks = 0
             while (isActive) {
                 delay(500)
                 mediaSession?.player?.let { current ->
+                    recovery.sample()
                     observeListening(current)
                     advanceBluetoothLyricsPosition(current)
                     if (++ticks % 4 == 0) saveQueue(current)
@@ -219,6 +303,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     private fun refreshBluetoothAudioRoute(player: Player) {
+        crossfade?.resetOutputTiming()
         hasBluetoothAudioOutput = queryHasBluetoothAudioOutput(audioManager)
         syncBluetoothLyricsActivation(player)
         refreshBluetoothLyricsMetadata(player)
@@ -304,8 +389,17 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        (application as ClientApplication).playbackRuntime.unregisterAuthorityRevocation(this)
+        connectivity?.close()
+        connectivity = null
+        recovery?.close()
+        recovery = null
         sleepTimer?.detach(this)
         sleepTimer = null
+        crossfade?.close()
+        crossfade = null
+        focus?.close()
+        focus = null
         audioDeviceCallback?.let { callback -> audioManager?.unregisterAudioDeviceCallback(callback) }
         audioDeviceCallback = null
         audioManager = null

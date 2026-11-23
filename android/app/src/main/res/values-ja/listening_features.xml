@@ -83,13 +83,22 @@
     <string name="ft_batch_add_to_playlist">プレイリストに追加</string>
     <string name="ft_batch_favorite">お気に入りに追加</string>
     <string name="ft_batch_remove">削除</string>
+    <string name="ft_batch_dock_enqueue">キュー追加</string>
+    <string name="ft_batch_dock_add_to_playlist">リスト追加</string>
+    <string name="ft_batch_dock_remove_playlist">リスト削除</string>
+    <string name="ft_batch_dock_unfavorite">お気に入り解除</string>
+    <string name="ft_batch_dock_remove_history">履歴から削除</string>
     <plurals name="ft_listening_remove_songs_message">
         <item quantity="other">選択した%1$d曲をこのプレイリストから削除しますか？</item>
+    </plurals>
+    <plurals name="ft_listening_remove_favorites_message">
+        <item quantity="other">選択した%1$d曲をお気に入りから削除しますか？</item>
     </plurals>
     <string name="ft_feedback_play_batch_next">次に再生する曲に追加しました</string>
     <string name="ft_feedback_enqueued_batch">キューに追加しました</string>
     <string name="ft_feedback_favorited_batch">お気に入りに追加しました</string>
     <string name="ft_feedback_removed_playlist_songs">プレイリストから削除しました</string>
+    <string name="ft_feedback_removed_favorites">お気に入りから削除しました</string>
     <string name="ft_quick_play_all">すべて再生</string>
     <string name="ft_quick_shuffle">シャッフル再生</string>
     <string name="ft_quick_enqueue">キューに追加</string>

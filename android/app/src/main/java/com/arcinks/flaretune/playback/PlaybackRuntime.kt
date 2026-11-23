@@ -11,12 +11,16 @@ import com.arcinks.flaretune.data.LyricsCoordinator
 import com.arcinks.flaretune.data.PlaybackHistoryRepository
 import com.arcinks.flaretune.data.PlaybackQueueRepository
 import com.arcinks.flaretune.data.TranslationPreferences
+import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.offline.OfflineMediaRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 class PlaybackRuntime(
@@ -26,12 +30,23 @@ class PlaybackRuntime(
     val playEvents: com.arcinks.flaretune.data.PlayEventRepository? = null,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    val offlineMedia: OfflineMediaRepository? = null,
 ) {
     val sleepTimer = PlaybackSleepTimer()
-    val lyricsCoordinator = LyricsCoordinator(scope, ioDispatcher)
+    val lyricsCoordinator = LyricsCoordinator(scope, ioDispatcher,
+        savedLyrics = { connection, song -> offlineMedia?.savedLyrics(connection, song) },
+        requests = offlineMedia?.lyricRequests,
+    )
     private val mutableBluetoothLyricsMode = MutableStateFlow(BluetoothLyricsMode.OFF)
     val bluetoothLyricsMode: StateFlow<BluetoothLyricsMode> = mutableBluetoothLyricsMode.asStateFlow()
     @Volatile private var bluetoothLyricsModeSet = false
+    private val mutableTrackFailures = MutableSharedFlow<Song>(extraBufferCapacity = 8)
+    val trackFailureEvents = mutableTrackFailures.asSharedFlow()
+    private val audioPreferences = AudioPlaybackPreferences(context)
+    private val mutableAudioSettings = MutableStateFlow(audioPreferences.read())
+    val audioSettings = mutableAudioSettings.asStateFlow()
+    private var authorityOwner: Any? = null
+    private var revokeAuthority: (() -> Unit)? = null
     // Coil 2.x ImageLoader.shutdown does not close DiskCache. Keep one journal owner per directory.
     private val imageDiskCaches = mutableMapOf<String, DiskCache>()
 
@@ -55,6 +70,7 @@ class PlaybackRuntime(
         if (connection?.network === next.network) return
         clear()
         connection = next
+        offlineMedia?.attach(next)
         val identity = HistoryIdentity(next.network.address.origin, next.auth.account.id)
         history?.bind(identity)
         queueRepository?.bind(identity)
@@ -70,6 +86,28 @@ class PlaybackRuntime(
     fun detachLocalData() {
         history?.detach()
         queueRepository?.detach()
+    }
+
+    internal fun registerAuthorityRevocation(owner: Any, stop: () -> Unit) {
+        authorityOwner = owner
+        revokeAuthority = stop
+    }
+
+    internal fun unregisterAuthorityRevocation(owner: Any) {
+        if (authorityOwner !== owner) return
+        authorityOwner = null
+        revokeAuthority = null
+    }
+
+    internal fun reportTrackFailure(captured: ActiveConnection, song: Song) {
+        if (connection?.network === captured.network && captured.network.isActive) mutableTrackFailures.tryEmit(song)
+    }
+
+    fun setAudioSettings(settings: AudioPlaybackSettings) {
+        val normalized = settings.valid()
+        if (mutableAudioSettings.value == normalized) return
+        audioPreferences.save(normalized)
+        mutableAudioSettings.value = normalized
     }
 
     fun setBluetoothLyricsMode(mode: BluetoothLyricsMode) {
@@ -90,6 +128,11 @@ class PlaybackRuntime(
         lyricsCoordinator.clear()
         // Remove authority before either repository changes or the old Service tears down.
         connection = null
+        val revoke = revokeAuthority
+        authorityOwner = null
+        revokeAuthority = null
+        revoke?.invoke()
+        offlineMedia?.detach()
         playEvents?.clear()
         detachLocalData()
         imageLoader?.memoryCache?.clear()

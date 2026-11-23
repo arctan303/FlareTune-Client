@@ -208,7 +208,7 @@ class ClientStateTest {
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
-    @Test fun navigationResetsSearchAndPlayerVolumeIsClamped() = runTest {
+    @Test fun navigationResetsSearch() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val player = FakePlayback()
@@ -220,12 +220,6 @@ class ClientStateTest {
             model.navigate(MainDestination.LIBRARY); advanceUntilIdle()
             assertEquals(MainDestination.LIBRARY, model.state.value.destination)
             assertEquals("", model.state.value.query)
-            model.setVolume(.4f); advanceUntilIdle()
-            assertEquals(.4f, player.state.value.volume)
-            model.setVolume(3f); advanceUntilIdle()
-            assertEquals(1f, player.state.value.volume)
-            model.setVolume(Float.NaN); advanceUntilIdle()
-            assertEquals(1f, player.state.value.volume)
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
@@ -942,7 +936,6 @@ private class FakePlayback : PlaybackGateway {
         return true
     }
     override fun stopAndClear() { state.value = PlaybackSnapshot() }
-    override fun setVolume(volume: Float) { state.value = state.value.copy(volume = volume) }
     override fun togglePlay() {}
     override fun next() {}
     override fun previous() {}

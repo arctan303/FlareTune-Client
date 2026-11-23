@@ -39,6 +39,130 @@ class SessionContractsTest {
     }
     private fun manager(store: MemorySessions = MemorySessions()) = ConnectionManager(store, base)
 
+    @Test fun offlineRestoreAllowsOnlyLocalUseUntilVerifiedAndOrdinary401PreservesIdentity() = runBlocking<Unit> {
+        val store = MemorySessions()
+        val origin = InstanceAddress.parse(server.url("/").toString()).origin
+        loginResponses()
+        manager(store).login(origin, "listener", "secret")
+        server.takeRequest(1, TimeUnit.SECONDS)
+        server.takeRequest(1, TimeUnit.SECONDS)
+
+        val restored = manager(store)
+        val connection = requireNotNull(restored.restoreLocal())
+        assertEquals("account-one", connection.auth.account.id)
+        assertFalse(connection.network.onlineVerified.value)
+        assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
+        val blocked = runCatching { connection.api.playlists() }.exceptionOrNull() as ApiFailure
+        assertEquals(Failure.NETWORK, blocked.failure)
+        assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
+
+        server.enqueue(response("""{"authenticated":false}""").setResponseCode(401))
+        assertEquals(OfflineSessionVerification.UNREACHABLE, restored.verifyRestored(connection))
+        assertSame(connection, restored.current)
+        assertFalse(store.readAccounts().accounts.single().needsReauth)
+        val probe = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals("/api/auth/session", probe.path)
+        assertEquals("account-one", probe.getHeader("X-FlareTune-Expected-Account"))
+        assertEquals("1", probe.getHeader("X-FlareTune-Offline-Device"))
+
+        val proof = "a".repeat(64)
+        server.enqueue(response(JSONObject(sessionBody).put("offlineDeviceToken", proof).toString()))
+        assertEquals(OfflineSessionVerification.VERIFIED, restored.verifyRestored(connection))
+        assertTrue(connection.network.onlineVerified.value)
+        assertEquals(proof, store.readAccounts().accounts.single().offlineDeviceToken)
+        server.takeRequest(1, TimeUnit.SECONDS)
+        server.enqueue(response("""{"error":"unauthorized"}""").setResponseCode(401))
+        assertEquals(Failure.SESSION_EXPIRED, (runCatching { connection.api.playlists() }.exceptionOrNull() as ApiFailure).failure)
+        assertFalse(connection.network.onlineVerified.value)
+        assertSame(connection, restored.verificationRequests.value)
+        assertSame(connection, restored.current)
+    }
+
+    @Test fun onlyMatchingAccountProofSignalsCanRevokeLocalMedia() = runBlocking<Unit> {
+        val store = MemorySessions()
+        val origin = InstanceAddress.parse(server.url("/").toString()).origin
+        val first = SavedAccount(SavedAccount.key(origin, "account-one"), origin, "account-one", "listener", "Listener",
+            "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure", offlineDeviceToken = "a".repeat(64))
+        val second = first.copy(accountKey = SavedAccount.key(origin, "account-two"), accountId = "account-two", username = "other",
+            offlineDeviceToken = "b".repeat(64))
+        val revocations = mutableListOf<HistoryIdentity>()
+        store.writeAccounts(SavedAccountsSnapshot(listOf(first, second), first.accountKey))
+        val restored = ConnectionManager(store, base, onOfflineAccountRevoked = { revocations += it })
+        val connection = requireNotNull(restored.restoreLocal())
+        server.enqueue(response("""{"authenticated":false,"offlineAccountState":{"accountId":"account-two","state":"disabled"}}"""))
+        assertEquals(OfflineSessionVerification.UNREACHABLE, restored.verifyRestored(connection))
+        assertTrue(revocations.isEmpty())
+        server.enqueue(response("""{"authenticated":false,"offlineAccountState":{"accountId":"account-one","state":"deleted"}}"""))
+        assertEquals(OfflineSessionVerification.REVOKED, restored.verifyRestored(connection))
+        assertEquals(listOf(HistoryIdentity(origin, "account-one")), revocations)
+        assertFalse(connection.network.isActive)
+        assertNull(restored.current)
+        assertTrue(store.readAccounts().accounts.first { it.accountId == "account-one" }.needsReauth)
+        assertFalse(store.readAccounts().accounts.first { it.accountId == "account-two" }.needsReauth)
+    }
+
+    @Test fun confirmedReauthenticationRetiresLocalSessionAndRetainsMedia() = runBlocking<Unit> {
+        val store = MemorySessions()
+        val origin = InstanceAddress.parse(server.url("/").toString()).origin
+        val saved = SavedAccount(SavedAccount.key(origin, "account-one"), origin, "account-one", "x", "x",
+            "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure", offlineDeviceToken = "a".repeat(64))
+        store.writeAccounts(SavedAccountsSnapshot(listOf(saved), saved.accountKey))
+        val restored = ConnectionManager(store, base, onOfflineAccountRevoked = { error("Unexpected media revocation") })
+        val connection = requireNotNull(restored.restoreLocal())
+        server.enqueue(response("""{"authenticated":false,"offlineAccountState":{"accountId":"account-one","state":"reauthenticate"}}"""))
+        assertEquals(OfflineSessionVerification.REAUTHENTICATE, restored.verifyRestored(connection))
+        assertNull(restored.restoreLocal())
+        assertTrue(store.readAccounts().accounts.single().needsReauth)
+    }
+
+    @Test fun legacyAnonymousNeedsBothExpiredCredentialAndReadyInstanceToRequestLogin() = runBlocking<Unit> {
+        val store = MemorySessions()
+        val origin = InstanceAddress.parse(server.url("/").toString()).origin
+        val key = SavedAccount.key(origin, "account-one")
+        val usable = SavedAccount(key, origin, "account-one", "x", "x", "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure")
+        fun start(record: SavedAccount) = manager(store.also { it.writeAccounts(SavedAccountsSnapshot(listOf(record), key)) })
+        val stillUsable = start(usable)
+        val active = requireNotNull(stillUsable.restoreLocal())
+        server.enqueue(response("""{"authenticated":false}"""))
+        assertEquals(OfflineSessionVerification.UNREACHABLE, stillUsable.verifyRestored(active))
+        assertSame(active, stillUsable.current)
+
+        val expired = start(usable.copy(cookie = "$SESSION_COOKIE_NAME=$token; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure"))
+        val local = requireNotNull(expired.restoreLocal())
+        server.enqueue(response("""{"authenticated":false}"""))
+        server.enqueue(response("""{"state":"maintenance"}""").setResponseCode(503))
+        assertEquals(OfflineSessionVerification.UNREACHABLE, expired.verifyRestored(local))
+        assertSame(local, expired.current)
+        server.enqueue(response("""{"authenticated":false}"""))
+        server.enqueue(response("""{"state":"ready"}"""))
+        assertEquals(OfflineSessionVerification.REAUTHENTICATE, expired.verifyRestored(local))
+        assertNull(expired.current)
+        assertTrue(store.readAccounts().accounts.single().needsReauth)
+    }
+
+    @Test fun markedSameOriginMediaConflictRetiresButOrdinaryConflictAndSpoofedMarkerDoNot() {
+        val address = InstanceAddress.parse(server.url("/").toString())
+        var invalidations = 0
+        val network = SessionNetwork(address, baseClient = base, onInvalidated = { invalidations++ })
+        network.bindAccount("account-one")
+        val media = Request.Builder().url(server.url("/media/file")).head().build()
+        server.enqueue(MockResponse().setResponseCode(409).setHeader(PLAYBACK_VERIFICATION_HEADER, "1"))
+        network.mediaClient.newCall(media).execute().use {
+            assertNull(it.header(PLAYBACK_VERIFICATION_HEADER))
+            assertTrue(network.isActive)
+        }
+        server.enqueue(MockResponse().setResponseCode(401))
+        network.mediaClient.newCall(media).execute().use {
+            assertEquals("1", it.header(PLAYBACK_VERIFICATION_HEADER))
+            assertEquals(1, invalidations)
+        }
+        server.enqueue(MockResponse().setResponseCode(409).setHeader("X-FlareTune-Session-State", "account_changed"))
+        network.mediaClient.newCall(media).execute().use {
+            assertFalse(network.isActive)
+            assertEquals(2, invalidations)
+        }
+    }
+
     @Test fun fixtureHttpsAndSharedClientCanReadPublicStatus() {
         server.enqueue(response("""{"state":"ready"}"""))
         val network = SessionNetwork(InstanceAddress.parse(server.url("/").toString()), baseClient = base)

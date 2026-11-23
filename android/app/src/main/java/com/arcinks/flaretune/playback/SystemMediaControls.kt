@@ -3,6 +3,7 @@ package com.arcinks.flaretune.playback
 import android.content.Context
 import android.os.Bundle
 import android.os.Process
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CommandButton
@@ -90,21 +91,45 @@ internal class SystemMediaControls(
         val result = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
         if (current() && trusted(controller)) {
             result.add(orderCommand)
-            result.add(playSingleNextCommand)
+            if (controller.uid == Process.myUid()) result.add(playSingleNextCommand)
             result.add(SessionCommand(favorites.state.value.commandId, Bundle.EMPTY))
         }
         return result.build()
+    }
+
+    private fun playerCommands(controller: MediaSession.ControllerInfo): Player.Commands {
+        val commands = MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon().remove(Player.COMMAND_SET_VOLUME)
+        // Only the app can insert private, identity-bound local media references.
+        if (controller.uid != Process.myUid()) commands.remove(Player.COMMAND_CHANGE_MEDIA_ITEMS)
+        return commands.build()
+    }
+
+    override fun onAddMediaItems(
+        session: MediaSession,
+        controller: MediaSession.ControllerInfo,
+        mediaItems: List<MediaItem>,
+    ): ListenableFuture<List<MediaItem>> {
+        if (!current() || controller.uid != Process.myUid()) {
+            return Futures.immediateFailedFuture(SecurityException("Playback queue authority expired"))
+        }
+        // MediaController implementations can omit LocalConfiguration across the session boundary.
+        val songs = mediaItems.map { it.song() }
+        if (songs.any { !it.canPlay }) return Futures.immediateFailedFuture(IllegalArgumentException("Missing media source"))
+        return Futures.immediateFuture(songs.map { it.item() })
     }
 
     override fun onConnectAsync(session: MediaSession, controller: MediaSession.ControllerInfo): ListenableFuture<MediaSession.ConnectionResult> {
         if (!current()) return Futures.immediateFuture(MediaSession.ConnectionResult.reject())
         return Futures.immediateFuture(MediaSession.ConnectionResult.AcceptedResultBuilder(session, controller)
             .setAvailableSessionCommands(commands(session, controller))
-            .setAvailablePlayerCommands(MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+            .setAvailablePlayerCommands(playerCommands(controller))
             .setMediaButtonPreferences(buttons(session.player))
             .setSessionExtras(sessionExtras)
             .build())
     }
+
+    override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int =
+        if (current()) SessionResult.RESULT_SUCCESS else SessionError.ERROR_PERMISSION_DENIED
 
     override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
         customCommand: SessionCommand, args: Bundle): ListenableFuture<SessionResult> {
@@ -116,6 +141,7 @@ internal class SystemMediaControls(
             return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
         }
         if (customCommand.customAction == PLAYBACK_PLAY_SINGLE_NEXT) {
+            if (controller.uid != Process.myUid()) return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
             val song = args.toSingleNextSong()
                 ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
             if (!song.canPlay) {
@@ -174,7 +200,7 @@ internal class SystemMediaControls(
         if (!current()) return
         currentSession.connectedControllers.forEach { controller ->
             currentSession.setAvailableCommands(controller, commands(currentSession, controller),
-                MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS)
+                playerCommands(controller))
         }
         currentSession.setMediaButtonPreferences(buttons(currentSession.player))
     }

@@ -8,7 +8,6 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Shader
-import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -37,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.createBitmap
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -137,7 +138,7 @@ class PreviewActivity : ComponentActivity() {
 
     private fun createPreviewImageLoader(): ImageLoader {
         val images = (0..7).map { index ->
-            BitmapDrawable(resources, createCover(index))
+            createCover(index).toDrawable(resources)
         }
         return ImageLoader.Builder(this)
             .diskCache(null)
@@ -349,10 +350,6 @@ private class PreviewActions(
         it.copy(positionMs = positionMs.coerceIn(0, it.durationMs.coerceAtLeast(0)))
     }
 
-    override fun setVolume(volume: Float) = updatePlayback {
-        it.copy(volume = if (volume.isFinite()) volume.coerceIn(0f, 1f) else 1f)
-    }
-
     override fun toggleShuffle() = updatePlayback { it.copy(shuffle = !it.shuffle) }
     override fun cycleRepeat() = updatePlayback { it.copy(repeatMode = (it.repeatMode + 1) % 3) }
     override fun selectQueueItem(index: Int) = goTo(index)
@@ -387,7 +384,7 @@ private fun createCover(index: Int): Bitmap {
         intArrayOf(0xFF284A4D.toInt(), 0xFF73A6A1.toInt(), 0xFFDFE8D5.toInt()),
     )
     val palette = palettes[index.mod(palettes.size)]
-    val bitmap = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888)
+    val bitmap = createBitmap(512, 512)
     val canvas = Canvas(bitmap)
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     paint.shader = LinearGradient(

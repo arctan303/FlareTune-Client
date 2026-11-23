@@ -56,7 +56,7 @@ class PlayerLyricsMotionTest {
         override fun togglePlay() {}; override fun next() {}; override fun previous() {}
         override fun toggleShuffle() {}; override fun cycleRepeat() {}
         override fun removeQueueItem(index:Int) {}; override fun moveQueueItem(fromIndex:Int,toIndex:Int) {}
-        override fun loadMoreAlbums() {}; override fun setVolume(volume:Float) {}
+        override fun loadMoreAlbums() {}
         override fun navigate(destination:MainDestination) {}
         override fun openAlbum(album:Album) {}; override fun closeAlbum() {}
         override fun selectQueueItem(index:Int) {}

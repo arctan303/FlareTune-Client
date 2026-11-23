@@ -153,7 +153,7 @@ class AccountSettingsStateTest {
         } finally { f.close() }
     }
 
-    @Test fun sleepTimerCompletionPausesOnceAndRestoresVolumeWithoutFadeUiTicks() = runTest {
+    @Test fun sleepTimerCompletionPausesOnceAndRestoresGainWithoutFadeUiTicks() = runTest {
         val f = Fixture(this)
         try {
             advanceUntilIdle()
@@ -619,7 +619,7 @@ private class AccountPlayer(scope: TestScope) : PlaybackGateway {
     var connectionGate: CompletableDeferred<Unit>? = null
     init {
         timer.attach(this, scope.backgroundScope, object : PlaybackSleepTimer.Target {
-            override var volume: Float
+            override var gain: Float
                 get() = this@AccountPlayer.gain
                 set(value) { this@AccountPlayer.gain = value }
             override var pauseAtEndOfTrack = false
@@ -635,7 +635,6 @@ private class AccountPlayer(scope: TestScope) : PlaybackGateway {
     override fun setSleepTimerFinishCurrentTrack(enabled: Boolean) = timer.setSleepTimerFinishCurrentTrack(enabled)
     override fun cancelSleepTimer() = timer.cancel()
     override fun stopAndClear() { timer.cancel(); state.value = PlaybackSnapshot() }
-    override fun setVolume(volume: Float) {}
     override fun togglePlay() {}
     override fun next() {}
     override fun previous() {}

@@ -1,0 +1,254 @@
+package com.arcinks.flaretune
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.inspector.WindowInspector
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import com.arcinks.flaretune.model.Album
+import com.arcinks.flaretune.model.PlaylistDetail
+import com.arcinks.flaretune.model.PlaylistSong
+import com.arcinks.flaretune.model.PlaylistSummary
+import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.offline.OfflineDownload
+import com.arcinks.flaretune.offline.OfflineDownloadEstimate
+import com.arcinks.flaretune.offline.OfflineDownloadStatus
+import com.arcinks.flaretune.offline.OfflineLibraryState
+import com.arcinks.flaretune.offline.OfflineLyricsStatus
+import com.arcinks.flaretune.offline.RetainedDownloads
+import com.arcinks.flaretune.playback.AudioEffectPreset
+import com.arcinks.flaretune.playback.AudioPlaybackSettings
+import com.arcinks.flaretune.ui.AudioPlaybackSettingsRows
+import com.arcinks.flaretune.ui.ClientActions
+import com.arcinks.flaretune.ui.ClientApp
+import com.arcinks.flaretune.ui.ClientScreen
+import com.arcinks.flaretune.ui.ClientUiState
+import com.arcinks.flaretune.ui.DownloadConfirmation
+import com.arcinks.flaretune.ui.DownloadPrompt
+import com.arcinks.flaretune.ui.DownloadTarget
+import com.arcinks.flaretune.ui.DownloadsPage
+import com.arcinks.flaretune.ui.DownloadsTab
+import com.arcinks.flaretune.ui.LibraryTab
+import com.arcinks.flaretune.ui.MainDestination
+import com.arcinks.flaretune.ui.theme.FlareTuneTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "en-rUS-w390dp-h844dp-mdpi", application = Application::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class OfflineListeningUiTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+    private val first = Song("one", "First Train", "Night Lines", "City Between", audioUrl = "flaretune://audio/one")
+    private val missing = first.copy(id = "two", title = "Waiting at the Station", audioUrl = "")
+    private val last = first.copy(id = "three", title = "On the Way Home", audioUrl = "flaretune://audio/three")
+    private val playlist = PlaylistSummary("journey", "On the way", "regular", description = "Music for the journey", songCount = 3)
+    private val detail = PlaylistDetail(playlist, listOf(first, missing, last).mapIndexed { index, song -> PlaylistSong(song, index) })
+    private val fixture = OfflineLibraryState(
+        connected = false,
+        playableSongs = listOf(first, last),
+        downloadedSongs = listOf(first),
+        playlists = listOf(detail),
+    )
+
+    @Test fun offlinePlaylistPreservesMembersAndQueuesOnlyCompleteTracks() {
+        val state = ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            destination = MainDestination.LIBRARY,
+            selectedPlaylist = playlist,
+            offline = fixture,
+        )
+        val actions = TestOfflineActions()
+        render { ClientApp(state, actions) }
+
+        rule.onNodeWithTag("offline_member_one").assertIsDisplayed()
+        rule.onNodeWithTag("offline_member_two").assertIsDisplayed().assertIsNotEnabled()
+        rule.onNodeWithText("Internet required", substring = true).assertIsDisplayed()
+        rule.onNodeWithTag("offline_member_three").assertIsDisplayed()
+        screenshot("listening-roadmap-offline-playlist-390")
+
+        rule.onNodeWithTag("offline_member_three").performClick()
+        rule.runOnIdle { assertEquals(listOf(first, last) to 1, actions.played) }
+    }
+
+    @Test fun spaceEstimateBlocksSubmissionAndMobileRequiresExplicitChoice() {
+        val actions = TestOfflineActions()
+        val estimate = OfflineDownloadEstimate(
+            totalBytes = 24_000_000L, availableBytes = 18_000_000L, unknownSizeCount = 1,
+            unsupportedCount = 2, downloadCount = 5,
+        )
+        val prompt = mutableStateOf(DownloadPrompt(42, DownloadTarget.Playlist(playlist), estimate))
+        render { DownloadConfirmation(ClientUiState(downloadPrompt = prompt.value), actions) }
+
+        rule.onNodeWithTag("download_wifi").assertDoesNotExist()
+        rule.runOnIdle { prompt.value = prompt.value.copy(estimate = estimate.copy(availableBytes = 900_000_000L)) }
+        rule.onNodeWithTag("download_wifi").assertIsDisplayed()
+        rule.onNodeWithTag("download_mobile_once").assertIsDisplayed()
+        screenshot("listening-roadmap-download-confirmation-390")
+
+        rule.onNodeWithTag("download_mobile_once").performClick()
+        rule.runOnIdle { assertEquals(42L to true, actions.confirmed) }
+    }
+
+    @Test fun downloadQueueOffersPauseAndExplicitMeteredRetryWhileLyricsWait() {
+        val actions = TestOfflineActions()
+        val state = ClientUiState(
+            offline = fixture.copy(connected = true, downloads = listOf(
+                OfflineDownload(first, OfflineDownloadStatus.WAITING_WIFI, 100_000, 8_000_000, OfflineLyricsStatus.PAUSED),
+            )),
+        )
+        render {
+            DownloadsPage(state, actions, null, 24.dp, 24.dp, onBack = {}, initialTab = DownloadsTab.QUEUE)
+        }
+        rule.onNodeWithText("Audio · Waiting for Wi-Fi").assertIsDisplayed()
+        rule.onNodeWithText("Lyrics · Paused").assertIsDisplayed()
+        rule.onNodeWithTag("download_retry_lyrics").performClick()
+        rule.onNodeWithTag("download_retry_mobile").performClick()
+        rule.runOnIdle {
+            assertEquals(1, actions.lyricsRetries)
+            assertEquals(first.id to true, actions.retried)
+        }
+        rule.onNodeWithTag("download_pause").performClick()
+        rule.runOnIdle { assertEquals(first.id, actions.paused) }
+    }
+
+    @Test fun libraryDownloadEntryShowsOnlyManualDownloadsInTrackAndPlaylistViews() {
+        val state = ClientUiState(screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY, offline = fixture)
+        val actions = TestOfflineActions()
+        render { ClientApp(state, actions) }
+
+        rule.onNodeWithTag("library_downloads").performClick()
+        rule.onNodeWithTag("offline_song_one").assertIsDisplayed()
+        rule.onNodeWithTag("offline_song_three").assertDoesNotExist()
+        rule.onNodeWithTag("downloads_playlists").performClick()
+        rule.onNodeWithTag("downloaded_group_journey").performClick()
+        rule.onNodeWithTag("offline_song_one").performClick()
+        rule.runOnIdle { assertEquals(listOf(first) to 0, actions.played) }
+    }
+
+    @Test fun loginCanCancelOrConfirmCleanupOfOneRetainedGroup() {
+        val actions = TestOfflineActions()
+        val state = ClientUiState(
+            screen = ClientScreen.CONNECT,
+            offline = OfflineLibraryState(retained = listOf(RetainedDownloads("old-opaque-key", 128_000_000))),
+        )
+        render { ClientApp(state, actions) }
+        rule.onNodeWithTag("login_retained_downloads").performScrollTo().performClick()
+        rule.onNodeWithTag("retained_downloads_0").performClick()
+        rule.onNodeWithTag("confirm_retained_downloads_clear").assertIsDisplayed()
+        rule.onNodeWithText("Cancel").performClick()
+        rule.runOnIdle { assertNull(actions.retainedCleared) }
+        rule.onNodeWithTag("retained_downloads_0").performClick()
+        rule.onNodeWithTag("confirm_retained_downloads_clear").performClick()
+        rule.runOnIdle { assertEquals("old-opaque-key", actions.retainedCleared) }
+    }
+
+    @Test fun narrowPlaybackSettingsShowCurrentValuesAndChangeNormalization() {
+        val actions = TestOfflineActions()
+        val options = AudioPlaybackSettings(crossfadeEnabled = true, crossfadeSeconds = 7, effectPreset = AudioEffectPreset.VOCAL)
+        render(fontScale = 2f) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                AudioPlaybackSettingsRows(options, actions)
+            }
+        }
+        rule.onNodeWithText("7 seconds").assertIsDisplayed()
+        rule.onNodeWithTag("settings_effect_strength").performScrollTo().assertIsDisplayed()
+        screenshot("listening-roadmap-audio-settings-390-200pct")
+
+        rule.onNodeWithTag("settings_normalize_volume").performScrollTo().performClick()
+        rule.runOnIdle { assertEquals(options.copy(normalizeVolume = false), actions.writtenAudioSettings) }
+        rule.onNodeWithTag("settings_crossfade_duration").performScrollTo()
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(12f) }
+        rule.runOnIdle { assertEquals(options.copy(crossfadeSeconds = 12), actions.writtenAudioSettings) }
+    }
+
+    private fun render(fontScale: Float = 1f, content: @Composable () -> Unit) {
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                FlareTuneTheme { Surface(Modifier.fillMaxSize(), content = content) }
+            }
+        }
+    }
+
+    private fun screenshot(name: String) {
+        rule.mainClock.advanceTimeBy(500)
+        rule.waitForIdle()
+        val directory = File(checkNotNull(System.getProperty("flaretune.screenshots.dir"))).apply { mkdirs() }
+        rule.runOnIdle {
+            val view = WindowInspector.getGlobalWindowViews().lastOrNull { it.isShown && it.width > 0 && it.height > 0 }
+                ?: rule.activity.window.decorView
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+            File(directory, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            assertTrue(bitmap.width > 100 && bitmap.height > 100)
+        }
+    }
+}
+
+private class TestOfflineActions : ClientActions {
+    var played: Pair<List<Song>, Int>? = null
+    var confirmed: Pair<Long, Boolean>? = null
+    var retried: Pair<String, Boolean>? = null
+    var paused: String? = null
+    var lyricsRetries = 0
+    var retainedCleared: String? = null
+    var writtenAudioSettings: AudioPlaybackSettings? = null
+
+    override fun playSongs(songs: List<Song>, startIndex: Int, shuffle: Boolean) { played = songs to startIndex }
+    override fun confirmDownload(requestId: Long, allowMobileOnce: Boolean) { confirmed = requestId to allowMobileOnce }
+    override fun retryDownload(songId: String, allowMobileOnce: Boolean) { retried = songId to allowMobileOnce }
+    override fun pauseDownload(songId: String) { paused = songId }
+    override fun retryOfflineLyrics() { lyricsRetries++ }
+    override fun clearRetainedDownloads(storageKey: String) { retainedCleared = storageKey }
+    override fun setAudioSettings(settings: AudioPlaybackSettings) { writtenAudioSettings = settings }
+    override fun navigate(destination: MainDestination) = Unit
+    override fun loadMoreAlbums() = Unit
+    override fun openAlbum(album: Album) = Unit
+    override fun closeAlbum() = Unit
+    override fun login(instanceUrl: String, username: String, password: String) = Unit
+    override fun changePassword(currentPassword: String, newPassword: String) = Unit
+    override fun logout() = Unit
+    override fun search(query: String) = Unit
+    override fun selectTab(tab: LibraryTab) = Unit
+    override fun refresh() = Unit
+    override fun loadMore() = Unit
+    override fun playSong(song: Song) = Unit
+    override fun togglePlay() = Unit
+    override fun next() = Unit
+    override fun previous() = Unit
+    override fun seekTo(positionMs: Long) = Unit
+    override fun toggleShuffle() = Unit
+    override fun cycleRepeat() = Unit
+    override fun selectQueueItem(index: Int) = Unit
+    override fun retryPlayback() = Unit
+}

@@ -187,7 +187,7 @@ class PlaybackHistoryRepository(
         ) : Command
         data class Edit(
             override val generation: Long, val identity: HistoryIdentity,
-            val removeId: String?, val completion: CompletableDeferred<Boolean>,
+            val removeIds: Set<String>?, val completion: CompletableDeferred<Boolean>,
         ) : Command
         data class Clear(
             override val generation: Long,
@@ -230,13 +230,14 @@ class PlaybackHistoryRepository(
     }
 
     /** Durable user edit, preserving the active identity and subsequent playback recording. */
-    suspend fun remove(songId: String): Boolean = editHistory(songId)
+    suspend fun remove(songId: String): Boolean = editHistory(setOf(songId))
+    suspend fun removeAll(songIds: Set<String>): Boolean = if (songIds.isEmpty()) true else editHistory(songIds.toSet())
     suspend fun clearEntries(): Boolean = editHistory(null)
-    private suspend fun editHistory(removeId: String?): Boolean {
+    private suspend fun editHistory(removeIds: Set<String>?): Boolean {
         val completion = CompletableDeferred<Boolean>()
         synchronized(lock) {
             val current = identity ?: return false
-            if (!worker.isActive || commands.trySend(Command.Edit(generation, current, removeId, completion)).isFailure)
+            if (!worker.isActive || commands.trySend(Command.Edit(generation, current, removeIds, completion)).isFailure)
                 completion.complete(false)
         }
         return completion.await()
@@ -347,7 +348,7 @@ class PlaybackHistoryRepository(
                 command.completion.complete(false)
                 return
             }
-            val next = if (command.removeId == null) emptyList() else loadedEntries.filterNot { it.id == command.removeId }
+            val next = if (command.removeIds == null) emptyList() else loadedEntries.filterNot { it.id in command.removeIds }
             if (next.isEmpty()) store.clear(command.identity) else store.write(command.identity, next)
             if (!current(command.generation, command.identity)) {
                 command.completion.complete(false)

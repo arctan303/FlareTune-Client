@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.*
+import com.arcinks.flaretune.offline.OfflineMediaRepository
 import java.util.Locale
 
 internal sealed interface SongMenuSource {
@@ -35,7 +36,7 @@ internal sealed interface SongMenuSource {
 private data class SongMenuTarget(val song: Song, val source: SongMenuSource)
 
 private fun ClientUiState.canRemovePlaylistSong(playlistId: String, songId: String): Boolean =
-    selectedPlaylist?.let { it.id == playlistId && it.kind != "favorite" } == true &&
+    offline.connected && selectedPlaylist?.let { it.id == playlistId && it.kind != "favorite" } == true &&
         !playlistLoading && playlistNotice == null && selectedPlaylistEntries.any { it.song.id == songId }
 
 /** One action surface for rows, shelves, the queue and the full-screen player. */
@@ -45,8 +46,6 @@ internal data class ListeningInteractions(
     val createPlaylist: (List<String>) -> Unit,
     val addToPlaylists: (List<Song>) -> Unit,
     val playlist: (PlaylistSummary) -> Unit,
-    val orderPlaylist: (PlaylistSummary) -> Unit = {},
-    val addSongs: (PlaylistSummary) -> Unit,
     val artists: () -> Unit,
     val albums: (String) -> Unit,
     val statistics: () -> Unit,
@@ -58,6 +57,7 @@ internal data class ListeningInteractions(
     val clearPendingPlaylistMultiSelect: () -> Unit = {},
     val batchAddToPlaylists: (List<Song>, () -> Unit) -> Unit = { songs, _ -> addToPlaylists(songs) },
     val removeSongsFromPlaylist: (List<Song>, () -> Unit) -> Unit = { _, _ -> },
+    val removeSongsFromFavorites: (List<Song>, () -> Unit) -> Unit = { _, _ -> },
 )
 internal val LocalListeningInteractions = staticCompositionLocalOf<ListeningInteractions?> { null }
 
@@ -67,7 +67,7 @@ internal fun listeningArtistNames(raw: String): List<String> = raw
     .map(String::trim).filter { Regex("[\\p{L}\\p{N}]").containsMatchIn(it) }
     .distinctBy { it.lowercase(Locale.ROOT) }
 
-private enum class ListeningConfirmation { DELETE_PLAYLIST, CLEAR_HISTORY, CLEAR_QUEUE, REMOVE_SONG, REMOVE_SONGS }
+private enum class ListeningConfirmation { DELETE_PLAYLIST, CLEAR_HISTORY, CLEAR_QUEUE, REMOVE_SONG, REMOVE_SONGS, REMOVE_FAVORITES }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -80,6 +80,7 @@ internal fun ListeningInteractionHost(
     content: @Composable () -> Unit,
 ) {
     var song by remember { mutableStateOf<SongMenuTarget?>(null) }
+    var downloadToDelete by remember(state.navigationIdentity, state.screen) { mutableStateOf<String?>(null) }
     var targetSongs by remember { mutableStateOf<List<Song>?>(null) }
     var playlistOptions by remember { mutableStateOf<PlaylistSummary?>(null) }
     var formOpen by remember { mutableStateOf(false) }
@@ -110,7 +111,7 @@ internal fun ListeningInteractionHost(
     val playlistOptionsDismiss = remember { FlareSheetDismissHandle() }
     val pickerDismiss = remember { FlareSheetDismissHandle() }
     val latestState by rememberUpdatedState(state)
-    val owner = state.instanceUrl + "\n" + state.username
+    val owner = state.navigationIdentity ?: state.instanceUrl + "\n" + state.username
 
     fun closeEditors() {
         song = null; targetSongs = null; playlistOptions = null; formOpen = false
@@ -191,16 +192,18 @@ internal fun ListeningInteractionHost(
         if (previous != null && state.libraryMutationVersion > previous) {
             val feedbackText = pendingFeedback
             val keepOpen = keepSheetOpenAfterMutation
+            val removeCallback = onBatchRemoveSuccess
+            val addCallback = onBatchAddSuccess
             pendingFeedback = null
             keepSheetOpenAfterMutation = false
             submittedVersion = null
+            onBatchRemoveSuccess = null
+            onBatchAddSuccess = null
             if (!keepOpen) {
                 closeEditorsAnimated()
             }
-            onBatchRemoveSuccess?.invoke()
-            onBatchRemoveSuccess = null
-            onBatchAddSuccess?.invoke()
-            onBatchAddSuccess = null
+            removeCallback?.invoke()
+            addCallback?.invoke()
             if (feedbackText != null) onFeedback(feedbackText)
         }
     }
@@ -234,8 +237,6 @@ internal fun ListeningInteractionHost(
                 }
             },
             playlist = { beginIntent(); playlistOptions = it },
-            orderPlaylist = ::openOrderEditor,
-            addSongs = ::openSongPicker,
             artists = { artistsOpen = true; actions.refreshArtists() },
             albums = { query -> albumsOpen = true; actions.searchAlbums(query) },
             statistics = { actions.refreshPlayStats() },
@@ -259,6 +260,14 @@ internal fun ListeningInteractionHost(
                     confirm = ListeningConfirmation.REMOVE_SONGS
                 }
             },
+            removeSongsFromFavorites = { songsToRemove, onRemoved ->
+                if (songsToRemove.isNotEmpty() && !latestState.libraryMutationBusy) {
+                    beginIntent()
+                    confirmingSongs = songsToRemove
+                    onBatchRemoveSuccess = onRemoved
+                    confirm = ListeningConfirmation.REMOVE_FAVORITES
+                }
+            },
         )
     }
     CompositionLocalProvider(LocalListeningInteractions provides interactions) { content() }
@@ -266,6 +275,10 @@ internal fun ListeningInteractionHost(
 
     song?.let { target ->
         val selected = target.song
+        val online = state.offline.connected
+        val playable = if (online) selected.takeIf { it.canPlay }
+            else state.offline.playableSongs.firstOrNull { it.id == selected.id }
+        val downloadSupported = OfflineMediaRepository.isSelfHosted(selected)
         val relatedArtists = selected.relatedArtists()
         val relatedAlbum = selected.relatedAlbum() ?: if (!selected.isYouTube) {
             // Legacy local rows may omit the reference; use only an already loaded local entity.
@@ -300,14 +313,18 @@ internal fun ListeningInteractionHost(
                 submit(keepSheetOpen = true, feedback = favoriteFeedback) { actions.toggleFavorite(selected) }
             },
             onPlayNext = {
-                actions.playNext(selected)
-                onFeedback(playNextFeedback)
-                songActionsDismiss.dismiss { song = null }
+                playable?.let { item ->
+                    actions.playNext(item)
+                    onFeedback(playNextFeedback)
+                    songActionsDismiss.dismiss { song = null }
+                }
             },
             onEnqueue = {
-                actions.enqueue(listOf(selected))
-                onFeedback(enqueuedFeedback)
-                songActionsDismiss.dismiss { song = null }
+                playable?.let { item ->
+                    actions.enqueue(listOf(item))
+                    onFeedback(enqueuedFeedback)
+                    songActionsDismiss.dismiss { song = null }
+                }
             },
             onAddToPlaylist = {
                 songActionsDismiss.dismiss {
@@ -367,7 +384,31 @@ internal fun ListeningInteractionHost(
                 songActionsDismiss.dismiss { song = null }
             },
             dismissHandle = songActionsDismiss,
+            onDownload = if (downloadSupported && (online || playable != null)) {
+                {
+                    songActionsDismiss.dismiss {
+                        song = null
+                        actions.requestDownload(DownloadTarget.Track(playable ?: selected))
+                    }
+                }
+            } else null,
+            downloadUnsupported = !downloadSupported,
+            onDeleteDownload = if (state.offline.downloadedSongs.any { it.id == selected.id }) {
+                {
+                    songActionsDismiss.dismiss {
+                        song = null
+                        downloadToDelete = selected.id
+                    }
+                }
+            } else null,
+            online = online,
+            localPlayable = playable != null,
         )
+    }
+    state.offline.downloadedSongs.firstOrNull { it.id == downloadToDelete }?.let { downloaded ->
+        OfflineDeleteDownloadDialog(downloaded, onDismiss = { downloadToDelete = null }) {
+            actions.deleteDownload(downloaded.id)
+        }
     }
     targetSongs?.let { selected ->
         PlaylistTargetSheet(
@@ -410,13 +451,16 @@ internal fun ListeningInteractionHost(
         )
     }
     playlistOptions?.let { target ->
-        val latestTarget = state.playlists.firstOrNull { it.id == target.id }
-            ?: state.selectedPlaylist?.takeIf { it.id == target.id }
+        val detailTarget = state.selectedPlaylist?.takeIf { it.id == target.id }
+        val latestTarget = detailTarget
+            ?: state.playlists.firstOrNull { it.id == target.id }
             ?: target
         PlaylistActionsSheet(
             playlist = latestTarget,
             loader = imageLoader,
             busy = state.libraryMutationBusy,
+            detailTracks = state.selectedPlaylistEntries.takeIf { detailTarget != null },
+            detailLoading = detailTarget != null && state.playlistLoading,
             onPlayAll = {
                 actions.playPlaylist(latestTarget)
                 playlistOptionsDismiss.dismiss { playlistOptions = null }
@@ -477,6 +521,14 @@ internal fun ListeningInteractionHost(
             } else null,
             onDismiss = { if (!state.libraryMutationBusy) playlistOptions = null },
             dismissHandle = playlistOptionsDismiss,
+            onDownload = if (state.offline.connected) {
+                {
+                    playlistOptionsDismiss.dismiss {
+                        playlistOptions = null
+                        actions.requestDownload(DownloadTarget.Playlist(latestTarget))
+                    }
+                }
+            } else null,
         )
     }
     pickerTarget?.let { target ->
@@ -488,12 +540,14 @@ internal fun ListeningInteractionHost(
     }
     confirm?.let { operation ->
         val removedFeedbackText = stringResource(R.string.ft_feedback_removed_playlist_songs)
+        val removedFavoritesFeedback = stringResource(R.string.ft_feedback_removed_favorites)
         val title = stringResource(when (operation) {
             ListeningConfirmation.DELETE_PLAYLIST -> R.string.ft_listening_delete_playlist
             ListeningConfirmation.CLEAR_HISTORY -> R.string.ft_listening_clear_history
             ListeningConfirmation.CLEAR_QUEUE -> R.string.ft_listening_clear_queue
             ListeningConfirmation.REMOVE_SONG -> R.string.ft_listening_remove_song
             ListeningConfirmation.REMOVE_SONGS -> R.string.ft_listening_remove_song
+            ListeningConfirmation.REMOVE_FAVORITES -> R.string.ft_batch_dock_unfavorite
         })
         AlertDialog(
             onDismissRequest = { if (!state.libraryMutationBusy) { confirm = null; onBatchRemoveSuccess = null } },
@@ -505,6 +559,7 @@ internal fun ListeningInteractionHost(
                         ListeningConfirmation.CLEAR_QUEUE -> stringResource(R.string.ft_listening_clear_queue_message)
                         ListeningConfirmation.REMOVE_SONG -> stringResource(R.string.ft_listening_remove_message, confirmingSong?.song?.title.orEmpty())
                         ListeningConfirmation.REMOVE_SONGS -> pluralStringResource(R.plurals.ft_listening_remove_songs_message, confirmingSongs.size, confirmingSongs.size)
+                        ListeningConfirmation.REMOVE_FAVORITES -> pluralStringResource(R.plurals.ft_listening_remove_favorites_message, confirmingSongs.size, confirmingSongs.size)
                     })
                     state.libraryMutationNotice?.let { Notice(it) }
                 }
@@ -524,6 +579,9 @@ internal fun ListeningInteractionHost(
                         }
                         ListeningConfirmation.REMOVE_SONGS -> if (confirmingSongs.isNotEmpty()) {
                             submit(feedback = removedFeedbackText) { actions.removePlaylistSongs(confirmingSongs.map { it.id }) }
+                        }
+                        ListeningConfirmation.REMOVE_FAVORITES -> if (confirmingSongs.isNotEmpty()) {
+                            submit(feedback = removedFavoritesFeedback) { actions.removePlaylistSongs(confirmingSongs.map { it.id }) }
                         }
                         ListeningConfirmation.CLEAR_HISTORY -> { actions.clearHistory(); confirm = null }
                         ListeningConfirmation.CLEAR_QUEUE -> { actions.clearQueue(); confirm = null }

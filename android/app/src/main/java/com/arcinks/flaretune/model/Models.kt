@@ -13,6 +13,11 @@ data class Song(
     val artists: List<SongArtist> = emptyList(),
     val artistId: String? = null,
     val albumId: String? = null,
+    val audioVersion: String? = null,
+    val audioSizeBytes: Long? = null,
+    val audioSha256: String? = null,
+    val trackGainDb: Double? = null,
+    val trackPeak: Double? = null,
 ) {
     /** Membership metadata can exist after a media source disappears. */
     val canPlay: Boolean get() = audioUrl.isNotBlank()

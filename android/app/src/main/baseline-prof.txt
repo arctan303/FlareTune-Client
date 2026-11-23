@@ -1,0 +1,25 @@
+# Stable app entry points observed on Redmi K Pad during cold start, home scrolling, and playback.
+Lcom/arcinks/flaretune/ClientApplication;
+SPLcom/arcinks/flaretune/ClientApplication;->onCreate()V
+Lcom/arcinks/flaretune/MainActivity;
+SPLcom/arcinks/flaretune/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lcom/arcinks/flaretune/ui/ClientAppKt;
+SPLcom/arcinks/flaretune/ui/ClientAppKt;->ClientApp(Lcom/arcinks/flaretune/ui/ClientUiState;Lcom/arcinks/flaretune/ui/ClientActions;Lcoil/ImageLoader;Lkotlinx/coroutines/flow/StateFlow;Lkotlinx/coroutines/flow/StateFlow;ZLcom/arcinks/flaretune/ui/SplashHandoffMetrics;Landroidx/compose/runtime/Composer;II)V
+SPLcom/arcinks/flaretune/ui/ClientAppKt;->ClientAppContent(Lcom/arcinks/flaretune/ui/ClientUiState;Lcom/arcinks/flaretune/ui/ClientActions;Lcoil/ImageLoader;ZLcom/arcinks/flaretune/ui/SplashHandoffMetrics;Landroidx/compose/runtime/Composer;I)V
+HSPLcom/arcinks/flaretune/ui/ClientAppKt;->SongRow-64O1XYI(Lcom/arcinks/flaretune/model/Song;Lcoil/ImageLoader;ZZZLandroidx/compose/ui/Modifier;ZFZZLkotlin/jvm/functions/Function0;Lcom/arcinks/flaretune/ui/SongMenuSource;Ljava/lang/Integer;Ljava/lang/String;Ljava/lang/String;ZLkotlin/jvm/functions/Function0;Landroidx/compose/runtime/Composer;III)V
+HSPLcom/arcinks/flaretune/ui/ClientAppKt;->Artwork-xKlaLpw(Lcom/arcinks/flaretune/model/Song;Lcoil/ImageLoader;Landroidx/compose/ui/Modifier;FFFLandroidx/compose/runtime/Composer;II)V
+Lcom/arcinks/flaretune/ui/AuthenticationScreensKt;
+SPLcom/arcinks/flaretune/ui/AuthenticationScreensKt;->RestoringScreen(ZLandroidx/compose/runtime/Composer;II)V
+Lcom/arcinks/flaretune/ui/ListeningComponentsKt;
+SPLcom/arcinks/flaretune/ui/ListeningComponentsKt;->UnifiedSongSectionList-pU6N4AM(Ljava/util/List;Ljava/lang/String;ZZLcoil/ImageLoader;Landroidx/compose/ui/Modifier;IILjava/lang/String;FZLjava/util/Set;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Landroidx/compose/runtime/Composer;III)V
+SPLcom/arcinks/flaretune/ui/ListeningComponentsKt;->UnifiedSongSectionListContent-uS7v9H0(Ljava/util/List;IFLjava/lang/String;ZZLcoil/ImageLoader;Ljava/lang/String;ZLjava/util/Set;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function2;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;III)V
+Lcom/arcinks/flaretune/ui/ListeningShellKt;
+SPLcom/arcinks/flaretune/ui/ListeningShellKt;->ListeningShell(Lcom/arcinks/flaretune/ui/ClientUiState;Lcom/arcinks/flaretune/ui/ClientActions;Lcoil/ImageLoader;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;ZLcom/arcinks/flaretune/ui/PlayerTransitionRegistry;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;III)V
+HSPLcom/arcinks/flaretune/ui/ListeningShellKt;->NavItem(Landroidx/compose/foundation/layout/RowScope;Lcom/arcinks/flaretune/ui/MainDestination;Lcom/arcinks/flaretune/ui/MainDestination;Landroidx/compose/ui/graphics/vector/ImageVector;Landroidx/compose/ui/graphics/vector/ImageVector;Ljava/lang/String;Ljava/lang/String;ZLkotlin/jvm/functions/Function1;Landroidx/compose/runtime/Composer;II)V
+Lcom/arcinks/flaretune/ui/ListeningHomeKt;
+SPLcom/arcinks/flaretune/ui/ListeningHomeKt;->HomeScreen-EQC0FA8(Lcom/arcinks/flaretune/ui/ClientUiState;Lcom/arcinks/flaretune/ui/ClientActions;Lcoil/ImageLoader;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;FFILandroidx/compose/runtime/Composer;II)V
+Lcom/arcinks/flaretune/ui/NowPlayingScreenKt;
+SPLcom/arcinks/flaretune/ui/NowPlayingScreenKt;->NowPlayingScreen(Lcom/arcinks/flaretune/ui/PlaybackSnapshot;Lcom/arcinks/flaretune/model/LyricState;ZLcom/arcinks/flaretune/model/ClientNotice;ZLcom/arcinks/flaretune/ui/ClientActions;Lcoil/ImageLoader;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;ZLkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lcom/arcinks/flaretune/ui/PlayerTransitionRegistry;ZLkotlin/jvm/functions/Function1;ZLandroidx/compose/runtime/Composer;III)V
+HSPLcom/arcinks/flaretune/ui/NowPlayingScreenKt;->stackBlurArgb([IIII)V
+Lcom/arcinks/flaretune/playback/PlaybackService;
+SPLcom/arcinks/flaretune/playback/PlaybackService;->onCreate()V

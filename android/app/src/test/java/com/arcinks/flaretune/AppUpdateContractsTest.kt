@@ -561,7 +561,6 @@ class AppUpdateContractsTest {
         override val imageLoader: ImageLoader? = null
         override suspend fun connect(connection: ActiveConnection) {}
         override fun play(songs: List<Song>, index: Int) {}
-        override fun setVolume(volume: Float) {}
         override fun togglePlay() {}
         override fun next() {}
         override fun previous() {}

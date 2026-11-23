@@ -109,6 +109,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.graphics.createBitmap
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -832,10 +833,12 @@ internal fun SettingsScreen(
     bottomInset: Dp,
     onBack: () -> Unit,
     onOpenSleepTimer: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
+    startInStorage: Boolean = false,
 ) {
     val context = LocalContext.current
     val listeningInteractions = LocalListeningInteractions.current
-    var activeCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
+    var activeCategory by rememberSaveable { mutableStateOf(if (startInStorage) SettingsCategory.STORAGE else null) }
     var pendingRemove by remember { mutableStateOf<SavedAccountSummary?>(null) }
     var editingNickname by remember { mutableStateOf(false) }
     var showAvatarViewer by remember { mutableStateOf(false) }
@@ -862,7 +865,7 @@ internal fun SettingsScreen(
         val effectiveDetailCategory = activeCategory ?: SettingsCategory.PROFILE_ACCOUNTS
 
         BackHandler(
-            enabled = !splitPane &&
+            enabled = LocalSecondaryPageActive.current && !splitPane &&
                 activeCategory != null &&
                 !editingNickname &&
                 !showAvatarViewer &&
@@ -989,6 +992,7 @@ internal fun SettingsScreen(
                                                 versionName = versionName,
                                                 sleepSubtitle = sleepSubtitle,
                                                 onOpenSleepTimer = onOpenSleepTimer,
+                                                onOpenDownloads = onOpenDownloads,
                                                 onShowAvatarViewer = { showAvatarViewer = true },
                                                 onEditNickname = {
                                                     actions.dismissProfileNotice()
@@ -1038,6 +1042,7 @@ internal fun SettingsScreen(
                                         versionName = versionName,
                                         sleepSubtitle = sleepSubtitle,
                                         onOpenSleepTimer = onOpenSleepTimer,
+                                        onOpenDownloads = onOpenDownloads,
                                         onShowAvatarViewer = { showAvatarViewer = true },
                                         onEditNickname = {
                                             actions.dismissProfileNotice()
@@ -1055,29 +1060,7 @@ internal fun SettingsScreen(
     }
 
     pendingRemove?.let { target ->
-        val display = target.displayName.ifBlank { target.username }
-        AlertDialog(
-            onDismissRequest = { pendingRemove = null },
-            title = { Text(stringResource(R.string.ft_remove_account_confirm)) },
-            text = { Text(stringResource(R.string.ft_remove_account_body, display)) },
-            dismissButton = {
-                TextButton(onClick = { pendingRemove = null }) {
-                    Text(stringResource(R.string.ft_cancel))
-                }
-            },
-                confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingRemove = null
-                        actions.removeSavedAccount(target.accountKey)
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.testTag("settings_confirm_remove_account"),
-                ) {
-                    Text(stringResource(R.string.ft_remove))
-                }
-            },
-        )
+        RemoveSavedAccountDialog(target, actions) { pendingRemove = null }
     }
 
     if (editingNickname) {
@@ -1646,7 +1629,7 @@ private fun drawableToBitmap(drawable: Drawable): Bitmap? {
     }
     val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: 512
     val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: 512
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val bitmap = createBitmap(width, height)
     val canvas = Canvas(bitmap)
     drawable.setBounds(0, 0, canvas.width, canvas.height)
     drawable.draw(canvas)
@@ -1682,7 +1665,7 @@ private fun SettingsSectionCard(
 }
 
 @Composable
-private fun SettingsDivider(horizontalPadding: Dp = 16.dp) {
+internal fun SettingsDivider(horizontalPadding: Dp = 16.dp) {
     HorizontalDivider(
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
         thickness = 0.6.dp,
@@ -1779,6 +1762,7 @@ private fun SettingsDetailPane(
     versionName: String,
     sleepSubtitle: String?,
     onOpenSleepTimer: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onShowAvatarViewer: () -> Unit,
     onEditNickname: () -> Unit,
     onPendingRemove: (SavedAccountSummary) -> Unit,
@@ -1994,6 +1978,9 @@ private fun SettingsDetailPane(
 
         SettingsCategory.PLAYBACK -> {
             SettingsSectionCard(tag = "ft_settings_section_playback") {
+                AudioPlaybackSettingsRows(state.audioSettings, actions)
+                state.offlineNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                SettingsDivider()
                 SettingsSwitchRow(
                     icon = ClientIcons.Translate,
                     title = stringResource(R.string.ft_settings_translation_title),
@@ -2029,6 +2016,8 @@ private fun SettingsDetailPane(
 
         SettingsCategory.STORAGE -> {
             SettingsSectionCard(tag = "ft_settings_section_storage") {
+                OfflineStorageSettings(state, actions, onOpenDownloads)
+                SettingsDivider()
                 val cacheSubtitle = when (state.imageCacheClearResult) {
                     ImageCacheClearResult.CLEARING -> stringResource(R.string.ft_settings_clear_cover_cache_clearing)
                     ImageCacheClearResult.CLEARED -> stringResource(R.string.ft_settings_clear_cover_cache_done)
@@ -2114,6 +2103,17 @@ private fun SettingsDetailPane(
                         }
                     },
                 )
+                SettingsDivider()
+                SettingsActionRow(
+                    icon = ClientIcons.Copy,
+                    title = stringResource(R.string.ft_crash_share),
+                    subtitle = stringResource(if (state.crashLogAvailable) R.string.ft_crash_share_desc else R.string.ft_crash_none),
+                    enabled = state.crashLogAvailable,
+                    tag = "settings_export_crash_logs",
+                    titleMaxLines = 2,
+                    onClick = actions::exportCrashLogs,
+                )
+                state.offlineNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
             }
         }
     }
@@ -2171,7 +2171,7 @@ private fun SettingsCategoryRow(
     }
 }
 
-private data class SettingsDropdownOption<T>(
+internal data class SettingsDropdownOption<T>(
     val value: T,
     val label: String,
     val tag: String,
@@ -2179,7 +2179,7 @@ private data class SettingsDropdownOption<T>(
 )
 
 @Composable
-private fun <T> SettingsDropdownRow(
+internal fun <T> SettingsDropdownRow(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
@@ -2464,7 +2464,7 @@ private fun SettingsBluetoothLyricsSelectorRow(
 }
 
 @Composable
-private fun SettingsSwitchRow(
+internal fun SettingsSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -2507,7 +2507,7 @@ private fun SettingsSwitchRow(
 }
 
 @Composable
-private fun SettingsActionRow(
+internal fun SettingsActionRow(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
@@ -2515,6 +2515,7 @@ private fun SettingsActionRow(
     tint: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
     tag: String,
+    titleMaxLines: Int = 1,
     onClick: () -> Unit,
 ) {
     val alpha = if (enabled) 1f else 0.45f
@@ -2540,7 +2541,7 @@ private fun SettingsActionRow(
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
                 color = tint.copy(alpha = alpha),
-                maxLines = 1,
+                maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
@@ -2556,7 +2557,7 @@ private fun SettingsActionRow(
 }
 
 @Composable
-private fun SettingsInfoRow(
+internal fun SettingsInfoRow(
     title: String,
     subtitle: String,
     trailingText: String? = null,

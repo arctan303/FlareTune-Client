@@ -30,6 +30,8 @@ class LyricsCoordinator(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val pollIntervalMs: Long = 3000,
     private val maxPollAttempts: Int = 20,
+    private val savedLyrics: suspend (ActiveConnection, Song) -> LyricDocument? = { _, _ -> null },
+    private val requests: LyricRequestLane? = null,
 ) {
     init {
         require(pollIntervalMs >= 0)
@@ -53,7 +55,7 @@ class LyricsCoordinator(
             clearLocked()
             return@synchronized
         }
-        val sameSong = this.song?.id == song.id
+        val sameSong = this.song?.id == song.id && this.song?.audioVersion == song.audioVersion
         val sameIdentity = sameIdentity(this.connection, connection)
         val sameLanguage = languageKey(this.song?.language) == languageKey(song.language)
         this.song = song
@@ -205,11 +207,27 @@ class LyricsCoordinator(
         var recoveredReference = false
         var pollAttempts = 0
         var failedGraceAttempts = 0
+        var laneWaitAttempts = 0
         val maxFailedGraceChecks = minOf(maxPollAttempts, 4)
+        if (!initialTranslation && initialReference == null) {
+            val currentSong = synchronized(lock) { song?.takeIf { currentLocked(ticket, active, songId) } }
+            val local = if (currentSong == null) null else try { savedLyrics(active, currentSong) }
+                catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+            if (local != null) {
+                synchronized(lock) {
+                    if (!currentLocked(ticket, active, songId)) return
+                    showDocumentLocked(songId, local, false, fromDisk = true)
+                }
+                if (!active.network.onlineVerified.value) return
+            }
+        }
         while (true) {
             if (!synchronized(lock) { currentLocked(ticket, active, songId) }) return
             val document = try {
-                withContext(ioDispatcher) {
+                if (requests != null) requests.read(active, songId, reference, translate) {
+                    synchronized(lock) { currentLocked(ticket, active, songId) }
+                } else withContext(ioDispatcher) {
                     // Blocking transports may complete after cancellation. This check
                     // also prevents queued IO work from starting with a retired session.
                     if (!synchronized(lock) { currentLocked(ticket, active, songId) }) {
@@ -218,10 +236,38 @@ class LyricsCoordinator(
                     if (translate) active.api.translateLyrics(requireNotNull(reference))
                     else active.api.lyrics(songId, reference)
                 }
+            } catch (_: LyricLaneBusy) {
+                synchronized(lock) {
+                    if (!currentLocked(ticket, active, songId)) return
+                    val previous = mutableState.value
+                    if (laneWaitAttempts >= maxPollAttempts) {
+                        mutableState.value = previous.copy(
+                            status = if (previous.lines.isEmpty()) LyricStatus.FAILED else LyricStatus.READY,
+                            polling = false, notice = ClientNotice.NOT_READY,
+                        )
+                        return
+                    }
+                    mutableState.value = previous.copy(polling = true)
+                }
+                laneWaitAttempts++
+                delay(pollIntervalMs)
+                continue
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 val failure = error as? ApiFailure
+                if (!translate && !initialTranslation && reference == null && failure?.failure in setOf(Failure.NETWORK, Failure.NOT_READY)) {
+                    val currentSong = synchronized(lock) { song?.takeIf { currentLocked(ticket, active, songId) } }
+                    val saved = if (currentSong == null) null else try { savedLyrics(active, currentSong) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { null }
+                    if (saved != null) {
+                        synchronized(lock) {
+                            if (currentLocked(ticket, active, songId)) showDocumentLocked(songId, saved, false, fromDisk = true)
+                        }
+                        return
+                    }
+                }
                 val retiredReference = failure?.httpStatus == 409 &&
                     failure.code in setOf("LYRIC_RESULT_RETIRED", "LYRIC_RESULT_CHANGED")
                 if (reference != null && retiredReference && !recoveredReference) {
@@ -276,33 +322,11 @@ class LyricsCoordinator(
             val pending = !document.instrumental &&
                 document.translationState == LyricTranslationStatus.PENDING
             val pendingPoll = pending && nextReference != null && pollAttempts < maxPollAttempts
-            val initialFailedGracePoll = !initialTranslation &&
-                !document.instrumental &&
-                document.translationSupported &&
-                document.translationState == LyricTranslationStatus.FAILED &&
-                nextReference != null &&
-                failedGraceAttempts < maxFailedGraceChecks
+            val initialFailedGracePoll = !initialTranslation && document.needsFailureGrace(failedGraceAttempts, maxFailedGraceChecks)
             val pollAgain = pendingPoll || initialFailedGracePoll
             synchronized(lock) {
                 if (!currentLocked(ticket, active, songId)) return
-                if (document.instrumental) {
-                    showInstrumentalLocked(songId)
-                } else {
-                    resultRef = nextReference
-                    val next = LyricState(
-                        songId = songId,
-                        status = if (document.lines.isEmpty()) LyricStatus.EMPTY else LyricStatus.READY,
-                        lines = document.lines.toList(),
-                        translationState = document.translationState,
-                        translationSupported = document.translationSupported,
-                        syncMode = document.syncMode,
-                        polling = pollAgain,
-                        notice = if (pending && nextReference == null) ClientNotice.INVALID_RESPONSE else null,
-                        translationLanguage = document.translationLanguage,
-                        translationTargetLanguage = document.translationTargetLanguage,
-                    )
-                    mutableState.value = next.copy(activeLyricIndex = activeIndex(next))
-                }
+                showDocumentLocked(songId, document, pollAgain)
             }
             if (!pollAgain) return
             delay(pollIntervalMs)
@@ -310,6 +334,28 @@ class LyricsCoordinator(
             reference = nextReference
             translate = false
         }
+    }
+
+    private fun showDocumentLocked(songId: String, document: LyricDocument, polling: Boolean, fromDisk: Boolean = false) {
+        if (document.instrumental) {
+            showInstrumentalLocked(songId)
+            return
+        }
+        resultRef = document.resultRef?.takeIf { it.isNotBlank() }
+        val next = LyricState(
+            songId = songId,
+            status = if (document.lines.isEmpty()) LyricStatus.EMPTY else LyricStatus.READY,
+            lines = document.lines.toList(),
+            translationState = document.translationState,
+            translationSupported = document.translationSupported,
+            syncMode = document.syncMode,
+            polling = polling,
+            notice = if (!fromDisk && document.translationState == LyricTranslationStatus.PENDING && resultRef == null)
+                ClientNotice.INVALID_RESPONSE else null,
+            translationLanguage = document.translationLanguage,
+            translationTargetLanguage = document.translationTargetLanguage,
+        )
+        mutableState.value = next.copy(activeLyricIndex = activeIndex(next))
     }
 
     private fun safeNotice(error: Exception): ClientNotice = when ((error as? ApiFailure)?.failure) {

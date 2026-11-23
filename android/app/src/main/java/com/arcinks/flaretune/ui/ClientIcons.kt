@@ -206,6 +206,11 @@ object ClientIcons {
         curveTo(2.5f, 2.8f, 9f, 1.8f, 12f, 6.4f); curveTo(15f, 1.8f, 21.5f, 2.8f, 21.5f, 7.8f)
         curveTo(21.5f, 13f, 14.8f, 17.8f, 12f, 20.5f); close()
     }
+    val Sort = lines("Sort") {
+        moveTo(4f, 6f); lineTo(20f, 6f)
+        moveTo(4f, 12f); lineTo(15f, 12f)
+        moveTo(4f, 18f); lineTo(10f, 18f)
+    }
     val PlaylistAdd = lines("PlaylistAdd") {
         moveTo(3f, 6f); lineTo(16f, 6f)
         moveTo(3f, 11f); lineTo(16f, 11f)

@@ -1,6 +1,9 @@
 package com.arcinks.flaretune
 
 import android.app.Application
+import android.content.ClipData
+import android.content.Intent
+import androidx.core.content.FileProvider
 import com.arcinks.flaretune.data.AndroidCoverImageProcessor
 import com.arcinks.flaretune.data.AndroidListeningLocalStorage
 import com.arcinks.flaretune.data.AndroidPlaybackHistoryStore
@@ -14,10 +17,17 @@ import com.arcinks.flaretune.data.LyricsDiagnostics
 import com.arcinks.flaretune.data.PlaybackHistoryRepository
 import com.arcinks.flaretune.data.PlaybackQueueRepository
 import com.arcinks.flaretune.playback.PlaybackRuntime
+import com.arcinks.flaretune.data.OfflineSessionVerification
+import com.arcinks.flaretune.offline.OfflineMediaRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ClientApplication : Application() {
     // Applied before anything resolves resources so a saved interface language wins over the device locale.
@@ -27,15 +37,47 @@ class ClientApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        crashJournal.install()
         if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             LyricsDiagnostics.install { android.util.Log.d("FlareTuneLyrics", it) }
         } else LyricsDiagnostics.install(null)
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val offlineMedia by lazy { OfflineMediaRepository(this) }
+    internal val crashJournal by lazy { com.arcinks.flaretune.data.CrashJournal(noBackupFilesDir.resolve("crash_journal"), cacheDir.resolve("crash_export")) }
+
+    internal suspend fun shareCrashLogs(): Boolean {
+        val file = withContext(Dispatchers.IO) { crashJournal.prepareExport() } ?: return false
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri("Crash log", uri) }
+        startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return true
+    }
     val connections by lazy {
-        ConnectionManager(AndroidSessionStore(this)).also { manager ->
+        ConnectionManager(AndroidSessionStore(this), onOfflineAccountRevoked = offlineMedia::revoke, enableOfflineRecovery = true).also { manager ->
             // Register when the real application first needs a session, independently of any Activity.
-            scope.launch { manager.invalidations.collect { playbackRuntime.clear() } }
+            scope.launch { manager.invalidations.collect { if (manager.current == null) playbackRuntime.clear() } }
+            scope.launch {
+                combine(manager.activeConnections, manager.verificationRequests, offlineMedia.networkAvailable) { active, request, connected ->
+                    Triple(active, request, connected)
+                }.collectLatest { (active, _, connected) ->
+                    if (active == null || !connected || active.auth.mustChangePassword) return@collectLatest
+                    var wait = 5_000L
+                    while (manager.current === active && active.network.isActive) {
+                        val verdict = try { manager.verifyRestored(active) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { OfflineSessionVerification.UNREACHABLE }
+                        if (verdict == OfflineSessionVerification.VERIFIED) {
+                            playEvents.flush()
+                            break
+                        }
+                        if (verdict != OfflineSessionVerification.UNREACHABLE) break
+                        delay(wait)
+                        wait = (wait * 2).coerceAtMost(120_000L)
+                    }
+                }
+            }
         }
     }
     val systemMediaFavorites by lazy { com.arcinks.flaretune.data.SystemMediaFavoriteChanges() }
@@ -63,5 +105,5 @@ class ClientApplication : Application() {
     }
     val appUpdateInstaller by lazy { AndroidAppUpdateInstaller(this) }
     val appLanguagePreferences by lazy { com.arcinks.flaretune.data.AndroidAppLanguagePreferences(this) }
-    val playbackRuntime by lazy { PlaybackRuntime(this, history, queueRepository, playEvents) }
+    val playbackRuntime by lazy { PlaybackRuntime(this, history, queueRepository, playEvents, offlineMedia = offlineMedia) }
 }

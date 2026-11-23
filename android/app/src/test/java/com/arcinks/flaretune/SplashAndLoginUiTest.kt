@@ -47,7 +47,6 @@ private open class TestActionsAdapter : ClientActions {
     override fun loadMoreAlbums() {}
     override fun openAlbum(album: Album) {}
     override fun closeAlbum() {}
-    override fun setVolume(volume: Float) {}
     override fun login(instanceUrl: String, username: String, password: String) {}
     override fun changePassword(currentPassword: String, newPassword: String) {}
     override fun logout() {}
@@ -163,8 +162,8 @@ class SplashAndLoginUiTest {
 
         state = libraryState()
         rule.mainClock.advanceTimeBy(80)
-        rule.onNodeWithTag("avatar_relay_overlay").assertExists()
-        captureScreenshot("avatar-relay-midflight.png")
+        assertTrue(rule.onAllNodesWithTag("avatar_relay_overlay").fetchSemanticsNodes().isEmpty())
+        captureScreenshot("login-reveal-midflight.png")
 
         rule.mainClock.advanceTimeBy(600)
         rule.mainClock.advanceTimeByFrame()

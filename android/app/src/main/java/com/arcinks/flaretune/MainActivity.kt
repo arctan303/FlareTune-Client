@@ -12,6 +12,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
@@ -21,12 +23,14 @@ import com.arcinks.flaretune.data.AppLocale
 import com.arcinks.flaretune.data.GoogleAuthPkce
 import com.arcinks.flaretune.playback.AndroidPlaybackGateway
 import com.arcinks.flaretune.ui.ClientApp
+import com.arcinks.flaretune.ui.SplashHandoffMetrics
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 
 class MainActivity : ComponentActivity() {
     private lateinit var model: ClientViewModel
     // Baseline of the last applied language change, so recreation does not loop on configuration change.
     private var appliedLanguageToken = -1L
+    private var splashHandoff by mutableStateOf<SplashHandoffMetrics?>(null)
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocale.wrap(newBase))
@@ -34,7 +38,22 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
+            splashScreen.setOnExitAnimationListener { splashView ->
+                val iconView = splashView.iconView
+                if (iconView != null && iconView.width > 0 && iconView.height > 0) {
+                    val iconLoc = IntArray(2)
+                    iconView.getLocationInWindow(iconLoc)
+                    splashHandoff = SplashHandoffMetrics(
+                        iconWidthPx = iconView.width,
+                        iconHeightPx = iconView.height,
+                        centerXInWindow = iconLoc[0] + iconView.width / 2f,
+                        centerYInWindow = iconLoc[1] + iconView.height / 2f,
+                    )
+                }
+                window.decorView.postOnAnimation {
+                    runCatching { splashView.remove() }
+                }
+            }
         }
         val playColdOpenSplash = savedInstanceState == null
         super.onCreate(savedInstanceState)
@@ -60,6 +79,9 @@ class MainActivity : ComponentActivity() {
                     appUpdateInstaller = app.appUpdateInstaller,
                     appVersionName = BuildConfig.VERSION_NAME,
                     appLanguagePreferences = app.appLanguagePreferences,
+                    offlineMedia = app.offlineMedia,
+                    hasCrashLogs = app.crashJournal::available,
+                    shareCrashLogs = app::shareCrashLogs,
                 ) as T
             }
         }
@@ -88,6 +110,7 @@ class MainActivity : ComponentActivity() {
                     positionMsFlow = model.playbackPositionMs,
                     sleepTimerFlow = model.sleepTimerFlow,
                     playColdOpenSplash = playColdOpenSplash,
+                    splashHandoff = splashHandoff,
                 )
             }
         }

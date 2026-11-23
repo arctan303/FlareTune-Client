@@ -9,6 +9,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
@@ -19,6 +20,7 @@ import com.arcinks.flaretune.data.LyricsCoordinator
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SongRelations
 import com.arcinks.flaretune.model.relations
+import com.arcinks.flaretune.offline.OfflineMediaRepository
 import com.arcinks.flaretune.data.readSongRelations
 import com.arcinks.flaretune.data.putSongRelations
 import org.json.JSONObject
@@ -45,6 +47,9 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
     override val positionMsFlow: StateFlow<Long> = livePositionMs
     override val sleepTimerFlow: StateFlow<SleepTimerState> get() = runtime.sleepTimer.state
     override val sharedLyricsCoordinator: LyricsCoordinator get() = runtime.lyricsCoordinator
+    override val trackFailureEvents get() = runtime.trackFailureEvents
+    override val audioSettings get() = runtime.audioSettings
+    override fun setAudioSettings(settings: AudioPlaybackSettings) = runtime.setAudioSettings(settings)
     override fun setBluetoothLyricsMode(mode: BluetoothLyricsMode) {
         runtime.setBluetoothLyricsMode(mode)
     }
@@ -69,8 +74,6 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
     private var controller: MediaController? = null
     private val listener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
-            // A temporary service fade is not a user gain preference and must not flood ClientUiState.
-            if (runtime.sleepTimer.isFading && events.size() == 1 && events.contains(Player.EVENT_VOLUME_CHANGED)) return
             update(player)
         }
     }
@@ -116,14 +119,16 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
                 continuation.invokeOnCancellation { MediaController.releaseFuture(next) }
             }
         }
-        if (!connection.network.isActive) { MediaController.releaseFuture(next); return }
+        if (!connection.network.isActive || runtime.connection?.network !== connection.network || future !== next) {
+            MediaController.releaseFuture(next)
+            return
+        }
         controller = connected
         connected.addListener(listener)
         update(connected)
     }
     private fun update(player: Player) {
-        val actual = player.playbackSnapshot()
-        val snapshot = runtime.sleepTimer.displayedVolume?.let { actual.copy(volume = it) } ?: actual
+        val snapshot = player.playbackSnapshot()
         state.value = snapshot
         livePositionMs.value = snapshot.positionMs
     }
@@ -157,7 +162,6 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
             previousQueueIndex = null, nextQueueIndex = null,
             playing = false, buffering = false, positionMs = 0, durationMs = 0, failed = false)
     }
-    override fun setVolume(volume: Float) { if (volume.isFinite()) controller?.volume = volume.coerceIn(0f, 1f) }
     override fun togglePlay() { controller?.run { if (isPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)) pause() else { if (playbackState == Player.STATE_ENDED) seekToDefaultPosition(); play() } } }
     override fun next() { controller?.run { if (hasNextMediaItem()) seekToNextMediaItem() } }
     override fun previous() { controller?.let(::previousTrack) }
@@ -229,7 +233,9 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
 internal const val EXTRA_ORIGINAL_TITLE = "original_title"
 internal const val EXTRA_ORIGINAL_ARTIST = "original_artist"
 
+@androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 internal fun Song.item(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(audioUrl)
+    .setCustomCacheKey(OfflineMediaRepository.mediaKey(this))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
         .setArtworkUri(coverUrl?.let(Uri::parse))
         .setExtras(Bundle().apply {
@@ -237,6 +243,7 @@ internal fun Song.item(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(
             putString(EXTRA_ORIGINAL_ARTIST, artist)
             putString("audio_url", audioUrl); putDouble("duration_seconds", durationSeconds); putString("language", language)
             putString("song_relations_v1", JSONObject().putSongRelations(id, relations).toString())
+            putAudioFields(this@item)
         })
         .build()).build()
 
@@ -260,5 +267,21 @@ internal fun MediaItem.song(): Song {
         rawArtist, mediaMetadata.albumTitle?.toString() ?: "",
         extras?.getDouble("duration_seconds") ?: 0.0,
         extras?.getString("audio_url") ?: "", mediaMetadata.artworkUri?.toString(),
-        extras?.getString("language"), links.source, links.artists, links.artistId, links.albumId)
+        extras?.getString("language"), links.source, links.artists, links.artistId, links.albumId,
+        audioVersion = extras?.getString("audio_version"),
+        audioSizeBytes = extras?.getLong("audio_size_bytes")?.takeIf { it > 0 },
+        audioSha256 = extras?.getString("audio_sha256"),
+        trackGainDb = extras?.finiteDouble("track_gain_db"),
+        trackPeak = extras?.finiteDouble("track_peak"),
+    )
 }
+
+internal fun Bundle.putAudioFields(song: Song) {
+    putString("audio_version", song.audioVersion)
+    song.audioSizeBytes?.let { putLong("audio_size_bytes", it) }
+    putString("audio_sha256", song.audioSha256)
+    song.trackGainDb?.let { putDouble("track_gain_db", it) }
+    song.trackPeak?.let { putDouble("track_peak", it) }
+}
+
+internal fun Bundle.finiteDouble(key: String): Double? = getDouble(key, Double.NaN).takeIf(Double::isFinite)

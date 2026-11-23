@@ -19,6 +19,14 @@ internal class QualifiedListeningTracker(private val onQualified: (Song) -> Unit
         recorded = false
     }
 
+    /** A standby decoder only contributes time after it became audible during an overlap. */
+    fun seedAudibleHandoff(handoff: AudibleHandoff) {
+        songId = handoff.song.id
+        lastPosition = handoff.positionMs
+        wasPlaying = true
+        accumulatedMs = handoff.audibleMs.coerceIn(0L, handoff.positionMs)
+    }
+
     /** A user seek discards the discontinuity, retaining already heard time in this iteration. */
     fun onPositionDiscontinuity() { lastPosition = null; wasPlaying = false }
 

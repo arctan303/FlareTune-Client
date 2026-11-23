@@ -14,7 +14,11 @@ import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.PlayedCollectionType
 import com.arcinks.flaretune.data.SearchEntity
 import com.arcinks.flaretune.data.SavedAccountSummary
+import com.arcinks.flaretune.offline.OfflineDownloadEstimate
+import com.arcinks.flaretune.offline.OfflineLibraryState
+import com.arcinks.flaretune.playback.AudioPlaybackSettings
 import com.arcinks.flaretune.playback.SleepTimerState
+import com.arcinks.flaretune.playback.isPendingMedia
 import kotlinx.coroutines.flow.StateFlow
 
 enum class AppUpdateStatus {
@@ -59,7 +63,6 @@ data class PlaybackSnapshot(
     val shuffle: Boolean = false,
     val repeatMode: Int = 0,
     val failed: Boolean = false,
-    val volume: Float = 1f,
     val previousQueueIndex: Int? = null,
     val nextQueueIndex: Int? = null,
 )
@@ -193,9 +196,15 @@ data class ClientUiState(
     val googleNativeLoginEnabled: Boolean = false,
     val googleAuthLaunchUrl: String? = null,
     val appUpdate: AppUpdateState = AppUpdateState(),
+    val offline: OfflineLibraryState = OfflineLibraryState(),
+    val audioSettings: AudioPlaybackSettings = AudioPlaybackSettings(),
+    val downloadPrompt: DownloadPrompt? = null,
+    val offlineNotice: ClientNotice? = null,
+    val crashLogAvailable: Boolean = false,
 
 ) {
     val activeLyricIndex: Int get() = lyricState.activeLyricIndex
+    internal val queueNeedsNetwork: Boolean get() = !offline.connected && playback.queue.any { it.isPendingMedia() }
 }
 
 enum class PlaylistSortMode { CUSTOM, RECENTLY_UPDATED, NAME, TRACK_COUNT }
@@ -210,6 +219,8 @@ enum class PlaybackFeedbackKind {
     QUEUE_RESTORED,
     QUEUE_RESTORED_PARTIAL,
     TRACK_UNAVAILABLE,
+    TRACK_SKIPPED,
+    FAVORITE_NEEDS_NETWORK,
     QUEUE_RESTORE_UNAVAILABLE,
 }
 
@@ -217,6 +228,20 @@ data class PlaybackFeedbackEvent(
     val id: Long,
     val kind: PlaybackFeedbackKind,
     val omittedCount: Int = 0,
+)
+
+sealed interface DownloadTarget {
+    data class Track(val song: Song) : DownloadTarget
+    data class Album(val album: com.arcinks.flaretune.model.Album) : DownloadTarget
+    data class Playlist(val playlist: PlaylistSummary) : DownloadTarget
+    data object Favorites : DownloadTarget
+}
+
+data class DownloadPrompt(
+    val id: Long,
+    val target: DownloadTarget,
+    val estimate: OfflineDownloadEstimate? = null,
+    val failed: Boolean = false,
 )
 
 data class VisitedArtist(
@@ -267,7 +292,6 @@ interface ClientActions {
     fun loadMoreAlbums()
     fun openAlbum(album: Album)
     fun closeAlbum()
-    fun setVolume(volume: Float)
     fun checkInstance(instanceUrl: String) {}
     fun editInstanceAddress() {}
     fun retryGoogleStatus() {}
@@ -280,6 +304,7 @@ interface ClientActions {
     fun cancelAddAccount() {}
     fun switchAccount(accountKey: String) {}
     fun removeSavedAccount(accountKey: String) {}
+    fun removeSavedAccount(accountKey: String, deleteDownloads: Boolean) = removeSavedAccount(accountKey)
     fun setSleepTimer(minutes: Int) {}
     fun setSleepTimerEndOfTrack() {}
     fun setSleepTimerFinishCurrentTrack(enabled: Boolean) {}
@@ -289,6 +314,19 @@ interface ClientActions {
     fun setAppLanguage(language: AppLanguage) {}
     fun setBluetoothLyricsMode(mode: BluetoothLyricsMode) {}
     fun clearImageCache() {}
+    fun requestDownload(target: DownloadTarget) {}
+    fun confirmDownload(requestId: Long, allowMobileOnce: Boolean) {}
+    fun dismissDownload(requestId: Long) {}
+    fun pauseDownload(songId: String) {}
+    fun retryDownload(songId: String, allowMobileOnce: Boolean = false) {}
+    fun cancelDownload(songId: String) {}
+    fun deleteDownload(songId: String) {}
+    fun retryOfflineLyrics() {}
+    fun setAudioCachePolicy(enabled: Boolean, limitBytes: Long) {}
+    fun clearAudioCache() {}
+    fun clearRetainedDownloads(storageKey: String) {}
+    fun setAudioSettings(settings: AudioPlaybackSettings) {}
+    fun exportCrashLogs() {}
     fun setIncludePrereleaseUpdates(enabled: Boolean) {}
     fun checkForAppUpdate() {}
     fun openAppUpdateDialog() {}
@@ -359,6 +397,7 @@ interface ClientActions {
     fun enqueue(songs: List<Song>) {}
     fun clearQueue() {}
     fun removeHistory(songId: String) {}
+    fun removeHistorySongs(songIds: List<String>) { songIds.distinct().forEach(::removeHistory) }
     fun clearHistory() {}
     fun removeVisitedArtist(artistKey: String) {}
     fun clearVisitedArtists() {}

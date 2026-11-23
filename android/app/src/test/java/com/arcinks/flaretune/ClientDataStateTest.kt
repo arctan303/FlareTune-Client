@@ -846,7 +846,6 @@ private class DataPlayer : PlaybackGateway {
         state.value = old.copy(queue = list, currentIndex = list.indexOfFirst { it.id == old.current?.id })
     }
     override fun stopAndClear() { state.value = PlaybackSnapshot() }
-    override fun setVolume(volume: Float) = Unit
     override fun togglePlay() = Unit
     override fun next() = Unit
     override fun previous() = Unit

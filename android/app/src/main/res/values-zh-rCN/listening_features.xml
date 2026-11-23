@@ -83,13 +83,22 @@
     <string name="ft_batch_add_to_playlist">加入歌单</string>
     <string name="ft_batch_favorite">收藏</string>
     <string name="ft_batch_remove">移出歌单</string>
+    <string name="ft_batch_dock_enqueue">加入队列</string>
+    <string name="ft_batch_dock_add_to_playlist">加入歌单</string>
+    <string name="ft_batch_dock_remove_playlist">移出歌单</string>
+    <string name="ft_batch_dock_unfavorite">取消收藏</string>
+    <string name="ft_batch_dock_remove_history">移除记录</string>
     <plurals name="ft_listening_remove_songs_message">
         <item quantity="other">确定从此歌单移除所选 %1$d 首歌曲？</item>
+    </plurals>
+    <plurals name="ft_listening_remove_favorites_message">
+        <item quantity="other">确定将所选 %1$d 首歌曲移出我的收藏？</item>
     </plurals>
     <string name="ft_feedback_play_batch_next">已添加到下一首播放</string>
     <string name="ft_feedback_enqueued_batch">已加入播放队列</string>
     <string name="ft_feedback_favorited_batch">已批量添加到收藏</string>
     <string name="ft_feedback_removed_playlist_songs">已从歌单移除</string>
+    <string name="ft_feedback_removed_favorites">已移出我的收藏</string>
     <string name="ft_quick_play_all">播放全部</string>
     <string name="ft_quick_shuffle">随机播放</string>
     <string name="ft_quick_enqueue">加入队列</string>

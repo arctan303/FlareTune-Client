@@ -6,7 +6,7 @@ enum class AppThemeMode { SYSTEM, LIGHT, DARK }
 
 enum class BluetoothLyricsMode { OFF, BLUETOOTH_AUDIO, ALWAYS }
 
-/** Device display and player gain preferences. Never changes server AI or system output volume. */
+/** Device display and language preferences. */
 interface TranslationPreferences {
     fun read(): Boolean
     fun write(enabled: Boolean)
@@ -18,8 +18,6 @@ interface TranslationPreferences {
     fun writeBluetoothLyricsMode(mode: BluetoothLyricsMode) {}
     fun readIncludePrereleases(): Boolean = false
     fun writeIncludePrereleases(enabled: Boolean) {}
-    fun readVolume(): Float = 1f
-    fun writeVolume(volume: Float) {}
 }
 
 class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
@@ -83,19 +81,6 @@ class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
     override fun writeIncludePrereleases(enabled: Boolean) {
         try {
             if (!preferences.edit().putBoolean("include_prerelease_updates", enabled).commit()) throw ApiFailure(Failure.STORAGE)
-        } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
-    }
-
-    override fun readVolume(): Float = try {
-        preferences.getFloat("player_gain", 1f).also {
-            if (!it.isFinite() || it !in 0f..1f) throw ApiFailure(Failure.STORAGE)
-        }
-    } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
-
-    override fun writeVolume(volume: Float) {
-        if (!volume.isFinite() || volume !in 0f..1f) throw ApiFailure(Failure.STORAGE)
-        try {
-            if (!preferences.edit().putFloat("player_gain", volume).commit()) throw ApiFailure(Failure.STORAGE)
         } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
     }
 

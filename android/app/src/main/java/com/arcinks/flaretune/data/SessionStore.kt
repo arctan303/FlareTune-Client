@@ -26,6 +26,8 @@ data class SavedAccount(
     val lastUsedAt: Long = 0L,
     val needsReauth: Boolean = false,
     val avatarUrl: String? = null,
+    val offlineDeviceToken: String? = null,
+    val mustChangePassword: Boolean = false,
 ) {
     companion object {
         fun key(origin: String, accountId: String): String = InstanceAddress.parse(origin).origin + "|" + accountId
@@ -109,7 +111,9 @@ class AndroidSessionStore private constructor(
                     require(row.getString("accountKey") == key)
                     SavedAccount(key, origin, id, row.getString("username"), row.getString("displayName"),
                         row.optString("cookie").takeIf { it.isNotBlank() }, row.getLong("lastUsedAt"), row.getBoolean("needsReauth"),
-                        row.optString("avatarUrl").takeIf { it.isNotBlank() })
+                        row.optString("avatarUrl").takeIf { it.isNotBlank() },
+                        row.optString("offlineDeviceToken").takeIf { it.isOfflineDeviceToken() },
+                        row.optBoolean("mustChangePassword"))
                 }
                 require(accounts.map { it.accountKey }.distinct().size == accounts.size)
                 val active = json.optString("activeAccountKey").takeIf { it.isNotEmpty() }
@@ -141,7 +145,9 @@ class AndroidSessionStore private constructor(
                 rows.put(JSONObject().put("accountKey", account.accountKey).put("origin", account.origin)
                     .put("accountId", account.accountId).put("username", account.username).put("displayName", account.displayName)
                     .put("cookie", account.cookie ?: "").put("lastUsedAt", account.lastUsedAt).put("needsReauth", account.needsReauth)
-                    .put("avatarUrl", account.avatarUrl ?: ""))
+                    .put("avatarUrl", account.avatarUrl ?: "")
+                    .put("offlineDeviceToken", account.offlineDeviceToken ?: "")
+                    .put("mustChangePassword", account.mustChangePassword))
             }
             val plain = JSONObject().put("version", 2).put("accounts", rows)
                 .put("activeAccountKey", snapshot.activeAccountKey ?: "").toString().toByteArray(Charsets.UTF_8)

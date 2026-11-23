@@ -99,7 +99,13 @@ fun SongActionsSheet(
     onCopyInfo: (() -> Unit)? = null,
     dismissHandle: FlareSheetDismissHandle? = null,
     removeLabel: Int? = R.string.ft_library_remove_song,
+    onDownload: (() -> Unit)? = null,
+    downloadUnsupported: Boolean = false,
+    onDeleteDownload: (() -> Unit)? = null,
+    online: Boolean = true,
+    localPlayable: Boolean = song.canPlay,
 ) {
+    var showFavoriteGuidance by remember(song.id) { mutableStateOf(false) }
     val subtitle = remember(song.artist, song.durationSeconds) {
         listOfNotNull(
             song.artist.takeIf { it.isNotBlank() },
@@ -149,7 +155,7 @@ fun SongActionsSheet(
             SongQuickActionTile(
                 label = stringResource(R.string.ft_library_quick_next),
                 icon = ClientIcons.Next,
-                enabled = !busy && song.canPlay,
+                enabled = !busy && localPlayable,
                 tag = "song_action_next",
                 onClick = onPlayNext,
                 modifier = Modifier.weight(1f),
@@ -157,7 +163,7 @@ fun SongActionsSheet(
             SongQuickActionTile(
                 label = stringResource(R.string.ft_library_quick_playlist),
                 icon = ClientIcons.PlaylistAdd,
-                enabled = !busy,
+                enabled = !busy && online,
                 tag = "song_action_playlist",
                 onClick = onAddToPlaylist,
                 modifier = Modifier.weight(1f),
@@ -169,13 +175,33 @@ fun SongActionsSheet(
                 selected = favorite,
                 stateText = stringResource(if (favorite) R.string.ft_library_unfavorite else R.string.ft_library_favorite),
                 tag = "song_action_favorite",
-                onClick = onToggleFavorite,
+                onClick = { if (online) onToggleFavorite() else showFavoriteGuidance = true },
                 modifier = Modifier.weight(1f),
             )
         }
-        LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && song.canPlay, "song_action_enqueue", onEnqueue)
-        if (artistAvailable) LibraryActionRow(R.string.ft_library_view_artist, ClientIcons.Artist, !busy, "song_action_artist", onArtist)
-        if (albumAvailable) LibraryActionRow(R.string.ft_library_view_album, ClientIcons.Disc, !busy, "song_action_album", onAlbum)
+        if (showFavoriteGuidance && !online) {
+            Text(
+                text = stringResource(R.string.ft_offline_favorite_needs_network),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && localPlayable, "song_action_enqueue", onEnqueue)
+        if (downloadUnsupported || onDownload != null) {
+            LibraryActionRow(
+                if (downloadUnsupported) R.string.ft_offline_download_unsupported else R.string.ft_offline_download,
+                ClientIcons.Download,
+                !busy && onDownload != null,
+                "song_action_download",
+                { onDownload?.invoke() },
+            )
+        }
+        onDeleteDownload?.let {
+            LibraryActionRow(R.string.ft_offline_delete_download, ClientIcons.Trash, !busy, "song_action_delete_download", it, destructive = true)
+        }
+        if (artistAvailable && online) LibraryActionRow(R.string.ft_library_view_artist, ClientIcons.Artist, !busy, "song_action_artist", onArtist)
+        if (albumAvailable && online) LibraryActionRow(R.string.ft_library_view_album, ClientIcons.Disc, !busy, "song_action_album", onAlbum)
         if (removeLabel != null && onRemoveFromPlaylist != null) {
             LibraryActionRow(removeLabel, ClientIcons.Trash, !busy, "song_action_remove", onRemoveFromPlaylist)
         }
@@ -607,6 +633,8 @@ internal fun PlaylistActionsSheet(
     playlist: PlaylistSummary,
     loader: ImageLoader?,
     busy: Boolean,
+    detailTracks: List<PlaylistSong>?,
+    detailLoading: Boolean,
     onPlayAll: () -> Unit,
     onShuffle: () -> Unit,
     onEnqueue: () -> Unit,
@@ -619,6 +647,7 @@ internal fun PlaylistActionsSheet(
     onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     dismissHandle: FlareSheetDismissHandle? = null,
+    onDownload: (() -> Unit)? = null,
 ) {
     val isFav = playlist.kind == "favorite"
     val previewCovers = remember(playlist) { playlist.previewCovers }
@@ -670,41 +699,55 @@ internal fun PlaylistActionsSheet(
             )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
-        val hasSongs = playlist.songCount > 0
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceXs),
-            horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
-            verticalAlignment = Alignment.Top,
-        ) {
-            SongQuickActionTile(
-                label = stringResource(R.string.ft_quick_play_all),
-                icon = ClientIcons.Play,
-                enabled = !busy && hasSongs,
-                tag = "playlist_menu_play",
-                onClick = onPlayAll,
-                modifier = Modifier.weight(1f),
-            )
-            SongQuickActionTile(
-                label = stringResource(R.string.ft_quick_shuffle),
-                icon = ClientIcons.Shuffle,
-                enabled = !busy && hasSongs,
-                tag = "playlist_menu_shuffle",
-                onClick = onShuffle,
-                modifier = Modifier.weight(1f),
-            )
-            SongQuickActionTile(
-                label = stringResource(R.string.ft_quick_enqueue),
-                icon = ClientIcons.Queue,
-                enabled = !busy && hasSongs,
-                tag = "playlist_menu_enqueue",
-                onClick = onEnqueue,
-                modifier = Modifier.weight(1f),
-            )
+        val trackCount = detailTracks?.size ?: playlist.songCount
+        val canManageTracks = !busy && !detailLoading
+        onDownload?.let {
+            LibraryActionRow(R.string.ft_offline_download, ClientIcons.Download, canManageTracks, "playlist_menu_download", it)
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
-        LibraryActionRow(R.string.ft_listening_add_songs, ClientIcons.Plus, !busy, "playlist_menu_add", onAddSongs)
-        LibraryActionRow(R.string.ft_multiselect_manage, ClientIcons.Check, !busy && hasSongs, "playlist_menu_multiselect", onMultiSelect)
-        LibraryActionRow(R.string.ft_listening_edit_order, ClientIcons.DragHandle, !busy && playlist.songCount > 1, "playlist_menu_order", onEditOrder)
+        if (detailTracks != null) {
+            LibraryActionRow(
+                R.string.ft_listening_enqueue,
+                ClientIcons.PlaylistAdd,
+                canManageTracks && detailTracks.any { it.canPlay },
+                "playlist_menu_enqueue",
+                onEnqueue,
+            )
+        } else {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceXs),
+                horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
+                verticalAlignment = Alignment.Top,
+            ) {
+                SongQuickActionTile(
+                    label = stringResource(R.string.ft_quick_play_all),
+                    icon = ClientIcons.Play,
+                    enabled = !busy && trackCount > 0,
+                    tag = "playlist_menu_play",
+                    onClick = onPlayAll,
+                    modifier = Modifier.weight(1f),
+                )
+                SongQuickActionTile(
+                    label = stringResource(R.string.ft_quick_shuffle),
+                    icon = ClientIcons.Shuffle,
+                    enabled = !busy && trackCount > 0,
+                    tag = "playlist_menu_shuffle",
+                    onClick = onShuffle,
+                    modifier = Modifier.weight(1f),
+                )
+                SongQuickActionTile(
+                    label = stringResource(R.string.ft_quick_enqueue),
+                    icon = ClientIcons.Queue,
+                    enabled = !busy && trackCount > 0,
+                    tag = "playlist_menu_enqueue",
+                    onClick = onEnqueue,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+            LibraryActionRow(R.string.ft_listening_add_songs, ClientIcons.Plus, !busy, "playlist_menu_add", onAddSongs)
+        }
+        LibraryActionRow(R.string.ft_multiselect_manage, ClientIcons.Check, canManageTracks && trackCount > 0, "playlist_menu_multiselect", onMultiSelect)
+        LibraryActionRow(R.string.ft_listening_edit_order, ClientIcons.DragHandle, canManageTracks && trackCount > 1, "playlist_menu_order", onEditOrder)
         if (!isFav) {
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
             onEditInfo?.let {

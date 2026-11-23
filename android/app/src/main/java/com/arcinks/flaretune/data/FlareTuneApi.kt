@@ -1,6 +1,7 @@
 package com.arcinks.flaretune.data
 
 import com.arcinks.flaretune.model.*
+import com.arcinks.flaretune.offline.strongAudioTag
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -27,6 +28,12 @@ class ApiFailure(
     val reason: String? = null,
     val details: MusicFailureDetails? = null,
 ) : IOException(failure.name)
+
+internal fun String.isOfflineDeviceToken() = length in 24..1024 && all {
+    it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' || it == '.'
+}
+
+internal data class SessionObservation(val auth: AuthSession?, val token: String?, val accountState: String?, val anonymous: Boolean = false)
 
 class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     private val address get() = network.address
@@ -65,7 +72,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                     val instanceState = if (url.encodedPath == "/api/instance/status") machineField(error, "state") else null
                     val reason = machineField(error, "reason")
                     val accountChanged = response.code == 409 && code == "account_changed"
-                    if (accountChanged) network.retire()
+                    if (accountChanged && request.header("X-FlareTune-Offline-Device") == null) network.retire()
                     val failure = when {
                         accountChanged -> Failure.SESSION_EXPIRED
                         url.encodedPath == "/api/auth/google/exchange" && code in setOf("google_unavailable", "google_origin_mismatch", "google_secret_unavailable") -> Failure.GOOGLE_UNAVAILABLE
@@ -94,7 +101,17 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         ?.takeIf { it.matches(Regex("[A-Za-z0-9_]{1,100}")) }
 
     fun checkReady() {
-        when (request("/api/instance/status").opt("state")) {
+        checkReadyResponse(request("/api/instance/status"))
+    }
+
+    internal fun checkOfflineReady() {
+        val probe = Request.Builder().url(address.endpoint("/api/instance/status"))
+            .header("Accept", "application/json").tag(OfflineReadyProbe::class.java, OfflineReadyProbe).build()
+        checkReadyResponse(execute(probe))
+    }
+
+    private fun checkReadyResponse(json: JSONObject) {
+        when (json.opt("state")) {
             "ready" -> Unit
             "setup_required", "maintenance", "recovery_required" -> throw ApiFailure(Failure.NOT_READY)
             else -> invalidResponse()
@@ -135,6 +152,21 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     }
 
     fun restore(): AuthSession = parseSession(request("/api/auth/session")).also { session = it }
+
+    internal fun observeSession(accountId: String, proof: String?): SessionObservation {
+        val request = Request.Builder().url(address.endpoint("/api/auth/session"))
+            .header("Accept", "application/json").header("X-FlareTune-Expected-Account", accountId)
+            .header("X-FlareTune-Offline-Device", proof ?: "1").build()
+        val json = execute(request)
+        val auth = if (json.optBoolean("authenticated")) parseSession(json) else null
+        val state = json.optJSONObject("offlineAccountState")
+            ?.takeIf { proof != null && it.opt("accountId") == accountId }
+            ?.opt("state") as? String
+        val token = (json.opt("offlineDeviceToken") as? String)?.takeIf { auth?.account?.id == accountId && it.isOfflineDeviceToken() }
+        return SessionObservation(auth, token, state, anonymous = json.opt("authenticated") == false)
+    }
+
+    internal fun installObservedSession(auth: AuthSession) { session = auth }
 
     private fun parseSession(json: JSONObject): AuthSession {
         if (!json.optBoolean("authenticated")) throw ApiFailure(Failure.SESSION_EXPIRED)
@@ -414,7 +446,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             row.optDouble("duration", 0.0).takeIf { it.isFinite() && it > 0 } ?: 0.0,
             nullableString(row, "audio_url")?.let(address::media).orEmpty(),
             nullableString(row, "cover_url")?.let(address::media), nullableString(row, "language"),
-            links.source, links.artists, links.artistId, links.albumId)
+            links.source, links.artists, links.artistId, links.albumId).withAudioFacts(row)
     }
     private fun songRelations(row: JSONObject, id: String): SongRelations = try {
         row.readSongRelations(id)
@@ -822,8 +854,18 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         return Song(id, (row.opt("title") as? String).orEmpty().ifBlank { id }, (row.opt("artist") as? String).orEmpty(),
             (row.opt("album") as? String).orEmpty(), row.optDouble("duration", 0.0).takeIf { it.isFinite() && it > 0 } ?: 0.0,
             audio, nullableString(row, "cover_url")?.let(address::media), nullableString(row, "language"),
-            links.source, links.artists, links.artistId, links.albumId)
+            links.source, links.artists, links.artistId, links.albumId).withAudioFacts(row)
     }
+
+    private fun Song.withAudioFacts(row: JSONObject): Song = copy(
+        audioVersion = (row.opt("audioVersion") as? String)?.strongAudioTag(),
+        audioSizeBytes = (row.opt("audioSizeBytes") as? Number)?.let { size ->
+            size.toLong().takeIf { it > 0 && it.toDouble() == size.toDouble() }
+        },
+        audioSha256 = (row.opt("audioSha256") as? String)?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) },
+        trackGainDb = (row.opt("trackGainDb") as? Number)?.toDouble()?.takeIf(Double::isFinite),
+        trackPeak = (row.opt("trackPeak") as? Number)?.toDouble()?.takeIf { it.isFinite() && it > 0 },
+    )
 
     private fun parseLyrics(data: JSONObject): LyricDocument {
         if ((data.opt("version") as? Number)?.toDouble() != 2.0) invalidResponse()

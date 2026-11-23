@@ -35,6 +35,19 @@ class TranslationLengthBudgetTest {
             hint = "bottom navigation item",
         ),
         Slot(
+            keys = listOf(
+                "ft_play",
+                "ft_batch_dock_enqueue",
+                "ft_batch_dock_add_to_playlist",
+                "ft_batch_dock_remove_playlist",
+                "ft_batch_dock_unfavorite",
+                "ft_batch_dock_remove_history",
+            ),
+            budgetDp = 84.0,
+            fontSp = 12.0,
+            hint = "bottom dock multi-select item",
+        ),
+        Slot(
             keys = listOf("ft_multiselect", "ft_play_all"),
             budgetDp = 110.0,
             fontSp = 14.0,

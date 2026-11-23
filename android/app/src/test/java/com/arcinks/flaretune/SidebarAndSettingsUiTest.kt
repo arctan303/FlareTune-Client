@@ -194,7 +194,6 @@ class SidebarAndSettingsUiTest {
         override fun loadMoreAlbums() {}
         override fun openAlbum(album: Album) {}
         override fun closeAlbum() {}
-        override fun setVolume(volume: Float) {}
         override fun login(instanceUrl: String, username: String, password: String) {}
         override fun changePassword(currentPassword: String, newPassword: String) {}
         override fun search(query: String) {}
@@ -582,6 +581,53 @@ class SidebarAndSettingsUiTest {
         rule.onNodeWithTag("stats_close").performClick()
         rule.waitForIdle()
         assertTrue(rule.onAllNodesWithTag("listening_stats").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w840dp-h1000dp-mdpi")
+    fun listeningStatsWideSplitPaneShowsInlineRankAndCountWithoutExtraLine() {
+        val statSong = Song(
+            id = "stat-1",
+            title = "Most Played Song",
+            artist = "Solo Artist",
+            album = "Echoes",
+            durationSeconds = 215.0,
+            audioUrl = "https://music.example.com/audio/stat-1.mp3",
+            coverUrl = "https://music.example.com/art/stat-1.jpg",
+        )
+        val uiState = ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            destination = MainDestination.HOME,
+            instanceUrl = "https://music.example.com",
+            username = "alice",
+            accountName = "Alice",
+            savedAccounts = accounts,
+            songs = listOf(statSong),
+            playStats = PlayStats(
+                songs = listOf(RankedSong(statSong, playCount = 7, lastPlayedAt = 1_000L)),
+                totalPlays = 7,
+                totalUniqueSongs = 1,
+            ),
+        )
+        rule.setContent {
+            FlareTuneTheme {
+                ClientApp(state = uiState, actions = FakeSidebarActions())
+            }
+        }
+
+        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_stats_card"))
+        rule.onNodeWithTag("home_stats_card").performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("listening_stats").assertIsDisplayed()
+        rule.onNodeWithTag("stats_split_left").assertIsDisplayed()
+        val leftBounds = rule.onNodeWithTag("stats_split_left").getBoundsInRoot()
+        val rowBounds = rule.onNodeWithTag("stats_song_stat-1").assertIsDisplayed().getBoundsInRoot()
+        assertTrue("Expected stats row right of split left pane", rowBounds.left >= leftBounds.right - 1.dp)
+        assertTrue("Expected bounded single-column row width <= 722.dp, was ${rowBounds.width}", rowBounds.width <= 722.dp)
+        assertTrue("Expected standard single SongRow height (< 110.dp), was ${rowBounds.height}", rowBounds.height < 110.dp)
+        rule.onNodeWithTag("stats_play_all").assertIsDisplayed()
+        rule.onNodeWithTag("stats_refresh").assertDoesNotExist()
     }
 
     @Test

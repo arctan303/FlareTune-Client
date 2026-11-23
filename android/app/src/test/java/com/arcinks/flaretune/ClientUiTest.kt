@@ -45,7 +45,7 @@ class ClientUiTest {
     private fun fixture(destination: MainDestination = MainDestination.HOME) = ClientUiState(
         screen = ClientScreen.LIBRARY, instanceUrl = "https://music.example", accountName = "Listener",
         songs = songs, albums = albums, hasMore = true, destination = destination,
-        playback = PlaybackSnapshot(songs[0], songs, 0, true, positionMs = 30_000, durationMs = 180_000, volume = .7f))
+        playback = PlaybackSnapshot(songs[0], songs, 0, true, positionMs = 30_000, durationMs = 180_000))
 
     private fun render(initial: ClientUiState, artwork: Boolean = true, largeText: Boolean = false) {
         val state = mutableStateOf(initial)
@@ -55,7 +55,6 @@ class ClientUiTest {
             state.value = state.value.copy(selectedAlbum = album, albumSongs = songs.filter { it.album == album.title })
         }
         actions.onCloseAlbum = { state.value = state.value.copy(selectedAlbum = null, albumSongs = emptyList()) }
-        actions.onVolume = { volume -> state.value = state.value.copy(playback = state.value.playback.copy(volume = volume)) }
         actions.onCheckInstance = { origin ->
             state.value = state.value.copy(
                 instanceUrl = origin,
@@ -119,7 +118,7 @@ class ClientUiTest {
         rule.onNodeWithTag("discover_page").assertExists()
     }
 
-    @Test fun playbackQueueSeekVolumeAndBackgroundRemainFunctional() {
+    @Test fun playbackQueueSeekAndBackgroundRemainFunctional() {
         render(fixture())
         rule.onNodeWithTag("mini_player").performClick()
         rule.onNodeWithTag("player_play").performScrollTo().performClick()
@@ -343,10 +342,21 @@ class ClientUiTest {
         rule.onNodeWithTag("home_album_shelf").assertDoesNotExist()
         rule.onNodeWithTag("nav_discover").performClick()
         rule.onNodeWithTag("discover_page").assertExists()
+        rule.onNodeWithTag("account_menu").assertIsDisplayed()
         rule.onNodeWithText("Chinese").assertExists()
         rule.onNodeWithText("Chinese (3)").assertDoesNotExist()
         rule.onNodeWithTag("discover_lang_zh").performClick()
         rule.runOnIdle { assertEquals("zh", actions.discoverLanguageSelected) }
+
+        rule.onNodeWithTag("discover_feed").performTouchInput {
+            swipeUp(startY = height * 0.75f, endY = height * 0.22f, durationMillis = 500)
+        }
+        rule.onNodeWithTag("account_menu").assertIsNotDisplayed()
+        rule.onNodeWithTag("discover_lang_zh").assertIsNotDisplayed()
+
+        rule.onNodeWithTag("nav_discover").performClick()
+        rule.onNodeWithTag("account_menu").assertIsDisplayed()
+        rule.onNodeWithTag("discover_lang_zh").assertIsDisplayed()
     }
 
     @Test fun mobileLyricsBackReturnsToArtworkAndTrackSkipPreservesLyricsPane() {
@@ -505,7 +515,7 @@ class ClientUiTest {
         val duplicateQueue = listOf(songs[0], songs[0]) + songs.drop(1)
         render(
             fixture().copy(
-                playback = PlaybackSnapshot(duplicateQueue[0], duplicateQueue, 0, true, positionMs = 30_000, durationMs = 180_000, volume = .7f),
+                playback = PlaybackSnapshot(duplicateQueue[0], duplicateQueue, 0, true, positionMs = 30_000, durationMs = 180_000),
             ),
         )
         rule.onNodeWithTag("mini_player").performClick()
@@ -934,6 +944,7 @@ class ClientUiTest {
         }
         rule.waitForIdle()
         rule.onNodeWithTag("home_page").assertExists()
+        rule.onNodeWithTag("account_menu").assertIsDisplayed()
         rule.onNodeWithTag("home_featured_cards").assertIsDisplayed()
         rule.onNodeWithTag("home_filter_all").assertDoesNotExist()
 
@@ -945,6 +956,7 @@ class ClientUiTest {
             rule.waitForIdle()
         }
         rule.onNodeWithTag("home_song_keepalive-song-0").assertIsDisplayed()
+        rule.onNodeWithTag("account_menu").assertIsNotDisplayed()
 
         // Switch to Discover tab: Home semantics must disappear immediately while keeping scroll state alive.
         rule.onNodeWithTag("nav_discover").performClick()
@@ -958,11 +970,13 @@ class ClientUiTest {
         rule.onNodeWithTag("home_page").assertExists()
         rule.onNodeWithTag("discover_page").assertDoesNotExist()
         rule.onNodeWithTag("home_song_keepalive-song-0").assertIsDisplayed()
+        rule.onNodeWithTag("account_menu").assertIsNotDisplayed()
 
         // Tap active Home tab again while at root: must scroll smoothly back to top.
         rule.onNodeWithTag("nav_home").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("home_featured_cards").assertIsDisplayed()
+        rule.onNodeWithTag("account_menu").assertIsDisplayed()
     }
 
     @Test fun miniPlayerSwipeUpOpensFullScreenPlayer() {
@@ -1588,7 +1602,6 @@ private class RecordingActions : ClientActions {
     var nexts = 0
     var previousCalls = 0
     var seekPosition = -1L
-    var lastVolume = -1f
     var queueIndex = -1
     val removedQueueIndices = mutableListOf<Int>()
     val movedQueuePairs = mutableListOf<Pair<Int, Int>>()
@@ -1601,7 +1614,6 @@ private class RecordingActions : ClientActions {
     var onTab: (LibraryTab) -> Unit = {}
     var onAlbum: (Album) -> Unit = {}
     var onCloseAlbum: () -> Unit = {}
-    var onVolume: (Float) -> Unit = {}
     var onCheckInstance: (String) -> Unit = {}
     var onSetTranslationEnabled: (Boolean) -> Unit = {}
     var discoverLanguageSelected: String? = null
@@ -1610,7 +1622,6 @@ private class RecordingActions : ClientActions {
     override fun loadMoreAlbums() {}
     override fun openAlbum(album: Album) { this.album = album; onAlbum(album) }
     override fun closeAlbum() { onCloseAlbum() }
-    override fun setVolume(volume: Float) { this.lastVolume = volume; onVolume(volume) }
     override fun checkInstance(instanceUrl: String) { onCheckInstance(instanceUrl) }
     override fun login(instanceUrl: String, username: String, password: String) { credentials = listOf(instanceUrl, username, password) }
     override fun changePassword(currentPassword: String, newPassword: String) { passwordChanges++ }

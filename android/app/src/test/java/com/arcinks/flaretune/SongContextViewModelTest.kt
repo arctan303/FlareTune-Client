@@ -171,7 +171,6 @@ class SongContextViewModelTest {
                 positionMs = positionMs, shuffle = shuffle, repeatMode = repeatMode)
             restores += state.value
         }
-        override fun setVolume(volume: Float) {}
         override fun togglePlay() {}
         override fun next() {}
         override fun previous() {}

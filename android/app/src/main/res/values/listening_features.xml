@@ -85,14 +85,24 @@
     <string name="ft_batch_add_to_playlist">Add to playlist</string>
     <string name="ft_batch_favorite">Favorite</string>
     <string name="ft_batch_remove">Remove</string>
+    <string name="ft_batch_dock_enqueue">Enqueue</string>
+    <string name="ft_batch_dock_add_to_playlist">To playlist</string>
+    <string name="ft_batch_dock_remove_playlist">Remove</string>
+    <string name="ft_batch_dock_unfavorite">Unfavorite</string>
+    <string name="ft_batch_dock_remove_history">Delete</string>
     <plurals name="ft_listening_remove_songs_message">
         <item quantity="one">Remove %1$d selected track from this playlist?</item>
         <item quantity="other">Remove %1$d selected tracks from this playlist?</item>
+    </plurals>
+    <plurals name="ft_listening_remove_favorites_message">
+        <item quantity="one">Remove %1$d selected track from Favorites?</item>
+        <item quantity="other">Remove %1$d selected tracks from Favorites?</item>
     </plurals>
     <string name="ft_feedback_play_batch_next">Added to play next</string>
     <string name="ft_feedback_enqueued_batch">Added to queue</string>
     <string name="ft_feedback_favorited_batch">Added to favorites</string>
     <string name="ft_feedback_removed_playlist_songs">Removed from playlist</string>
+    <string name="ft_feedback_removed_favorites">Removed from favorites</string>
     <string name="ft_quick_play_all">Play all</string>
     <string name="ft_quick_shuffle">Shuffle</string>
     <string name="ft_quick_enqueue">Enqueue</string>

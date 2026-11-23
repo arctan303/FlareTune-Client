@@ -64,7 +64,7 @@ class PlayEventRepository(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val now: () -> Long = System::currentTimeMillis,
-    private val createId: () -> String = { "play_" + UUID.randomUUID().toString().replace('-', '_') },
+    private val createId: () -> String = { "offline_" + UUID.randomUUID().toString().replace('-', '_') },
 ) {
     private val lock = Any()
     private var generation = 0L
@@ -200,6 +200,10 @@ class PlayEventRepository(
     }
     private fun startUpload(value: Binding, attempted: Set<String>) {
         if (!current(value) || value.flushing || !ensureLoaded(value.identity)) return
+        if (!value.connection.network.onlineVerified.value) {
+            schedule(value, 30_000)
+            return
+        }
         val batch = synchronized(lock) { sorted(value.identity).filterNot { it.eventId in attempted }.take(25) }
         if (batch.isEmpty()) { schedule(value, 30_000); return }
         synchronized(lock) {

@@ -176,8 +176,9 @@ class ListeningFeaturesUiTest {
     }
 
     @Test fun playlistPickerHasIndependentSearchAndAddsMultipleSelectedSongs() {
-        render(fixture().copy(selectedPlaylist = regular, selectedPlaylistEntries = songs.mapIndexed { i, s -> PlaylistSong(s, i) }, playlistSongs = songs.filter { it.canPlay }))
-        rule.onNodeWithTag("playlist_add_songs").performClick()
+        render()
+        rule.onNodeWithTag("playlist_more_commute").performClick()
+        rule.onNodeWithTag("playlist_menu_add").performClick()
         rule.onNodeWithTag("playlist_song_picker_query").performTextInput("light")
         rule.onNodeWithTag("picker_song_first").performClick()
         rule.onNodeWithTag("picker_song_last").performClick()
@@ -215,9 +216,10 @@ class ListeningFeaturesUiTest {
         rule.runOnIdle { assertEquals(1, controller.orderWrites) }
     }
 
-    @Test fun playlistDetailEditOrderButtonOpensOrderSheetDirectly() {
+    @Test fun playlistDetailMenuOpensOrderSheet() {
         render(fixture().copy(selectedPlaylist = regular, selectedPlaylistEntries = songs.mapIndexed { i, s -> PlaylistSong(s, i) }, playlistSongs = songs.filter { it.canPlay }))
-        rule.onNodeWithTag("playlist_edit_order").performClick()
+        rule.onNodeWithTag("playlist_more_commute").performClick()
+        rule.onNodeWithTag("playlist_menu_order").performScrollTo().performClick()
         rule.onNodeWithTag("playlist_order_dialog").assertExists()
         rule.onNodeWithTag("playlist_order_save").assertIsNotEnabled()
     }
@@ -281,10 +283,70 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
         rule.onNodeWithTag("home_history").performClick()
         rule.onNodeWithTag("history_panel").assertExists()
-        rule.onNodeWithTag("history_remove_first").performClick()
+        // Redundant inline trash icon was removed in favor of the song's more-options menu and multi-select.
+        rule.onNodeWithTag("history_remove_first").assertDoesNotExist()
+        rule.onNodeWithTag("song_more_first").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("song_action_remove").performClick()
+        rule.waitForIdle()
         rule.runOnIdle { assertEquals("first", controller.removedHistory); assertEquals(2, controller.state.value.playback.queue.size) }
         rule.onNodeWithTag("history_back").performClick()
         rule.onNodeWithTag("history_panel").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w840dp-h900dp-mdpi")
+    fun historyWideSplitPaneAndBatchMultiSelectPlayEnqueueAndRemoveMetadataTracks() {
+        val metaFirst = songs[0].copy(audioUrl = "")
+        val metaSecond = songs[1].copy(title = "Second Echo", audioUrl = "")
+        render(
+            fixture(MainDestination.HOME).copy(
+                playHistory = listOf(metaFirst, metaSecond),
+                playHistoryPlayedAt = mapOf(metaFirst.id to 2000L, metaSecond.id to 1000L),
+            ),
+        )
+        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
+        rule.onNodeWithTag("home_history").performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("history_panel").assertIsDisplayed()
+        rule.onNodeWithTag("history_split_left").assertIsDisplayed()
+        val leftBounds = rule.onNodeWithTag("history_split_left").getUnclippedBoundsInRoot()
+        val listBounds = rule.onNodeWithTag("history_list").getUnclippedBoundsInRoot()
+        assertTrue("Expected history list right of split left pane", listBounds.left >= leftBounds.right - 1.dp)
+
+        // Enter multi-select via long-press on a metadata-only history item; dock replaces nav while keeping mini player.
+        rule.onNodeWithTag("history_song_first").performTouchInput { longClick() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("history_multiselect_bar").assertIsDisplayed()
+        rule.onNodeWithTag("batch_song_action_bar").assertIsDisplayed()
+        rule.onNodeWithTag("mini_player").assertIsDisplayed()
+        rule.onNodeWithTag("nav_home").assertDoesNotExist()
+
+        // Metadata-only history songs remain playable/enqueueable in batch mode.
+        rule.onNodeWithTag("batch_action_play").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(listOf("first"), controller.playedList?.first?.map { it.id }) }
+        rule.onNodeWithTag("history_multiselect_bar").assertDoesNotExist()
+        rule.onNodeWithTag("nav_home").assertIsDisplayed()
+
+        // Re-enter via button, select all, enqueue, then batch-remove.
+        rule.onNodeWithTag("history_multiselect").performScrollTo().performClick()
+        rule.onNodeWithTag("history_multiselect_select_all").performClick()
+        rule.onNodeWithTag("batch_action_enqueue").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(listOf("first", "unavailable"), controller.enqueued) }
+
+        rule.onNodeWithTag("history_multiselect").performScrollTo().performClick()
+        rule.onNodeWithTag("history_multiselect_select_all").performClick()
+        rule.onNodeWithTag("batch_action_remove").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals(listOf("first", "unavailable"), controller.removedHistoryBatch)
+            assertTrue(controller.state.value.playHistory.isEmpty())
+        }
+        rule.onNodeWithTag("history_multiselect_bar").assertDoesNotExist()
+        rule.onNodeWithTag("nav_home").assertIsDisplayed()
     }
 
     @Test fun metadataOnlyHistoryRemainsClickableForFreshResolution() {
@@ -499,7 +561,8 @@ class ListeningFeaturesUiTest {
     @Test @Config(qualifiers = "zh-rCN-w360dp-h740dp-night-mdpi")
     fun renderLargeTextPlaylistAndAccessibleControls() {
         render(fixture().copy(selectedPlaylist = regular, selectedPlaylistEntries = songs.map { PlaylistSong(it) }, playlistSongs = songs.filter { it.canPlay }), largeText = true)
-        rule.onNodeWithTag("playlist_add_songs").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("playlist_sort_button").assertIsDisplayed()
+        rule.onNodeWithTag("playlist_play").performScrollTo().assertIsDisplayed()
         screenshot("listening-playlist-large")
     }
 
@@ -906,6 +969,7 @@ private class FeatureActions(
     var shelf: List<String>? = null
     var enqueued: List<String>? = null
     var removedHistory: String? = null
+    var removedHistoryBatch: List<String>? = null
     var historyPlayed: String? = null
     var insertedNext: Song? = null
     var playedList: Pair<List<Song>, Int>? = null
@@ -960,7 +1024,8 @@ private class FeatureActions(
     override fun refreshArtists(query:String) { artistQuery=query }
     override fun searchAlbums(query:String) { albumQuery=query }
     override fun enqueue(songs:List<Song>) { enqueued=songs.map { it.id } }
-    override fun removeHistory(songId:String) { removedHistory=songId; state.value=state.value.copy(playHistory=state.value.playHistory.filterNot { it.id==songId }) }
+    override fun removeHistory(songId:String) { removedHistory=songId; success { it.copy(playHistory=it.playHistory.filterNot { row->row.id==songId }) } }
+    override fun removeHistorySongs(songIds:List<String>) { removedHistoryBatch=songIds; val drop=songIds.toSet(); success { it.copy(playHistory=it.playHistory.filterNot { row->row.id in drop }) } }
     override fun clearVisitedArtists() { clearedVisitedArtistsCount++; state.value=state.value.copy(visitedArtists=emptyList()) }
     override fun clearPlayedCollections() { clearedPlayedCollectionsCount++; state.value=state.value.copy(playedCollections=emptyList()) }
     override fun clearQueueSnapshots() { clearedQueueSnapshotsCount++; state.value=state.value.copy(queueSnapshots=emptyList()) }
@@ -981,7 +1046,7 @@ private class FeatureActions(
     override fun closePlaylist() { state.value=state.value.copy(selectedPlaylist=null,selectedPlaylistEntries=emptyList()) }
     override fun openAlbum(album:Album) { state.value=state.value.copy(selectedAlbum=album,albumSongs=songs.filter { it.canPlay }) }
     override fun closeAlbum() { state.value=state.value.copy(selectedAlbum=null) }
-    override fun loadMoreAlbums() {}; override fun setVolume(volume:Float) {}
+    override fun loadMoreAlbums() {}
     override fun login(instanceUrl:String,username:String,password:String) {}; override fun changePassword(currentPassword:String,newPassword:String) {}; override fun logout() {}
     override fun selectTab(tab:LibraryTab) { state.value=state.value.copy(tab=tab) }
     var homeRefreshCalls = 0
