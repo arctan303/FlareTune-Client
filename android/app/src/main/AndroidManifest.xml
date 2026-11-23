@@ -33,7 +33,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
-                    android:scheme="flaretune"
+                    android:scheme="${googleCallbackScheme}"
                     android:host="auth"
                     android:path="/google/callback" />
             </intent-filter>

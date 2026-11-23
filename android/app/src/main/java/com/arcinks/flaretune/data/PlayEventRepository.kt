@@ -20,18 +20,38 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 interface PlayEventStore {
-    fun read(identity: HistoryIdentity): List<PlayEvent>
-    fun write(identity: HistoryIdentity, events: List<PlayEvent>)
+    fun load(identity: HistoryIdentity): StoredPlayEvents
+    fun save(identity: HistoryIdentity, state: StoredPlayEvents)
+    fun read(identity: HistoryIdentity): List<PlayEvent> = load(identity).events
+    fun write(identity: HistoryIdentity, events: List<PlayEvent>) = save(identity, load(identity).copy(events = events))
 }
+
+data class StoredPlayEvents(
+    val events: List<PlayEvent> = emptyList(),
+    val stream: String? = null,
+    val lastSequence: Long = 0,
+)
+
+private const val MAX_SEQUENCE = 9_007_199_254_740_991L
+private val playStreamPattern = Regex("[0-9a-f]{32}")
+private val sequencedEventPattern = Regex("offline_v2_([0-9a-f]{32})_([1-9][0-9]{0,15})")
+private val playEventOrder = compareBy<PlayEvent> { it.playedAt }.thenBy { it.eventId }
 
 /** Event-only owner-keyed persistence, with no metadata URLs, cookies or result references. */
 class JsonPlayEventStore(private val storage: HistoryStorage) : PlayEventStore {
-    override fun read(identity: HistoryIdentity): List<PlayEvent> = localStateOperation {
-        val raw = storage.read(listeningStorageKey("play_events_v1", identity)) ?: return@localStateOperation emptyList()
+    override fun load(identity: HistoryIdentity): StoredPlayEvents = localStateOperation {
+        val raw = storage.read(listeningStorageKey("play_events_v1", identity)) ?: return@localStateOperation StoredPlayEvents()
         if (raw.toByteArray(Charsets.UTF_8).size > 2 * 1024 * 1024) localStateFailure()
         val data = JSONObject(raw)
-        exactKeys(data, setOf("version", "events"))
-        if (data.opt("version") != 1) localStateFailure()
+        val stream = when (data.opt("version")) {
+            1 -> { exactKeys(data, setOf("version", "events")); null }
+            2 -> {
+                exactKeys(data, setOf("version", "events", "stream", "last_sequence"))
+                localString(data, "stream")
+            }
+            else -> localStateFailure()
+        }
+        val lastSequence = if (stream == null) 0 else localLong(data, "last_sequence")
         val rows = data.optJSONArray("events") ?: localStateFailure()
         if (rows.length() > 10_000) localStateFailure()
         val events = (0 until rows.length()).map { index ->
@@ -39,23 +59,35 @@ class JsonPlayEventStore(private val storage: HistoryStorage) : PlayEventStore {
             exactKeys(row, setOf("event_id", "song_id", "played_at"))
             validPlayEvent(PlayEvent(localString(row, "event_id"), localString(row, "song_id"), localLong(row, "played_at")))
         }
-        if (events.map { it.eventId }.distinct().size != events.size) localStateFailure()
-        events.sortedWith(compareBy<PlayEvent> { it.playedAt }.thenBy { it.eventId })
+        validatePlayState(StoredPlayEvents(events.sortedWith(playEventOrder), stream, lastSequence))
     }
-    override fun write(identity: HistoryIdentity, events: List<PlayEvent>) = localStateOperation {
-        if (events.size > 10_000 || events.map { it.eventId }.distinct().size != events.size) localStateFailure()
+    override fun save(identity: HistoryIdentity, state: StoredPlayEvents) = localStateOperation {
+        val (events, stream, lastSequence) = validatePlayState(state)
         val key = listeningStorageKey("play_events_v1", identity)
-        if (events.isEmpty()) { storage.remove(key); return@localStateOperation }
+        if (events.isEmpty() && stream == null) { storage.remove(key); return@localStateOperation }
         val rows = JSONArray(events.map { validPlayEvent(it); JSONObject().put("event_id", it.eventId).put("song_id", it.songId).put("played_at", it.playedAt) })
-        val raw = JSONObject().put("version", 1).put("events", rows).toString()
+        val data = JSONObject().put("version", if (stream == null) 1 else 2).put("events", rows)
+        if (stream != null) data.put("stream", stream).put("last_sequence", lastSequence)
+        val raw = data.toString()
         if (raw.toByteArray(Charsets.UTF_8).size > 2 * 1024 * 1024) localStateFailure()
         storage.write(key, raw)
     }
 }
 
+private fun validatePlayState(state: StoredPlayEvents): StoredPlayEvents = state.also {
+    val (events, stream, lastSequence) = state
+    if (events.size > 10_000 || events.map { it.eventId }.distinct().size != events.size ||
+        (stream != null && (!playStreamPattern.matches(stream) || lastSequence !in 1..MAX_SEQUENCE)) ||
+        (stream == null && lastSequence != 0L)) localStateFailure()
+    if (stream != null && events.any { event ->
+        val match = sequencedEventPattern.matchEntire(event.eventId)
+        match != null && match.groupValues[1] == stream && match.groupValues[2].toLong() > lastSequence
+    }) localStateFailure()
+}
+
 private fun validPlayEvent(event: PlayEvent): PlayEvent = event.also {
     if (!it.eventId.matches(Regex("[A-Za-z0-9_-]{1,128}")) || it.songId.isBlank() || it.songId.length > 256 ||
-        it.songId.any { c -> c.code < 32 || c.code == 127 } || it.playedAt !in 1..9_007_199_254_740_991L) localStateFailure()
+        it.songId.any { c -> c.code < 32 || c.code == 127 } || it.playedAt !in 1..MAX_SEQUENCE) localStateFailure()
 }
 
 /** Serial disk actor plus separate network jobs: a slow upload never delays recording the next play. */
@@ -64,7 +96,7 @@ class PlayEventRepository(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val now: () -> Long = System::currentTimeMillis,
-    private val createId: () -> String = { "offline_" + UUID.randomUUID().toString().replace('-', '_') },
+    private val createId: (() -> String)? = null,
 ) {
     private val lock = Any()
     private var generation = 0L
@@ -72,7 +104,8 @@ class PlayEventRepository(
         val isCurrent: () -> Boolean, var flushing: Boolean = false, var failures: Int = 0)
     private var binding: Binding? = null
     private val queues = mutableMapOf<HistoryIdentity, LinkedHashMap<String, PlayEvent>>()
-    private val loaded = mutableSetOf<HistoryIdentity>()
+    private val drafts = mutableMapOf<HistoryIdentity, LinkedHashMap<String, PlayEvent>>()
+    private val saved = mutableMapOf<HistoryIdentity, StoredPlayEvents>()
     private var timer: Job? = null
     private var uploadJob: Job? = null
     private val mutablePending = MutableStateFlow<List<PlayEvent>>(emptyList())
@@ -124,11 +157,11 @@ class PlayEventRepository(
     fun record(song: Song) {
         synchronized(lock) {
             val owner = binding?.takeIf(::current) ?: return
-            val queue = queues.getOrPut(owner.identity) { linkedMapOf() }
-            if (queue.size >= 10_000) { mutableNotice.value = ClientNotice.RATE_LIMITED; return }
-            val event = try { validPlayEvent(PlayEvent(createId(), song.id, now())) }
+            val pendingDrafts = drafts.getOrPut(owner.identity) { linkedMapOf() }
+            if (pendingDrafts.size + (queues[owner.identity]?.size ?: 0) >= 10_000) { mutableNotice.value = ClientNotice.RATE_LIMITED; return }
+            val event = try { validPlayEvent(PlayEvent(createId?.invoke() ?: UUID.randomUUID().toString(), song.id, now())) }
                 catch (_: ApiFailure) { mutableNotice.value = ClientNotice.STORAGE_FAILED; return }
-            queue[event.eventId] = event
+            pendingDrafts[event.eventId] = event
             mutablePending.value = sorted(owner.identity)
             send(Command.Persist(owner.identity))
         }
@@ -152,8 +185,8 @@ class PlayEventRepository(
         binding === value && value.generation == generation && value.connection.network.isActive &&
             !value.connection.auth.mustChangePassword && try { value.isCurrent() } catch (_: Exception) { false }
     }
-    private fun sorted(identity: HistoryIdentity): List<PlayEvent> = queues[identity]?.values.orEmpty()
-        .sortedWith(compareBy<PlayEvent> { it.playedAt }.thenBy { it.eventId })
+    private fun sorted(identity: HistoryIdentity): List<PlayEvent> =
+        (queues[identity]?.values.orEmpty() + drafts[identity]?.values.orEmpty()).sortedWith(playEventOrder)
     private fun publish(identity: HistoryIdentity, error: ClientNotice? = null) {
         synchronized(lock) { binding?.takeIf { it.identity == identity && current(it) }?.let {
             mutablePending.value = sorted(identity)
@@ -161,14 +194,14 @@ class PlayEventRepository(
         } }
     }
     private fun ensureLoaded(identity: HistoryIdentity): Boolean {
-        if (identity in loaded) return true
+        if (identity in saved) return true
         return try {
-            val persisted = store.read(identity)
+            val persisted = store.load(identity)
             synchronized(lock) {
                 val queue = queues.getOrPut(identity) { linkedMapOf() }
-                persisted.forEach { event -> if (!queue.containsKey(event.eventId)) queue[event.eventId] = event }
-                loaded += identity
+                persisted.events.forEach { queue[it.eventId] = it }
             }
+            saved[identity] = persisted
             true
         } catch (error: Exception) {
             if (error is CancellationException) throw error
@@ -179,8 +212,28 @@ class PlayEventRepository(
     private fun persist(identity: HistoryIdentity): Boolean {
         if (!ensureLoaded(identity)) return false
         return try {
-            val snapshot = synchronized(lock) { sorted(identity) }
-            store.write(identity, snapshot)
+            val previous = saved.getValue(identity)
+            val (existing, added) = synchronized(lock) {
+                val committed = queues[identity]?.values.orEmpty().toList()
+                committed to drafts[identity]?.values.orEmpty().take(10_000 - committed.size)
+            }
+            var stream = previous.stream
+            var sequence = previous.lastSequence
+            if (createId == null && added.isNotEmpty() && (stream == null || sequence > MAX_SEQUENCE - added.size)) {
+                stream = UUID.randomUUID().toString().replace("-", "")
+                sequence = 0
+            }
+            val assigned = added.map { event ->
+                if (createId != null) event else event.copy(eventId = "offline_v2_${checkNotNull(stream)}_${++sequence}")
+            }
+            val next = StoredPlayEvents((existing + assigned).sortedWith(playEventOrder), stream, sequence)
+            if (next != previous) store.save(identity, next)
+            saved[identity] = next
+            synchronized(lock) {
+                val queue = queues.getValue(identity)
+                assigned.forEach { queue[it.eventId] = it }
+                added.forEach { drafts[identity]?.remove(it.eventId) }
+            }
             publish(identity)
             true
         } catch (error: Exception) {
@@ -204,7 +257,12 @@ class PlayEventRepository(
             schedule(value, 30_000)
             return
         }
-        val batch = synchronized(lock) { sorted(value.identity).filterNot { it.eventId in attempted }.take(25) }
+        // A request may reach the server even if its response or this process
+        // is lost. Only send IDs whose queue and sequence are already durable.
+        if (!persist(value.identity)) { schedule(value, 30_000); return }
+        val batch = synchronized(lock) {
+            queues[value.identity]?.values.orEmpty().sortedWith(playEventOrder).filterNot { it.eventId in attempted }.take(25)
+        }
         if (batch.isEmpty()) { schedule(value, 30_000); return }
         synchronized(lock) {
             if (!current(value)) return

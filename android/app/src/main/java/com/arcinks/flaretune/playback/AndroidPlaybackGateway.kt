@@ -235,7 +235,7 @@ internal const val EXTRA_ORIGINAL_ARTIST = "original_artist"
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 internal fun Song.item(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(audioUrl)
-    .setCustomCacheKey(OfflineMediaRepository.mediaKey(this))
+    .setCustomCacheKey(OfflineMediaRepository.mediaKey(this) ?: OfflineMediaRepository.legacyPlaybackOccurrence(this))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
         .setArtworkUri(coverUrl?.let(Uri::parse))
         .setExtras(Bundle().apply {

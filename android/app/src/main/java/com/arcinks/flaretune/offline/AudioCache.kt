@@ -147,6 +147,7 @@ internal class RoutedAudioSource(
     override fun open(dataSpec: DataSpec): Long {
         checkAuthorized()
         val (source, request) = select(dataSpec)
+        checkAuthorized()
         delegate = source
         listeners.forEach(source::addTransferListener)
         return source.open(request).also { checkAuthorized() }

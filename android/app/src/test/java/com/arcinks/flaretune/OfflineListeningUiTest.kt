@@ -51,6 +51,7 @@ import com.arcinks.flaretune.ui.DownloadsPage
 import com.arcinks.flaretune.ui.DownloadsTab
 import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.MainDestination
+import com.arcinks.flaretune.ui.downloadedPlaylistGroups
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -99,6 +100,29 @@ class OfflineListeningUiTest {
 
         rule.onNodeWithTag("offline_member_three").performClick()
         rule.runOnIdle { assertEquals(listOf(first, last) to 1, actions.played) }
+    }
+
+    @Test fun offlinePlaylistCannotPlayADifferentDownloadedVersionOfItsMember() {
+        val old = missing.copy(title = "Old Recording", audioUrl = "flaretune://audio/two/%22old%22", audioVersion = "\"old\"")
+        val latest = missing.copy(title = "New Recording", audioVersion = "\"new\"")
+        val updatedDetail = detail.copy(entries = listOf(first, latest, last).mapIndexed { index, song -> PlaylistSong(song, index) })
+        val state = ClientUiState(
+            screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY, selectedPlaylist = playlist,
+            offline = fixture.copy(playableSongs = listOf(first, old, last), downloadedSongs = listOf(first, old),
+                playlists = listOf(updatedDetail)),
+        )
+        val actions = TestOfflineActions()
+        render { ClientApp(state, actions) }
+
+        assertEquals(listOf(first), downloadedPlaylistGroups(listOf(updatedDetail), listOf(first, old)).single().songs)
+        rule.onNodeWithTag("offline_member_two").assertIsDisplayed().assertIsNotEnabled()
+        rule.onNodeWithText("New Recording").assertIsDisplayed()
+        rule.onNodeWithText("Old Recording").assertDoesNotExist()
+        screenshot("listening-roadmap-offline-playlist-version-390")
+        rule.onNodeWithTag("offline_member_three").performClick()
+        rule.runOnIdle { assertEquals(listOf(first, last) to 1, actions.played) }
+        rule.onNodeWithText("Play all", ignoreCase = true).performClick()
+        rule.runOnIdle { assertEquals(listOf(first, last) to 0, actions.played) }
     }
 
     @Test fun spaceEstimateBlocksSubmissionAndMobileRequiresExplicitChoice() {

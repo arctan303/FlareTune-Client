@@ -133,10 +133,66 @@ class PlayEventRepositoryTest {
         assertEquals(valid, backend.values[key])
     }
 
+    @Test fun legacyPendingKeepsItsIdAndNewStreamContinuesAcrossEmptyQueueAndRepositoryRestart() = runTest {
+        val backend = Memory()
+        val store = JsonPlayEventStore(backend)
+        val legacy = PlayEvent("offline_old_random_id", "legacy-song", 1000)
+        store.write(a, listOf(legacy))
+        val api = Api()
+        val connection = connection("account-A", api)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val first = PlayEventRepository(store, backgroundScope, dispatcher, { 2000 })
+        val restarted = PlayEventRepository(JsonPlayEventStore(backend), backgroundScope, dispatcher, { 3000 })
+        try {
+            first.bind(a, connection) { true }; runCurrent()
+            first.record(song("first-new")); runCurrent()
+            val initial = store.load(a)
+            assertEquals(legacy, initial.events.first())
+            val prefix = "offline_v2_${initial.stream}_"
+            assertTrue(checkNotNull(initial.stream).matches(Regex("[a-f0-9]{32}")))
+            assertEquals(listOf(legacy.eventId, prefix + "1"), initial.events.map { it.eventId })
+            first.flush(); runCurrent()
+            assertEquals(initial.events, api.calls.single())
+            assertEquals(initial.copy(events = emptyList()), store.load(a))
+            first.clear()
+            restarted.bind(a, connection) { true }; runCurrent()
+            restarted.record(song("second-new")); runCurrent()
+            assertEquals(prefix + "2", store.read(a).single().eventId)
+        } finally { first.clear(); restarted.clear(); connection.network.retire() }
+    }
+
+    @Test fun noSequencedPlayUploadsBeforeAtomicQueueAndSequenceCommit() = runTest {
+        val backend = Memory()
+        val store = JsonPlayEventStore(backend)
+        val api = Api()
+        val connection = connection("account-A", api)
+        val repository = PlayEventRepository(store, backgroundScope, StandardTestDispatcher(testScheduler), { 1000 })
+        try {
+            repository.bind(a, connection) { true }; runCurrent()
+            backend.writesFail = true
+            repository.record(song()); runCurrent()
+            repository.flush(); runCurrent()
+            assertEquals(ClientNotice.STORAGE_FAILED, repository.notice.value)
+            assertTrue(api.calls.isEmpty())
+            assertTrue(store.read(a).isEmpty())
+            backend.writesFail = false
+            api.reply = { events ->
+                val committed = store.load(a)
+                assertEquals(committed.events, events)
+                assertEquals(1L, committed.lastSequence)
+                PlayEventReceipt(events.size, events.map { it.eventId })
+            }
+            repository.flush(); runCurrent()
+            assertEquals(1, api.calls.size)
+            assertTrue(store.read(a).isEmpty())
+        } finally { repository.clear(); connection.network.retire() }
+    }
+
     private class Memory : HistoryStorage {
         val values = ConcurrentHashMap<String, String>()
+        var writesFail = false
         override fun read(key: String): String? = values[key]
-        override fun write(key: String, value: String) { values[key] = value }
+        override fun write(key: String, value: String) { check(!writesFail); values[key] = value }
         override fun remove(key: String) { values.remove(key) }
     }
     private class Api : AccountApi {

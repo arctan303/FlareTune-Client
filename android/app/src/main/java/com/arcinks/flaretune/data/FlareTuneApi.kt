@@ -125,7 +125,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
 
     fun probeGoogleStatus(): InstanceStatusResult {
         return try {
-            val status = request("/api/auth/google/status?client=android")
+            val status = request("/api/auth/google/status?client=${GoogleAuthPkce.nativeClient}")
             val enabled = status.optBoolean("enabled", false)
             val nativeEnabled = status.optBoolean("nativeEnabled", false)
             InstanceStatusResult(googleEnabled = enabled, googleNativeEnabled = enabled && nativeEnabled)

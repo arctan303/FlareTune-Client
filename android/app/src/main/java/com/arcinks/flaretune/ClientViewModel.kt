@@ -627,7 +627,8 @@ class ClientViewModel(
 
     override fun startGoogleLogin() {
         val ui = mutable.value
-        if (ui.screen != ClientScreen.CONNECT || ui.connectStep != ConnectStep.CREDENTIALS || ui.busy) return
+        if (ui.screen != ClientScreen.CONNECT || ui.connectStep != ConnectStep.CREDENTIALS || ui.busy ||
+            !ui.googleNativeLoginEnabled) return
         val origin = try {
             InstanceAddress.parse(ui.instanceUrl).origin
         } catch (error: Exception) {
@@ -688,22 +689,9 @@ class ClientViewModel(
     }
 
     fun handleGoogleAuthCallback(code: String?, error: String?) {
-        val origin = pendingGoogleOrigin
-        val verifier = pendingGoogleVerifier
-        val startedAt = pendingGoogleStartedAtMs
-        val hasPendingFlow = !origin.isNullOrBlank() && !verifier.isNullOrBlank() && startedAt != null
-        if (!hasPendingFlow) {
-            val currentUi = mutable.value
-            if (currentUi.screen != ClientScreen.CONNECT || !currentUi.busy) return
-            clearPendingGoogleAuth()
-            exchangingGoogleCode = false
-            mutable.value = currentUi.copy(
-                busy = false,
-                googleAuthLaunchUrl = null,
-                notice = mapGoogleCallbackError(error),
-            )
-            return
-        }
+        val origin = pendingGoogleOrigin?.takeIf { it.isNotBlank() } ?: return
+        val verifier = pendingGoogleVerifier?.takeIf { it.isNotBlank() } ?: return
+        val startedAt = pendingGoogleStartedAtMs ?: return
         clearPendingGoogleAuth()
         val keepGoogleEnabled = mutable.value.googleLoginEnabled
         val keepGoogleNative = mutable.value.googleNativeLoginEnabled
@@ -3285,11 +3273,17 @@ class ClientViewModel(
         // Only account-owned current state may supply the selected context. Caller URLs are never used.
         val owned = snapshot.albumSongs + snapshot.playlistSongs + snapshot.artistSongs + snapshot.songs +
             snapshot.homeLibrarySongs + snapshot.favoriteSongs + snapshot.continueListeningSongs + snapshot.discoverySongs + snapshot.spotlightArtist?.songs.orEmpty() +
-            snapshot.playback.queue + snapshot.playStats?.songs.orEmpty().map { it.song } + snapshot.playHistory + snapshot.offline.playableSongs
+            snapshot.playback.queue + snapshot.playStats?.songs.orEmpty().map { it.song } + snapshot.playHistory +
+            snapshot.offline.playableSongs + snapshot.offline.downloadedSongs + snapshot.offline.playlists.flatMap { it.songs }
         val stored = snapshot.recentSearches.filter { it.type == "song" }.map { it.toSong() } +
             historyEntries.map { it.toSong() }
-        val contexts = requested.map { requestedSong ->
+        val localSelections = requested.map { song -> OfflineMediaRepository.localMediaUri(song)?.takeIf { it == song.audioUrl } }
+        val contexts = requested.mapIndexed { index, requestedSong ->
             val matches = owned.filter { it.id == requestedSong.id }
+            val local = localSelections[index]
+            if (local != null) {
+                return@mapIndexed matches.firstOrNull { it.audioUrl == local }?.let { it to true }
+            }
             val live = matches.firstOrNull { it === requestedSong }
                 ?: matches.firstOrNull { sameSongContext(it, requestedSong) }
                 ?: matches.firstOrNull { requestedSong.albumId != null && it.albumId == requestedSong.albumId }
@@ -3304,7 +3298,9 @@ class ClientViewModel(
         return requested.mapIndexedNotNull { index, song ->
             val context = contexts[index]
             if (context != null && context.second && context.first.canPlay && !context.first.audioUrl.startsWith("flaretune://pending/")) index to context.first
-            else fresh[song.id]?.let { received ->
+            else fresh[song.id]?.takeIf { received ->
+                localSelections[index]?.let { it == OfflineMediaRepository.localMediaUri(received) } ?: true
+            }?.let { received ->
                 index to if (context == null) received else songContext(received, context.first, context.second)
             }
         }
@@ -3981,10 +3977,10 @@ class ClientViewModel(
             try {
                 val songs = withContext(ioDispatcher) { resolveDownloadTarget(target, owner, snapshot, connected) }
                 if (!valid(ticket, owner) || mutable.value.downloadPrompt?.id != id) return@launch
-                val estimate = media.previewDownload(songs, owner)
+                val preview = media.previewDownload(songs, owner)
                 if (!valid(ticket, owner) || mutable.value.downloadPrompt?.id != id) return@launch
-                downloadIntent = PendingDownload(id, owner, songs)
-                mutable.value = mutable.value.copy(downloadPrompt = DownloadPrompt(id, target, estimate))
+                downloadIntent = PendingDownload(id, owner, preview.songs)
+                mutable.value = mutable.value.copy(downloadPrompt = DownloadPrompt(id, target, preview.estimate))
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, owner) && mutable.value.downloadPrompt?.id == id) {
@@ -4074,6 +4070,7 @@ class ClientViewModel(
 
     fun setUiVisible(visible: Boolean) {
         player.setUiVisible(visible)
+        offlineMedia?.setUiVisible(visible)
         if (visible && current() != null && discoveryCheckedDate != today()) loadDiscovery(false)
     }
     override fun onCleared() {

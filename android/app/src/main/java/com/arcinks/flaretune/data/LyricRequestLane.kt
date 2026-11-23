@@ -73,8 +73,7 @@ class LyricRequestLane internal constructor(
         try {
             readHeld(connection, held, current)
         } catch (error: ApiFailure) {
-            if (error.failure in setOf(Failure.NETWORK, Failure.NOT_READY, Failure.SESSION_EXPIRED, Failure.RETIRED) ||
-                error.code == FRESH_SELECTION_CONFLICT) {
+            if (error.failure in setOf(Failure.NETWORK, Failure.NOT_READY, Failure.SESSION_EXPIRED, Failure.RETIRED)) {
                 throw error
             } else {
                 checkCurrent(connection, current)
@@ -88,7 +87,7 @@ class LyricRequestLane internal constructor(
             return fetch(connection, held.song, held.reference, translate = false)
         } catch (error: ApiFailure) {
             if (pending !== held || !error.isStaleLyricReference()) throw error
-            if (held.reference == null) throw freshSelectionConflict(error)
+            if (held.reference == null) failFreshSelection(connection, held.song, error, current)
             checkCurrent(connection, current)
             // Retire just the invalid reference. The song keeps priority if the fresh lookup is interrupted.
             recent.remove(held.song)
@@ -97,7 +96,7 @@ class LyricRequestLane internal constructor(
                 return fetch(connection, held.song, null, translate = false)
             } catch (fresh: ApiFailure) {
                 // The caller must not schedule a second fresh lookup for this conflict.
-                if (fresh.isStaleLyricReference()) throw freshSelectionConflict(fresh)
+                if (fresh.isStaleLyricReference()) failFreshSelection(connection, held.song, fresh, current)
                 throw fresh
             }
         }
@@ -112,8 +111,17 @@ class LyricRequestLane internal constructor(
     private fun ApiFailure.isStaleLyricReference() =
         httpStatus == 409 && code in setOf("LYRIC_RESULT_RETIRED", "LYRIC_RESULT_CHANGED")
 
-    private fun freshSelectionConflict(error: ApiFailure) =
-        ApiFailure(Failure.INVALID_RESPONSE, error.httpStatus, FRESH_SELECTION_CONFLICT)
+    private fun failFreshSelection(
+        connection: ActiveConnection,
+        song: String,
+        error: ApiFailure,
+        current: () -> Boolean,
+    ): Nothing {
+        checkCurrent(connection, current)
+        recent.remove(song)
+        savePending(connection, null)
+        throw ApiFailure(Failure.INVALID_RESPONSE, error.httpStatus, FRESH_SELECTION_CONFLICT)
+    }
 
     private fun fetch(connection: ActiveConnection, song: String, reference: String?, translate: Boolean): LyricDocument {
         val document = if (translate) connection.api.translateLyrics(requireNotNull(reference)) else connection.api.lyrics(song, reference)

@@ -1362,7 +1362,7 @@ private fun AppUpdateDialog(
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.testTag("app_update_error"),
                         )
-                    } else if (release.apkDownloadUrl.isNullOrBlank()) {
+                    } else if (release.supportsInAppDownload && release.apkDownloadUrl.isNullOrBlank()) {
                         Text(
                             text = stringResource(R.string.ft_update_no_apk_hint),
                             style = MaterialTheme.typography.bodySmall,
@@ -1411,7 +1411,7 @@ private fun AppUpdateDialog(
                                 Text(stringResource(R.string.ft_update_action_grant_permission))
                             }
                         }
-                        !release.apkDownloadUrl.isNullOrBlank() -> {
+                        release.supportsInAppDownload && !release.apkDownloadUrl.isNullOrBlank() -> {
                             Button(
                                 onClick = onDownload,
                                 modifier = Modifier.fillMaxWidth().testTag("app_update_download_button"),

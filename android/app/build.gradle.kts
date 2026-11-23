@@ -61,6 +61,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 10
         versionName = "1.0.0"
+        manifestPlaceholders["googleCallbackScheme"] = "flaretune"
+        buildConfigField("String", "GOOGLE_CALLBACK_SCHEME", "\"flaretune\"")
     }
 
     signingConfigs {
@@ -81,6 +83,8 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            manifestPlaceholders["googleCallbackScheme"] = "flaretune-debug"
+            buildConfigField("String", "GOOGLE_CALLBACK_SCHEME", "\"flaretune-debug\"")
         }
         release {
             isMinifyEnabled = true

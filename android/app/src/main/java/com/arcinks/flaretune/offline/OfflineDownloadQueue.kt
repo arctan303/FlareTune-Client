@@ -16,6 +16,8 @@ import com.arcinks.flaretune.model.LyricDocument
 import com.arcinks.flaretune.model.LyricTranslationStatus
 import com.arcinks.flaretune.model.Song
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -23,6 +25,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.Call
 import okhttp3.Request
 import okhttp3.Response
 import java.io.File
@@ -48,7 +51,7 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
         openPartial: (DownloadRecord, File, Boolean) -> FileOutputStream?,
         promote: (String, () -> FileOutputStream?, () -> Boolean) -> Boolean,
         finalize: (DownloadRecord, File, Long) -> Boolean,
-        saveCover: (String?) -> Unit,
+        saveCover: suspend (String?) -> Unit,
         changed: () -> Unit,
     ) = worker.withLock {
         coroutineScope {
@@ -66,6 +69,7 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
                     val status = try {
                         if (!mayTransfer()) throw TransferInterrupted()
                         val song = resolveDownload(connection, loading.song)
+                        currentCoroutineContext().ensureActive()
                         val key = requireNotNull(OfflineMediaRepository.mediaKey(song))
                         val latest = current()?.takeIf { it.intentId == candidate.intentId &&
                             it.song.audioVersion == expectedVersion && it.status == OfflineDownloadStatus.DOWNLOADING }
@@ -97,6 +101,10 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
                         saveCover(song.coverUrl)
                         OfflineDownloadStatus.COMPLETE
                     } catch (cancelled: CancellationException) {
+                        current()?.takeIf {
+                            it.intentId == candidate.intentId && it.song.audioVersion == expectedVersion &&
+                                it.status == OfflineDownloadStatus.DOWNLOADING
+                        }?.let { replace(it, it.copy(status = OfflineDownloadStatus.QUEUED)) }
                         throw cancelled
                     } catch (_: InsufficientSpace) {
                         OfflineDownloadStatus.NO_SPACE
@@ -134,13 +142,16 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
         readMetadata(connection, source)
     }.getOrNull()
 
-    private fun resolveDownload(connection: ActiveConnection, target: Song): Song {
+    private suspend fun resolveDownload(connection: ActiveConnection, target: Song): Song {
         val song = connection.api.song(target.id)
-        val resolved = if (song.audioSizeBytes == null || OfflineMediaRepository.mediaKey(song) == null)
-            readMetadata(connection, song) else song
-        if (resolved.id != target.id || !OfflineMediaRepository.isSelfHosted(resolved) ||
-            !OfflineMediaRepository.isManagedAudioUrl(connection, resolved.audioUrl) ||
-            OfflineMediaRepository.mediaKey(resolved) == null || resolved.audioSizeBytes == null) throw IOException("Invalid media")
+        if (song.id != target.id || !OfflineMediaRepository.isSelfHosted(song) ||
+            !OfflineMediaRepository.isManagedAudioUrl(connection, song.audioUrl)) throw IOException("Invalid media")
+        val resolved = if (song.audioSizeBytes == null || OfflineMediaRepository.mediaKey(song) == null) {
+            val call = metadataCall(connection, song.audioUrl, song.audioVersion)
+            val metadata = call.executeCancellable { parseMetadata(it, song.audioVersion) }
+            song.copy(audioVersion = metadata.version, audioSizeBytes = metadata.size)
+        } else song
+        if (resolved.audioSizeBytes == null) throw IOException("Invalid media")
         return resolved
     }
 
@@ -148,33 +159,43 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
         if (!OfflineMediaRepository.isSelfHosted(song) || !OfflineMediaRepository.isManagedAudioUrl(connection, song.audioUrl)) {
             throw IOException("Unsupported download source")
         }
-        val request = mediaRequest(connection, song).head().build()
-        return connection.network.apiClient.newCall(request).execute().use { response ->
-            val version = response.header("ETag")?.strongAudioTag() ?: throw IOException("Missing media version")
-            val size = response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 } ?: throw IOException("Unknown media size")
-            if (!response.isSuccessful || (song.audioVersion != null && song.audioVersion != version)) {
-                throw IOException("Media metadata changed")
-            }
-            song.copy(audioVersion = version, audioSizeBytes = size)
-        }
+        val metadata = probeMedia(connection, song.audioUrl, song.audioVersion)
+        return song.copy(audioVersion = metadata.version, audioSizeBytes = metadata.size)
     }
 
-    private fun mediaRequest(connection: ActiveConnection, song: Song): Request.Builder = Request.Builder().url(song.audioUrl)
+    internal data class MediaMetadata(val version: String, val size: Long?)
+
+    fun probeMedia(connection: ActiveConnection, url: String, expectedVersion: String? = null): MediaMetadata =
+        metadataCall(connection, url, expectedVersion).execute().use { parseMetadata(it, expectedVersion) }
+
+    private fun metadataCall(connection: ActiveConnection, url: String, version: String?): Call {
+        if (!OfflineMediaRepository.isManagedAudioUrl(connection, url)) throw IOException("Unsupported media origin")
+        return connection.network.apiClient.newCall(mediaRequest(connection, url, version).head().build())
+    }
+
+    private fun parseMetadata(response: Response, expectedVersion: String?): MediaMetadata {
+        val version = response.header("ETag")?.strongAudioTag() ?: throw IOException("Missing media version")
+        val size = response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
+        if (!response.isSuccessful || (expectedVersion != null && expectedVersion != version)) throw IOException("Media metadata changed")
+        return MediaMetadata(version, size)
+    }
+
+    private fun mediaRequest(connection: ActiveConnection, url: String, version: String?): Request.Builder = Request.Builder().url(url)
         .header("X-FlareTune-Expected-Account", connection.auth.account.id).header("Accept-Encoding", "identity").apply {
-            song.audioVersion?.let { header("If-Match", it) }
+            version?.let { header("If-Match", it) }
         }
 
     private suspend fun transfer(connection: ActiveConnection, song: Song, pending: File, open: (Boolean) -> FileOutputStream?,
         permitted: () -> Boolean, changed: () -> Unit) {
         val bytes = requireNotNull(song.audioSizeBytes)
         val offset = pending.length()
-        val request = mediaRequest(connection, song).apply {
+        val request = mediaRequest(connection, song.audioUrl, song.audioVersion).apply {
             if (offset > 0) header("Range", "bytes=$offset-")
         }.build()
-        connection.network.apiClient.newCall(request).execute().use { response ->
+        val coroutine = currentCoroutineContext()
+        connection.network.apiClient.newCall(request).executeCancellable { response ->
             val responseOffset = verifyResponse(response, requireNotNull(song.audioVersion), offset, bytes)
             val input = response.body?.byteStream() ?: throw IOException("Missing media body")
-            val coroutine = currentCoroutineContext()
             (open(responseOffset > 0) ?: throw TransferInterrupted()).use { out ->
                 val buffer = ByteArray(COPY_BUFFER_SIZE)
                 var written = responseOffset
@@ -184,6 +205,7 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
                     if (!permitted()) throw TransferInterrupted()
                     val count = input.read(buffer, 0, minOf(buffer.size.toLong(), bytes - written).toInt())
                     if (count == -1) throw IOException("Truncated download")
+                    coroutine.ensureActive()
                     if (!permitted()) throw TransferInterrupted()
                     out.write(buffer, 0, count)
                     written += count
@@ -336,5 +358,21 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
         private const val COPY_BUFFER_SIZE = 64 * 1024
         private const val MAX_POLLS = 20
         private const val POLL_INTERVAL_MS = 3_000L
+    }
+}
+
+/** Keep close and file writes within the worker while cancelling a blocked socket as soon as its job stops. */
+internal suspend fun <T> Call.executeCancellable(block: (Response) -> T): T = coroutineScope {
+    val abort = launch(start = CoroutineStart.UNDISPATCHED) {
+        try { awaitCancellation() } finally { this@executeCancellable.cancel() }
+    }
+    try {
+        ensureActive()
+        execute().use(block)
+    } catch (error: IOException) {
+        ensureActive()
+        throw error
+    } finally {
+        abort.cancel()
     }
 }

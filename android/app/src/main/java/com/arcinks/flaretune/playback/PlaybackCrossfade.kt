@@ -51,6 +51,8 @@ internal class PlaybackCrossfade(
     private val elapsedRealtime: () -> Long,
     private val isCurrent: () -> Boolean,
     private val onTickRequested: () -> Unit = {},
+    private val resumeAfterBoundary: (ExoPlayer) -> Unit = { it.play() },
+    private val onAudibleFallback: (AudibleHandoff) -> Unit = {},
     private val onHandoff: (PlaybackLane, AudibleHandoff) -> Unit,
 ) : Player.Listener, AutoCloseable {
     private data class Candidate(
@@ -139,17 +141,32 @@ internal class PlaybackCrossfade(
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (playWhenReady) return
-        val prepared = candidate
-        if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && prepared?.outgoingStartMs != null &&
-            prepared.lane.player.isPlaying && !sleepingAtBoundary && isCurrent()) {
-            handoff(prepared, (prepared.lane.player.currentPosition - prepared.incomingStartMs).coerceAtLeast(0L))
-        } else {
-            val manual = manualDestination()?.takeIf { reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM }
+        if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM || sleepingAtBoundary || !isCurrent()) {
             invalidate()
-            if (manual != null && isCurrent() && !sleepingAtBoundary) {
-                active.player.seekTo(manual.first, manual.second)
-                active.player.play()
+            return
+        }
+        val player = active.player
+        val prepared = candidate?.takeIf { it.outgoingUid == player.windowUid() }
+        val audible = prepared?.takeIf { it.outgoingStartMs != null }?.let {
+            (it.lane.player.currentPosition - it.incomingStartMs).coerceAtLeast(0L)
+        }
+        if (prepared != null && audible != null && prepared.lane.player.isPlaying) {
+            handoff(prepared, audible)
+            return
+        }
+        // Media3 cleared playWhenReady for our temporary pause. Continue on the primary queue
+        // when the other lane has stopped rendering, keeping the part of its intro already heard.
+        val manual = manualDestination()
+        val destination = manual ?: prepared?.takeIf { it.requestedAtMs != null }?.let {
+            it.nextIndex to (it.targetPositionMs + (audible ?: 0L))
+        }
+        invalidate()
+        if (destination != null) {
+            if (manual == null && audible != null && audible > 0L) {
+                onAudibleFallback(AudibleHandoff(player.getMediaItemAt(destination.first).song(), destination.second, audible))
             }
+            player.seekTo(destination.first, destination.second)
+            resumeAfterBoundary(player)
         }
     }
 
@@ -162,9 +179,13 @@ internal class PlaybackCrossfade(
 
     fun manualSeek(index: Int, positionMs: Long): Boolean {
         val outgoing = active.player
-        if (closed || !isCurrent() || !outgoing.isPlaying || sleepingAtBoundary ||
+        if (
+            closed || !isCurrent() || !outgoing.isPlaying || sleepingAtBoundary ||
             index !in 0 until outgoing.mediaItemCount || index == outgoing.currentMediaItemIndex ||
-            outgoing.repeatMode == Player.REPEAT_MODE_ONE || outgoing.duration in 1 until 2 * MANUAL_FADE_MS) return false
+            outgoing.repeatMode == Player.REPEAT_MODE_ONE || outgoing.duration in 1 until 2 * MANUAL_FADE_MS
+        ) {
+            return false
+        }
         val targetSeconds = outgoing.getMediaItemAt(index).song().durationSeconds
         if (targetSeconds.isFinite() && targetSeconds > 0.0 && targetSeconds * 1000.0 < 2 * MANUAL_FADE_MS) return false
         val uid = outgoing.windowUid() ?: return false
@@ -274,8 +295,9 @@ internal class PlaybackCrossfade(
         val outgoing = active.player
         val incoming = prepared.lane.player
         val requested = prepared.requestedAtMs ?: return
+        val startupExpired = now - requested > MAX_START_LAG_MS
         if (!incoming.isPlaying || !outgoing.isPlaying) {
-            if (now - requested > MAX_START_LAG_MS || prepared.outgoingStartMs != null) {
+            if (startupExpired || prepared.outgoingStartMs != null) {
                 fallback(prepared, now)
             }
             return
@@ -283,7 +305,9 @@ internal class PlaybackCrossfade(
         val outgoingPosition = outgoing.currentPosition
         val audible = (incoming.currentPosition - prepared.incomingStartMs).coerceAtLeast(0L)
         if (prepared.outgoingStartMs == null && audible == 0L) {
-            if (now - requested > MAX_START_LAG_MS) fallback(prepared, now)
+            if (startupExpired) {
+                fallback(prepared, now)
+            }
             return
         }
         val firstPosition = prepared.outgoingStartMs ?: (outgoingPosition - audible).coerceAtLeast(0L).also {

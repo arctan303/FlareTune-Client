@@ -453,6 +453,65 @@ class PlaybackRoadmapTest {
         }
     }
 
+    @Test fun naturalBoundaryContinuesPrimaryQueueWhenMixedStandbyStartsBuffering() {
+        for (endReason in listOf(Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)) {
+            val next = track("b").copy(durationSeconds = 13.0)
+            val outgoing = TestEngine(listOf(track("a"), next)).apply { playWhenReady = true }
+            val standby = TestEngine(emptyList())
+            val outgoingLane = PlaybackLane(outgoing.player, PlaybackAudioProcessor())
+            val standbyLane = PlaybackLane(standby.player, PlaybackAudioProcessor())
+            var pending: AudibleHandoff? = null
+            val qualified = mutableListOf<Song>()
+            val tracker = QualifiedListeningTracker { qualified += it }
+            val fade = PlaybackCrossfade(outgoingLane, { standbyLane }, { 0L }, { true }, onAudibleFallback = { heard ->
+                assertNull(pending)
+                pending = heard
+            }) { _, _ ->
+                error("Buffering standby cannot take over")
+            }
+            outgoing.player.addListener(object : Player.Listener {
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    tracker.onMediaItemTransition()
+                    pending?.takeIf { it.song.id == mediaItem?.mediaId }?.let(tracker::seedAudibleHandoff)
+                    pending = null
+                }
+            })
+            try {
+                fade.adopt(AudioPlaybackSettings(crossfadeEnabled = true, crossfadeSeconds = 3))
+                outgoing.position = 26_000L
+                fade.tick()
+                outgoing.position = 27_000L
+                fade.tick()
+                outgoing.position = 29_100L
+                standby.position = 2_000L
+                fade.tick()
+                assertTrue(outgoing.player.pauseAtEndOfMediaItems)
+                assertTrue(standby.outputGain > 0f)
+                standby.playbackState = Player.STATE_BUFFERING
+
+                outgoing.position = 30_000L
+                outgoing.emitPause(endReason)
+
+                assertTrue(standby.released)
+                assertFalse(outgoing.player.pauseAtEndOfMediaItems)
+                assertEquals(1f, outgoing.outputGain, 0f)
+                val reachesBoundary = endReason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
+                assertEquals(reachesBoundary, outgoing.playWhenReady)
+                assertEquals(if (reachesBoundary) 1 else 0, outgoing.index)
+                assertEquals(if (reachesBoundary) 2_000L else 30_000L, outgoing.position)
+                assertNull(pending)
+                if (reachesBoundary) {
+                    val listening = PlaybackSnapshot(current = next, playing = true, durationMs = 13_000L)
+                    for (position in 2_000L..6_000L step 1_000L) tracker.observe(listening.copy(positionMs = position))
+                    assertTrue(qualified.isEmpty())
+                    tracker.observe(listening.copy(positionMs = 6_500L))
+                    tracker.observe(listening.copy(positionMs = 7_000L))
+                    assertEquals(listOf(next), qualified)
+                }
+            } finally { fade.close() }
+        }
+    }
+
     @Test fun learnedStartupLeadKeepsOneAndThreeSecondFadesAnchoredToTheNativeEnd() {
         for (seconds in listOf(1, 3)) for (actualStartup in listOf(100L, 350L)) {
             val outgoing = TestEngine(listOf(track("a"), track("b"))).apply { playWhenReady = true }
@@ -664,7 +723,8 @@ class PlaybackRoadmapTest {
                     listeners.toList().forEach { it.onTimelineChanged(timeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) }
                 }
                 "getPlaybackState" -> playbackState
-                "getPlayWhenReady", "isPlaying" -> playWhenReady
+                "getPlayWhenReady" -> playWhenReady
+                "isPlaying" -> playWhenReady && playbackState == Player.STATE_READY
                 "play" -> { playWhenReady = true }
                 "setPlayWhenReady" -> {
                     playWhenReady = args[0] as Boolean
@@ -688,6 +748,11 @@ class PlaybackRoadmapTest {
                 else -> error("Unexpected call ${method.name}")
             }
         } as ExoPlayer
+
+        fun emitPause(reason: Int) {
+            playWhenReady = false
+            listeners.toList().forEach { it.onPlayWhenReadyChanged(false, reason) }
+        }
 
         private fun emitSeek() {
             val events = Player.Events(FlagSet.Builder().add(Player.EVENT_MEDIA_ITEM_TRANSITION)

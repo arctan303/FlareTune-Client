@@ -9,6 +9,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.Build
+import android.os.PersistableBundle
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -20,6 +22,7 @@ import com.arcinks.flaretune.data.LyricRequestLane
 import com.arcinks.flaretune.model.LyricDocument
 import com.arcinks.flaretune.model.PlaylistDetail
 import com.arcinks.flaretune.model.Song
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +41,7 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.UUID
 
 /** Owns one offline catalog binding. Caches and downloads stay partitioned on disk. */
 @OptIn(UnstableApi::class)
@@ -65,7 +69,10 @@ class OfflineMediaRepository(context: Context) {
     private var binding: Binding? = null
     private val ownerEpochs = mutableMapOf<String, Long>()
     private var publishedBinding: Binding? = null
+    @Volatile private var uiVisible = false
     private var worker: Job? = null
+    private var backgroundWorker: Job? = null
+    private var backgroundFinishingWithoutRetry = false
     private var onlineObserver: Job? = null
     private val revoked = settings.getStringSet("revoked_owners", emptySet()).orEmpty().toMutableSet()
     val lyricRequests = LyricRequestLane(
@@ -85,7 +92,11 @@ class OfflineMediaRepository(context: Context) {
     )
     private val queue = OfflineDownloadQueue(lyricRequests)
 
-    private class Binding(val connection: ActiveConnection, val owner: String, val store: OfflineStore, var index: OfflineIndex? = null)
+    private class Binding(val connection: ActiveConnection, val owner: String, val store: OfflineStore, var index: OfflineIndex? = null) {
+        val retries = mutableMapOf<String, Any>()
+    }
+
+    private data class ScopedMediaVersion(val binding: Binding, val metadata: OfflineDownloadQueue.MediaMetadata)
 
     init {
         scope.launch { observeNetwork(context) }
@@ -145,6 +156,8 @@ class OfflineMediaRepository(context: Context) {
         publishedBinding = null
         worker?.cancel()
         worker = null
+        backgroundWorker?.cancel()
+        backgroundWorker = null
         onlineObserver?.cancel()
         onlineObserver = null
         mutableState.value = emptyState()
@@ -167,51 +180,130 @@ class OfflineMediaRepository(context: Context) {
         else emptyState().copy(retained = mutableState.value.retained)
     }
 
-    fun playbackDataSource(connection: ActiveConnection, upstream: DataSource.Factory, isCurrent: () -> Boolean): DataSource.Factory =
-        DataSource.Factory {
+    internal fun playbackDataSource(connection: ActiveConnection, upstream: DataSource.Factory, isCurrent: () -> Boolean) =
+        PlaybackSources(connection, upstream, isCurrent)
+
+    internal inner class PlaybackSources(
+        private val connection: ActiveConnection,
+        private val upstream: DataSource.Factory,
+        private val isCurrent: () -> Boolean,
+    ) : DataSource.Factory, AutoCloseable {
+        private val legacyVersions = mutableMapOf<String, ScopedMediaVersion>()
+        private val pendingProbes = mutableMapOf<Any, String>()
+        private var closed = false
+
+        private fun permits(active: Binding) = !closed && isCurrent() && authorized(active)
+
+        override fun createDataSource(): DataSource {
             val active = capture(connection)
-            RoutedAudioSource(
-                authorized = { active != null && isCurrent() && synchronized(lock) { authorized(active) } },
+            return RoutedAudioSource(
+                authorized = { active != null && synchronized(lock) { permits(active) } },
             ) { spec ->
-                playbackSource(requireNotNull(active), spec, upstream)
+                val owner = requireNotNull(active)
+                playbackSource(owner, spec, upstream) { occurrence, url -> legacyPlaybackKey(owner, occurrence, url) }
             }
         }
 
-    private fun playbackSource(active: Binding, spec: DataSpec, upstream: DataSource.Factory): Pair<DataSource, DataSpec> {
+        private fun legacyPlaybackKey(active: Binding, occurrence: String, url: String): String? {
+            val songId = legacySongId(occurrence) ?: return null
+            val probe = Any()
+            synchronized(lock) {
+                if (!permits(active)) throw IOException("Retired media connection")
+                legacyVersions[occurrence]?.takeIf { it.binding === active }?.let { return mediaKey(songId, it.metadata.version) }
+                if (!connection.network.onlineVerified.value) return null
+                // The loader can start before the first timeline notification. Record the probe
+                // before releasing the lock so a concurrent removal can invalidate that attempt.
+                pendingProbes[probe] = occurrence
+            }
+            val observed = runCatching { queue.probeMedia(connection, url) }.getOrNull()
+            val metadata = synchronized(lock) {
+                if (pendingProbes.remove(probe) == null || !permits(active)) throw IOException("Retired playback occurrence")
+                legacyVersions[occurrence]?.takeIf { it.binding === active }?.metadata
+                    ?: observed?.also { legacyVersions[occurrence] = ScopedMediaVersion(active, it) }
+            }
+            return metadata?.let { mediaKey(songId, it.version) }
+        }
+
+        fun retainPlaybackOccurrences(readKeys: () -> Set<String>) {
+            synchronized(lock) {
+                if (closed || legacyVersions.isEmpty() && pendingProbes.isEmpty()) return
+                val keys = readKeys()
+                legacyVersions.keys.retainAll(keys)
+                pendingProbes.values.retainAll(keys)
+            }
+        }
+
+        /** Save metadata from actual playback so complete stream spans survive cold start. */
+        fun rememberSong(song: Song, playbackKey: String? = null) {
+            val active = capture(connection) ?: return
+            if (!isSelfHosted(song) || !isManagedAudioUrl(connection, song.audioUrl)) return
+            val resolved = synchronized(lock) {
+                if (!permits(active)) return
+                if (mediaKey(song) != null) song else {
+                    if (playbackKey == null || legacySongId(playbackKey) != song.id) return
+                    val metadata = legacyVersions[playbackKey]?.takeIf { it.binding === active }?.metadata ?: return
+                    song.copy(audioVersion = metadata.version, audioSizeBytes = metadata.size)
+                }
+            }
+            val key = mediaKey(resolved) ?: return
+            scope.launch {
+                runCatching {
+                    update(active) { it.copy(songs = it.songs + (key to resolved)) }
+                    saveCover(active, resolved.coverUrl)
+                }
+            }
+        }
+
+        override fun close() {
+            synchronized(lock) {
+                closed = true
+                legacyVersions.clear()
+                pendingProbes.clear()
+            }
+        }
+    }
+
+    private fun playbackSource(
+        active: Binding,
+        spec: DataSpec,
+        upstream: DataSource.Factory,
+        legacyKey: (String, String) -> String?,
+    ): Pair<DataSource, DataSpec> {
         val connection = active.connection
         if (spec.uri.pendingPlaybackSongId() != null) throw PendingPlaybackSourceException()
         val local = spec.uri.scheme == LOCAL_SCHEME
+        val managed = isManagedAudioUrl(connection, spec.uri.toString())
         val key = spec.key?.takeIf { parseKey(it) != null } ?: spec.uri.toString().takeIf { local && parseKey(it) != null }
+            ?: spec.key?.takeIf { managed }?.let { legacyKey(it, spec.uri.toString()) }
         if (local && (key == null || key != spec.uri.toString())) throw IOException("Invalid local media URL")
-        if (key != null && (local || isManagedAudioUrl(connection, spec.uri.toString()))) {
+        if (key != null && (local || managed)) {
             completedFile(active, key)?.let { saved ->
                 return FileDataSource() to spec.buildUpon().setUri(Uri.fromFile(saved)).build()
             }
-            if (local || !connection.network.onlineVerified.value) {
-                if (!cacheEnabled || audioCache.completeLength(active.owner, key) == null) throw IOException("Media requires a network connection")
+            if ((local || !connection.network.onlineVerified.value) && cacheEnabled && audioCache.completeLength(active.owner, key) != null) {
                 return audioCache.source(active.owner) to spec.buildUpon().setKey(key).build()
             }
-            val version = requireNotNull(parseKey(key)).second
+            if (local && !online(active)) throw PendingPlaybackSourceException()
+            if (!connection.network.onlineVerified.value) throw IOException("Media requires a network connection")
+            val (songId, version) = requireNotNull(parseKey(key))
+            val uri = if (local) resolveLocalPlayback(active, songId, key) else spec.uri
             val checked = versionedUpstream(version, { isManagedAudioUrl(connection, it.toString()) }, upstream)
             val source = if (cacheEnabled) audioCache.source(active.owner, checked) else checked.createDataSource()
-            return source to spec.buildUpon().setKey(key).setFlags(spec.flags or DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION).build()
+            return source to spec.buildUpon().setUri(uri).setKey(key).setFlags(spec.flags or DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION).build()
         }
         if (local || !connection.network.onlineVerified.value) throw IOException("Media requires a verified session")
         return upstream.createDataSource() to spec
     }
 
-    /** Save metadata when the player starts a real song, so complete stream spans survive cold-start. */
-    fun rememberSong(connection: ActiveConnection, song: Song) {
-        val active = capture(connection) ?: return
-        val key = mediaKey(song) ?: return
-        if (song.audioUrl != localMediaUri(song) && !isManagedAudioUrl(connection, song.audioUrl)) return
-        if (song.audioUrl == localMediaUri(song)) return
-        scope.launch {
-            runCatching {
-                update(active) { it.copy(songs = it.songs + (key to song)) }
-                saveCover(active, song.coverUrl)
-            }
-        }
+    private fun resolveLocalPlayback(active: Binding, songId: String, key: String): Uri {
+        val connection = active.connection
+        val resolved = runCatching {
+            val song = connection.api.song(songId)
+            if (song.id != songId || !isSelfHosted(song) || !isManagedAudioUrl(connection, song.audioUrl)) return@runCatching null
+            if (song.audioVersion == null) queue.inspect(connection, song) else song
+        }.getOrNull()
+        if (resolved == null || mediaKey(resolved) != key) throw IOException("Selected recording is unavailable")
+        return Uri.parse(resolved.audioUrl)
     }
 
     fun localSong(song: Song): Song? = state.value.playableSongs.firstOrNull {
@@ -242,7 +334,7 @@ class OfflineMediaRepository(context: Context) {
         update(active) { index -> index.copy(playlists = index.playlists.filterNot { it.playlist.id == id }) }
     }
 
-    private fun savePlaylist(active: Binding, detail: PlaylistDetail) {
+    private suspend fun savePlaylist(active: Binding, detail: PlaylistDetail) {
         update(active) { index ->
             val at = index.playlists.indexOfFirst { it.playlist.id == detail.playlist.id }
             val before = index.playlists.getOrNull(at)
@@ -342,12 +434,14 @@ class OfflineMediaRepository(context: Context) {
             previousLyrics = previous?.lyrics ?: old?.previousLyrics,
         )
     }
-    suspend fun previewDownload(songs: List<Song>, connection: ActiveConnection? = null): OfflineDownloadEstimate {
-        val active = capture(connection) ?: return OfflineDownloadEstimate(0, 0, 0, songs.size, 0)
+    internal data class DownloadPreview(val estimate: OfflineDownloadEstimate, val songs: List<Song>)
+
+    internal suspend fun previewDownload(songs: List<Song>, connection: ActiveConnection? = null): DownloadPreview {
+        val active = capture(connection) ?: return DownloadPreview(OfflineDownloadEstimate(0, 0, 0, songs.size, 0), emptyList())
         return withContext(Dispatchers.IO) { estimate(active, songs) }
     }
 
-    private fun estimate(active: Binding, songs: List<Song>): OfflineDownloadEstimate {
+    private fun estimate(active: Binding, songs: List<Song>): DownloadPreview {
         val unique = songs.distinctBy { it.id }
         val eligible = unique.filter { candidate(active, it) }.map { song ->
             if ((song.audioSizeBytes == null || mediaKey(song) == null) && online(active))
@@ -361,7 +455,10 @@ class OfflineMediaRepository(context: Context) {
             (size - (partial?.length() ?: 0L)).coerceAtLeast(0L)
         } }
         val total = sizes.filterNotNull().fold(0L) { sum, size -> sum + size.coerceAtMost(Long.MAX_VALUE - sum) }
-        return OfflineDownloadEstimate(total, storageDirectory.immediatelyUsableBytes(), sizes.count { it == null }, unique.size - eligible.size, incomplete.size)
+        return DownloadPreview(
+            OfflineDownloadEstimate(total, storageDirectory.immediatelyUsableBytes(), sizes.count { it == null }, unique.size - eligible.size, incomplete.size),
+            eligible,
+        )
     }
 
     suspend fun enqueueDownloads(songs: List<Song>, allowMobileOnce: Boolean = false, connection: ActiveConnection? = null) {
@@ -389,32 +486,46 @@ class OfflineMediaRepository(context: Context) {
         scheduleBackgroundIfNeeded()
     }
 
-    suspend fun pauseDownload(songId: String, connection: ActiveConnection? = null) = mutateDownload(songId, capture(connection)) {
-        it.copy(
-            status = if (it.status == OfflineDownloadStatus.COMPLETE) it.status else OfflineDownloadStatus.PAUSED,
-            lyricsStatus = if (it.lyricsStatus == OfflineLyricsStatus.COMPLETE) it.lyricsStatus else OfflineLyricsStatus.PAUSED,
-            mobileOnce = false,
-        )
+    suspend fun pauseDownload(songId: String, connection: ActiveConnection? = null) {
+        val active = capture(connection) ?: return
+        synchronized(lock) { active.retries.remove(songId) }
+        mutateDownload(songId, active) {
+            it.copy(
+                status = if (it.status == OfflineDownloadStatus.COMPLETE) it.status else OfflineDownloadStatus.PAUSED,
+                lyricsStatus = if (it.lyricsStatus == OfflineLyricsStatus.COMPLETE) it.lyricsStatus else OfflineLyricsStatus.PAUSED,
+                mobileOnce = false,
+            )
+        }
     }
 
     suspend fun retryDownload(songId: String, allowMobileOnce: Boolean = false, connection: ActiveConnection? = null) {
         val active = capture(connection) ?: return
-        withContext(Dispatchers.IO) {
-            val expected = synchronized(lock) { if (authorized(active)) index(active).downloads[songId] else null }
-                ?: return@withContext
-            val fresh = if (online(active)) {
-                runCatching { active.connection.api.song(songId) }.getOrNull()?.let { song ->
-                    if (mediaKey(song) != null) song else queue.inspect(active.connection, song)
-                }?.takeIf { it.id == songId && isManagedAudioUrl(active.connection, it.audioUrl) }
-            } else null
-            update(active) { index ->
-                val current = index.downloads[songId]?.takeIf { it.intentId == expected.intentId } ?: return@update index
-                val revised = if (fresh == null) index else reconcileVersions(active, index, listOf(fresh))
-                val next = revised.downloads[songId] ?: current
-                revised.copy(downloads = revised.downloads + (songId to resume(asAvailable(active, next), allowMobileOnce)))
+        val request = Any()
+        synchronized(lock) { active.retries[songId] = request }
+        try {
+            withContext(Dispatchers.IO) {
+                val expected = synchronized(lock) {
+                    if (authorized(active) && active.retries[songId] === request) index(active).downloads[songId] else null
+                } ?: return@withContext
+                val fresh = if (online(active)) {
+                    runCatching { active.connection.api.song(songId) }.getOrNull()?.let { song ->
+                        if (mediaKey(song) != null) song else queue.inspect(active.connection, song)
+                    }?.takeIf { it.id == songId && isManagedAudioUrl(active.connection, it.audioUrl) }
+                } else null
+                currentCoroutineContext().ensureActive()
+                if (update(active) { index ->
+                    if (active.retries[songId] !== request) return@update index
+                    val current = index.downloads[songId]?.takeIf { it.intentId == expected.intentId } ?: return@update index
+                    val revised = if (fresh == null) index else reconcileVersions(active, index, listOf(fresh))
+                    val next = revised.downloads[songId] ?: current
+                    revised.copy(downloads = revised.downloads + (songId to resume(asAvailable(active, next), allowMobileOnce)))
+                }) {
+                    kickWorker()
+                    scheduleBackgroundIfNeeded()
+                }
             }
-            kickWorker()
-            scheduleBackgroundIfNeeded()
+        } finally {
+            synchronized(lock) { if (active.retries[songId] === request) active.retries.remove(songId) }
         }
     }
 
@@ -657,30 +768,36 @@ class OfflineMediaRepository(context: Context) {
     private fun localCover(active: Binding, url: String?): String? =
         url?.let { active.store.cover(it).takeIf(File::isFile) }?.let { Uri.fromFile(it).toString() }
 
-    private fun saveCover(active: Binding, url: String?) {
+    private suspend fun saveCover(active: Binding, url: String?) {
         val target = url?.toHttpUrlOrNull() ?: return
         val connection = active.connection
         if (!connection.network.address.sameOrigin(target) || !online(active)) return
         val file = active.store.cover(url)
         if (file.isFile) return
         val request = Request.Builder().url(target).header("X-FlareTune-Expected-Account", connection.auth.account.id).build()
-        runCatching {
-            connection.network.apiClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful || response.header("Content-Type")?.startsWith("image/") != true) return
-                val source = response.body?.source() ?: return
-                if (source.request(MAX_COVER_BYTES + 1)) return
+        try {
+            val coroutine = currentCoroutineContext()
+            connection.network.apiClient.newCall(request).executeCancellable { response ->
+                if (!response.isSuccessful || response.header("Content-Type")?.startsWith("image/") != true) return@executeCancellable
+                val source = response.body?.source() ?: return@executeCancellable
+                if (source.request(MAX_COVER_BYTES + 1)) return@executeCancellable
                 val bytes = source.readByteArray()
                 synchronized(lock) {
-                    if (!authorized(active) || file.isFile || bytesIn(active.store.covers) >= MAX_COVER_STORE_BYTES) return
+                    coroutine.ensureActive()
+                    if (!authorized(active) || file.isFile || bytesIn(active.store.covers) >= MAX_COVER_STORE_BYTES) return@executeCancellable
                     active.store.covers.mkdirs()
                     val pending = File.createTempFile("cover-", ".tmp", active.store.covers)
                     try {
                         pending.writeBytes(bytes)
-                        if (!pending.renameTo(file)) return
+                        if (!pending.renameTo(file)) return@executeCancellable
                     } finally { pending.delete() }
                 }
             }
             invalidate()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Cover images are optional for completed audio and saved playlists.
         }
     }
 
@@ -710,6 +827,7 @@ class OfflineMediaRepository(context: Context) {
             networkReady.complete(Unit)
             invalidate()
             kickWorker()
+            scheduleBackgroundIfNeeded()
         }
     }
 
@@ -730,61 +848,31 @@ class OfflineMediaRepository(context: Context) {
     private fun candidate(active: Binding, song: Song): Boolean = isSelfHosted(song) &&
         (song.audioUrl.isBlank() || song.audioUrl == localMediaUri(song) || isManagedAudioUrl(active.connection, song.audioUrl))
 
+    internal fun setUiVisible(visible: Boolean) {
+        synchronized(lock) {
+            uiVisible = visible
+            if (!visible) worker?.cancel()
+        }
+        if (visible) kickWorker() else scope.launch { scheduleBackgroundIfNeeded() }
+    }
+
     private fun kickWorker() {
         synchronized(lock) {
             val active = capture() ?: return
-            if (!online(active) || worker?.isActive == true) return
+            if (!uiVisible || !online(active) || worker != null) return
             val started = scope.launch {
-                queue.run(
-                    connection = active.connection,
-                    canContinue = { mobile -> online(active) && (mobile || connectivity.value.wifi) },
-                    read = { synchronized(lock) { if (authorized(active)) index(active).downloads.values.toList() else emptyList() } },
-                    replace = { before, after ->
-                        update(active) { current ->
-                            if (current.downloads[before.song.id] != before) current
-                            else current.copy(downloads = current.downloads + (before.song.id to after))
-                        }
-                    },
-                    replaceVersion = { before, song ->
-                        update(active) { index ->
-                            val live = index.downloads[before.song.id]
-                            if (live?.intentId != before.intentId || live.status != OfflineDownloadStatus.DOWNLOADING) index
-                            else {
-                                val next = reconcileVersions(active, index, listOf(song))
-                                val changed = next.downloads.getValue(song.id).copy(mobileOnce = live.mobileOnce)
-                                next.copy(downloads = next.downloads + (song.id to changed))
-                            }
-                        }
-                    },
-                    preparePartial = { record, key -> synchronized(lock) {
-                        if (!downloadCurrent(active, record)) null
-                        else {
-                            if (!active.store.downloads.isDirectory && !active.store.downloads.mkdirs()) throw IOException("Download directory unavailable")
-                            active.store.partial(key, record.intentId)
-                        }
-                    } },
-                    openPartial = { record, pending, append -> synchronized(lock) {
-                        if (downloadCurrent(active, record) && partialFile(active, record) == pending)
-                            FileOutputStream(pending, append) else null
-                    } },
-                    promote = { key, open, permitted ->
-                        val length = audioCache.completeLength(active.owner, key)
-                        if (length == null) false else queue.copyCache(audioCache.source(active.owner), key, length, open, permitted)
-                    },
-                    finalize = { record, temporary, bytes -> finalizeDownload(active, record, temporary, bytes) },
-                    saveCover = { saveCover(active, it) }, changed = ::invalidate,
-                )
+                runWorker(active) { mobile -> uiVisible && (mobile || connectivity.value.wifi) }
             }
             worker = started
             started.invokeOnCompletion { error ->
                 synchronized(lock) { if (worker === started) worker = null }
-                if (error == null && online(active)) {
+                if (uiVisible && online(active)) {
                     val actionable = synchronized(lock) {
                         authorized(active) && queue.actionable(index(active).downloads.values,
                             canContinue = { mobile -> mobile || connectivity.value.wifi })
                     }
-                    if (actionable) scope.launch {
-                        delay(5_000)
+                    if (actionable && (error == null || error is CancellationException)) scope.launch {
+                        if (error == null) delay(5_000)
                         kickWorker()
                     }
                 }
@@ -792,28 +880,118 @@ class OfflineMediaRepository(context: Context) {
         }
     }
 
-    private fun scheduleBackgroundIfNeeded() {
-        val active = capture() ?: return
-        val hasWork = synchronized(lock) {
-            authorized(active) && queue.actionable(index(active).downloads.values) { true }
-        }
-        if (!hasWork) return
-        val scheduler = scheduler ?: return
-        if (scheduler.allPendingJobs.any { it.id == OFFLINE_JOB_ID }) return
-        scheduler.schedule(JobInfo.Builder(OFFLINE_JOB_ID, jobComponent).setRequiredNetworkType(JobInfo.NETWORK_TYPE_UNMETERED).build())
+    private suspend fun runWorker(active: Binding, allowedNetwork: (Boolean) -> Boolean) {
+        val coroutine = currentCoroutineContext()
+        fun permitted(mobile: Boolean) = coroutine[Job]?.isActive == true && online(active) && allowedNetwork(mobile)
+        queue.run(
+            connection = active.connection,
+            canContinue = ::permitted,
+            read = { synchronized(lock) { if (authorized(active)) index(active).downloads.values.toList() else emptyList() } },
+            replace = { before, after ->
+                update(active) { current ->
+                    if (current.downloads[before.song.id] != before) current
+                    else current.copy(downloads = current.downloads + (before.song.id to after))
+                }
+            },
+            replaceVersion = { before, song ->
+                update(active) { index ->
+                    val live = index.downloads[before.song.id]
+                    if (live?.intentId != before.intentId || live.status != OfflineDownloadStatus.DOWNLOADING || !permitted(live.mobileOnce)) index
+                    else {
+                        val next = reconcileVersions(active, index, listOf(song))
+                        val changed = next.downloads.getValue(song.id).copy(mobileOnce = live.mobileOnce)
+                        next.copy(downloads = next.downloads + (song.id to changed))
+                    }
+                }
+            },
+            preparePartial = { record, key -> synchronized(lock) {
+                if (!downloadCurrent(active, record) || !permitted(record.mobileOnce)) null
+                else {
+                    if (!active.store.downloads.isDirectory && !active.store.downloads.mkdirs()) throw IOException("Download directory unavailable")
+                    active.store.partial(key, record.intentId)
+                }
+            } },
+            openPartial = { record, pending, append -> synchronized(lock) {
+                if (downloadCurrent(active, record) && partialFile(active, record) == pending && permitted(record.mobileOnce))
+                    FileOutputStream(pending, append) else null
+            } },
+            promote = { key, open, mayTransfer ->
+                val length = audioCache.completeLength(active.owner, key)
+                if (length == null) false else queue.copyCache(audioCache.source(active.owner), key, length, open, mayTransfer)
+            },
+            finalize = { record, temporary, bytes -> synchronized(lock) {
+                permitted(record.mobileOnce) && finalizeDownload(active, record, temporary, bytes)
+            } },
+            saveCover = { saveCover(active, it) }, changed = ::invalidate,
+        )
     }
 
-    /** A scheduled unmetered job can restore a queued owner after the system reclaims the process. */
-    internal suspend fun drainInBackground(connection: ActiveConnection): Boolean = withContext(Dispatchers.IO) {
-        networkReady.await()
-        if (!connectivity.value.wifi) return@withContext true
-        attach(connection)
-        val active = capture(connection) ?: return@withContext false
-        kickWorker()
-        val running = synchronized(lock) { worker }
-        running?.join()
+    private fun scheduleBackgroundIfNeeded() {
         synchronized(lock) {
-            authorized(active) && queue.actionable(index(active).downloads.values) { true }
+            val active = capture() ?: return
+            val records = index(active).downloads.values
+            if (!queue.actionable(records) { true }) return
+            val scheduler = scheduler ?: return
+            val allowMobile = queue.actionable(records) { it }
+            val existing = scheduler.allPendingJobs.firstOrNull { it.id == OFFLINE_JOB_ID }
+            // An in-process flow may upgrade a Wi-Fi job when the user permits a cellular download.
+            // Keep an existing ANY job until completion if its cellular work has already drained.
+            if (!backgroundFinishingWithoutRetry && existing != null && existing.extras.containsKey(JOB_ALLOW_MOBILE) &&
+                (!allowMobile || existing.extras.getBoolean(JOB_ALLOW_MOBILE))) return
+            if (scheduler.schedule(offlineDownloadJob(jobComponent, allowMobile)) == JobScheduler.RESULT_SUCCESS) {
+                backgroundFinishingWithoutRetry = false
+            }
+        }
+    }
+
+    internal suspend fun backgroundNetworkAvailable(): Boolean = withContext(Dispatchers.IO) {
+        networkReady.await()
+        val network = connectivity.value
+        network.wifi || network.connected && synchronized(lock) {
+            val active = capture() ?: return@synchronized false
+            queue.actionable(index(active).downloads.values) { it }
+        }
+    }
+
+    internal suspend fun revertExpiredMobileJob(): Boolean = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            val active = capture()
+            if (active?.index?.downloads?.values?.let { queue.actionable(it) { mobile -> mobile } } == true) return@synchronized false
+            // Replacing the scheduled job also stops the in-flight ANY attempt. A cold process
+            // has no mobile grants, so wait for Wi-Fi without carrying that attempt's retry backoff.
+            scheduler?.schedule(offlineDownloadJob(jobComponent, allowMobile = false)) == JobScheduler.RESULT_SUCCESS
+        }
+    }
+
+    internal fun finishBackgroundAttempt(shouldRetry: Boolean, finish: (Boolean) -> Unit) {
+        synchronized(lock) {
+            val pending = capture()?.index?.downloads?.values?.let { queue.actionable(it) { true } } == true
+            val retry = shouldRetry || pending
+            // An enqueue can run before JobScheduler removes the completed job from its list.
+            // It must be able to schedule over that old entry even when it looks identical.
+            backgroundFinishingWithoutRetry = !retry
+            finish(retry)
+        }
+    }
+
+    /** The queue is a child of the JobService attempt so stopping the job cancels its open transfer. */
+    internal suspend fun drainInBackground(connection: ActiveConnection): Boolean = withContext(Dispatchers.IO) {
+        if (!backgroundNetworkAvailable()) return@withContext true
+        val attempt = requireNotNull(currentCoroutineContext()[Job])
+        val active = synchronized(lock) {
+            attempt.ensureActive()
+            attach(connection)
+            val binding = capture(connection) ?: return@withContext false
+            backgroundWorker = attempt
+            binding
+        }
+        try {
+            runWorker(active) { mobile -> mobile || connectivity.value.wifi }
+            synchronized(lock) {
+                authorized(active) && queue.actionable(index(active).downloads.values) { true }
+            }
+        } finally {
+            synchronized(lock) { if (backgroundWorker === attempt) backgroundWorker = null }
         }
     }
 
@@ -845,7 +1023,6 @@ class OfflineMediaRepository(context: Context) {
 
     companion object {
         private const val LOCAL_SCHEME = "flaretune"
-        private const val OFFLINE_JOB_ID = 201123
         private const val LOCAL_AUTHORITY = "audio"
         private const val MIN_CACHE_BYTES = 16L * 1024 * 1024
         private const val MAX_CACHE_BYTES = 20L * 1024 * 1024 * 1024
@@ -860,8 +1037,21 @@ class OfflineMediaRepository(context: Context) {
         fun mediaKey(song: Song): String? {
             if (!isSelfHosted(song) || song.id.isBlank()) return null
             val version = song.audioVersion?.strongAudioTag() ?: return null
-            return Uri.Builder().scheme(LOCAL_SCHEME).authority(LOCAL_AUTHORITY)
-                .appendPath(song.id).appendPath(version).build().toString()
+            return mediaKey(song.id, version)
+        }
+
+        private fun mediaKey(id: String, version: String) = Uri.Builder().scheme(LOCAL_SCHEME).authority(LOCAL_AUTHORITY)
+            .appendPath(id).appendPath(version).build().toString()
+
+        internal fun legacyPlaybackOccurrence(song: Song): String? = song.takeIf {
+            isSelfHosted(it) && it.id.isNotBlank() && it.audioUrl.toHttpUrlOrNull()?.encodedPath?.startsWith("/media/") == true
+        }?.let { Uri.Builder().scheme(LOCAL_SCHEME).authority("legacy-audio").appendPath(it.id)
+            .appendPath(UUID.randomUUID().toString()).build().toString() }
+
+        private fun legacySongId(occurrence: String): String? = Uri.parse(occurrence).let { uri ->
+            if (uri.scheme == LOCAL_SCHEME && uri.authority == "legacy-audio" && uri.query == null && uri.fragment == null)
+                uri.pathSegments.takeIf { it.size == 2 }?.first()
+            else null
         }
 
         fun localMediaUri(song: Song): String? = mediaKey(song)
@@ -887,3 +1077,16 @@ class OfflineMediaRepository(context: Context) {
         private fun bytesIn(directory: File): Long = directory.listFiles().orEmpty().sumOf { if (it.isFile) it.length() else 0L }
     }
 }
+
+private const val OFFLINE_JOB_ID = 201123
+internal const val JOB_ALLOW_MOBILE = "allow_mobile_once"
+
+internal fun offlineDownloadJob(component: ComponentName, allowMobile: Boolean): JobInfo = JobInfo.Builder(OFFLINE_JOB_ID, component).apply {
+    setExtras(PersistableBundle().apply { putBoolean(JOB_ALLOW_MOBILE, allowMobile) })
+    if (!allowMobile && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        setRequiredNetwork(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build())
+    } else {
+        setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+    }
+}.build()

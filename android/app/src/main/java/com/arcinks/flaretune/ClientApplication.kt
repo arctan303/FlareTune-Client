@@ -96,6 +96,7 @@ class ClientApplication : Application() {
             cacheDir = cacheDir,
             expectedPackageName = packageName,
             currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
+            supportsInAppDownload = !BuildConfig.DEBUG,
             archiveValidator = GitHubAppUpdateRepository.androidArchiveValidator(
                 context = this,
                 expectedPackageName = packageName,

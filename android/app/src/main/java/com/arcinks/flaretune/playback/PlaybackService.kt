@@ -28,6 +28,7 @@ import com.arcinks.flaretune.MainActivity
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.BluetoothLyricsMode
+import com.arcinks.flaretune.offline.OfflineMediaRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -49,6 +50,7 @@ class PlaybackService : MediaSessionService() {
     private var activeConnection: ActiveConnection? = null
     private var network: com.arcinks.flaretune.data.SessionNetwork? = null
     private var playerListener: Player.Listener? = null
+    private var offlineSources: OfflineMediaRepository.PlaybackSources? = null
     private var qualifiedListening: QualifiedListeningTracker? = null
     private var systemControls: SystemMediaControls? = null
     private var sleepTimer: PlaybackSleepTimer? = null
@@ -90,8 +92,9 @@ class PlaybackService : MediaSessionService() {
             runtime.connection?.network === connection.network && connection.network.isActive &&
                 connection.auth.account.id == capturedId && !connection.auth.mustChangePassword
         }
-        val audioDataSource = runtime.offlineMedia?.playbackDataSource(connection, dataSource, isCurrent) ?: dataSource
-        val playbackSources = PlaybackSourceOverrides(audioDataSource)
+        val localSources = runtime.offlineMedia?.playbackDataSource(connection, dataSource, isCurrent)
+        offlineSources = localSources
+        val playbackSources = PlaybackSourceOverrides(localSources ?: dataSource)
         val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         fun createLane(): PlaybackLane {
@@ -134,7 +137,12 @@ class PlaybackService : MediaSessionService() {
         var audibleHandoff: AudibleHandoff? = null
         val transitionWakeups = Channel<Unit>(Channel.CONFLATED)
         val crossfade = PlaybackCrossfade(firstLane, ::createLane, SystemClock::elapsedRealtime, isCurrent,
-            onTickRequested = { transitionWakeups.trySend(Unit) }) { incoming, heard ->
+            onTickRequested = { transitionWakeups.trySend(Unit) },
+            resumeAfterBoundary = { this@PlaybackService.focus?.request(true) },
+            onAudibleFallback = { heard ->
+                observeListening(player)
+                audibleHandoff = heard
+            }) { incoming, heard ->
             observeListening(player)
             audibleHandoff = heard
             recovery.attach(incoming.player)
@@ -149,6 +157,7 @@ class PlaybackService : MediaSessionService() {
             player.focus = it
         }
         runtime.registerAuthorityRevocation(this) {
+            localSources?.close()
             recovery.close()
             crossfade.close()
             focus.stopped()
@@ -193,7 +202,7 @@ class PlaybackService : MediaSessionService() {
         val historyTracker = PlayedTrackTracker { song ->
             if (isCurrent()) {
                 runtime.history?.record(song)
-                runtime.offlineMedia?.rememberSong(connection, song)
+                localSources?.rememberSong(song, player.currentMediaItem?.localConfiguration?.customCacheKey)
             }
         }
         qualifiedListening = QualifiedListeningTracker { song ->
@@ -232,6 +241,15 @@ class PlaybackService : MediaSessionService() {
             }
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.size() == 1 && events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) return
+                if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
+                    localSources?.retainPlaybackOccurrences {
+                        buildSet {
+                            for (index in 0 until player.mediaItemCount) {
+                                player.getMediaItemAt(index).localConfiguration?.customCacheKey?.let(::add)
+                            }
+                        }
+                    }
+                }
                 historyTracker.observe(player.currentMediaItem?.song(), player.isPlaying)
                 saveQueue(player)
                 observeListening(player)
@@ -390,6 +408,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         (application as ClientApplication).playbackRuntime.unregisterAuthorityRevocation(this)
+        offlineSources?.close()
+        offlineSources = null
         connectivity?.close()
         connectivity = null
         recovery?.close()

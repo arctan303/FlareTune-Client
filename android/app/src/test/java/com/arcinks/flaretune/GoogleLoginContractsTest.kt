@@ -1,5 +1,7 @@
 package com.arcinks.flaretune
 
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -38,6 +40,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -89,9 +92,23 @@ class GoogleLoginContractsTest {
         assertEquals("music.example.com", uri.host)
         assertEquals("/auth/google/native/start", uri.path)
         assertEquals(challenge, uri.getQueryParameter("challenge"))
+        assertEquals("android-debug".takeIf { BuildConfig.DEBUG }, uri.getQueryParameter("client"))
 
-        assertTrue(GoogleAuthPkce.isCallbackUri(Uri.parse("flaretune://auth/google/callback?code=abc")))
+        val scheme = if (BuildConfig.DEBUG) "flaretune-debug" else "flaretune"
+        val otherScheme = if (BuildConfig.DEBUG) "flaretune" else "flaretune-debug"
+        val registeredUri = Uri.parse("$scheme://auth/google/callback?code=abc")
+        val otherUri = Uri.parse("$otherScheme://auth/google/callback?code=abc")
+        assertTrue(GoogleAuthPkce.isCallbackUri(registeredUri))
+        assertFalse(GoogleAuthPkce.isCallbackUri(otherUri))
+        assertFalse(GoogleAuthPkce.isCallbackUri(Uri.parse("$scheme://auth:81/google/callback")))
         assertFalse(GoogleAuthPkce.isCallbackUri(Uri.parse("https://music.example.com/auth/google/callback")))
+        val context = RuntimeEnvironment.getApplication()
+        fun handlers(callback: Uri) = context.packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_VIEW, callback).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(context.packageName),
+            PackageManager.MATCH_DEFAULT_ONLY,
+        ).map { it.activityInfo.name }
+        assertEquals(listOf(MainActivity::class.java.name), handlers(registeredUri))
+        assertTrue(handlers(otherUri).isEmpty())
     }
 
     @Test
@@ -110,7 +127,8 @@ class GoogleLoginContractsTest {
         val statusReq = server.takeRequest(5, TimeUnit.SECONDS)!!
         val googleReq = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/instance/status", statusReq.path)
-        assertEquals("/api/auth/google/status?client=android", googleReq.path)
+        val expectedClient = if (BuildConfig.DEBUG) "android-debug" else "android"
+        assertEquals("/api/auth/google/status?client=$expectedClient", googleReq.path)
 
         server.enqueue(response("""{"state":"ready"}"""))
         server.enqueue(
@@ -144,6 +162,11 @@ class GoogleLoginContractsTest {
         val probe401 = manager.probeGoogleStatus(server.url("/").toString())
         assertFalse(probe401.googleEnabled)
         assertFalse(probe401.googleNativeEnabled)
+
+        server.enqueue(response("""{"enabled":true}"""))
+        val legacyHost = manager.probeGoogleStatus(server.url("/").toString())
+        assertTrue(legacyHost.googleEnabled)
+        assertFalse(legacyHost.googleNativeEnabled)
 
         server.enqueue(response("""{"state":"ready"}"""))
         server.enqueue(response("""{"error":"google_failed"}""", code = 401))

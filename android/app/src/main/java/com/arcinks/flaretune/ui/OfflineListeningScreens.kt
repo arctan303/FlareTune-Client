@@ -231,11 +231,7 @@ internal fun OfflinePlaylistDetailPage(
     val detail = state.offline.playlists.firstOrNull { it.playlist.id == selected.id }
     val summary = detail?.playlist ?: selected
     val entries = detail?.entries.orEmpty()
-    val localTracks = remember(state.offline.playableSongs, entries) {
-        val byId = state.offline.playableSongs.associateBy { it.id }
-        entries.map { entry -> entry.song to byId[entry.song.id] }
-    }
-    val playable = remember(localTracks) { localTracks.mapNotNull { it.second } }
+    val playable = remember(entries) { entries.filter { it.canPlay }.map { it.song } }
     val offlineLabel = stringResource(R.string.ft_offline_needs_network)
     CollectionDetailScaffold(
         kindLabel = stringResource(R.string.ft_playlist_label),
@@ -257,22 +253,25 @@ internal fun OfflinePlaylistDetailPage(
         isEmpty = entries.isEmpty(),
         listTestTag = "offline_playlist_members",
     ) {
-        items(count = localTracks.size, key = { it }) { index ->
-            val (metadata, song) = localTracks[index]
+        items(count = entries.size, key = { it }) { index ->
+            val entry = entries[index]
+            val song = entry.song
             SongRow(
-                song = song ?: metadata,
+                song = song,
                 imageLoader = loader,
-                current = song != null && song.id == state.playback.current?.id,
+                current = entry.canPlay && state.playback.current?.let {
+                    song.id == it.id && song.audioVersion == it.audioVersion
+                } == true,
                 playing = state.playback.playing,
                 buffering = state.playback.buffering,
-                clickEnabled = song != null,
-                subtitleOverride = if (song == null) listOf(offlineLabel, metadata.artist).filter(String::isNotBlank).joinToString(" · ") else null,
-                showMenu = song != null,
-                modifier = Modifier.testTag("offline_member_${metadata.id}").semantics {
-                    if (song == null) stateDescription = offlineLabel
+                clickEnabled = entry.canPlay,
+                subtitleOverride = if (!entry.canPlay) listOf(offlineLabel, song.artist).filter(String::isNotBlank).joinToString(" · ") else null,
+                showMenu = entry.canPlay,
+                modifier = Modifier.testTag("offline_member_${song.id}").semantics {
+                    if (!entry.canPlay) stateDescription = offlineLabel
                 },
             ) {
-                if (song != null) actions.playSongs(playable, localTracks.take(index).count { it.second != null })
+                if (entry.canPlay) actions.playSongs(playable, entries.take(index).count { it.canPlay })
             }
         }
     }
@@ -297,9 +296,9 @@ internal fun downloadedAlbumGroups(songs: List<Song>): List<DownloadedGroup> = s
     }
 
 internal fun downloadedPlaylistGroups(playlists: List<PlaylistDetail>, songs: List<Song>): List<DownloadedGroup> {
-    val downloadsById = songs.associateBy { it.id }
+    val downloadsByVersion = songs.associateBy { it.id to it.audioVersion }
     return playlists.mapNotNull { detail ->
-        val tracks = detail.entries.mapNotNull { downloadsById[it.song.id] }
+        val tracks = detail.songs.mapNotNull { downloadsByVersion[it.id to it.audioVersion] }
         tracks.takeIf(List<Song>::isNotEmpty)?.let {
             DownloadedGroup(detail.playlist.id, detail.playlist.name, null, it)
         }

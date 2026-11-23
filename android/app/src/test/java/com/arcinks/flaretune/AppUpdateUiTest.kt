@@ -189,6 +189,28 @@ class AppUpdateUiTest {
     }
 
     @Test
+    fun browserOnlyReleaseOffersTheReleasePageWithoutAnInstallAction() {
+        val update = AppUpdateState(
+            currentVersion = "1.0.0-debug",
+            status = AppUpdateStatus.AVAILABLE,
+            dialogVisible = true,
+            availableRelease = release.copy(
+                supportsInAppDownload = false,
+                apkDownloadUrl = null,
+                apkSizeBytes = 0L,
+            ),
+        )
+        val state = ClientUiState(screen = ClientScreen.LIBRARY, destination = MainDestination.HOME,
+            username = "alice", accountName = "Alice", savedAccounts = accounts, songs = listOf(track), appUpdate = update)
+        rule.setContent { FlareTuneTheme { ClientApp(state = state, actions = BaseFakeUpdateUiActions()) } }
+        openSettingsFromHome()
+        rule.onNodeWithTag("app_update_open_release_button").assertIsDisplayed()
+        rule.onNodeWithTag("app_update_notes").assertIsDisplayed()
+        rule.onNodeWithTag("app_update_download_button").assertDoesNotExist()
+        rule.onNodeWithTag("app_update_install_button").assertDoesNotExist()
+    }
+
+    @Test
     fun appUpdateDialogRendersComparisonDownloadInstallPermissionErrorAndHighFontScale() {
         var downloadCalls = 0
         var cancelCalls = 0
