@@ -138,6 +138,32 @@ class ClientApiContractsTest {
         assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.songs("night", 0) }.failure)
     }
 
+    @Test fun searchPartialContinuationUsesServerOffsetWithoutChangingTheRequestedBatchSize() {
+        val api = api()
+        val externalId = "yt:12345678901"
+        fun searchPage(reason: String, songs: JSONArray, nextOffset: Int) = catalog(JSONObject()
+            .put("songs", songs).put("hasMore", true).put("nextOffset", nextOffset)
+            .put("sourceWarnings", JSONArray().put(JSONObject().put("source", "youtube")
+                .put("code", "unavailable").put("reason", reason))))
+
+        server.enqueue(response(searchPage("YOUTUBE_SEARCH_CONTINUATION_PARTIAL",
+            JSONArray().put(song(externalId).put("source", "youtube")), 20)))
+        val partial = api.songs("AI SCREAM!", 0)
+        assertEquals(listOf(externalId), partial.songs.map { it.id })
+        assertTrue(partial.partialSources)
+        assertTrue(partial.hasMore)
+        assertTrue(partial.retryContinuation)
+        assertEquals(20, partial.nextOffset)
+        assertEquals("50", take().requestUrl!!.queryParameter("limit"))
+
+        server.enqueue(response(searchPage("YOUTUBE_SEARCH_CONTINUATION_UNAVAILABLE", JSONArray().put(song()), 70)))
+        val fallback = api.songs("AI SCREAM!", partial.nextOffset)
+        assertTrue(fallback.partialSources)
+        assertTrue(fallback.hasMore)
+        assertFalse(fallback.retryContinuation)
+        assertEquals("20", take().requestUrl!!.queryParameter("offset"))
+    }
+
     @Test fun modernPlaylistsRetainRealFavoriteIdsArtworkRevisionAndAddedAtOrder() {
         val api = api()
         server.enqueue(response(member(JSONObject().put("playlists", JSONArray().put(summary("fav_unique", "favorite")).put(summary())))))

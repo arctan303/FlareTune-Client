@@ -399,7 +399,7 @@ class SidebarAndSettingsUiTest {
             rule.onNodeWithTag(tag).performClick()
             rule.waitForIdle()
         }
-        scrollAboveDockAndClick("settings_category_appearance")
+        scrollAboveDockAndClick("settings_category_general")
         scrollAboveDockAndClick("settings_theme_trigger")
         rule.onNodeWithTag("settings_theme_dark").performClick()
         rule.waitForIdle()
@@ -412,12 +412,6 @@ class SidebarAndSettingsUiTest {
         rule.onNodeWithTag("settings_theme_system").performClick()
         rule.waitForIdle()
         assertEquals(AppThemeMode.SYSTEM, actions.themeModeSet)
-
-        rule.onNodeWithTag("settings_back").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("settings_screen").assertIsDisplayed()
-
-        scrollAboveDockAndClick("settings_category_general")
         rule.onNodeWithText(rule.activity.getString(R.string.ft_settings_language_title)).assertIsDisplayed()
         scrollAboveDockAndClick("settings_language_trigger")
         rule.onNodeWithTag("settings_language_ja").performClick()
@@ -750,11 +744,8 @@ class SidebarAndSettingsUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("settings_category_general").assertIsSelected()
         rule.onNodeWithTag("settings_language").assertIsDisplayed()
-
-        rule.onNodeWithTag("settings_category_appearance").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("settings_category_appearance").assertIsSelected()
         rule.onNodeWithTag("settings_theme").assertIsDisplayed()
+        rule.onNodeWithTag("settings_category_appearance").assertDoesNotExist()
 
         rule.onNodeWithTag("settings_category_playback").performClick()
         rule.waitForIdle()
@@ -862,10 +853,6 @@ class SidebarAndSettingsUiTest {
         assertTrue(rule.onNodeWithTag("settings_language_trigger").getBoundsInRoot().height >= 48.dp)
         assertTrue(rule.onNodeWithTag("settings_language").getBoundsInRoot().right <= 390.dp)
 
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.waitForIdle()
-        rule.onNodeWithTag("settings_category_appearance").performScrollTo().performClick()
-        rule.waitForIdle()
         val themeTitleBounds = rule.onNodeWithTag("settings_theme_title").getBoundsInRoot()
         assertTrue("Theme title must not be squeezed at 200% fontScale (width=${themeTitleBounds.width})", themeTitleBounds.width >= 220.dp)
         assertTrue(rule.onNodeWithTag("settings_theme_trigger").getBoundsInRoot().height >= 48.dp)

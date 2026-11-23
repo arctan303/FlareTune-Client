@@ -492,13 +492,13 @@ fun PlaylistTargetSheet(
             ) {
                 Checkbox(checked = checked, onCheckedChange = null, enabled = enabled)
                 Column(Modifier.weight(1f)) {
-                    Text(playlist.name, style = MaterialTheme.typography.bodyLarge)
+                    Text(playlist.displayName(), style = MaterialTheme.typography.bodyLarge)
                     Text(pluralStringResource(R.plurals.ft_library_song_count, playlist.songCount, playlist.songCount), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
         visibleResults.forEach { result ->
-            val label = choices.firstOrNull { it.id == result.playlistId }?.name
+            val label = byId[result.playlistId]?.displayName()
                 ?: stringResource(R.string.ft_library_unknown_playlist)
             val message = when {
                 result.outcome == "applied" -> R.string.ft_library_target_applied
@@ -677,7 +677,7 @@ fun PlaylistOrderDialog(
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         modifier = Modifier.testTag("playlist_order_dialog"),
-        title = { Text(stringResource(R.string.ft_library_order_title, playlist.name)) },
+        title = { Text(stringResource(R.string.ft_library_order_title, playlist.displayName())) },
         text = {
             PlaylistOrderListContent(
                 controller = controller,
@@ -723,6 +723,7 @@ internal fun PlaylistActionsSheet(
     onDownload: (() -> Unit)? = null,
 ) {
     val isFav = playlist.kind == "favorite"
+    val name = playlist.displayName()
     val previewCovers = remember(playlist) { playlist.previewCovers }
     val subtitle = remember(playlist.songCount, playlist.description) {
         playlist.description.takeIf { it.isNotBlank() }
@@ -734,7 +735,7 @@ internal fun PlaylistActionsSheet(
             horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
         ) {
             PlaylistCoverArt(
-                name = playlist.name,
+                name = name,
                 customCoverUrl = playlist.customCoverUrl,
                 previewCovers = previewCovers,
                 isFavorite = isFav,
@@ -745,7 +746,7 @@ internal fun PlaylistActionsSheet(
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    playlist.name,
+                    name,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
@@ -774,9 +775,6 @@ internal fun PlaylistActionsSheet(
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
         val trackCount = detailTracks?.size ?: playlist.songCount
         val canManageTracks = !busy && !detailLoading
-        onDownload?.let {
-            LibraryActionRow(R.string.ft_offline_download, ClientIcons.Download, canManageTracks && trackCount > 0, "playlist_menu_download", it)
-        }
         if (detailTracks != null) {
             LibraryActionRow(
                 R.string.ft_listening_enqueue,
@@ -818,6 +816,9 @@ internal fun PlaylistActionsSheet(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
             LibraryActionRow(R.string.ft_listening_add_songs, ClientIcons.Plus, !busy, "playlist_menu_add", onAddSongs)
+        }
+        onDownload?.let {
+            LibraryActionRow(R.string.ft_offline_download, ClientIcons.Download, canManageTracks && trackCount > 0, "playlist_menu_download", it)
         }
         LibraryActionRow(R.string.ft_multiselect_manage, ClientIcons.Check, canManageTracks && trackCount > 0, "playlist_menu_multiselect", onMultiSelect)
         LibraryActionRow(R.string.ft_listening_edit_order, ClientIcons.DragHandle, canManageTracks && trackCount > 1, "playlist_menu_order", onEditOrder)
@@ -1085,7 +1086,7 @@ internal fun PlaylistOrderSheet(
             Modifier.fillMaxWidth().heightIn(max = 680.dp).navigationBarsPadding().nestedScroll(absorbBottom),
         ) {
             FlareSheetHeader(
-                title = stringResource(R.string.ft_library_order_title, playlist.name),
+                title = stringResource(R.string.ft_library_order_title, playlist.displayName()),
                 subtitle = pluralStringResource(R.plurals.ft_library_song_count, controller.draft.size, controller.draft.size),
                 onClose = onDismiss,
                 closeEnabled = !busy,

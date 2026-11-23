@@ -87,6 +87,50 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("library_playlist_created").assertExists()
     }
 
+    @Test
+    @Config(qualifiers = "ja-w390dp-h844dp-mdpi")
+    fun systemFavoritesUseJapaneseWhileAnIdenticallyNamedPersonalPlaylistKeepsItsName() {
+        val rawName = "我的收藏"
+        val localized = "お気に入り"
+        val system = favorites.copy(name = rawName)
+        val personal = regular.copy(name = rawName)
+        val playlists = listOf(system, personal)
+        render(fixture(MainDestination.HOME).copy(playlists = playlists))
+
+        rule.onNodeWithTag("home_favorites").assert(hasText(localized))
+        rule.onNodeWithTag("nav_library").performClick()
+        rule.onNodeWithTag("library_tab_favorites").assert(hasText(localized))
+        rule.onNodeWithTag("favorite_heart_cover", useUnmergedTree = true).assert(hasContentDescription(localized))
+        rule.onNodeWithTag("library_playlist_${personal.id}").assert(hasText(rawName))
+
+        rule.onNodeWithTag("library_tab_favorites").performClick()
+        rule.onNodeWithText(localized).assertIsDisplayed()
+        rule.onNodeWithTag("playlist_more_${system.id}").performClick()
+        rule.onNode(hasText(localized) and hasAnyAncestor(hasTestTag("playlist_actions_sheet"))).assertIsDisplayed()
+        rule.runOnIdle { assertEquals(rawName, controller.state.value.selectedPlaylist?.name) }
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w390dp-h844dp-mdpi")
+    fun storedFavoriteCollectionsAndQueueSourcesUseTheResourceName() {
+        val rawName = "我的收藏"
+        val collection = PlayedCollection(PlayedCollectionType.PLAYLIST, favorites.id, rawName,
+            trackCount = 2, kind = "favorite", playedAtMs = 1_700_000_000_000L)
+        val favoriteQueue = QueueSnapshot("fav-source", 1_700_000_000_000L, rawName, "favorites", songs, 0)
+        val personalQueue = favoriteQueue.copy(id = "custom-source", sourceType = "playlist")
+        render(fixture(MainDestination.HOME).copy(playedCollections = listOf(collection),
+            queueSnapshots = listOf(favoriteQueue, personalQueue)))
+
+        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
+        rule.onNodeWithTag("home_history").performClick()
+        rule.onNodeWithTag("history_tab_collections").performClick()
+        rule.onNodeWithTag("history_collection_${collection.key}").assert(hasText("Liked songs"))
+        rule.onNodeWithText(rawName).assertDoesNotExist()
+        rule.onNodeWithTag("history_tab_queues").performClick()
+        rule.onNode(hasText("Liked songs") and hasAnyAncestor(hasTestTag("history_queue_${favoriteQueue.id}"))).assertIsDisplayed()
+        rule.onNode(hasText("Playlist · $rawName") and hasAnyAncestor(hasTestTag("history_queue_${personalQueue.id}"))).assertIsDisplayed()
+    }
+
     @Test fun currentSongMenuTogglesRealFavoriteActionWithoutReplacingQueue() {
         render(fixture(MainDestination.SEARCH).copy(query = "first"))
         rule.onNodeWithTag("song_more_first").performClick()

@@ -815,7 +815,6 @@ private fun rememberDockSafeBringIntoViewSpec(bottomInset: Dp): BringIntoViewSpe
 private enum class SettingsCategory {
     PROFILE_ACCOUNTS,
     GENERAL,
-    APPEARANCE,
     PLAYBACK,
     STORAGE,
     ABOUT,
@@ -882,7 +881,6 @@ internal fun SettingsScreen(
                 null -> stringResource(R.string.ft_settings_title)
                 SettingsCategory.PROFILE_ACCOUNTS -> stringResource(R.string.ft_settings_section_accounts)
                 SettingsCategory.GENERAL -> stringResource(R.string.ft_settings_section_general)
-                SettingsCategory.APPEARANCE -> stringResource(R.string.ft_settings_section_appearance)
                 SettingsCategory.PLAYBACK -> stringResource(R.string.ft_settings_section_playback)
                 SettingsCategory.STORAGE -> stringResource(R.string.ft_settings_section_storage)
                 SettingsCategory.ABOUT -> stringResource(R.string.ft_settings_section_about)
@@ -1699,14 +1697,6 @@ private fun SettingsDirectoryPane(
             onClick = { onSelectCategory(SettingsCategory.GENERAL) },
         )
         SettingsCategoryRow(
-            icon = ClientIcons.Theme,
-            title = stringResource(R.string.ft_settings_section_appearance),
-            selected = selectedCategory == SettingsCategory.APPEARANCE,
-            showChevron = showChevrons,
-            tag = "settings_category_appearance",
-            onClick = { onSelectCategory(SettingsCategory.APPEARANCE) },
-        )
-        SettingsCategoryRow(
             icon = ClientIcons.Lyrics,
             title = stringResource(R.string.ft_settings_section_playback),
             selected = selectedCategory == SettingsCategory.PLAYBACK,
@@ -1964,11 +1954,7 @@ private fun SettingsDetailPane(
                     selected = state.appLanguage,
                     onSelect = actions::setAppLanguage,
                 )
-            }
-        }
-
-        SettingsCategory.APPEARANCE -> {
-            SettingsSectionCard(tag = "ft_settings_section_appearance") {
+                SettingsDivider()
                 SettingsThemeSelectorRow(
                     selected = state.themeMode,
                     onSelect = actions::setThemeMode,

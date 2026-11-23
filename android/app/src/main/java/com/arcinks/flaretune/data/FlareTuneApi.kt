@@ -241,8 +241,15 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         if (serverHasMore && next <= offset) invalidResponse()
         if (searching && data.has("nextOffset") && data.isNull("nextOffset") && serverHasMore) invalidResponse()
         val capped = data.opt("capped") as? Boolean ?: false
-        return SongPage(parseSongs(array), next, serverHasMore && next <= 2000 && !capped,
-            (data.optJSONArray("sourceWarnings")?.length() ?: 0) > 0, capped || (serverHasMore && next > 2000))
+        val hasMore = serverHasMore && next <= 2000 && !capped
+        val sourceWarnings = data.optJSONArray("sourceWarnings")
+        val warningCount = sourceWarnings?.length() ?: 0
+        val retryContinuation = searching && hasMore && (0 until warningCount).any { index ->
+            val warning = sourceWarnings?.optJSONObject(index)
+            warning != null && warning.opt("source") == "youtube" && warning.opt("reason") == "YOUTUBE_SEARCH_CONTINUATION_PARTIAL"
+        }
+        return SongPage(parseSongs(array), next, hasMore, warningCount > 0,
+            capped || (serverHasMore && next > 2000), retryContinuation)
     }
 
     override fun favorites(): List<Song> {

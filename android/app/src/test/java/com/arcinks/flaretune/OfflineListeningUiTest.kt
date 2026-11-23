@@ -85,6 +85,19 @@ class OfflineListeningUiTest {
         playlists = listOf(detail),
     )
 
+    @Test
+    @Config(qualifiers = "ko-w390dp-h844dp-mdpi")
+    fun cachedFavoriteDetailUsesTheCurrentLocale() {
+        val favorite = playlist.copy(id = "favorite-server-id", name = "我的收藏", kind = "favorite")
+        val state = ClientUiState(screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY,
+            selectedPlaylist = favorite, offline = fixture.copy(playlists = listOf(detail.copy(playlist = favorite))))
+        render { ClientApp(state, TestOfflineActions()) }
+
+        rule.onNodeWithTag("offline_playlist").assertIsDisplayed()
+        rule.onNodeWithText("즐겨찾기").assertIsDisplayed()
+        rule.onNodeWithText("我的收藏").assertDoesNotExist()
+    }
+
     @Test fun offlinePlaylistPreservesMembersAndQueuesOnlyCompleteTracks() {
         val state = ClientUiState(
             screen = ClientScreen.LIBRARY,
@@ -188,18 +201,44 @@ class OfflineListeningUiTest {
         rule.runOnIdle { assertEquals(first.id, actions.paused) }
     }
 
-    @Test fun libraryDownloadEntryShowsOnlyManualDownloadsInTrackAndPlaylistViews() {
+    @Test fun libraryDownloadEntryUsesPlaylistCardStyleAndPlaysDownloadedSongs() {
         val state = ClientUiState(screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY, offline = fixture)
         val actions = TestOfflineActions()
         render { ClientApp(state, actions) }
 
+        rule.onNodeWithTag("downloaded_playlist_cover", useUnmergedTree = true).assertIsDisplayed()
         rule.onNodeWithTag("library_downloads").performClick()
+        rule.onNodeWithTag("downloaded_playlist_cover").assertIsDisplayed()
+        rule.onNodeWithTag("downloads_play_all").assertIsDisplayed()
+        rule.onNodeWithTag("downloads_shuffle").assertIsDisplayed()
         rule.onNodeWithTag("offline_song_one").assertIsDisplayed()
         rule.onNodeWithTag("offline_song_three").assertDoesNotExist()
-        rule.onNodeWithTag("downloads_playlists").performClick()
-        rule.onNodeWithTag("downloaded_group_journey").performClick()
+        rule.onNodeWithTag("downloads_playlists").assertDoesNotExist()
         rule.onNodeWithTag("offline_song_one").performClick()
         rule.runOnIdle { assertEquals(listOf(first) to 0, actions.played) }
+        rule.onNodeWithTag("downloads_queue").performClick()
+        rule.onNodeWithTag("downloads_songs").performClick()
+        rule.onNodeWithTag("offline_song_one").assertIsDisplayed()
+    }
+
+    @Test fun playlistCardMenuPlacesQuickActionsAboveDownloadRow() {
+        val state = ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            destination = MainDestination.LIBRARY,
+            playlists = listOf(playlist),
+            offline = fixture.copy(connected = true),
+        )
+        val actions = TestOfflineActions()
+        render { ClientApp(state, actions) }
+
+        rule.onNodeWithTag("playlist_more_${playlist.id}").performClick()
+        rule.onNodeWithTag("playlist_actions_sheet").assertIsDisplayed()
+        val playBounds = rule.onNodeWithTag("playlist_menu_play").getBoundsInRoot()
+        val downloadBounds = rule.onNodeWithTag("playlist_menu_download").getBoundsInRoot()
+        assertTrue(
+            "Quick-action Play tile must sit above Download row (play=$playBounds, download=$downloadBounds)",
+            playBounds.bottom <= downloadBounds.top,
+        )
     }
 
     @Test fun loginCanCancelOrConfirmCleanupOfOneRetainedGroup() {

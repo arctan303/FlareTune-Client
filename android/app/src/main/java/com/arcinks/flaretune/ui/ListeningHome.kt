@@ -251,7 +251,7 @@ internal fun HomeScreen(
                     HomeHeroCardSpec(
                         key = "card-favorites",
                         tag = "home_favorites",
-                        title = favoritePlaylist?.name ?: stringResource(R.string.ft_liked_songs),
+                        title = stringResource(R.string.ft_liked_songs),
                         subtitle = favoriteSubtitle,
                         icon = ClientIcons.StarFilled,
                         accentColor = Color(0xFFEF3150),

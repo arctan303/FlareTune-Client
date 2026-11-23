@@ -322,6 +322,10 @@ internal fun AnimatedTrashIcon(
     }
 }
 
+@Composable
+internal fun PlaylistSummary.displayName(): String =
+    if (kind == "favorite") stringResource(R.string.ft_liked_songs) else name
+
 /**
  * Programmatically drawn coral-red five-pointed star on a crisp white canvas for the special
  * "Favorites / 我的收藏" playlist, matching the web `collection-star.svg` artwork.
@@ -379,8 +383,57 @@ internal fun FavoriteHeartCover(
 }
 
 /**
- * Playlist / favorite artwork renderer: supports special drawn heart cover for favorites,
- * custom cover, 2x2 multi-cover collage, single cover, and thematic gradient placeholder.
+ * Programmatically drawn emerald-green download emblem on a crisp white canvas for the special
+ * "Downloaded / 已下载" playlist entry, styled as a sibling to [FavoriteHeartCover].
+ */
+@Composable
+internal fun DownloadedCover(
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val minDim = minOf(w, h)
+        drawRect(color = Color(0xFFFFFFFF))
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(Color(0x16159D56), Color.Transparent),
+                center = Offset(w * 0.5f, h * 0.5f),
+                radius = minDim * 0.44f,
+            ),
+            radius = minDim * 0.44f,
+            center = Offset(w * 0.5f, h * 0.5f),
+        )
+        val s = minDim / 256f
+        val ox = (w - minDim) * 0.5f
+        val oy = (h - minDim) * 0.5f
+        val accent = Color(0xFF159D56)
+        val stroke = Stroke(width = 16f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+
+        val arrowPath = Path().apply {
+            moveTo(ox + 128f * s, oy + 66f * s)
+            lineTo(ox + 128f * s, oy + 148f * s)
+            moveTo(ox + 92f * s, oy + 116f * s)
+            lineTo(ox + 128f * s, oy + 152f * s)
+            lineTo(ox + 164f * s, oy + 116f * s)
+        }
+        drawPath(path = arrowPath, color = accent, style = stroke)
+
+        val trayPath = Path().apply {
+            moveTo(ox + 76f * s, oy + 162f * s)
+            lineTo(ox + 76f * s, oy + 174f * s)
+            quadraticTo(ox + 76f * s, oy + 186f * s, ox + 88f * s, oy + 186f * s)
+            lineTo(ox + 168f * s, oy + 186f * s)
+            quadraticTo(ox + 180f * s, oy + 186f * s, ox + 180f * s, oy + 174f * s)
+            lineTo(ox + 180f * s, oy + 162f * s)
+        }
+        drawPath(path = trayPath, color = accent, style = stroke)
+    }
+}
+
+/**
+ * Playlist / favorite / downloads artwork renderer: supports special drawn covers for favorites
+ * and downloads, custom cover, 2x2 multi-cover collage, single cover, and thematic gradient placeholder.
  */
 @Composable
 internal fun PlaylistCoverArt(
@@ -392,6 +445,7 @@ internal fun PlaylistCoverArt(
     modifier: Modifier = Modifier,
     radius: Dp = 14.dp,
     fallbackIcon: ImageVector = if (isFavorite) ClientIcons.Heart else ClientIcons.Music,
+    isDownloaded: Boolean = false,
 ) {
     val validPreviews = remember(previewCovers) { previewCovers.filter { it.isNotBlank() }.distinct() }
     val shape = RoundedCornerShape(radius)
@@ -407,7 +461,7 @@ internal fun PlaylistCoverArt(
             .background(bgBrush)
             .border(
                 0.7.dp,
-                if (isFavorite) Color(0x14000000) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                if (isFavorite || isDownloaded) Color(0x14000000) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
                 shape,
             ),
         contentAlignment = Alignment.Center,
@@ -418,6 +472,14 @@ internal fun PlaylistCoverArt(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("favorite_heart_cover")
+                        .semantics { contentDescription = name },
+                )
+            }
+            isDownloaded -> {
+                DownloadedCover(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("downloaded_playlist_cover")
                         .semantics { contentDescription = name },
                 )
             }
@@ -605,6 +667,7 @@ internal fun CollectionDetailScaffold(
     coverUrl: String? = null,
     previewCovers: List<String> = emptyList(),
     isFavorite: Boolean = false,
+    isDownloaded: Boolean = false,
     fallbackIcon: ImageVector = ClientIcons.Music,
     loader: ImageLoader?,
     topInset: Dp,
@@ -766,6 +829,7 @@ internal fun CollectionDetailScaffold(
                             customCoverUrl = coverUrl,
                             previewCovers = previewCovers,
                             isFavorite = isFavorite,
+                            isDownloaded = isDownloaded,
                             loader = loader,
                             fallbackIcon = fallbackIcon,
                             modifier = Modifier.widthIn(max = 248.dp).fillMaxWidth().aspectRatio(1f),
@@ -846,6 +910,7 @@ internal fun CollectionDetailScaffold(
                                         customCoverUrl = coverUrl,
                                         previewCovers = previewCovers,
                                         isFavorite = isFavorite,
+                                        isDownloaded = isDownloaded,
                                         loader = loader,
                                         fallbackIcon = fallbackIcon,
                                         modifier = Modifier.size(204.dp),
@@ -895,6 +960,7 @@ internal fun CollectionDetailScaffold(
                                         customCoverUrl = coverUrl,
                                         previewCovers = previewCovers,
                                         isFavorite = isFavorite,
+                                        isDownloaded = isDownloaded,
                                         loader = loader,
                                         fallbackIcon = fallbackIcon,
                                         modifier = Modifier.widthIn(max = 200.dp).fillMaxWidth().aspectRatio(1f),
@@ -1294,12 +1360,11 @@ internal fun PlayHistoryPage(
                                 val livePlaylist = if (collection.type == PlayedCollectionType.PLAYLIST) playlistLookup[collection.id] else null
                                 val cover = collection.coverUrl ?: liveAlbum?.coverUrl ?: livePlaylist?.customCoverUrl
                                 val previews = collection.previewCovers.ifEmpty { livePlaylist?.previewCovers.orEmpty() }
-                                val isFavorite = collection.kind == "favorite"
-                                val typeLabel = when {
-                                    isFavorite -> stringResource(R.string.ft_liked_songs)
-                                    collection.type == PlayedCollectionType.ALBUM -> stringResource(R.string.ft_album_label)
-                                    else -> stringResource(R.string.ft_playlist_label)
-                                }
+                                val isFavorite = collection.type == PlayedCollectionType.PLAYLIST && collection.kind == "favorite"
+                                val title = if (isFavorite) stringResource(R.string.ft_liked_songs) else collection.title
+                                val typeLabel = stringResource(
+                                    if (collection.type == PlayedCollectionType.ALBUM) R.string.ft_album_label else R.string.ft_playlist_label,
+                                )
                                 val playedAt = listeningTime(collection.playedAtMs, appLocale())
                                 val metaParts = buildList {
                                     add(typeLabel)
@@ -1315,7 +1380,7 @@ internal fun PlayHistoryPage(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     PlaylistCoverArt(
-                                        name = collection.title,
+                                        name = title,
                                         customCoverUrl = cover,
                                         previewCovers = previews,
                                         isFavorite = isFavorite,
@@ -1327,7 +1392,7 @@ internal fun PlayHistoryPage(
                                     Spacer(Modifier.width(14.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            collection.title,
+                                            title,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -1738,10 +1803,10 @@ private fun HistoryTabEmptyMessage(message: String) {
 
 @Composable
 private fun queueSnapshotSourceTitle(snapshot: QueueSnapshot): String {
+    if (snapshot.sourceType == "favorites") return stringResource(R.string.ft_liked_songs)
     val kind = when (snapshot.sourceType) {
         "album" -> stringResource(R.string.ft_album_label)
         "playlist" -> stringResource(R.string.ft_playlist_label)
-        "favorites" -> stringResource(R.string.ft_liked_songs)
         "artist" -> stringResource(R.string.ft_artist_label)
         "continue" -> stringResource(R.string.ft_continue_listening)
         "discovery" -> stringResource(R.string.ft_listening_random)
@@ -1752,7 +1817,7 @@ private fun queueSnapshotSourceTitle(snapshot: QueueSnapshot): String {
         else -> ""
     }
     return when {
-        snapshot.sourceLabel.isNotBlank() && kind.isNotBlank() && snapshot.sourceType != "favorites" ->
+        snapshot.sourceLabel.isNotBlank() && kind.isNotBlank() ->
             stringResource(R.string.ft_history_snapshot_source_named, kind, snapshot.sourceLabel)
         snapshot.sourceLabel.isNotBlank() -> snapshot.sourceLabel
         kind.isNotBlank() -> kind

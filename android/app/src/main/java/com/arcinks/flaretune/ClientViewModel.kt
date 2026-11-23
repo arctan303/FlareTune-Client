@@ -113,6 +113,7 @@ class ClientViewModel(
     private var requestRevision = 0L
     private var requestJob: Job? = null
     private var offset = 0
+    private var retrySongContinuation = false
     private var homeLibraryRevision = 0L
     private var homeLibraryJob: Job? = null
     private var albumOffset = 0
@@ -1514,7 +1515,7 @@ class ClientViewModel(
     override fun retrySearchSongs() {
         val ui = mutable.value
         if (ui.destination != MainDestination.SEARCH || ui.query.isBlank() || ui.loading || ui.loadingMore) return
-        load(true)
+        load(reset = !ui.hasMore || !retrySongContinuation)
     }
 
     override fun retrySearchArtists() {
@@ -1867,6 +1868,7 @@ class ClientViewModel(
         val requestedOffset = if (reset) 0 else offset
         val revision = ++requestRevision
         requestJob?.cancel()
+        retrySongContinuation = false
         mutable.value = snapshot.copy(loading = reset, loadingMore = !reset, notice = null)
         requestJob = viewModelScope.launch {
             try {
@@ -1881,6 +1883,7 @@ class ClientViewModel(
                 }
                 if (!valid(ticket, connection) || revision != requestRevision) return@launch
                 offset = page.nextOffset
+                retrySongContinuation = page.retryContinuation
                 mutable.value = mutable.value.copy(
                     songs = (if (reset) page.songs else mutable.value.songs + page.songs).distinctBy { it.id },
                     loading = false, loadingMore = false, hasMore = page.hasMore,
@@ -1889,8 +1892,10 @@ class ClientViewModel(
                         else -> null })
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (valid(ticket, connection) && revision == requestRevision)
+                if (valid(ticket, connection) && revision == requestRevision) {
+                    retrySongContinuation = !reset
                     mutable.value = mutable.value.copy(loading = false, loadingMore = false, notice = notice(error))
+                }
             }
         }
     }

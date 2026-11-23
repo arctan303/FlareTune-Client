@@ -23,7 +23,14 @@ data class Song(
     val canPlay: Boolean get() = audioUrl.isNotBlank()
 }
 
-data class SongPage(val songs: List<Song>, val nextOffset: Int, val hasMore: Boolean, val partialSources: Boolean = false, val capped: Boolean = false)
+data class SongPage(
+    val songs: List<Song>,
+    val nextOffset: Int,
+    val hasMore: Boolean,
+    val partialSources: Boolean = false,
+    val capped: Boolean = false,
+    val retryContinuation: Boolean = false,
+)
 data class Account(
     val id: String,
     val username: String,

@@ -1926,6 +1926,7 @@ private data class LibraryRowModel(
     val customCoverUrl: String?,
     val previewCovers: List<String>,
     val isFavorite: Boolean,
+    val isDownloaded: Boolean = false,
     val cardTag: String,
     val moreTag: String?,
     val onOpen: () -> Unit,
@@ -1977,6 +1978,19 @@ internal fun ListeningLibraryOverview(
     var sortMenuOpen by remember { mutableStateOf(false) }
     val mixed = state.personalLibrary.takeIf { state.offline.connected }
     val useMixedSort = mixed != null && filter != LibraryItemKind.PLAYLIST
+    val downloadsEntry = LibraryRowModel(
+        key = "downloads-entry",
+        name = stringResource(R.string.ft_offline_downloaded),
+        subtitle = pluralStringResource(R.plurals.ft_listening_tracks_count, state.offline.downloadedSongs.size, state.offline.downloadedSongs.size),
+        customCoverUrl = null,
+        previewCovers = emptyList(),
+        isFavorite = false,
+        isDownloaded = true,
+        cardTag = "library_downloads",
+        moreTag = null,
+        onOpen = onOpenDownloads,
+        onMore = null,
+    )
     val playlistRows = buildList {
         if (state.offline.connected && playlists.none { it.kind == "favorite" }) {
             add(
@@ -1998,7 +2012,7 @@ internal fun ListeningLibraryOverview(
             add(
                 LibraryRowModel(
                     key = playlist.id,
-                    name = playlist.name,
+                    name = playlist.displayName(),
                     subtitle = pluralStringResource(R.plurals.ft_listening_tracks_count, playlist.songCount, playlist.songCount),
                     customCoverUrl = playlist.customCoverUrl,
                     previewCovers = playlist.previewCovers,
@@ -2048,7 +2062,7 @@ internal fun ListeningLibraryOverview(
             kind = ref.kind,
         )
     }
-    val libraryEntries = if (mixed == null || filter == LibraryItemKind.PLAYLIST) playlistRows else {
+    val contentEntries = if (mixed == null || filter == LibraryItemKind.PLAYLIST) playlistRows else {
         val visible = mixedEntries.filter { filter == null || it.kind == filter }
         when (personalSort) {
             PersonalLibrarySort.CUSTOM -> visible
@@ -2061,6 +2075,11 @@ internal fun ListeningLibraryOverview(
                 visible.sortedByDescending { addedAt[it.key] ?: 0 }
             }
         }
+    }
+    val libraryEntries = if (mixed != null && filter in setOf(LibraryItemKind.ALBUM, LibraryItemKind.ARTIST)) {
+        contentEntries
+    } else {
+        contentEntries.toMutableList().apply { add(indexOfFirst { it.isFavorite } + 1, downloadsEntry) }
     }
 
     FrostedHeaderScaffold(
@@ -2234,7 +2253,7 @@ internal fun ListeningLibraryOverview(
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val useListLayout = maxWidth < 600.dp
             val showEmptyHint = !state.playlistsLoading &&
-                if (useMixedSort) libraryEntries.none { !it.isFavorite } else playlists.none { it.kind != "favorite" }
+                if (useMixedSort) contentEntries.none { !it.isFavorite } else playlists.none { it.kind != "favorite" }
             val emptyHint = stringResource(if (useMixedSort) R.string.ft_personal_library_empty else R.string.ft_empty_playlists)
 
             if (useListLayout) {
@@ -2244,13 +2263,6 @@ internal fun ListeningLibraryOverview(
                     contentPadding = PaddingValues(top = topClearance + 2.dp, bottom = bottomInset),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    item(key = "library_downloads_entry") {
-                        LibraryDownloadEntry(
-                            downloadedCount = state.offline.downloadedSongs.size,
-                            downloadBytes = state.offline.downloadBytes,
-                            onClick = onOpenDownloads,
-                        )
-                    }
                     if (state.offline.connected && state.playlistsNotice != null) {
                         item(key = "library-playlists-retry") {
                             ListeningRetry(state.playlistsNotice, actions::refreshPlaylists)
@@ -2288,13 +2300,6 @@ internal fun ListeningLibraryOverview(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "library_downloads_entry") {
-                        LibraryDownloadEntry(
-                            downloadedCount = state.offline.downloadedSongs.size,
-                            downloadBytes = state.offline.downloadBytes,
-                            onClick = onOpenDownloads,
-                        )
-                    }
                     if (state.offline.connected && state.playlistsNotice != null) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "library-playlists-retry") {
                             ListeningRetry(state.playlistsNotice, actions::refreshPlaylists)
@@ -2343,7 +2348,7 @@ internal fun ListeningLibraryOverview(
                 close = { editShelf = false },
             )
         } else ListeningShelfOrderSheet(
-            state, customPlaylists.map { LibraryOrderRow(it.id, it.name, playlist = it) }, state.playlistShelf?.revision,
+            state, customPlaylists.map { LibraryOrderRow(it.id, it.displayName(), playlist = it) }, state.playlistShelf?.revision,
             onSave = { keys, _ -> actions.replacePlaylistShelfOrder(keys) },
             close = { editShelf = false },
         )
@@ -2399,6 +2404,7 @@ private fun PlaylistListRow(
             customCoverUrl = item.customCoverUrl,
             previewCovers = item.previewCovers,
             isFavorite = item.isFavorite,
+            isDownloaded = item.isDownloaded,
             loader = loader,
             modifier = Modifier.size(58.dp),
             radius = if (item.kind == LibraryItemKind.ARTIST) 29.dp else 10.dp,
@@ -2460,6 +2466,7 @@ private fun PlaylistGridCard(
                 customCoverUrl = item.customCoverUrl,
                 previewCovers = item.previewCovers,
                 isFavorite = item.isFavorite,
+                isDownloaded = item.isDownloaded,
                 loader = loader,
                 modifier = Modifier.fillMaxSize(),
                 radius = if (item.kind == LibraryItemKind.ARTIST) 240.dp else 14.dp,
@@ -2725,7 +2732,7 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
 
     CollectionDetailScaffold(
         kindLabel = stringResource(R.string.ft_playlist_label),
-        title = playlist.name,
+        title = playlist.displayName(),
         subtitle = playlist.description.takeIf { it.isNotBlank() },
         metaLine = pluralStringResource(R.plurals.ft_listening_tracks_count, playlist.songCount, playlist.songCount),
         coverUrl = playlist.customCoverUrl ?: previewCovers.firstOrNull()?.takeIf { previewCovers.size < 4 },

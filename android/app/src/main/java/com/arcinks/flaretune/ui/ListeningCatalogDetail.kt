@@ -228,7 +228,7 @@ internal fun CatalogScreen(
             }
             val headerTitle = when {
                 searchPage -> stringResource(R.string.ft_search_page)
-                inPlaylistDetail -> selectedPlaylist.name
+                inPlaylistDetail -> selectedPlaylist.displayName()
                 inFavoritesDetail -> stringResource(R.string.ft_liked_songs)
                 else -> stringResource(R.string.ft_library_page)
             }
@@ -389,7 +389,7 @@ internal fun CatalogScreen(
                             }
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    favoritePlaylist?.name ?: stringResource(R.string.ft_liked_songs),
+                                    stringResource(R.string.ft_liked_songs),
                                     style = MaterialTheme.typography.titleLarge,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
