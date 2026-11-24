@@ -1,5 +1,6 @@
 package com.arcinks.flaretune.offline
 
+import com.arcinks.flaretune.data.InstanceAddress
 import com.arcinks.flaretune.data.putSongRelations
 import com.arcinks.flaretune.data.readSongRelations
 import com.arcinks.flaretune.data.writeAtomically
@@ -47,7 +48,7 @@ internal data class OfflineIndex(
     val pendingLyrics: Pair<String, String?>? = null,
 )
 
-internal class OfflineStore(val directory: File) {
+internal class OfflineStore(val directory: File, private val address: InstanceAddress? = null) {
     private val file = directory.resolve("library.json")
     val downloads = directory.resolve("downloads")
     val covers = directory.resolve("covers")
@@ -80,7 +81,7 @@ internal class OfflineStore(val directory: File) {
             )
             song.id to record
         }.toMap()
-        return OfflineIndex(songs, downloads, json.rows("playlists").map(::readPlaylist),
+        return OfflineIndex(songs, downloads, json.rows("playlists").map { readPlaylist(it, address) },
             json.text("pendingLyricsSong")?.let { it to json.text("pendingLyricsReference") })
     }
 
@@ -89,7 +90,7 @@ internal class OfflineStore(val directory: File) {
             .put("pendingLyricsSong", index.pendingLyrics?.first)
             .put("pendingLyricsReference", index.pendingLyrics?.second)
             .put("songs", JSONArray(index.songs.values.map(::writeSong)))
-            .put("playlists", JSONArray(index.playlists.map(::writePlaylist)))
+            .put("playlists", JSONArray(index.playlists.map { writePlaylist(it, address) }))
             .put("downloads", JSONArray(index.downloads.values.map { record ->
                 JSONObject().put("song", writeSong(record.song))
                     .put("status", record.status.name).put("lyricsStatus", record.lyricsStatus.name)
@@ -105,12 +106,12 @@ internal class OfflineStore(val directory: File) {
 
 private val INTENT_ID = Regex("[a-f0-9-]{36}")
 
-private fun JSONObject.text(key: String): String? = (opt(key) as? String)?.takeUnless { it.isBlank() }
-private fun JSONObject.rows(key: String): List<JSONObject> = optJSONArray(key)?.let { rows ->
+internal fun JSONObject.text(key: String): String? = (opt(key) as? String)?.takeUnless { it.isBlank() }
+internal fun JSONObject.rows(key: String): List<JSONObject> = optJSONArray(key)?.let { rows ->
     List(rows.length()) { i -> rows.getJSONObject(i) }
 }.orEmpty()
 
-private fun writeSong(song: Song): JSONObject = JSONObject()
+internal fun writeSong(song: Song): JSONObject = JSONObject()
     .put("id", song.id).put("title", song.title).put("artist", song.artist).put("album", song.album)
     .put("duration", song.durationSeconds).put("cover", song.coverUrl?.takeIf { it.startsWith("https://") })
     .put("language", song.language).put("version", song.audioVersion)
@@ -118,7 +119,7 @@ private fun writeSong(song: Song): JSONObject = JSONObject()
     .put("gain", song.trackGainDb).put("peak", song.trackPeak)
     .putSongRelations(song.id, SongRelations(song.source, song.artists, song.artistId, song.albumId))
 
-private fun readSong(row: JSONObject): Song {
+internal fun readSong(row: JSONObject): Song {
     val id = row.getString("id")
     val relations = row.readSongRelations(id)
     return Song(
@@ -131,27 +132,36 @@ private fun readSong(row: JSONObject): Song {
     )
 }
 
-private fun writePlaylist(detail: PlaylistDetail): JSONObject {
-    val playlist = detail.playlist
-    return JSONObject().put("id", playlist.id).put("name", playlist.name).put("kind", playlist.kind)
-        .put("description", playlist.description).put("revision", playlist.revision)
-        .put("createdAt", playlist.createdAt).put("updatedAt", playlist.updatedAt)
-        .put("cover", playlist.customCoverUrl?.takeIf { it.startsWith("https://") }).put("coverRevision", playlist.coverRevision)
+private fun writePlaylist(detail: PlaylistDetail, address: InstanceAddress?): JSONObject {
+    return writePlaylistSummary(detail.playlist.forOfflineBrowsing(address).copy(songCount = detail.entries.size))
         .put("entries", JSONArray(detail.entries.map { entry ->
-            JSONObject().put("song", writeSong(entry.song)).put("order", entry.sortOrder).put("addedAt", entry.addedAt)
+            JSONObject().put("song", writeSong(entry.song.forOfflineBrowsing(address))).put("order", entry.sortOrder).put("addedAt", entry.addedAt)
         }))
 }
 
-private fun readPlaylist(row: JSONObject): PlaylistDetail {
+private fun readPlaylist(row: JSONObject, address: InstanceAddress?): PlaylistDetail {
     val entries = row.rows("entries").map { entry ->
-        PlaylistSong(readSong(entry.getJSONObject("song")), entry.getInt("order"), entry.getLong("addedAt"))
+        PlaylistSong(readSong(entry.getJSONObject("song")).forOfflineBrowsing(address), entry.getInt("order"), entry.getLong("addedAt"))
     }
-    return PlaylistDetail(PlaylistSummary(
+    return PlaylistDetail(readPlaylistSummary(row, entries.size).forOfflineBrowsing(address), entries)
+}
+
+internal fun writePlaylistSummary(playlist: PlaylistSummary): JSONObject = JSONObject()
+    .put("id", playlist.id).put("name", playlist.name).put("kind", playlist.kind)
+    .put("description", playlist.description).put("revision", playlist.revision).put("songCount", playlist.songCount)
+    .put("createdAt", playlist.createdAt).put("updatedAt", playlist.updatedAt)
+    .put("cover", playlist.customCoverUrl).put("coverRevision", playlist.coverRevision)
+    .put("previewCovers", JSONArray(playlist.previewCovers))
+
+internal fun readPlaylistSummary(row: JSONObject, legacySongCount: Int = 0): PlaylistSummary {
+    val covers = row.optJSONArray("previewCovers")
+    return PlaylistSummary(
         id = row.getString("id"), name = row.getString("name"), kind = row.getString("kind"),
-        description = row.optString("description"), songCount = entries.size, revision = row.optLong("revision"),
+        description = row.optString("description"), songCount = row.optInt("songCount", legacySongCount), revision = row.optLong("revision"),
+        previewCovers = covers?.let { (0 until it.length()).map(it::getString) }.orEmpty(),
         customCoverUrl = row.text("cover"), coverRevision = row.optLong("coverRevision"),
         createdAt = row.optLong("createdAt"), updatedAt = row.optLong("updatedAt"),
-    ), entries)
+    )
 }
 
 private fun writeLyrics(document: LyricDocument): JSONObject = JSONObject()

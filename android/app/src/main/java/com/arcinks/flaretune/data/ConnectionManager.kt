@@ -342,6 +342,15 @@ class ConnectionManager(
         verificationLock.withLock { verifyCurrent(connection) }
     }
 
+    /** A transport failure on the current account asks the existing app-scoped loop to recheck it. */
+    internal fun requestVerification(connection: ActiveConnection) {
+        synchronized(lock) {
+            if (current !== connection || !connection.network.isActive || connection.network !in localRecovery) return
+            connection.network.setOnlineVerified(false)
+            mutableVerificationRequests.value = connection
+        }
+    }
+
     private suspend fun verifyCurrent(connection: ActiveConnection): OfflineSessionVerification {
         val api = connection.api as? FlareTuneApi ?: return OfflineSessionVerification.VERIFIED
         val origin = connection.network.address.origin

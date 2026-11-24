@@ -107,6 +107,25 @@ class HostMusicApiContractsTest {
         assertEquals("/api/account/playlists/favorite-real", take().path)
     }
 
+    @Test fun partialPrivateLibraryPayloadsCannotConfirmDeletesOrEmptyCollections() {
+        enqueue(member(JSONObject().put("playlists", JSONArray()).put("hasMore", true)))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.playlists() }.failure)
+        take()
+        enqueue(member(JSONObject().put("playlist", summary().put("songs", JSONArray().put(song("only-page"))))))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.playlist("p") }.failure)
+        take()
+        enqueue(member(JSONObject().put("revision", 4).put("items", JSONArray()).put("partial", true)))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.personalLibrary() }.failure)
+        take()
+
+        enqueue(member(JSONObject().put("playlists", JSONArray())))
+        assertEquals(emptyList<PlaylistSummary>(), api.playlists())
+        take()
+        enqueue(member(JSONObject().put("revision", 5).put("items", JSONArray())))
+        assertEquals(PersonalLibrary(5, emptyList()), api.personalLibrary())
+        take()
+    }
+
     @Test fun partialAppendRemainsTypedAndAllFiftyTargetsAreSupported() {
         enqueue(member(JSONObject().put("outcome", "partial").put("results", JSONArray()
             .put(JSONObject().put("playlistId", "p").put("outcome", "applied").put("addedSongIds", JSONArray().put("s")).put("noopSongIds", JSONArray()).put("revision", 4))

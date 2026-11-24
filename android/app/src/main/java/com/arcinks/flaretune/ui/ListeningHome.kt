@@ -119,7 +119,8 @@ internal fun HomeScreen(
     val scope = rememberCoroutineScope()
     val homeSongs = state.homeLibrarySongs.ifEmpty { state.songs }
     val homeLoading = state.homeLibraryLoading || (state.loading && homeSongs.isEmpty())
-    val hasDiscoverySection = state.discoverySongs.isNotEmpty() || state.discoveryLoading || state.discoveryNotice != null
+    val catalogNotice = state.notice.browseNotice()
+    val hasDiscoverySection = state.discoverySongs.isNotEmpty() || state.discoveryLoading || state.discoveryNotice.browseNotice() != null
 
     LaunchedEffect(scrollToTopNonce) {
         if (scrollToTopNonce > 0) scrollState.animateScrollTo(0)
@@ -346,10 +347,10 @@ internal fun HomeScreen(
                     }
                 }
 
-                state.notice?.let { notice ->
+                catalogNotice?.let { notice ->
                     InlineNotice(notice, actions::refresh)
                 }
-                state.homeRefreshNotice?.let { notice ->
+                state.homeRefreshNotice.browseNotice()?.let { notice ->
                     InlineNotice(notice, actions::refreshHome, tag = "home_refresh_retry")
                 }
                 if (continueListeningItems.isNotEmpty()) {
@@ -406,8 +407,8 @@ internal fun HomeScreen(
                     state.discoverySongs.isEmpty() && homeSongs.isEmpty()
                 ) {
                     EmptyContent(
-                        message = stringResource(if (state.notice != null) R.string.ft_unavailable else R.string.ft_empty_catalog),
-                        retry = if (state.notice != null) actions::refresh else null,
+                        message = stringResource(if (catalogNotice != null) R.string.ft_unavailable else R.string.ft_empty_catalog),
+                        retry = if (catalogNotice != null) actions::refresh else null,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
                     )
                 }
@@ -429,6 +430,10 @@ internal fun DiscoverScreen(
 ) {
     val listeningInteractions = LocalListeningInteractions.current
     val listState = rememberLazyListState()
+    val songNotice = state.notice.browseNotice()
+    val artistNotice = state.artistsNotice.browseNotice()
+    val albumNotice = state.albumsNotice.browseNotice()
+    val hasFailure = songNotice != null || artistNotice != null || albumNotice != null
     LaunchedEffect(scrollToTopNonce) {
         if (scrollToTopNonce > 0) {
             if (listState.firstVisibleItemIndex > 4) {
@@ -461,13 +466,13 @@ internal fun DiscoverScreen(
                     )
                 }
             }
-            state.notice?.let { notice ->
+            songNotice?.let { notice ->
                 item(key = "discover-song-notice") { InlineNotice(notice, actions::refresh) }
             }
-            state.artistsNotice?.let { notice ->
+            artistNotice?.let { notice ->
                 item(key = "discover-artist-notice") { InlineNotice(notice, actions::refresh) }
             }
-            state.albumsNotice?.let { notice ->
+            albumNotice?.let { notice ->
                 item(key = "discover-album-notice") { InlineNotice(notice, actions::refresh) }
             }
             if (state.artists.isNotEmpty() || state.artistsLoading) {
@@ -545,8 +550,8 @@ internal fun DiscoverScreen(
             ) {
                 item(key = "discover-empty") {
                     EmptyContent(
-                        message = stringResource(if (state.notice != null || state.albumsNotice != null || state.artistsNotice != null) R.string.ft_unavailable else R.string.ft_empty_catalog),
-                        retry = if (state.notice != null || state.albumsNotice != null || state.artistsNotice != null) actions::refresh else null,
+                        message = stringResource(if (hasFailure) R.string.ft_unavailable else R.string.ft_empty_catalog),
+                        retry = if (hasFailure) actions::refresh else null,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
                     )
                 }
@@ -741,7 +746,7 @@ internal fun HomeAllSongsScreen(
                             wrap = true,
                         )
                         ListeningSongSortRow(state, actions, wrap = true)
-                        state.notice?.let { InlineNotice(it, actions::refresh, "list_retry") }
+                        state.notice.browseNotice()?.let { InlineNotice(it, actions::refresh, "list_retry") }
                     }
                     VerticalDivider(
                         modifier = Modifier.fillMaxHeight(),
@@ -769,7 +774,7 @@ internal fun HomeAllSongsScreen(
                     counts = state.languageCounts,
                 )
                 ListeningSongSortRow(state, actions)
-                state.notice?.let { InlineNotice(it, actions::refresh, "list_retry") }
+                state.notice.browseNotice()?.let { InlineNotice(it, actions::refresh, "list_retry") }
                 SongFeed(
                     state = state,
                     actions = actions,

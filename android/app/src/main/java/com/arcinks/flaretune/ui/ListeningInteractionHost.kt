@@ -1,5 +1,6 @@
 package com.arcinks.flaretune.ui
 
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,6 +12,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -35,6 +37,8 @@ internal sealed interface SongMenuSource {
 }
 
 private data class SongMenuTarget(val song: Song, val source: SongMenuSource)
+
+private fun ClientUiState.interactionOwner(): String = navigationIdentity ?: instanceUrl + "\n" + username
 
 private fun ClientUiState.canRemovePlaylistSong(playlistId: String, songId: String): Boolean =
     offline.connected && selectedPlaylist?.let { it.id == playlistId && it.kind != "favorite" } == true &&
@@ -107,14 +111,17 @@ internal fun ListeningInteractionHost(
     var submittedVersion by remember { mutableStateOf<Long?>(null) }
     var keepSheetOpenAfterMutation by remember { mutableStateOf(false) }
     var pendingFeedback by remember { mutableStateOf<String?>(null) }
-    var coverTarget by remember { mutableStateOf<Pair<String, PlaylistSummary>?>(null) }
+    var coverTargetOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var coverTargetPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickedCoverUri by remember { mutableStateOf<Uri?>(null) }
+    var coverAccountResolved by remember { mutableStateOf(state.screen != ClientScreen.RESTORING) }
     val songActionsDismiss = remember { FlareSheetDismissHandle() }
     val targetDismiss = remember { FlareSheetDismissHandle() }
     val orderDismiss = remember { FlareSheetDismissHandle() }
     val playlistOptionsDismiss = remember { FlareSheetDismissHandle() }
     val pickerDismiss = remember { FlareSheetDismissHandle() }
     val latestState by rememberUpdatedState(state)
-    val owner = state.navigationIdentity ?: state.instanceUrl + "\n" + state.username
+    val owner = state.interactionOwner()
 
     fun closeEditors() {
         song = null; targetSongs = null; playlistOptions = null; formOpen = false
@@ -177,17 +184,39 @@ internal fun ListeningInteractionHost(
             actions.openPlaylist(target)
         }
     }
+    fun clearCoverRequest() {
+        coverTargetPlaylistId = null
+        coverTargetOwner = null
+        pickedCoverUri = null
+    }
     val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        val target = coverTarget
-        coverTarget = null
-        val current = latestState
-        if (uri != null && target != null && current.screen == ClientScreen.LIBRARY
-            && target.first == current.instanceUrl + "\n" + current.username) {
-            submit { actions.setPlaylistCover(target.second, uri.toString()) }
+        if (uri == null || coverTargetPlaylistId == null) clearCoverRequest()
+        else pickedCoverUri = uri
+    }
+    val coverPlaylist = state.playlists.firstOrNull { it.id == coverTargetPlaylistId }
+        ?: state.selectedPlaylist?.takeIf { it.id == coverTargetPlaylistId && it.name.isNotBlank() }
+    LaunchedEffect(state.screen, owner, coverPlaylist, pickedCoverUri, state.libraryMutationBusy) {
+        // Only initial restoration can inherit a picker request from a prior Activity.
+        if (state.screen == ClientScreen.RESTORING && !coverAccountResolved) return@LaunchedEffect
+        coverAccountResolved = true
+        if (state.screen != ClientScreen.LIBRARY || coverTargetOwner != owner) {
+            // Reserve the launcher until its result arrives, even after invalidating the target.
+            coverTargetPlaylistId = null
+            if (pickedCoverUri != null) clearCoverRequest()
+            return@LaunchedEffect
+        }
+
+        val uri = pickedCoverUri ?: return@LaunchedEffect
+        val playlist = coverPlaylist ?: return@LaunchedEffect
+        if (state.libraryMutationBusy) return@LaunchedEffect
+        clearCoverRequest()
+        if (playlist.kind != "favorite") {
+            submit { actions.setPlaylistCoverForOwner(playlist, uri.toString(), owner) }
         }
     }
     LaunchedEffect(state.screen, owner) {
-        closeEditors(); coverTarget = null; artistChoices = emptyList()
+        closeEditors()
+        artistChoices = emptyList()
         artistsOpen = false; albumsOpen = false
     }
     LaunchedEffect(state.libraryMutationVersion) {
@@ -506,12 +535,24 @@ internal fun ListeningInteractionHost(
         val latestTarget = detailTarget
             ?: state.playlists.firstOrNull { it.id == target.id }
             ?: target
+        val networkRequired = stringResource(R.string.ft_offline_needs_network)
+        fun requirePlaylistConnection(edit: () -> Unit): () -> Unit = {
+            if (latestState.offline.connected) {
+                edit()
+            } else {
+                playlistOptionsDismiss.dismiss {
+                    playlistOptions = null
+                    onFeedback(networkRequired)
+                }
+            }
+        }
         PlaylistActionsSheet(
             playlist = latestTarget,
             loader = imageLoader,
             busy = state.libraryMutationBusy,
             detailTracks = state.selectedPlaylistEntries.takeIf { detailTarget != null },
             detailLoading = detailTarget != null && state.playlistLoading,
+            resolveTracksOnPlayback = state.playlistFromCache || !state.offline.connected,
             onPlayAll = {
                 actions.playPlaylist(latestTarget)
                 playlistOptionsDismiss.dismiss { playlistOptions = null }
@@ -524,7 +565,7 @@ internal fun ListeningInteractionHost(
                 actions.enqueuePlaylist(latestTarget)
                 playlistOptionsDismiss.dismiss { playlistOptions = null }
             },
-            onAddSongs = {
+            onAddSongs = requirePlaylistConnection {
                 playlistOptionsDismiss.dismiss {
                     playlistOptions = null
                     openSongPicker(latestTarget)
@@ -536,14 +577,14 @@ internal fun ListeningInteractionHost(
                     interactions.requestPlaylistMultiSelect(latestTarget)
                 }
             },
-            onEditOrder = {
+            onEditOrder = requirePlaylistConnection {
                 playlistOptionsDismiss.dismiss {
                     playlistOptions = null
                     openOrderEditor(latestTarget)
                 }
             },
             onEditInfo = if (latestTarget.kind != "favorite") {
-                {
+                requirePlaylistConnection {
                     playlistOptionsDismiss.dismiss {
                         formPlaylist = latestTarget
                         formOpen = true
@@ -552,17 +593,21 @@ internal fun ListeningInteractionHost(
                 }
             } else null,
             onChangeCover = if (latestTarget.kind != "favorite") {
-                {
-                    coverTarget = owner to latestTarget
-                    coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    playlistOptionsDismiss.dismiss { playlistOptions = null }
+                requirePlaylistConnection {
+                    if (coverTargetOwner == null || pickedCoverUri != null) {
+                        pickedCoverUri = null
+                        coverTargetOwner = owner
+                        coverTargetPlaylistId = latestTarget.id
+                        coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        playlistOptionsDismiss.dismiss { playlistOptions = null }
+                    }
                 }
             } else null,
             onResetCover = if (latestTarget.kind != "favorite" && latestTarget.customCoverUrl != null) {
-                { submit { actions.clearPlaylistCover(latestTarget) } }
+                requirePlaylistConnection { submit { actions.clearPlaylistCover(latestTarget) } }
             } else null,
             onDelete = if (latestTarget.kind != "favorite") {
-                {
+                requirePlaylistConnection {
                     playlistOptionsDismiss.dismiss {
                         confirmingPlaylist = latestTarget
                         playlistOptions = null

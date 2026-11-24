@@ -18,18 +18,22 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.arcinks.flaretune.model.Album
+import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.PlaylistDetail
 import com.arcinks.flaretune.model.PlaylistSong
 import com.arcinks.flaretune.model.PlaylistSummary
@@ -54,7 +58,9 @@ import com.arcinks.flaretune.ui.DownloadsPage
 import com.arcinks.flaretune.ui.DownloadsTab
 import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.MainDestination
-import com.arcinks.flaretune.ui.downloadedPlaylistGroups
+import com.arcinks.flaretune.ui.PlaybackFeedbackEvent
+import com.arcinks.flaretune.ui.PlaybackFeedbackKind
+import com.arcinks.flaretune.ui.PlaylistSongSortMode
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -90,55 +96,156 @@ class OfflineListeningUiTest {
     fun cachedFavoriteDetailUsesTheCurrentLocale() {
         val favorite = playlist.copy(id = "favorite-server-id", name = "我的收藏", kind = "favorite")
         val state = ClientUiState(screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY,
-            selectedPlaylist = favorite, offline = fixture.copy(playlists = listOf(detail.copy(playlist = favorite))))
+            playlists = listOf(favorite), selectedPlaylist = favorite, playlistFromCache = true,
+            selectedPlaylistEntries = detail.entries, offline = fixture)
         render { ClientApp(state, TestOfflineActions()) }
 
-        rule.onNodeWithTag("offline_playlist").assertIsDisplayed()
+        rule.onNodeWithTag("playlist_detail_tracks").assertIsDisplayed()
         rule.onNodeWithText("즐겨찾기").assertIsDisplayed()
         rule.onNodeWithText("我的收藏").assertDoesNotExist()
     }
 
-    @Test fun offlinePlaylistPreservesMembersAndQueuesOnlyCompleteTracks() {
-        val state = ClientUiState(
+    @Test fun cachedPlaylistShowsOrdinaryRowsAndPresentsFeedbackOnlyAfterATap() {
+        val state = mutableStateOf(ClientUiState(
             screen = ClientScreen.LIBRARY,
             destination = MainDestination.LIBRARY,
             selectedPlaylist = playlist,
-            offline = fixture,
-        )
-        val actions = TestOfflineActions()
-        render { ClientApp(state, actions) }
+            selectedPlaylistEntries = detail.entries,
+            playlistFromCache = true,
+            offline = fixture.copy(connected = true),
+        ))
+        val actions = TestOfflineActions().apply {
+            onPlaySong = { song ->
+                if (song == missing) {
+                    state.value = state.value.copy(playbackFeedback = PlaybackFeedbackEvent(1L, PlaybackFeedbackKind.NETWORK_REQUIRED))
+                }
+            }
+        }
+        render { ClientApp(state.value, actions) }
 
-        rule.onNodeWithTag("offline_member_one").assertIsDisplayed()
-        rule.onNodeWithTag("offline_member_two").assertIsDisplayed().assertIsNotEnabled()
-        rule.onNodeWithText("Internet required", substring = true).assertIsDisplayed()
-        rule.onNodeWithTag("offline_member_three").assertIsDisplayed()
+        rule.onNodeWithTag("playlist_song_one").assertIsDisplayed()
+        rule.onNodeWithTag("playlist_song_two").assertIsDisplayed().assertIsEnabled()
+        rule.onNodeWithTag("playlist_song_three").assertIsDisplayed()
+        rule.onNodeWithText("Internet required").assertDoesNotExist()
+
+        rule.onNodeWithTag("playlist_song_two").performClick()
+        rule.onNodeWithTag("action_feedback_toast").assertIsDisplayed()
+        rule.onNodeWithText("Internet required").assertIsDisplayed()
+        rule.runOnIdle { assertEquals(missing, actions.clickedSong) }
+        rule.mainClock.advanceTimeBy(2200)
+        rule.onNodeWithText("Internet required").assertDoesNotExist()
+
+        rule.onNodeWithTag("playlist_song_three").performClick()
+        rule.runOnIdle { assertEquals(last, actions.clickedSong) }
         screenshot("listening-roadmap-offline-playlist-390")
-
-        rule.onNodeWithTag("offline_member_three").performClick()
-        rule.runOnIdle { assertEquals(listOf(first, last) to 1, actions.played) }
     }
 
-    @Test fun offlinePlaylistCannotPlayADifferentDownloadedVersionOfItsMember() {
+    @Test fun sortedPlaylistPassesTheExactCachedMemberVersionToPlayback() {
         val old = missing.copy(title = "Old Recording", audioUrl = "flaretune://audio/two/%22old%22", audioVersion = "\"old\"")
         val latest = missing.copy(title = "New Recording", audioVersion = "\"new\"")
         val updatedDetail = detail.copy(entries = listOf(first, latest, last).mapIndexed { index, song -> PlaylistSong(song, index) })
         val state = ClientUiState(
             screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY, selectedPlaylist = playlist,
+            selectedPlaylistEntries = updatedDetail.entries, playlistFromCache = true, playlistSongSort = PlaylistSongSortMode.REVERSED,
             offline = fixture.copy(playableSongs = listOf(first, old, last), downloadedSongs = listOf(first, old),
                 playlists = listOf(updatedDetail)),
         )
         val actions = TestOfflineActions()
         render { ClientApp(state, actions) }
 
-        assertEquals(listOf(first), downloadedPlaylistGroups(listOf(updatedDetail), listOf(first, old)).single().songs)
-        rule.onNodeWithTag("offline_member_two").assertIsDisplayed().assertIsNotEnabled()
         rule.onNodeWithText("New Recording").assertIsDisplayed()
         rule.onNodeWithText("Old Recording").assertDoesNotExist()
-        screenshot("listening-roadmap-offline-playlist-version-390")
-        rule.onNodeWithTag("offline_member_three").performClick()
-        rule.runOnIdle { assertEquals(listOf(first, last) to 1, actions.played) }
-        rule.onNodeWithContentDescription("Play all").performClick()
-        rule.runOnIdle { assertEquals(listOf(first, last) to 0, actions.played) }
+        rule.onNodeWithTag("playlist_song_two").performClick()
+        rule.runOnIdle { assertEquals(listOf(last, latest, first) to 1, actions.played) }
+    }
+
+    @Test fun openPlaylistKeepsItsScrollPositionThroughConnectionChanges() {
+        val entries = List(14) { index ->
+            PlaylistSong(missing.copy(id = "member-$index", title = "Member $index"), index)
+        }
+        val state = mutableStateOf(ClientUiState(
+            screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY,
+            selectedPlaylist = playlist.copy(songCount = entries.size),
+            selectedPlaylistEntries = entries, playlistFromCache = true, offline = fixture.copy(connected = true),
+        ))
+        render { ClientApp(state.value, TestOfflineActions()) }
+
+        val member = rule.onNodeWithTag("playlist_song_member-10")
+        rule.onNodeWithTag("playlist_detail_tracks").performScrollToNode(hasTestTag("playlist_song_member-10"))
+        val position = member.assertIsDisplayed().getBoundsInRoot()
+        rule.runOnIdle {
+            state.value = state.value.copy(offline = fixture, playlistNotice = ClientNotice.NETWORK)
+        }
+        rule.onNodeWithTag("notice_NETWORK").assertDoesNotExist()
+        assertEquals(position, member.assertIsDisplayed().getBoundsInRoot())
+        rule.runOnIdle {
+            state.value = state.value.copy(offline = fixture.copy(connected = true), playlistNotice = ClientNotice.NOT_READY)
+        }
+        rule.onNodeWithTag("notice_NOT_READY").assertDoesNotExist()
+        assertEquals(position, member.assertIsDisplayed().getBoundsInRoot())
+    }
+
+    @Test fun shellKeepsNormalMainPagesAndShowsGenuinePermissionErrors() {
+        val state = mutableStateOf(ClientUiState(
+            screen = ClientScreen.LIBRARY, destination = MainDestination.HOME,
+            homeLibrarySongs = listOf(first), songs = listOf(first), playlists = listOf(playlist),
+            offline = fixture.copy(connected = true),
+        ))
+        val actions = TestOfflineActions().apply { onNavigate = { state.value = state.value.copy(destination = it) } }
+        render { ClientApp(state.value, actions) }
+
+        rule.onNodeWithTag("home_page").assertIsDisplayed()
+        rule.runOnIdle {
+            state.value = state.value.copy(notice = ClientNotice.NETWORK, homeRefreshNotice = ClientNotice.NETWORK)
+        }
+        rule.onNodeWithTag("home_page").assertIsDisplayed()
+        rule.onNodeWithTag("notice_NETWORK").assertDoesNotExist()
+        rule.onNodeWithTag("nav_discover").performClick()
+        rule.onNodeWithTag("discover_song_one").assertIsDisplayed()
+
+        rule.runOnIdle {
+            state.value = state.value.copy(offline = fixture, notice = ClientNotice.FORBIDDEN, albumsNotice = ClientNotice.NETWORK)
+        }
+        rule.onNodeWithTag("discover_song_one").assertIsDisplayed()
+        rule.onNodeWithTag("notice_FORBIDDEN").assertIsDisplayed()
+        rule.onNodeWithTag("notice_NETWORK").assertDoesNotExist()
+        rule.onNodeWithTag("nav_library").performClick()
+        rule.runOnIdle {
+            state.value = state.value.copy(playlistsNotice = ClientNotice.NETWORK, personalLibraryNotice = ClientNotice.NOT_READY)
+        }
+        rule.onNodeWithTag("library_playlist_${playlist.id}").assertIsDisplayed()
+        rule.onNodeWithTag("library_downloads").assertIsDisplayed()
+        rule.onNodeWithTag("notice_NETWORK").assertDoesNotExist()
+        rule.onNodeWithTag("notice_NOT_READY").assertDoesNotExist()
+    }
+
+    @Test fun offlineSearchCanOpenTheNormalPlaylistDetailAndReturnToItsQuery() {
+        val state = mutableStateOf(ClientUiState(
+            screen = ClientScreen.LIBRARY, destination = MainDestination.SEARCH, offline = fixture,
+        ))
+        val actions = TestOfflineActions().apply {
+            onSearch = { query ->
+                state.value = state.value.copy(query = query, searchPlaylists = listOf(playlist).filter { it.name.contains(query) })
+            }
+            onOpenPlaylist = { selected ->
+                state.value = state.value.copy(selectedPlaylist = selected, selectedPlaylistEntries = detail.entries, playlistFromCache = true)
+            }
+            onClosePlaylist = { state.value = state.value.copy(selectedPlaylist = null, selectedPlaylistEntries = emptyList()) }
+        }
+        render { ClientApp(state.value, actions) }
+
+        rule.onNodeWithTag("search_field").performTextReplacement("way")
+        rule.onNodeWithTag("search_submit").performClick()
+        rule.onNodeWithTag("search_playlist_${playlist.id}").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("playlist_song_two").assertIsDisplayed()
+        rule.onNodeWithTag("library_playlist_back").performClick()
+        rule.onNodeWithTag("search_playlist_${playlist.id}").assertIsDisplayed()
+
+        rule.onNodeWithTag("search_field").performTextReplacement("different")
+        rule.onNodeWithTag("search_submit").performClick()
+        rule.onNodeWithTag("search_playlist_${playlist.id}").assertDoesNotExist()
+        val noResults = rule.activity.getString(R.string.ft_empty_search)
+        rule.onNodeWithText(noResults).assertIsDisplayed()
     }
 
     @Test fun wifiDownloadConfirmationHidesMobileChoiceAndStartsDirectDownload() {
@@ -202,7 +309,8 @@ class OfflineListeningUiTest {
     }
 
     @Test fun libraryDownloadEntryUsesPlaylistCardStyleAndPlaysDownloadedSongs() {
-        val state = ClientUiState(screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY, offline = fixture)
+        val state = ClientUiState(screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY,
+            playlists = listOf(playlist), offline = fixture)
         val actions = TestOfflineActions()
         render { ClientApp(state, actions) }
 
@@ -391,6 +499,12 @@ class OfflineListeningUiTest {
 
 private class TestOfflineActions : ClientActions {
     var played: Pair<List<Song>, Int>? = null
+    var clickedSong: Song? = null
+    var onPlaySong: (Song) -> Unit = {}
+    var onNavigate: (MainDestination) -> Unit = {}
+    var onSearch: (String) -> Unit = {}
+    var onOpenPlaylist: (PlaylistSummary) -> Unit = {}
+    var onClosePlaylist: () -> Unit = {}
     var confirmed: Pair<Long, Boolean>? = null
     var retried: Pair<String, Boolean>? = null
     var paused: String? = null
@@ -405,18 +519,23 @@ private class TestOfflineActions : ClientActions {
     override fun retryOfflineLyrics() { lyricsRetries++ }
     override fun clearRetainedDownloads(storageKey: String) { retainedCleared = storageKey }
     override fun setAudioSettings(settings: AudioPlaybackSettings) { writtenAudioSettings = settings }
-    override fun navigate(destination: MainDestination) = Unit
+    override fun navigate(destination: MainDestination) = onNavigate(destination)
+    override fun openPlaylist(playlist: PlaylistSummary) = onOpenPlaylist(playlist)
+    override fun closePlaylist() = onClosePlaylist()
     override fun loadMoreAlbums() = Unit
     override fun openAlbum(album: Album) = Unit
     override fun closeAlbum() = Unit
     override fun login(instanceUrl: String, username: String, password: String) = Unit
     override fun changePassword(currentPassword: String, newPassword: String) = Unit
     override fun logout() = Unit
-    override fun search(query: String) = Unit
+    override fun search(query: String) = onSearch(query)
     override fun selectTab(tab: LibraryTab) = Unit
     override fun refresh() = Unit
     override fun loadMore() = Unit
-    override fun playSong(song: Song) = Unit
+    override fun playSong(song: Song) {
+        clickedSong = song
+        onPlaySong(song)
+    }
     override fun togglePlay() = Unit
     override fun next() = Unit
     override fun previous() = Unit

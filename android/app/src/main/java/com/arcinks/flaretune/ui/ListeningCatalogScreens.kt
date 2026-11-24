@@ -288,7 +288,7 @@ internal fun ArtistBrowseSheet(state: ClientUiState, actions: ClientActions, loa
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("artist_search"),
             )
             if (state.artistsLoading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-            ListeningRetry(state.artistsNotice, { actions.refreshArtists(state.artistQuery) })
+            ListeningRetry(state.artistsNotice.browseNotice(), { actions.refreshArtists(state.artistQuery) })
             LazyColumn(Modifier.weight(1f)) {
                 if (!state.artistsLoading && state.artists.isEmpty()) item { Text(stringResource(R.string.ft_listening_empty_artists), Modifier.padding(24.dp)) }
                 items(state.artists, key = { it.id ?: ("local:" + it.name) }) { artist ->
@@ -322,7 +322,7 @@ internal fun ListeningAlbumSearchSheet(state: ClientUiState, actions: ClientActi
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("album_search_query"),
             )
             if (state.albumSearchLoading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-            ListeningRetry(state.albumSearchNotice, { actions.searchAlbums(state.albumSearchQuery) })
+            ListeningRetry(state.albumSearchNotice.browseNotice(), { actions.searchAlbums(state.albumSearchQuery) })
             LazyColumn(Modifier.weight(1f)) {
                 if (!state.albumSearchLoading && state.searchAlbums.isEmpty()) item { Text(stringResource(R.string.ft_listening_empty_albums), Modifier.padding(24.dp)) }
                 items(state.searchAlbums, key = { it.id }) { album ->
@@ -343,6 +343,8 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
     val artist = state.selectedArtist ?: return
     val libraryRef = artist.libraryRef()
     val saved = state.personalLibrary?.hasItem(libraryRef)
+    val tracksNotice = state.artistNotice.browseNotice()
+    val albumsNotice = state.artistAlbumsNotice.browseNotice()
     var subview by rememberSaveable(artist.name, artist.id) { mutableStateOf("overview") }
     BackHandler(enabled = LocalSecondaryPageActive.current && subview != "overview") { subview = "overview" }
     val interaction = LocalListeningInteractions.current
@@ -388,7 +390,7 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                 LazyColumn(listModifier, contentPadding = PaddingValues(bottom = bottomInset)) {
                                     if (!splitPane) {
                                         item(key = "artist-songs-notice") {
-                                            ListeningRetry(state.artistNotice, { actions.openArtist(artist) })
+                                            ListeningRetry(tracksNotice, { actions.openArtist(artist) })
                                         }
                                     }
                                     itemsIndexed(state.artistSongs, key = { _, song -> song.id }) { index, song ->
@@ -468,7 +470,7 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                                     }
                                                 }
                                             }
-                                            ListeningRetry(state.artistNotice, { actions.openArtist(artist) })
+                                            ListeningRetry(tracksNotice, { actions.openArtist(artist) })
                                         }
                                         VerticalDivider(
                                             modifier = Modifier.fillMaxHeight(),
@@ -500,7 +502,7 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                             back = { subview = "overview" },
                         )
                         if (state.artistAlbumsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        ListeningRetry(state.artistAlbumsNotice, { actions.openArtist(artist) })
+                        ListeningRetry(albumsNotice, { actions.openArtist(artist) })
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(152.dp),
                             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -643,9 +645,10 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                         if (state.artistLoading || state.artistAlbumsLoading) {
                             item(key = "artist-loading") { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                         }
-                        if (state.artistNotice != null || state.artistAlbumsNotice != null) {
+                        val notice = tracksNotice ?: albumsNotice
+                        if (notice != null) {
                             item(key = "artist-notice") {
-                                ListeningRetry(state.artistNotice ?: state.artistAlbumsNotice, { actions.openArtist(artist) })
+                                ListeningRetry(notice, { actions.openArtist(artist) })
                             }
                         }
 
@@ -1054,8 +1057,8 @@ internal fun ListeningSearchPage(
         if (!isActiveTab && multiSelect.active) multiSelect.exit()
     }
     LaunchedEffect(state.songs) { multiSelect.prune(state.songs.map { it.id }.toSet()) }
-    BackHandler(enabled = sectionDetail != "overview") { sectionDetail = "overview" }
-    BackHandler(enabled = multiSelect.active) { multiSelect.exit() }
+    BackHandler(enabled = isActiveTab && sectionDetail != "overview") { sectionDetail = "overview" }
+    BackHandler(enabled = isActiveTab && multiSelect.active) { multiSelect.exit() }
     BindBatchSongActions(
         ownerKey = "search",
         visible = multiSelect.active && isActiveTab,
@@ -1095,6 +1098,11 @@ internal fun ListeningSearchPage(
     }
 
     val activeSearching = submittedQuery.isNotBlank()
+    val waitingForQuery = query.isNotBlank() &&
+        (query.trim() != submittedQuery || submittedQuery != state.query.trim())
+    val songNotice = state.notice.browseNotice()
+    val artistNotice = state.artistsNotice.browseNotice()
+    val albumNotice = state.albumSearchNotice.browseNotice()
     val songCoverLookup = remember(state.songs, state.discoverySongs, state.playHistory) {
         (state.songs + state.discoverySongs + state.playHistory)
             .filter { !it.coverUrl.isNullOrBlank() }
@@ -1207,9 +1215,10 @@ internal fun ListeningSearchPage(
         val anyLoading = if (activeSearching) {
             state.loading || state.artistsLoading || state.albumSearchLoading
         } else {
-            state.loading && state.notice == null
+            state.loading && songNotice == null
         }
         Box(Modifier.fillMaxSize()) {
+            if (waitingForQuery) return@Box
             if (!activeSearching) {
                 // PRE-SEARCH: Single "Recent searches" section cleanly split by whitespace into
                 // 1) Text search history pills (removable individually) and
@@ -1328,7 +1337,7 @@ internal fun ListeningSearchPage(
                                     modifier = listModifier.testTag("catalog_list"),
                                     contentPadding = PaddingValues(bottom = bottomInset),
                                 ) {
-                                    if (!state.artistsLoading && state.artistsNotice == null && state.artists.isEmpty()) {
+                                    if (!state.artistsLoading && artistNotice == null && state.artists.isEmpty()) {
                                         item { Text(stringResource(R.string.ft_listening_empty_artists), Modifier.padding(24.dp)) }
                                     }
                                     items(state.artists, key = { it.id ?: ("local:" + it.name) }) { artist ->
@@ -1370,7 +1379,7 @@ internal fun ListeningSearchPage(
                                                 fontWeight = FontWeight.Bold,
                                                 modifier = Modifier.padding(horizontal = 8.dp),
                                             )
-                                            ListeningRetry(notice = state.artistsNotice, retry = actions::retrySearchArtists, tag = "search_artists_retry")
+                                            ListeningRetry(notice = artistNotice, retry = actions::retrySearchArtists, tag = "search_artists_retry")
                                         }
                                         VerticalDivider(
                                             modifier = Modifier.fillMaxHeight(),
@@ -1384,7 +1393,7 @@ internal fun ListeningSearchPage(
                                 }
                             } else {
                                 Column(Modifier.fillMaxSize()) {
-                                    ListeningRetry(notice = state.artistsNotice, retry = actions::retrySearchArtists, tag = "search_artists_retry")
+                                    ListeningRetry(notice = artistNotice, retry = actions::retrySearchArtists, tag = "search_artists_retry")
                                     SearchSubviewBackBar(
                                         label = stringResource(R.string.ft_listening_artists),
                                         onBack = { sectionDetail = "overview" },
@@ -1409,7 +1418,7 @@ internal fun ListeningSearchPage(
                                     modifier = listModifier.testTag("catalog_list"),
                                     contentPadding = PaddingValues(bottom = bottomInset),
                                 ) {
-                                    if (!state.loading && state.notice == null && state.songs.isEmpty()) {
+                                    if (!state.loading && songNotice == null && state.songs.isEmpty()) {
                                         item { Text(stringResource(R.string.ft_empty_search), Modifier.padding(24.dp)) }
                                     }
                                     itemsIndexed(state.songs, key = { _, song -> song.id }) { _, song ->
@@ -1485,7 +1494,7 @@ internal fun ListeningSearchPage(
                                                     }
                                                 }
                                             }
-                                            ListeningRetry(notice = state.notice, retry = actions::retrySearchSongs, tag = "search_songs_retry")
+                                            ListeningRetry(notice = songNotice, retry = actions::retrySearchSongs, tag = "search_songs_retry")
                                         }
                                         VerticalDivider(
                                             modifier = Modifier.fillMaxHeight(),
@@ -1499,7 +1508,7 @@ internal fun ListeningSearchPage(
                                 }
                             } else {
                                 Column(Modifier.fillMaxSize()) {
-                                    ListeningRetry(notice = state.notice, retry = actions::retrySearchSongs, tag = "search_songs_retry")
+                                    ListeningRetry(notice = songNotice, retry = actions::retrySearchSongs, tag = "search_songs_retry")
                                     SearchSubviewBackBar(
                                         label = stringResource(R.string.ft_songs),
                                         onBack = { sectionDetail = "overview" },
@@ -1541,7 +1550,7 @@ internal fun ListeningSearchPage(
                     }
                     "albums" -> {
                         Column(Modifier.fillMaxSize().padding(top = topClearance)) {
-                            ListeningRetry(notice = state.albumSearchNotice, retry = actions::retrySearchAlbums, tag = "search_albums_retry")
+                            ListeningRetry(notice = albumNotice, retry = actions::retrySearchAlbums, tag = "search_albums_retry")
                             SearchSubviewBackBar(
                                 label = stringResource(R.string.ft_albums),
                                 onBack = { sectionDetail = "overview" },
@@ -1554,7 +1563,7 @@ internal fun ListeningSearchPage(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(18.dp),
                             ) {
-                                if (!state.albumSearchLoading && state.albumSearchNotice == null && state.searchAlbums.isEmpty()) {
+                                if (!state.albumSearchLoading && albumNotice == null && state.searchAlbums.isEmpty()) {
                                     item(span = { GridItemSpan(maxLineSpan) }) {
                                         Text(stringResource(R.string.ft_listening_empty_albums), Modifier.padding(16.dp))
                                     }
@@ -1577,7 +1586,8 @@ internal fun ListeningSearchPage(
                             state.artists.isEmpty() &&
                             state.songs.isEmpty() &&
                             state.searchAlbums.isEmpty() &&
-                            state.notice == null && state.artistsNotice == null && state.albumSearchNotice == null
+                            state.searchPlaylists.isEmpty() &&
+                            songNotice == null && artistNotice == null && albumNotice == null
 
                         LazyColumn(
                             state = overviewListState,
@@ -1594,14 +1604,14 @@ internal fun ListeningSearchPage(
                                     )
                                 }
                             }
-                            if (state.artists.isNotEmpty() || state.artistsNotice != null) {
+                            if (state.artists.isNotEmpty() || artistNotice != null) {
                                 item(key = "search-artists-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_listening_artists),
                                         actionLabel = if (state.artists.size > 4 || state.artistsHasMore) stringResource(R.string.ft_see_all) else null,
                                         onAction = if (state.artists.isNotEmpty()) {{ sectionDetail = "artists" }} else null,
                                     )
-                                    ListeningRetry(state.artistsNotice, actions::retrySearchArtists, tag = "search_artists_retry")
+                                    ListeningRetry(artistNotice, actions::retrySearchArtists, tag = "search_artists_retry")
                                     LazyRow(
                                         Modifier.fillMaxWidth(),
                                         contentPadding = PaddingValues(horizontal = 12.dp),
@@ -1613,7 +1623,33 @@ internal fun ListeningSearchPage(
                                     }
                                 }
                             }
-                            if (state.songs.isNotEmpty() || state.notice != null) {
+                            if (state.searchPlaylists.isNotEmpty()) {
+                                item(key = "search-playlists-section") {
+                                    ListeningSectionHeader(title = stringResource(R.string.ft_custom_playlists))
+                                    LazyRow(
+                                        Modifier.fillMaxWidth().testTag("search_playlist_shelf"),
+                                        contentPadding = PaddingValues(horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    ) {
+                                        items(state.searchPlaylists, key = { it.id }) { playlist ->
+                                            val item = LibraryRowModel(
+                                                key = playlist.id,
+                                                name = playlist.displayName(),
+                                                subtitle = pluralStringResourceText(playlist.songCount),
+                                                customCoverUrl = playlist.customCoverUrl,
+                                                previewCovers = playlist.previewCovers,
+                                                isFavorite = playlist.kind == "favorite",
+                                                cardTag = "search_playlist_${playlist.id}",
+                                                moreTag = null,
+                                                onOpen = { actions.openPlaylist(playlist) },
+                                                onMore = null,
+                                            )
+                                            Box(Modifier.width(152.dp)) { PlaylistGridCard(item, loader) }
+                                        }
+                                    }
+                                }
+                            }
+                            if (state.songs.isNotEmpty() || songNotice != null) {
                                 item(key = "search-songs-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_songs),
@@ -1643,7 +1679,7 @@ internal fun ListeningSearchPage(
                                             }
                                         },
                                     )
-                                    ListeningRetry(state.notice, actions::retrySearchSongs, tag = "search_songs_retry")
+                                    ListeningRetry(songNotice, actions::retrySearchSongs, tag = "search_songs_retry")
                                     UnifiedSongSectionList(
                                         songs = state.songs,
                                         currentSongId = state.playback.current?.id,
@@ -1661,14 +1697,14 @@ internal fun ListeningSearchPage(
                                     }
                                 }
                             }
-                            if (state.searchAlbums.isNotEmpty() || state.albumSearchNotice != null) {
+                            if (state.searchAlbums.isNotEmpty() || albumNotice != null) {
                                 item(key = "search-albums-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_albums),
                                         actionLabel = if (state.searchAlbums.size > 4 || state.albumSearchHasMore) stringResource(R.string.ft_see_all) else null,
                                         onAction = if (state.searchAlbums.isNotEmpty()) {{ sectionDetail = "albums" }} else null,
                                     )
-                                    ListeningRetry(state.albumSearchNotice, actions::retrySearchAlbums, tag = "search_albums_retry")
+                                    ListeningRetry(albumNotice, actions::retrySearchAlbums, tag = "search_albums_retry")
                                     LazyRow(
                                         Modifier.fillMaxWidth(),
                                         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -1971,12 +2007,14 @@ internal fun ListeningLibraryOverview(
     val customPlaylists = remember(state.playlists, state.playlistShelf) {
         sortPlaylists(state.playlists, PlaylistSortMode.CUSTOM, state.playlistShelf)
     }
-    val playlists = remember(state.playlists, state.playlistSortMode, state.playlistShelf, state.offline.connected, state.offline.playlists) {
-        val raw = if (state.offline.connected) state.playlists else state.offline.playlists.map { it.playlist }
-        sortPlaylists(raw, state.playlistSortMode, state.playlistShelf)
+    val playlists = remember(state.playlists, state.playlistSortMode, state.playlistShelf) {
+        sortPlaylists(state.playlists, state.playlistSortMode, state.playlistShelf)
     }
     var sortMenuOpen by remember { mutableStateOf(false) }
-    val mixed = state.personalLibrary.takeIf { state.offline.connected }
+    val mixed = state.personalLibrary
+    val playlistsNotice = state.playlistsNotice.browseNotice()
+    val personalLibraryNotice = state.personalLibraryNotice.browseNotice()
+    val networkRequired = stringResource(R.string.ft_offline_needs_network)
     val useMixedSort = mixed != null && filter != LibraryItemKind.PLAYLIST
     val downloadsEntry = LibraryRowModel(
         key = "downloads-entry",
@@ -1992,7 +2030,7 @@ internal fun ListeningLibraryOverview(
         onMore = null,
     )
     val playlistRows = buildList {
-        if (state.offline.connected && playlists.none { it.kind == "favorite" }) {
+        if (playlists.none { it.kind == "favorite" }) {
             add(
                 LibraryRowModel(
                     key = "favorite-entry",
@@ -2018,9 +2056,9 @@ internal fun ListeningLibraryOverview(
                     previewCovers = playlist.previewCovers,
                     isFavorite = playlist.kind == "favorite",
                     cardTag = if (playlist.kind == "favorite") "library_tab_favorites" else "library_playlist_" + playlist.id,
-                    moreTag = if (state.offline.connected) "playlist_more_" + playlist.id else null,
+                    moreTag = "playlist_more_" + playlist.id,
                     onOpen = { actions.openPlaylist(playlist) },
-                    onMore = if (state.offline.connected) ({ interaction?.playlist?.invoke(playlist) }) else null,
+                    onMore = { interaction?.playlist?.invoke(playlist) },
                 ),
             )
         }
@@ -2120,10 +2158,13 @@ internal fun ListeningLibraryOverview(
                 if (mixed != null) item(key = "library_filter_pill") {
                     LibraryKindFilter(filter) { filter = it }
                 }
-                if (state.offline.connected) item(key = "library_create_pill") {
+                item(key = "library_create_pill") {
                     Box(
                         Modifier.heightIn(min = 48.dp)
-                            .clickable(role = Role.Button) { interaction?.createPlaylist?.invoke(emptyList()) }
+                            .clickable(role = Role.Button) {
+                                if (state.offline.connected) interaction?.createPlaylist?.invoke(emptyList())
+                                else interaction?.feedback?.invoke(networkRequired)
+                            }
                             .testTag("create_playlist"),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -2146,14 +2187,18 @@ internal fun ListeningLibraryOverview(
                         }
                     }
                 }
-                if (state.offline.connected) item(key = "library_order_pill") {
+                item(key = "library_order_pill") {
                     val orderEnabled = (mixed?.items?.isNotEmpty() ?: (state.playlistShelf != null && playlists.isNotEmpty())) &&
                         !state.libraryMutationBusy
                     Box(
                         Modifier.heightIn(min = 48.dp)
                             .clickable(enabled = orderEnabled, role = Role.Button) {
-                                actions.dismissLibraryMutationNotice()
-                                editShelf = true
+                                if (state.offline.connected) {
+                                    actions.dismissLibraryMutationNotice()
+                                    editShelf = true
+                                } else {
+                                    interaction?.feedback?.invoke(networkRequired)
+                                }
                             }
                             .testTag("edit_shelf"),
                         contentAlignment = Alignment.Center,
@@ -2175,7 +2220,7 @@ internal fun ListeningLibraryOverview(
                         }
                     }
                 }
-                if (state.offline.connected) item(key = "library_sort_pill") {
+                item(key = "library_sort_pill") {
                     val sortLabel = stringResource(
                         if (useMixedSort) personalSort.label else when (state.playlistSortMode) {
                             PlaylistSortMode.CUSTOM -> R.string.ft_playlist_sort_custom
@@ -2263,14 +2308,14 @@ internal fun ListeningLibraryOverview(
                     contentPadding = PaddingValues(top = topClearance + 2.dp, bottom = bottomInset),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    if (state.offline.connected && state.playlistsNotice != null) {
+                    if (playlistsNotice != null) {
                         item(key = "library-playlists-retry") {
-                            ListeningRetry(state.playlistsNotice, actions::refreshPlaylists)
+                            ListeningRetry(playlistsNotice, actions::refreshPlaylists)
                         }
                     }
-                    if (state.offline.connected && state.personalLibraryNotice != null) {
+                    if (personalLibraryNotice != null) {
                         item(key = "personal-library-retry") {
-                            ListeningRetry(state.personalLibraryNotice, actions::refreshPersonalLibrary, "personal_library_retry")
+                            ListeningRetry(personalLibraryNotice, actions::refreshPersonalLibrary, "personal_library_retry")
                         }
                     }
                     state.libraryMutationNotice?.let { notice ->
@@ -2300,14 +2345,14 @@ internal fun ListeningLibraryOverview(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
-                    if (state.offline.connected && state.playlistsNotice != null) {
+                    if (playlistsNotice != null) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "library-playlists-retry") {
-                            ListeningRetry(state.playlistsNotice, actions::refreshPlaylists)
+                            ListeningRetry(playlistsNotice, actions::refreshPlaylists)
                         }
                     }
-                    if (state.offline.connected && state.personalLibraryNotice != null) {
+                    if (personalLibraryNotice != null) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "personal-library-retry") {
-                            ListeningRetry(state.personalLibraryNotice, actions::refreshPersonalLibrary, "personal_library_retry")
+                            ListeningRetry(personalLibraryNotice, actions::refreshPersonalLibrary, "personal_library_retry")
                         }
                     }
                     state.libraryMutationNotice?.let { notice ->
@@ -2330,7 +2375,7 @@ internal fun ListeningLibraryOverview(
                 }
             }
 
-            if (state.offline.connected && (state.playlistsLoading || state.libraryMutationBusy)) {
+            if ((state.playlistsLoading && state.playlists.isEmpty() && mixed == null) || state.libraryMutationBusy) {
                 LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(top = topClearance))
             }
         }
@@ -2700,8 +2745,9 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
     val sortedEntries = remember(state.selectedPlaylistEntries, state.playlistSongSort) {
         sortPlaylistEntries(state.selectedPlaylistEntries, state.playlistSongSort)
     }
-    val playableSortedSongs = remember(sortedEntries) {
-        sortedEntries.mapNotNull { entry -> entry.song.takeIf { entry.canPlay } }
+    val checkAudioOnPlay = state.playlistFromCache || !state.offline.connected
+    val sortedSongs = remember(sortedEntries, checkAudioOnPlay) {
+        sortedEntries.mapNotNull { entry -> entry.song.takeIf { checkAudioOnPlay || entry.canPlay } }
     }
     LaunchedEffect(playlist.id) { multiSelect.exit() }
     LaunchedEffect(sortedEntries) { multiSelect.prune(sortedEntries.map { it.song.id }.toSet()) }
@@ -2759,7 +2805,7 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
         headerExtraActions = {
             PlaylistTrackSortButton(
                 selected = state.playlistSongSort,
-                enabled = !state.playlistLoading && sortedEntries.size > 1,
+                enabled = sortedEntries.size > 1,
                 expanded = sortMenuOpen,
                 onExpand = { sortMenuOpen = true },
                 onDismiss = { sortMenuOpen = false },
@@ -2779,13 +2825,13 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
             ) {
                 FilledIconButton(
                     onClick = {
-                        if (state.playlistSongSort == PlaylistSongSortMode.DEFAULT) {
+                        if (checkAudioOnPlay || state.playlistSongSort == PlaylistSongSortMode.DEFAULT) {
                             actions.playPlaylist(playlist)
-                        } else if (playableSortedSongs.isNotEmpty()) {
-                            actions.playSongs(playableSortedSongs, 0)
+                        } else {
+                            actions.playSongs(sortedSongs, 0)
                         }
                     },
-                    enabled = playableSortedSongs.isNotEmpty() && !state.playlistLoading,
+                    enabled = sortedSongs.isNotEmpty(),
                     shape = CircleShape,
                     modifier = Modifier.size(64.dp).testTag("playlist_play"),
                 ) {
@@ -2793,7 +2839,7 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
                 }
                 FilledTonalIconButton(
                     onClick = { actions.playPlaylist(playlist, shuffle = true) },
-                    enabled = playableSortedSongs.size > 1 && !state.playlistLoading,
+                    enabled = sortedSongs.size > 1,
                     shape = CircleShape,
                     modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("playlist_shuffle"),
                 ) {
@@ -2801,8 +2847,8 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
                 }
             }
         },
-        loading = state.playlistLoading || state.libraryMutationBusy,
-        notice = state.playlistNotice,
+        loading = (state.playlistLoading && sortedEntries.isEmpty()) || state.libraryMutationBusy,
+        notice = state.playlistNotice.browseNotice(),
         noticeTag = "playlist_retry",
         onRetry = actions::refreshPlaylist,
         secondaryNotice = state.libraryMutationNotice,
@@ -2811,7 +2857,8 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
         listTestTag = "playlist_detail_tracks",
     ) {
         items(sortedEntries, key = { it.song.id }) { entry ->
-            val unplayableSub = if (entry.canPlay) null else {
+            val canClick = entry.canPlay || checkAudioOnPlay
+            val unplayableSub = if (canClick) null else {
                 listOfNotNull(
                     entry.song.artist.takeIf { it.isNotBlank() },
                     unplayableLabel,
@@ -2821,7 +2868,7 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
                 entry.song, loader, entry.song.id == state.playback.current?.id, state.playback.playing, state.playback.buffering,
                 modifier = Modifier.testTag("playlist_song_" + entry.song.id),
                 menuSource = SongMenuSource.Playlist(playlist.id),
-                clickEnabled = entry.canPlay,
+                clickEnabled = canClick,
                 selectionActive = multiSelect.active,
                 selected = entry.song.id in multiSelect.selectedIds,
                 onLongClick = { multiSelect.enter(entry.song.id) },
@@ -2832,8 +2879,8 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
                 } else if (state.playlistSongSort == PlaylistSongSortMode.DEFAULT) {
                     actions.playSong(entry.song)
                 } else {
-                    val idx = playableSortedSongs.indexOfFirst { it.id == entry.song.id }
-                    if (idx >= 0) actions.playSongs(playableSortedSongs, idx)
+                    val idx = sortedSongs.indexOfFirst { it.id == entry.song.id }
+                    if (idx >= 0) actions.playSongs(sortedSongs, idx)
                 }
             }
         }
@@ -2894,7 +2941,8 @@ internal fun ListeningDiscoverySection(
     loader: ImageLoader?,
     availableWidth: Dp = Dp.Unspecified,
 ) {
-    if (state.discoverySongs.isEmpty() && !state.discoveryLoading && state.discoveryNotice == null) return
+    val notice = state.discoveryNotice.browseNotice()
+    if (state.discoverySongs.isEmpty() && !state.discoveryLoading && notice == null) return
     Column(Modifier.fillMaxWidth().testTag("home_discovery")) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
@@ -2914,7 +2962,7 @@ internal fun ListeningDiscoverySection(
             )
         }
         if (state.discoveryLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        state.discoveryNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+        notice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
         if (state.discoverySongs.isNotEmpty()) {
             UnifiedSongSectionList(
                 songs = state.discoverySongs,

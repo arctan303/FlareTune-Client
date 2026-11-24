@@ -311,7 +311,6 @@
     <string name="ft_offline_download_wifi">Wi-Fi로 다운로드</string>
     <string name="ft_offline_downloaded">다운로드한 음악</string>
     <string name="ft_offline_empty_downloads">아직 다운로드한 곡이 없습니다</string>
-    <string name="ft_offline_empty_local">오프라인으로 재생할 수 있는 곡이 없습니다</string>
     <string name="ft_offline_empty_queue">다운로드 대기열이 비어 있습니다</string>
     <string name="ft_offline_estimate_failed">다운로드 크기를 확인할 수 없습니다. 연결 후 다시 시도하세요.</string>
     <string name="ft_offline_estimated_size">예상 크기 %1$s</string>
@@ -363,16 +362,12 @@
     <string name="ft_crash_share">진단 로그 공유</string>
     <string name="ft_crash_share_desc">이 기기에 저장된 최근 동작 로그와 비정상 종료 기록 공유</string>
     <string name="ft_playback_track_skipped">재생할 수 없는 곡을 건너뛰었습니다</string>
-    <string name="ft_offline_mode_banner">오프라인 모드 · 기기에서 재생 가능한 곡만 표시 중</string>
-    <string name="ft_offline_network_browse_hint">인터넷에 연결하면 전체 라이브러리를 탐색하고 검색할 수 있으며, 다운로드한 음악도 확인할 수 있습니다.</string>
-    <string name="ft_offline_open_downloads">다운로드 보기</string>
     <string name="ft_offline_download_start">다운로드</string>
     <string name="ft_offline_wifi_ready">Wi-Fi에 연결됨 · 바로 다운로드 가능</string>
     <string name="ft_offline_mobile_policy">Wi-Fi에 연결되어 있지 않아 기본적으로 Wi-Fi 연결 후 다운로드합니다.</string>
     <string name="ft_offline_status_in_queue">다운로드 대기열 · %1$s</string>
     <string name="ft_offline_already_downloaded">이 기기에 다운로드됨</string>
     <string name="ft_offline_online_actions_unavailable">오프라인 모드 · 일부 온라인 작업은 연결이 필요합니다</string>
-    <string name="ft_offline_cached_playlists">캐시된 재생목록</string>
     <plurals name="ft_offline_download_count">
         <item quantity="other">%1$d곡 다운로드</item>
     </plurals>

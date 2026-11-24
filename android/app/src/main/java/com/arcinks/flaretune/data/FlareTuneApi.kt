@@ -318,13 +318,14 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     }
 
     override fun playlists(): List<PlaylistSummary> {
-        val array = memberData(request("/api/account/playlists")).optJSONArray("playlists") ?: invalidResponse()
+        val data = completeLibraryPayload(memberData(request("/api/account/playlists")))
+        val array = data.optJSONArray("playlists") ?: invalidResponse()
         return (0 until array.length()).map { parsePlaylist(array.optJSONObject(it) ?: invalidResponse()) }
     }
 
     override fun playlist(id: String): PlaylistDetail {
         checkId(id, 240)
-        val data = memberData(request(playlistUrl(id))).optJSONObject("playlist") ?: invalidResponse()
+        val data = completeLibraryPayload(memberData(request(playlistUrl(id)))).optJSONObject("playlist") ?: invalidResponse()
         return parsePlaylistDetail(data).also { if (it.playlist.id != id) invalidResponse() }
     }
     override fun createPlaylist(name: String, description: String, songIds: List<String>, idempotencyKey: String?): PlaylistMutationResult {
@@ -455,6 +456,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     }
 
     private fun parsePersonalLibrary(data: JSONObject): PersonalLibrary {
+        completeLibraryPayload(data)
         val rows = data.optJSONArray("items") ?: invalidResponse()
         if (rows.length() > 151) invalidResponse()
         val items = (0 until rows.length()).map { index ->
@@ -531,8 +533,10 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         return PlaylistMutationResult(summary, detail, shelf, outcome)
     }
     private fun parsePlaylistDetail(data: JSONObject): PlaylistDetail {
+        completeLibraryPayload(data)
         val summary = parsePlaylist(data)
         val rows = data.optJSONArray("songs") ?: invalidResponse()
+        if (data.has("songCount") && summary.songCount != rows.length()) invalidResponse()
         val entries = (0 until rows.length()).map { index ->
             val row = rows.optJSONObject(index) ?: invalidResponse()
             PlaylistSong(parseSongMetadata(row), nonNegativeInt(row, "sortOrder", 0), nonNegativeLong(row, "addedAt", 0))
@@ -554,6 +558,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         row.readSongRelations(id)
     } catch (_: IllegalArgumentException) { invalidResponse() }
     private fun parseShelf(data: JSONObject): PlaylistShelf {
+        completeLibraryPayload(data)
         val rows = data.optJSONArray("items") ?: invalidResponse()
         if (rows.length() > 51) invalidResponse()
         val items = (0 until rows.length()).map { index ->
@@ -563,6 +568,10 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         }
         if (items.map { it.id }.distinct().size != items.size) invalidResponse()
         return PlaylistShelf(nonNegativeLong(data, "revision"), nonNegativeLong(data, "updatedAt", 0), items)
+    }
+    private fun completeLibraryPayload(data: JSONObject): JSONObject {
+        if (data.optBoolean("hasMore") || data.optBoolean("partial") || data.optBoolean("partialSources")) invalidResponse()
+        return data
     }
     private fun stringIds(array: JSONArray): List<String> = (0 until array.length()).map { index ->
         (array.opt(index) as? String)?.takeIf { it.isNotBlank() && !it.any { char -> char.code < 32 || char.code == 127 } } ?: invalidResponse()

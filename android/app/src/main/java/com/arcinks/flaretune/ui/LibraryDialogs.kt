@@ -721,6 +721,7 @@ internal fun PlaylistActionsSheet(
     onDismiss: () -> Unit,
     dismissHandle: FlareSheetDismissHandle? = null,
     onDownload: (() -> Unit)? = null,
+    resolveTracksOnPlayback: Boolean = false,
 ) {
     val isFav = playlist.kind == "favorite"
     val name = playlist.displayName()
@@ -779,7 +780,7 @@ internal fun PlaylistActionsSheet(
             LibraryActionRow(
                 R.string.ft_listening_enqueue,
                 ClientIcons.PlaylistAdd,
-                canManageTracks && detailTracks.any { it.canPlay },
+                canManageTracks && detailTracks.any { resolveTracksOnPlayback || it.canPlay },
                 "playlist_menu_enqueue",
                 onEnqueue,
             )

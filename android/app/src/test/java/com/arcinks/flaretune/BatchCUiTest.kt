@@ -1,11 +1,19 @@
 package com.arcinks.flaretune
 
+import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -13,6 +21,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -27,6 +36,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityOptionsCompat
 import coil.ImageLoader
 import coil.decode.DataSource
 import coil.intercept.Interceptor
@@ -444,6 +454,111 @@ class BatchCUiTest {
         rule.onAllNodesWithText("2 张专辑", substring = true).assertCountEquals(0)
     }
 
+    @Test fun playlistCoverPickerRestoresItsTargetAndDiscardsOtherAccountsAndCancelledResults() {
+        val state = mutableStateOf(baseState().copy(navigationIdentity = "owner-a"))
+        actions = BatchCTestActions(state, songs)
+        val owner = CoverPickerRegistryOwner()
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                FlareTuneTheme { ClientApp(state.value, actions) }
+            }
+        }
+        val chosen = "content://picker.fixture/chosen-cover"
+        openPlaylistCoverPicker()
+        restoration.emulateSavedInstanceStateRestore()
+        rule.runOnIdle { owner.respond(chosen) }
+        rule.runOnIdle { assertEquals(listOf(commute.id to chosen), actions.chosenCovers) }
+
+        openPlaylistCoverPicker()
+        rule.runOnIdle { state.value = state.value.copy(navigationIdentity = "owner-b") }
+        rule.waitForIdle()
+        rule.runOnIdle { state.value = state.value.copy(navigationIdentity = "owner-a") }
+        rule.runOnIdle { owner.respond("content://picker.fixture/old-cover") }
+        rule.runOnIdle { assertEquals(listOf(commute.id to chosen), actions.chosenCovers) }
+
+        openPlaylistCoverPicker()
+        val signedIn = state.value
+        rule.runOnIdle { state.value = ClientUiState(screen = ClientScreen.CONNECT) }
+        rule.waitForIdle()
+        rule.runOnIdle { state.value = signedIn }
+        rule.runOnIdle { owner.respond("content://picker.fixture/signed-out-cover") }
+        rule.runOnIdle { assertEquals(listOf(commute.id to chosen), actions.chosenCovers) }
+
+        openPlaylistCoverPicker()
+        rule.runOnIdle { owner.respond(null) }
+        rule.runOnIdle { assertEquals(listOf(commute.id to chosen), actions.chosenCovers) }
+        openPlaylistCoverPicker()
+        val replacement = "content://picker.fixture/replacement-cover"
+        rule.runOnIdle { owner.respond(replacement) }
+        rule.runOnIdle { assertEquals(listOf(commute.id to chosen, commute.id to replacement), actions.chosenCovers) }
+    }
+
+    @Test fun restoredCoverWaitsForTheAccountAndPlaylistWhenThePhotoArrivesFirst() {
+        checkCoverPickerAfterProcessRecreation(resultBeforeAccount = true)
+    }
+
+    @Test fun restoredCoverWaitsForThePlaylistWhenTheAccountArrivesFirst() {
+        checkCoverPickerAfterProcessRecreation(resultBeforeAccount = false)
+    }
+
+    @Test fun restoredCoverIsDiscardedWhenAnotherAccountOwnsTheSamePlaylistId() {
+        checkCoverPickerAfterProcessRecreation(resultBeforeAccount = true, account = "owner-b")
+    }
+
+    private fun checkCoverPickerAfterProcessRecreation(resultBeforeAccount: Boolean, account: String = "owner-a") {
+        val signedIn = baseState().copy(navigationIdentity = "owner-a")
+        val state = mutableStateOf(signedIn)
+        val waitingForSession = mutableStateOf(true)
+        var recreateProcess = false
+        val restoring = ClientUiState()
+        actions = BatchCTestActions(state, songs)
+        val owner = CoverPickerRegistryOwner()
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent {
+            val restarting = remember { recreateProcess }
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                FlareTuneTheme {
+                    ClientApp(if (restarting && waitingForSession.value) restoring else state.value, actions)
+                }
+            }
+        }
+
+        openPlaylistCoverPicker()
+        rule.runOnIdle { recreateProcess = true }
+        restoration.emulateSavedInstanceStateRestore()
+        val chosen = "content://picker.fixture/restored-cover"
+        if (resultBeforeAccount) rule.runOnIdle { owner.respond(chosen) }
+        rule.runOnIdle {
+            assertTrue(actions.chosenCovers.isEmpty())
+            state.value = signedIn.copy(
+                navigationIdentity = account, selectedPlaylist = PlaylistSummary(commute.id, "", "playlist"),
+                playlistLoading = true, playlists = emptyList(),
+            )
+            waitingForSession.value = false
+        }
+        if (!resultBeforeAccount) rule.runOnIdle { owner.respond(chosen) }
+        rule.runOnIdle {
+            assertTrue(actions.chosenCovers.isEmpty())
+            state.value = signedIn.copy(navigationIdentity = account)
+        }
+        rule.runOnIdle {
+            if (account == "owner-a") assertEquals(listOf(commute.id to chosen), actions.chosenCovers)
+            else assertTrue(actions.chosenCovers.isEmpty())
+            state.value = signedIn
+        }
+        rule.runOnIdle {
+            assertEquals(if (account == "owner-a") 1 else 0, actions.chosenCovers.size)
+            assertEquals(if (account == "owner-a") listOf("owner-a") else emptyList<String>(), actions.coverOwners)
+        }
+    }
+
+    private fun openPlaylistCoverPicker() {
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_cover").performScrollTo().performClick()
+        rule.onNodeWithTag("playlist_actions_sheet").assertDoesNotExist()
+    }
+
     @Test fun largeFontScale390dpMultiSelectBarAndButtonsDoNotClipOrShrinkTargets() {
         val entries = songs.mapIndexed { i, s -> PlaylistSong(s, i) }
         render(
@@ -522,6 +637,31 @@ class BatchCUiTest {
     }
 }
 
+private class CoverPickerRegistryOwner : ActivityResultRegistryOwner {
+    private var launchedRequestCode: Int? = null
+    override val activityResultRegistry = object : ActivityResultRegistry() {
+        override fun <I, O> onLaunch(
+            requestCode: Int,
+            contract: ActivityResultContract<I, O>,
+            input: I,
+            options: ActivityOptionsCompat?,
+        ) {
+            check(launchedRequestCode == null)
+            launchedRequestCode = requestCode
+        }
+    }
+
+    fun respond(uri: String?) {
+        val requestCode = checkNotNull(launchedRequestCode)
+        launchedRequestCode = null
+        assertTrue(activityResultRegistry.dispatchResult(
+            requestCode,
+            if (uri == null) Activity.RESULT_CANCELED else Activity.RESULT_OK,
+            uri?.let { Intent().setData(Uri.parse(it)) },
+        ))
+    }
+}
+
 private class BatchCTestActions(
     val state: MutableState<ClientUiState>,
     private val catalogSongs: List<Song>,
@@ -537,6 +677,8 @@ private class BatchCTestActions(
     var batchFavorited: List<String>? = null
     var removedPlaylistSongs: List<String>? = null
     var addedToPlaylists: Pair<List<String>, List<String>>? = null
+    val chosenCovers = mutableListOf<Pair<String, String>>()
+    val coverOwners = mutableListOf<String>()
     var failNextFavoriteBatch = false
     var failNextRemoveBatch = false
     var failNextPlaylistAdd = false
@@ -573,6 +715,12 @@ private class BatchCTestActions(
 
     override fun selectPlaylistSongSort(mode: PlaylistSongSortMode) {
         state.value = state.value.copy(playlistSongSort = mode)
+    }
+
+    override fun setPlaylistCoverForOwner(playlist: PlaylistSummary, sourceUri: String, expectedOwner: String) {
+        chosenCovers += playlist.id to sourceUri
+        coverOwners += expectedOwner
+        bumpMutation()
     }
 
     override fun replacePlaylistShelfOrder(ids: List<String>) {

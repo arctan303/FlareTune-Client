@@ -311,7 +311,6 @@
     <string name="ft_offline_download_wifi">Wi-Fi でダウンロード</string>
     <string name="ft_offline_downloaded">ダウンロード済み</string>
     <string name="ft_offline_empty_downloads">ダウンロード済みの曲はありません</string>
-    <string name="ft_offline_empty_local">オフラインで再生できる曲はありません</string>
     <string name="ft_offline_empty_queue">ダウンロードキューは空です</string>
     <string name="ft_offline_estimate_failed">ダウンロードサイズを確認できませんでした。接続後にもう一度お試しください。</string>
     <string name="ft_offline_estimated_size">推定サイズ %1$s</string>
@@ -363,16 +362,12 @@
     <string name="ft_crash_share">診断ログを共有</string>
     <string name="ft_crash_share_desc">この端末に保存された最近の動作ログとクラッシュ記録を共有</string>
     <string name="ft_playback_track_skipped">再生できなかった曲をスキップしました</string>
-    <string name="ft_offline_mode_banner">オフラインモード · 端末内で再生可能な曲のみ表示</string>
-    <string name="ft_offline_network_browse_hint">インターネットに接続するとライブラリ全体を閲覧・検索できます。ダウンロード済みの曲はオフラインでも再生できます。</string>
-    <string name="ft_offline_open_downloads">ダウンロード済みを見る</string>
     <string name="ft_offline_download_start">ダウンロード</string>
     <string name="ft_offline_wifi_ready">Wi-Fi に接続中 · すぐにダウンロードできます</string>
     <string name="ft_offline_mobile_policy">Wi-Fi 未接続のため、通常は Wi-Fi 接続後にダウンロードします。</string>
     <string name="ft_offline_status_in_queue">ダウンロードキュー · %1$s</string>
     <string name="ft_offline_already_downloaded">この端末にダウンロード済み</string>
     <string name="ft_offline_online_actions_unavailable">オフラインモード · 一部の操作には接続が必要です</string>
-    <string name="ft_offline_cached_playlists">キャッシュ済みプレイリスト</string>
     <plurals name="ft_offline_download_count">
         <item quantity="other">%1$d 曲をダウンロード</item>
     </plurals>

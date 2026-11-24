@@ -114,6 +114,7 @@ data class ClientUiState(
     val playlistsNotice: ClientNotice? = null,
     val selectedPlaylist: PlaylistSummary? = null,
     val playlistSongs: List<Song> = emptyList(),
+    val playlistFromCache: Boolean = false,
     val playlistLoading: Boolean = false,
     val playlistNotice: ClientNotice? = null,
     val favoriteSongs: List<Song> = emptyList(),
@@ -163,6 +164,7 @@ data class ClientUiState(
     val playHistoryPlayedAt: Map<String, Long> = emptyMap(),
     val songSort: String = "desc",
     val searchAlbums: List<Album> = emptyList(),
+    val searchPlaylists: List<PlaylistSummary> = emptyList(),
     val albumSearchQuery: String = "",
     val albumSearchLoading: Boolean = false,
     val albumSearchLoadingMore: Boolean = false,
@@ -213,6 +215,9 @@ data class ClientUiState(
     val activeLyricIndex: Int get() = lyricState.activeLyricIndex
     internal val queueNeedsNetwork: Boolean get() = !offline.connected && playback.queue.any { it.isPendingMedia() }
 }
+
+internal fun ClientNotice?.browseNotice(): ClientNotice? =
+    takeUnless { it == ClientNotice.NETWORK || it == ClientNotice.NOT_READY }
 
 enum class PlaylistSortMode { CUSTOM, RECENTLY_UPDATED, NAME, TRACK_COUNT }
 
@@ -425,6 +430,9 @@ interface ClientActions {
     fun removeQueueSnapshot(snapshotId: String) {}
     fun clearQueueSnapshots() {}
     fun setPlaylistCover(playlist: PlaylistSummary, sourceUri: String) {}
+    fun setPlaylistCoverForOwner(playlist: PlaylistSummary, sourceUri: String, expectedOwner: String) {
+        setPlaylistCover(playlist, sourceUri)
+    }
     fun clearPlaylistCover(playlist: PlaylistSummary) {}
     fun searchPlaylistSongs(query: String) {}
     fun loadMorePlaylistSongs() {}

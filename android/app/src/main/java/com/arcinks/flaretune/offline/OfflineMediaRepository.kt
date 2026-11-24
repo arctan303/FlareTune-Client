@@ -17,19 +17,33 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
 import com.arcinks.flaretune.data.ActiveConnection
+import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.DiagnosticEvents
 import com.arcinks.flaretune.data.DiagnosticOperation
+import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.data.HistoryIdentity
 import com.arcinks.flaretune.data.LyricRequestLane
+import com.arcinks.flaretune.model.AlbumDetail
+import com.arcinks.flaretune.model.ArtistDetail
+import com.arcinks.flaretune.model.LibraryItemKind
+import com.arcinks.flaretune.model.LibraryItemSource
 import com.arcinks.flaretune.model.LyricDocument
 import com.arcinks.flaretune.model.PlaylistDetail
+import com.arcinks.flaretune.model.PlaylistShelf
+import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.libraryRef
+import com.arcinks.flaretune.model.mergeCoverRevision
+import com.arcinks.flaretune.model.mergeRevisions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -96,7 +110,11 @@ class OfflineMediaRepository(context: Context) {
 
     private class Binding(val connection: ActiveConnection, val owner: String, val store: OfflineStore, var index: OfflineIndex? = null) {
         val retries = mutableMapOf<String, Any>()
+        val browsingStore = OfflineBrowsingStore(store.directory, connection.network.address)
+        var browsing: OfflineBrowsingSnapshot? = null
         var playlistWriteRevision = 0L
+        var playlistSync: Deferred<LibrarySyncResult>? = null
+        var audioVersionSync: Deferred<LibrarySyncResult>? = null
     }
 
     private data class ScopedMediaVersion(val binding: Binding, val metadata: OfflineDownloadQueue.MediaMetadata)
@@ -124,7 +142,7 @@ class OfflineMediaRepository(context: Context) {
                 settings.edit().putStringSet("revoked_owners", revoked.toSet()).apply()
             }
             if (owner in revoked) return
-            val next = Binding(connection, owner, OfflineStore(files.resolve(owner)))
+            val next = Binding(connection, owner, OfflineStore(files.resolve(owner), connection.network.address))
             ownerEpochs[owner] = (ownerEpochs[owner] ?: 0L) + 1L
             binding = next
             onlineObserver = scope.launch {
@@ -155,6 +173,8 @@ class OfflineMediaRepository(context: Context) {
     }
 
     private fun clearBinding() {
+        binding?.playlistSync?.cancel()
+        binding?.audioVersionSync?.cancel()
         binding = null
         publishedBinding = null
         worker?.cancel()
@@ -184,6 +204,91 @@ class OfflineMediaRepository(context: Context) {
         val active = capture(connection)
         if (active != null && publishedBinding === active) mutableState.value
         else emptyState().copy(retained = mutableState.value.retained)
+    }
+
+    internal suspend fun readBrowsing(connection: ActiveConnection): OfflineBrowsingSnapshot {
+        val active = capture(connection) ?: return OfflineBrowsingSnapshot()
+        return withContext(Dispatchers.IO) {
+            synchronized(lock) {
+                if (!authorized(active)) return@synchronized OfflineBrowsingSnapshot()
+                val saved = browsing(active)
+                val details = runCatching { index(active).playlists }.getOrDefault(emptyList())
+                val detailSummaries = details.associate { it.playlist.id to it.playlist }
+                val summaries = saved.playlists?.map { summary ->
+                    detailSummaries[summary.id]?.mergeRevisions(summary) ?: summary
+                }
+                val ids = summaries?.mapTo(mutableSetOf()) { it.id }
+                val retained = if (ids == null) details else details.filter { it.playlist.id in ids }
+                saved.copy(playlists = summaries, playlistDetails = retained.withPlaylistCovers(summaries))
+                    .withoutDeletedPlaylists(saved.deletedPlaylistIds)
+            }
+        }
+    }
+
+    internal suspend fun updateBrowsing(
+        connection: ActiveConnection,
+        transform: (OfflineBrowsingSnapshot) -> OfflineBrowsingSnapshot,
+    ): Boolean {
+        val active = capture(connection) ?: return false
+        return withContext(Dispatchers.IO) {
+            val job = currentCoroutineContext()[Job]
+            synchronized(lock) {
+                job?.ensureActive()
+                if (!authorized(active)) return@synchronized false
+                val before = browsing(active)
+                val candidate = transform(before)
+                val media = if (candidate.playlists !== before.playlists) runCatching { index(active) }.getOrNull() else null
+                val after = writeBrowsing(active, before, candidate, advancesPlaylistWrites = true,
+                    playlistDetails = media?.playlists.orEmpty())
+                if (media != null) update(active) { it.copy(playlists = it.playlists.withPlaylistCovers(after.playlists)) }
+                true
+            }
+        }
+    }
+
+    private fun browsing(active: Binding): OfflineBrowsingSnapshot = active.browsing ?: runCatching { active.browsingStore.read() }
+        .getOrElse { error ->
+            if (error is Exception) DiagnosticEvents.record(DiagnosticOperation.LOCAL, DiagnosticEvents.failure(error))
+            OfflineBrowsingSnapshot()
+        }.also { active.browsing = it }
+
+    private fun writeBrowsing(
+        active: Binding,
+        before: OfflineBrowsingSnapshot,
+        candidate: OfflineBrowsingSnapshot,
+        advancesPlaylistWrites: Boolean = false,
+        playlistDetails: List<PlaylistDetail> = emptyList(),
+    ): OfflineBrowsingSnapshot {
+        val library = candidate.personalLibrary
+        val shelf = candidate.playlistShelf
+        val previousPlaylists = before.playlists.orEmpty().associateBy { it.id }
+        val detailSummaries = playlistDetails.associate { it.playlist.id to it.playlist }
+        val after = candidate.copy(
+            personalLibrary = library?.takeIf { it.revision >= (before.personalLibrary?.revision ?: 0L) } ?: before.personalLibrary,
+            playlistShelf = shelf?.takeIf { it.revision >= (before.playlistShelf?.revision ?: 0L) } ?: before.playlistShelf,
+            playlists = if (candidate.playlists === before.playlists) before.playlists else candidate.playlists?.map { summary ->
+                val previous = previousPlaylists[summary.id]
+                val detail = detailSummaries[summary.id]
+                val known = if (previous != null && detail != null) previous.mergeRevisions(detail) else previous ?: detail
+                known?.mergeRevisions(summary) ?: summary
+            } ?: before.playlists,
+        ).withoutDeletedPlaylists(before.deletedPlaylistIds + candidate.deletedPlaylistIds)
+            .forStorage(active.connection.network.address, before)
+        if (before == after) return before
+        active.browsingStore.write(after)
+        active.browsing = after
+        if (advancesPlaylistWrites && (before.playlists != after.playlists || before.playlistShelf != after.playlistShelf ||
+                before.personalLibrary != after.personalLibrary)) active.playlistWriteRevision++
+        return after
+    }
+
+    private fun List<PlaylistDetail>.withPlaylistCovers(summaries: List<PlaylistSummary>?): List<PlaylistDetail> {
+        if (summaries.isNullOrEmpty()) return this
+        val byId = summaries.associateBy { it.id }
+        return map { detail ->
+            val summary = byId[detail.playlist.id]
+            if (summary == null) detail else detail.copy(playlist = detail.playlist.mergeCoverRevision(summary))
+        }
     }
 
     internal fun playbackDataSource(connection: ActiveConnection, upstream: DataSource.Factory, isCurrent: () -> Boolean) =
@@ -348,87 +453,258 @@ class OfflineMediaRepository(context: Context) {
             }
         }
 
-    suspend fun savePlaylist(detail: PlaylistDetail, connection: ActiveConnection? = null) = withContext(Dispatchers.IO) {
-        val active = capture(connection) ?: return@withContext
-        savePlaylist(active, detail)
+    suspend fun savePlaylist(detail: PlaylistDetail, connection: ActiveConnection? = null, cacheCovers: Boolean = true) {
+        val active = capture(connection) ?: return
+        withContext(Dispatchers.IO) { savePlaylist(active, detail, cacheCovers = cacheCovers) }
     }
 
-    suspend fun removePlaylist(connection: ActiveConnection, id: String) = withContext(Dispatchers.IO) {
-        val active = capture(connection) ?: return@withContext
-        update(active) { index ->
-            active.playlistWriteRevision++
-            index.copy(playlists = index.playlists.filterNot { it.playlist.id == id })
+    suspend fun removePlaylist(connection: ActiveConnection, id: String, confirmedShelf: PlaylistShelf? = null) {
+        val active = capture(connection) ?: return
+        withContext(Dispatchers.IO) {
+            val job = currentCoroutineContext()[Job]
+            synchronized(lock) {
+                job?.ensureActive()
+                if (!authorized(active)) return@synchronized
+                active.playlistWriteRevision++
+                val before = browsing(active)
+                // Commit the confirmed deletion before pruning the separate media index. A restart
+                // between writes still hides this ID. The host gives each newly created playlist a new ID.
+                writeBrowsing(active, before, before.copy(
+                    deletedPlaylistIds = before.deletedPlaylistIds + id,
+                    playlistShelf = confirmedShelf ?: before.playlistShelf,
+                ))
+                try {
+                    update(active) { index -> index.copy(playlists = index.playlists.filterNot { it.playlist.id == id }) }
+                } finally { invalidate() }
+            }
         }
     }
 
-    private suspend fun savePlaylist(active: Binding, detail: PlaylistDetail, expectedWriteRevision: Long? = null): Boolean {
+    private suspend fun savePlaylist(
+        active: Binding,
+        detail: PlaylistDetail,
+        expectedWriteRevision: Long? = null,
+        cacheCovers: Boolean = false,
+    ): Boolean {
+        currentCoroutineContext().ensureActive()
+        val address = active.connection.network.address
         var accepted = false
+        var coverUrl: String? = null
         update(active) { index ->
             if (expectedWriteRevision != null && active.playlistWriteRevision != expectedWriteRevision) return@update index
-            accepted = true
-            val at = index.playlists.indexOfFirst { it.playlist.id == detail.playlist.id }
+            val catalog = browsing(active)
+            val incoming = detail.playlist.forOfflineBrowsing(address)
+            if (incoming.id in catalog.deletedPlaylistIds) return@update index
+            val at = index.playlists.indexOfFirst { it.playlist.id == incoming.id }
             val before = index.playlists.getOrNull(at)
-            if (before != null && before.playlist.revision > detail.playlist.revision) return@update index
-            val previous = before?.entries.orEmpty().associateBy { it.song.id }
-            val known = index.songs.values.associateBy { it.id } + index.downloads.mapValues { (_, record) -> record.song }
-            val snapshot = detail.copy(entries = detail.entries.map { entry ->
-                val track = entry.song
-                val trusted = previous[track.id]?.song?.takeIf { mediaKey(it) != null }
-                    ?: known[track.id]?.takeIf { mediaKey(it) != null }
-                if (trusted != null && mediaKey(track) == null && isSelfHosted(track) &&
-                    isManagedAudioUrl(active.connection, track.audioUrl)) entry.copy(song = trusted)
-                else entry
-            })
-            if (expectedWriteRevision == null && before != snapshot) active.playlistWriteRevision++
+            val summary = catalog.playlists?.firstOrNull { it.id == incoming.id }
+            val detailCover = before?.playlist?.mergeCoverRevision(incoming) ?: incoming
+            val newestCover = summary?.mergeCoverRevision(detailCover) ?: detailCover
+            accepted = before == null || before.playlist.revision <= incoming.revision
+            val members = if (accepted) {
+                val previous = before?.entries.orEmpty().associateBy { it.song.id }
+                val known = index.songs.values.associateBy { it.id } + index.downloads.mapValues { (_, record) -> record.song }
+                detail.copy(playlist = incoming, entries = detail.entries.map { entry ->
+                    val track = entry.song
+                    val trusted = previous[track.id]?.song?.takeIf { mediaKey(it) != null }
+                        ?: known[track.id]?.takeIf { mediaKey(it) != null }
+                    val versioned = if (trusted != null && mediaKey(track) == null && isSelfHosted(track) &&
+                        isManagedAudioUrl(active.connection, track.audioUrl)) track.copy(
+                            audioVersion = trusted.audioVersion, audioSizeBytes = trusted.audioSizeBytes, audioSha256 = trusted.audioSha256,
+                        ) else track
+                    entry.copy(song = versioned.forOfflineBrowsing(address))
+                })
+            } else requireNotNull(before)
+            val snapshot = members.copy(playlist = members.playlist.mergeCoverRevision(newestCover))
+            coverUrl = snapshot.playlist.customCoverUrl
+            val summaries = if (summary == null) catalog.playlists else catalog.playlists?.map {
+                if (it.id == incoming.id) it.mergeRevisions(snapshot.playlist) else it
+            }
+            if (expectedWriteRevision == null && (before != snapshot || summaries != catalog.playlists)) active.playlistWriteRevision++
+            writeBrowsing(active, catalog, catalog.copy(playlists = summaries))
             index.copy(playlists = if (at == -1) index.playlists + snapshot
                 else index.playlists.toMutableList().also { it[at] = snapshot })
         }
         if (!accepted) return false
-        saveCover(active, detail.playlist.customCoverUrl)
-        detail.entries.forEach { saveCover(active, it.song.coverUrl) }
+        if (cacheCovers) {
+            saveCover(active, coverUrl)
+            detail.entries.forEach { saveCover(active, offlineBrowseImage(it.song.coverUrl, address)) }
+        }
         return true
     }
 
-    internal data class LibrarySyncResult(val playlists: Boolean, val audioVersions: Boolean)
+    internal data class LibrarySyncResult(
+        val playlists: Boolean,
+        val audioVersions: Boolean,
+        val temporarilyUnavailable: Boolean = false,
+        val needsSessionVerification: Boolean = false,
+        val favoriteDetail: PlaylistDetail? = null,
+        val summariesUpdated: Boolean = false,
+    )
 
-    internal suspend fun refreshLibrary(connection: ActiveConnection? = null) =
-        withContext(Dispatchers.IO) {
-            val active = capture(connection) ?: return@withContext LibrarySyncResult(false, false)
-            val playlists = syncPlaylists(active)
-            val versions = syncAudioVersions(active)
-            if (online(active)) kickWorker()
-            LibrarySyncResult(playlists, versions)
+    internal suspend fun refreshLibrary(connection: ActiveConnection? = null, verifyAudioVersions: Boolean = true): LibrarySyncResult {
+        val active = capture(connection) ?: return LibrarySyncResult(false, false)
+        return withContext(Dispatchers.IO) {
+            var failure: ApiFailure? = null
+            val playlists = try { joinLibrarySync(active, audioVersions = false) } catch (error: ApiFailure) {
+                failure = error
+                null
+            }
+            val unavailable = failure?.failure in setOf(Failure.NETWORK, Failure.NOT_READY) || failure?.httpStatus in setOf(502, 503, 504)
+            val verifySession = failure?.failure in setOf(Failure.SESSION_EXPIRED, Failure.RETIRED)
+            val versions = !verifyAudioVersions || !unavailable && !verifySession && joinLibrarySync(active, audioVersions = true)?.audioVersions == true
+            if (verifyAudioVersions && online(active)) kickWorker()
+            val favorite = playlists?.favoriteDetail?.let { detail ->
+                synchronized(lock) {
+                    if (!authorized(active)) return@synchronized null
+                    index(active).playlists.firstOrNull { saved ->
+                        saved.playlist.id == detail.playlist.id && saved.playlist.revision == detail.playlist.revision && saved.songIds == detail.songIds
+                    }?.let { saved -> detail.copy(playlist = detail.playlist.mergeCoverRevision(saved.playlist)) }
+                }
+            }
+            LibrarySyncResult(playlists?.playlists == true, versions, unavailable, verifySession, favorite,
+                summariesUpdated = playlists?.summariesUpdated == true && capture(connection) === active)
         }
+    }
 
-    private suspend fun syncPlaylists(active: Binding): Boolean {
-        if (!online(active)) return false
+    private suspend fun joinLibrarySync(active: Binding, audioVersions: Boolean): LibrarySyncResult? {
+        val context = currentCoroutineContext().minusKey(Job)
+        val work = synchronized(lock) {
+            if (!authorized(active)) return null
+            val existing = if (audioVersions) active.audioVersionSync else active.playlistSync
+            existing?.takeUnless { it.isCompleted } ?: scope.async(context, start = CoroutineStart.LAZY) {
+                if (audioVersions) LibrarySyncResult(false, syncAudioVersions(active)) else syncPlaylists(active)
+            }.also { started ->
+                if (audioVersions) active.audioVersionSync = started else active.playlistSync = started
+                started.invokeOnCompletion {
+                    synchronized(lock) {
+                        if (active.audioVersionSync === started) active.audioVersionSync = null
+                        if (active.playlistSync === started) active.playlistSync = null
+                    }
+                }
+            }
+        }
+        return try { work.await() } catch (_: CancellationException) {
+            // Cancellation of a detached binding is distinct from cancellation of the caller.
+            currentCoroutineContext().ensureActive()
+            null
+        }
+    }
+
+    private data class ReadSection<T>(val data: T?)
+
+    private suspend fun syncPlaylists(active: Binding): LibrarySyncResult {
+        val failed = LibrarySyncResult(false, false)
+        if (!online(active)) return failed
         val api = active.connection.api
-        val writeRevision = synchronized(lock) { active.playlistWriteRevision }
-        val summaries = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) { api.playlists() } ?: return false
-        var complete = true
+        val (writeRevision, deletedIds) = synchronized(lock) {
+            if (!authorized(active)) return failed
+            active.playlistWriteRevision to browsing(active).deletedPlaylistIds
+        }
+        val summaries = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS, propagateApiFailure = true) { api.playlists() }
+            ?.filterNot { it.id in deletedIds } ?: return failed
+        if (summaries.any { it.id.isBlank() } || summaries.distinctBy { it.id }.size != summaries.size) return failed
+        val shelf = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) {
+            ReadSection(try { api.playlistShelf() } catch (error: ApiFailure) {
+                if (error.httpStatus in setOf(404, 405) || error.httpStatus == 503 && error.code == "phase_not_ready") null else throw error
+            })
+        }
+        val personal = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) { ReadSection(api.personalLibrary()) }
+        var complete = shelf != null && personal != null
+        var favorite: PlaylistDetail? = null
+        val coversFromOlderDetails = mutableMapOf<String, PlaylistSummary>()
         for (summary in summaries) {
-            if (!online(active)) return false
+            if (!online(active)) return failed
             val saved = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) {
                 val detail = api.playlist(summary.id)
                 currentCoroutineContext().ensureActive()
-                if (detail.playlist.id != summary.id || !online(active)) return@syncStep false
-                savePlaylist(active, detail, writeRevision)
+                if (detail.playlist.id != summary.id || detail.playlist.kind != summary.kind || !online(active)) return@syncStep false
+                if (detail.playlist.revision < summary.revision) {
+                    if (detail.playlist.coverRevision > summary.coverRevision) coversFromOlderDetails[summary.id] = detail.playlist
+                    return@syncStep false
+                }
+                val accepted = savePlaylist(active, detail, writeRevision)
+                if (accepted && summary.kind == "favorite") favorite = detail
+                accepted
             }
             if (saved != true) complete = false
         }
         currentCoroutineContext().ensureActive()
-        if (!online(active)) return false
+        if (!online(active)) return failed
         val currentIds = summaries.mapTo(mutableSetOf()) { it.id }
+        val confirmedSummaries = summaries.map { summary ->
+            coversFromOlderDetails[summary.id]?.let(summary::mergeCoverRevision) ?: summary
+        }
         val pruned = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) {
             var accepted = false
             update(active) { index ->
                 if (active.playlistWriteRevision != writeRevision) return@update index
+                val before = browsing(active)
+                // Only the complete playlist list can retire known private IDs. Other sections
+                // may fail or still carry an older order, so do not let them restore those rows.
+                val previouslyKnown = buildSet {
+                    before.playlists.orEmpty().forEach { add(it.id) }
+                    index.playlists.forEach { add(it.playlist.id) }
+                    before.playlistShelf?.items.orEmpty().forEach { if (it.kind == "member") add(it.id) }
+                    before.personalLibrary?.items.orEmpty().forEach { item ->
+                        if (item.ref.kind == LibraryItemKind.PLAYLIST && item.ref.source == LibraryItemSource.LOCAL) add(item.ref.id)
+                    }
+                }
+                val catalog = writeBrowsing(active, before, before.copy(
+                    playlists = confirmedSummaries,
+                    playlistShelf = shelf?.data ?: before.playlistShelf,
+                    personalLibrary = personal?.data ?: before.personalLibrary,
+                    personalLibraryUnsupported = if (personal == null) before.personalLibraryUnsupported else personal.data == null,
+                    deletedPlaylistIds = before.deletedPlaylistIds + (previouslyKnown - currentIds),
+                ), playlistDetails = index.playlists)
                 accepted = true
-                index.copy(playlists = index.playlists.filter { detail -> detail.playlist.id in currentIds })
+                index.copy(playlists = index.playlists.filter { detail -> detail.playlist.id in currentIds }.withPlaylistCovers(catalog.playlists))
             }
             accepted
         }
-        return complete && pruned == true && online(active)
+        if (pruned != true) return failed
+        val detailsSynced = syncSavedDetails(active, writeRevision)
+        val currentFavorite = synchronized(lock) {
+            favorite?.takeIf { authorized(active) && active.playlistWriteRevision == writeRevision }
+        }
+        return LibrarySyncResult(detailsSynced && complete && online(active), false, favoriteDetail = currentFavorite,
+            summariesUpdated = true)
+    }
+
+    private suspend fun syncSavedDetails(active: Binding, expectedWriteRevision: Long): Boolean {
+        val saved = synchronized(lock) {
+            if (!authorized(active) || active.playlistWriteRevision != expectedWriteRevision) return false
+            browsing(active)
+        }
+        val albums = mutableMapOf<String, AlbumDetail>()
+        val artists = mutableMapOf<String, ArtistDetail>()
+        val api = active.connection.api
+        var complete = true
+        for (item in saved.personalLibrary?.items.orEmpty()) {
+            if (!online(active)) return false
+            val ref = item.ref
+            when {
+                ref.kind == LibraryItemKind.ALBUM && ref.id !in saved.albumDetails -> {
+                    val detail = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) { api.album(ref.id) }
+                    if (detail != null && detail.album.libraryRef().key == ref.key) albums[ref.id] = detail else complete = false
+                }
+                ref.kind == LibraryItemKind.ARTIST && ref.key !in saved.artistDetails -> {
+                    val detail = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) { api.artist(ref.id) }
+                    if (detail != null && detail.artist.libraryRef().key == ref.key) artists[ref.key] = detail else complete = false
+                }
+            }
+        }
+        return syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) {
+            synchronized(lock) {
+                if (!online(active) || active.playlistWriteRevision != expectedWriteRevision) return@synchronized false
+                val before = browsing(active)
+                writeBrowsing(active, before, before.copy(
+                    albumDetails = albums + before.albumDetails,
+                    artistDetails = artists + before.artistDetails,
+                ))
+                complete
+            }
+        } == true
     }
 
     private suspend fun syncAudioVersions(active: Binding): Boolean {
@@ -461,13 +737,14 @@ class OfflineMediaRepository(context: Context) {
         return complete && online(active)
     }
 
-    private suspend inline fun <T> syncStep(operation: DiagnosticOperation, read: () -> T): T? = try {
+    private suspend inline fun <T> syncStep(operation: DiagnosticOperation, propagateApiFailure: Boolean = false, read: () -> T): T? = try {
         currentCoroutineContext().ensureActive()
         read()
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (error: Exception) {
         DiagnosticEvents.record(operation, DiagnosticEvents.failure(error))
+        if (propagateApiFailure && error is ApiFailure) throw error
         null
     }
 
@@ -502,7 +779,9 @@ class OfflineMediaRepository(context: Context) {
         }
         val playlists = index.playlists.map { playlist ->
             playlist.copy(entries = playlist.entries.map { entry ->
-                replacements[entry.song.id]?.let { refreshed -> entry.copy(song = refreshed) } ?: entry
+                replacements[entry.song.id]?.let { refreshed ->
+                    entry.copy(song = refreshed.forOfflineBrowsing(active.connection.network.address))
+                } ?: entry
             })
         }
         return index.copy(songs = songs, downloads = records, playlists = playlists)
@@ -779,13 +1058,16 @@ class OfflineMediaRepository(context: Context) {
 
     private fun libraryState(active: Binding, catalog: OfflineIndex): OfflineLibraryState {
         val status = connectivity.value
+        val saved = synchronized(lock) { if (authorized(active)) browsing(active) else null }
+        val retainedPlaylists = catalog.playlists.filterNot { it.playlist.id in saved?.deletedPlaylistIds.orEmpty() }
+            .withPlaylistCovers(saved?.playlists)
         val downloaded = catalog.downloads.values.mapNotNull { record ->
             val song = record.song.takeIf { record.status == OfflineDownloadStatus.COMPLETE } ?: record.previousSong
             val key = song?.let(::mediaKey) ?: return@mapNotNull null
             if (completedFile(active, key) == null) null else song.id to localDisplay(active, song, key)
         }.toMap()
         val readyByKey = downloaded.values.associateBy { it.audioUrl }.toMutableMap()
-        val seen = catalog.songs.values + catalog.playlists.flatMap { detail -> detail.entries.map { it.song } }
+        val seen = catalog.songs.values + retainedPlaylists.flatMap { detail -> detail.entries.map { it.song } }
         if (cacheEnabled) for (song in seen) {
             val key = mediaKey(song) ?: continue
             if (key !in readyByKey && audioCache.completeLength(active.owner, key) != null) {
@@ -810,7 +1092,7 @@ class OfflineMediaRepository(context: Context) {
             OfflineDownload(key?.let(readyByKey::get) ?: record.song.copy(audioUrl = "", coverUrl = localCover(active, record.song.coverUrl)),
                 downloadStatus, bytes, record.song.audioSizeBytes, record.lyricsStatus)
         }
-        val playlists = catalog.playlists.map { detail ->
+        val playlists = retainedPlaylists.map { detail ->
             detail.copy(
                 playlist = detail.playlist.copy(customCoverUrl = localCover(active, detail.playlist.customCoverUrl),
                     previewCovers = detail.entries.mapNotNull { localCover(active, it.song.coverUrl) }.distinct().take(4)),

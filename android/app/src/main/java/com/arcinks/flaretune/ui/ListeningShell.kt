@@ -346,7 +346,7 @@ internal fun ListeningShell(
         }
         val detailOpen = state.selectedArtist != null ||
             state.selectedAlbum != null ||
-            (state.selectedPlaylist != null && (state.destination != MainDestination.SEARCH || historyOpen))
+            state.selectedPlaylist != null
         fun closeHomeSubpage() {
             homeSubpage = HomeSubpage.NONE
             if (state.destination == MainDestination.DISCOVER &&
@@ -377,7 +377,7 @@ internal fun ListeningShell(
         val overlayRouteKey = when {
             state.selectedArtist != null -> "artist:" + (state.selectedArtist.id ?: state.selectedArtist.name)
             state.selectedAlbum != null -> "album:" + state.selectedAlbum.id
-            state.selectedPlaylist != null && (state.destination != MainDestination.SEARCH || historyOpen) -> "playlist:" + state.selectedPlaylist.id
+            state.selectedPlaylist != null -> "playlist:" + state.selectedPlaylist.id
             downloadsOpen -> if (settingsOpen) "downloads:settings" else "downloads"
             historyOpen -> "history"
             settingsOpen -> "settings"
@@ -506,17 +506,7 @@ internal fun ListeningShell(
                                 .background(pageBackground),
                         ) {
                             when (tab) {
-                                MainDestination.HOME -> if (!state.offline.connected) {
-                                    OfflineHomePage(
-                                        state = state,
-                                        actions = actions,
-                                        loader = imageLoader,
-                                        topInset = topInset,
-                                        bottomInset = contentBottomInset,
-                                        scrollToTopNonce = homeScrollNonce,
-                                        onOpenDownloads = { downloadsOpen = true },
-                                    )
-                                } else HomeScreen(
+                                MainDestination.HOME -> HomeScreen(
                                     state = state,
                                     actions = actions,
                                     loader = imageLoader,
@@ -530,16 +520,7 @@ internal fun ListeningShell(
                                     bottomInset = contentBottomInset,
                                     scrollToTopNonce = homeScrollNonce,
                                 )
-                                MainDestination.DISCOVER -> if (!state.offline.connected) {
-                                    OfflineNetworkRequiredPage(
-                                        state = state,
-                                        actions = actions,
-                                        topInset = topInset,
-                                        bottomInset = contentBottomInset,
-                                        title = stringResource(R.string.ft_discover_page),
-                                        onOpenDownloads = { downloadsOpen = true },
-                                    )
-                                } else DiscoverScreen(
+                                MainDestination.DISCOVER -> DiscoverScreen(
                                     state = state,
                                     actions = actions,
                                     loader = imageLoader,
@@ -549,16 +530,7 @@ internal fun ListeningShell(
                                     bottomInset = contentBottomInset,
                                     scrollToTopNonce = discoverScrollNonce,
                                 )
-                                MainDestination.SEARCH -> if (!state.offline.connected) {
-                                    OfflineNetworkRequiredPage(
-                                        state = state,
-                                        actions = actions,
-                                        topInset = topInset,
-                                        bottomInset = contentBottomInset,
-                                        title = stringResource(R.string.ft_search_page),
-                                        onOpenDownloads = { downloadsOpen = true },
-                                    )
-                                } else ListeningSearchPage(
+                                MainDestination.SEARCH -> ListeningSearchPage(
                                     state = state,
                                     actions = actions,
                                     loader = imageLoader,
@@ -611,11 +583,8 @@ internal fun ListeningShell(
                                     ListeningArtistPage(pageState, actions, imageLoader, topInset, contentBottomInset)
                                 activeOverlay.startsWith("album:") ->
                                     AlbumScreen(pageState, actions, imageLoader, topInset, contentBottomInset)
-                                activeOverlay.startsWith("playlist:") -> if (!pageState.offline.connected) {
-                                    OfflinePlaylistDetailPage(pageState, actions, imageLoader, topInset, contentBottomInset)
-                                } else {
+                                activeOverlay.startsWith("playlist:") ->
                                     ListeningPlaylistDetailPage(pageState, actions, imageLoader, topInset, contentBottomInset)
-                                }
                                 activeOverlay.startsWith("downloads") -> {
                                     val hasActiveQueue = pageState.offline.downloads.any {
                                         it.status != com.arcinks.flaretune.offline.OfflineDownloadStatus.COMPLETE ||

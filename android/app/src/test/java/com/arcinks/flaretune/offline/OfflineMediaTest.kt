@@ -23,17 +23,30 @@ import com.arcinks.flaretune.data.LyricsCoordinator
 import com.arcinks.flaretune.data.LyricRequestLane
 import com.arcinks.flaretune.data.SessionNetwork
 import com.arcinks.flaretune.model.Account
+import com.arcinks.flaretune.model.Album
+import com.arcinks.flaretune.model.AlbumDetail
+import com.arcinks.flaretune.model.Artist
+import com.arcinks.flaretune.model.ArtistDetail
 import com.arcinks.flaretune.model.AuthSession
+import com.arcinks.flaretune.model.LibraryItem
+import com.arcinks.flaretune.model.LibraryItemKind
+import com.arcinks.flaretune.model.LibraryItemRef
+import com.arcinks.flaretune.model.LibraryItemSource
 import com.arcinks.flaretune.model.LyricDocument
 import com.arcinks.flaretune.model.LyricLine
 import com.arcinks.flaretune.model.LyricTranslationStatus
+import com.arcinks.flaretune.model.PersonalLibrary
 import com.arcinks.flaretune.model.PlaylistDetail
+import com.arcinks.flaretune.model.PlaylistShelf
 import com.arcinks.flaretune.model.PlaylistSong
 import com.arcinks.flaretune.model.PlaylistSummary
+import com.arcinks.flaretune.model.ShelfItem
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SongPage
+import com.arcinks.flaretune.model.libraryRef
 import com.arcinks.flaretune.playback.item
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -47,6 +60,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import okhttp3.Protocol
 import okhttp3.OkHttpClient
@@ -75,6 +89,7 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(UnstableApi::class)
 @kotlin.OptIn(ExperimentalCoroutinesApi::class)
@@ -87,9 +102,336 @@ class OfflineMediaTest {
         id = id, title = "Title $id", audioUrl = "$origin/media/music/$id.mp3", audioVersion = "\"$version\"", audioSizeBytes = size,
     )
 
-    private fun connection(id: String, api: TestApi = TestApi()) = ActiveConnection(
-        SessionNetwork(InstanceAddress.parse(origin)), api, AuthSession(Account(id, id, id), "csrf", false),
+    private fun connection(id: String, api: AccountApi = TestApi(), address: String = origin) = ActiveConnection(
+        SessionNetwork(InstanceAddress.parse(address)), api, AuthSession(Account(id, id, id), "csrf", false),
     )
+
+    @Test fun browsingSurvivesColdReadAndSearchesOnlyTheRequestedMetadata() = runBlocking<Unit> {
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val owner = connection("browse-round-trip")
+        val anonymous = "https://media.example/video?token=audio-private-grant"
+        val cover = "$origin/api/images/track?v=2"
+        val track = song("saved-song").copy(title = "Evening Sky", artist = "North Coast", audioUrl = anonymous, coverUrl = cover)
+        val external = Song("yt:video", "Night Walk", "City", audioUrl = anonymous, source = "youtube",
+            coverUrl = "$origin/api/images/remote?signature=image-private-grant")
+        fun proxy(host: InstanceAddress, target: String) = host.endpoint("/media/youtube/image").newBuilder()
+            .addQueryParameter("url", target).addQueryParameter("size", "1200").build().toString()
+        val ytImage = proxy(owner.network.address, "https://lh3.googleusercontent.com/cover=w120-h120")
+        val signedYtImage = proxy(owner.network.address, "https://i.ytimg.com/vi/public/hqdefault.jpg?signature=embedded-private-grant")
+        val foreignProxy = proxy(InstanceAddress.parse("https://foreign.example"), "https://lh3.googleusercontent.com/cover=w120-h120")
+        val discovery = listOf(external, external.copy(id = "yt:covered", title = "Public art", coverUrl = ytImage),
+            external.copy(id = "yt:signed", title = "Signed art", coverUrl = signedYtImage),
+            external.copy(id = "yt:foreign", title = "Foreign art", coverUrl = foreignProxy))
+        val playlist = PlaylistSummary("legacy", "Evening Mix", "regular", songCount = 2, revision = 3, previewCovers = listOf(ytImage))
+        val album = Album("album", "Evening Album", "City", knownTrackCount = null)
+        val artist = Artist("Evening Artist", knownSongCount = null, knownAlbumCount = null)
+        val personal = PersonalLibrary(5, listOf(
+            LibraryItem(artist.libraryRef(), artist.name, null, null, 2),
+            LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, playlist.id), playlist.name, null, null, 1),
+            LibraryItem(album.libraryRef(), album.title, album.artist, null, 3),
+        ))
+        val shelf = PlaylistShelf(4, items = listOf(ShelfItem(playlist.id)))
+        store(owner).write(OfflineIndex(playlists = listOf(PlaylistDetail(playlist,
+            listOf(PlaylistSong(external, 0), PlaylistSong(track, 1))))))
+        try {
+            repo.attach(owner)
+            assertNull(repo.readBrowsing(owner).playlists)
+            assertEquals(listOf(external.id, track.id), repo.readBrowsing(owner).playlistDetails.single().songIds)
+            repo.updateBrowsing(owner) { before -> before.copy(
+                playlists = listOf(playlist), playlistShelf = shelf, personalLibrary = personal,
+                homeLibrarySongs = listOf(track), continueListeningSongs = listOf(track), discoverySongs = discovery,
+                albumDetails = mapOf(album.id to AlbumDetail(album, listOf(external, track))),
+                artistDetails = mapOf(artist.libraryRef().key to ArtistDetail(artist, listOf(track), 50, false, albums = listOf(album))),
+                searchSongs = listOf(external), languageCounts = mapOf("en" to 2), songsByLanguage = mapOf("en" to listOf(track)),
+            ) }
+            repo.detach()
+            val cold = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+            cold.attach(owner)
+            try {
+                val saved = cold.readBrowsing(owner)
+                assertEquals(personal, saved.personalLibrary)
+                assertEquals(shelf, saved.playlistShelf)
+                assertEquals(listOf(playlist), saved.playlists)
+                assertEquals(listOf(external.id, track.id), saved.playlistDetails.single().songIds)
+                assertEquals(listOf(track.id), saved.continueListeningSongs.map { it.id })
+                assertEquals(cover, saved.homeLibrarySongs.single().coverUrl)
+                assertEquals(listOf(null, ytImage, null, null), saved.discoverySongs.map { it.coverUrl })
+                assertEquals(listOf(ytImage), saved.playlistDetails.single().playlist.previewCovers)
+                assertEquals(mapOf("en" to 2), saved.languageCounts)
+                assertEquals(listOf(track.id), saved.search("evening north").songs.map { it.id })
+                assertEquals(listOf(playlist), saved.search("evening").playlists)
+                assertEquals(listOf(album), saved.search("evening").albums)
+                assertEquals(listOf(artist), saved.search("evening").artists)
+                assertEquals(OfflineBrowsingSearch(), saved.search("unrelated previous query"))
+                assertEquals(listOf(external.id), saved.search("night").songs.map { it.id })
+                assertTrue(saved.search("night").songs.none { it.canPlay })
+                assertTrue(saved.albumDetails.getValue(album.id).songs.none { it.canPlay })
+                assertEquals(listOf(track.id), saved.songsByLanguage.getValue("en").map { it.id })
+                val disk = store(owner).directory.resolve("browsing.json").readText()
+                assertFalse(disk.contains("private-grant"))
+                assertFalse(disk.contains("foreign.example"))
+                assertFalse(disk.contains("csrf"))
+            } finally { cold.detach() }
+        } finally { repo.detach() }
+    }
+
+    @Test fun completeLibraryReplacesOrderWhileFailedDetailRetainsMembersAndConfirmedEmptyPrunes() = runBlocking<Unit> {
+        setNetwork(NetworkCapabilities.TRANSPORT_WIFI)
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val api = BrowseTestApi()
+        val owner = connection("browse-refresh", api)
+        val playlist = PlaylistSummary("p", "Favorite", "favorite", songCount = 2, revision = 1)
+        val first = song("first")
+        val second = song("second")
+        val album = Album("saved-album", "Saved album", "Artist")
+        val artist = Artist("Saved artist")
+        val albumItem = LibraryItem(album.libraryRef(), album.title, album.artist, null, 1)
+        val artistItem = LibraryItem(artist.libraryRef(), artist.name, null, null, 2)
+        val playlistItem = LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, playlist.id), playlist.name, null, null, 3)
+        api.summaries = { listOf(playlist) }
+        api.personal = PersonalLibrary(1, listOf(albumItem, playlistItem, artistItem))
+        api.loadPlaylist = { PlaylistDetail(playlist, listOf(PlaylistSong(second, 0, 2), PlaylistSong(first, 1, 1))) }
+        api.loadAlbum = { AlbumDetail(album, listOf(first)) }
+        api.loadArtist = { ArtistDetail(artist, listOf(second), 50, false) }
+        try {
+            repo.attach(owner)
+            withTimeout(5_000) { repo.networkAvailable.first { it } }
+            val refetched = repo.refreshLibrary(owner, verifyAudioVersions = false)
+            assertTrue(refetched.playlists)
+            assertEquals(listOf(second.audioUrl, first.audioUrl), refetched.favoriteDetail?.entries?.map { it.song.audioUrl })
+            val original = repo.readBrowsing(owner)
+            assertEquals(listOf(albumItem, playlistItem, artistItem), original.personalLibrary?.items)
+            assertEquals(listOf(second.id, first.id), original.playlistDetails.single().songIds)
+            assertTrue(original.playlistDetails.single().entries.all { it.song.audioUrl.isBlank() })
+            assertTrue(store(owner).read().playlists.single().entries.all { it.song.audioUrl.isBlank() })
+            assertEquals(album, original.albumDetails.getValue(album.id).album)
+            assertEquals(artist, original.artistDetails.getValue(artist.libraryRef().key).artist)
+
+            api.summaries = { listOf(playlist.copy(revision = 2)) }
+            api.personal = PersonalLibrary(2, listOf(artistItem, playlistItem, albumItem))
+            api.loadPlaylist = { throw ApiFailure(Failure.NETWORK) }
+            assertFalse(repo.refreshLibrary(owner, verifyAudioVersions = false).playlists)
+            val partial = repo.readBrowsing(owner)
+            assertEquals(listOf(artistItem, playlistItem, albumItem), partial.personalLibrary?.items)
+            assertEquals(original.playlistDetails, partial.playlistDetails)
+
+            api.summaries = { throw ApiFailure(Failure.NETWORK) }
+            assertTrue(repo.refreshLibrary(owner, verifyAudioVersions = false).temporarilyUnavailable)
+            assertEquals(partial, repo.readBrowsing(owner))
+
+            api.summaries = { emptyList() }
+            api.personal = PersonalLibrary(3, emptyList())
+            assertTrue(repo.refreshLibrary(owner, verifyAudioVersions = false).playlists)
+            val emptied = repo.readBrowsing(owner)
+            assertEquals(emptyList<PlaylistSummary>(), emptied.playlists)
+            assertEquals(PersonalLibrary(3, emptyList()), emptied.personalLibrary)
+            assertTrue(emptied.playlistDetails.isEmpty())
+            assertTrue(store(owner).read().playlists.isEmpty())
+            assertEquals(0, api.audioOrLyricCalls.get())
+        } finally { repo.detach() }
+    }
+
+    @Test fun completePlaylistListConfirmsRemoteDeletionDespiteFailedShelfAndMixedReads() = runBlocking<Unit> {
+        setNetwork(NetworkCapabilities.TRANSPORT_WIFI)
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val api = BrowseTestApi()
+        val owner = connection("browse-remote-deletion", api)
+        val removed = PlaylistSummary("remote-deleted", "Deleted remotely", "regular", revision = 2)
+        val kept = PlaylistSummary("kept", "Kept mix", "regular", revision = 1)
+        val previousDetail = PlaylistDetail(removed, emptyList())
+        val keptDetail = PlaylistDetail(kept, emptyList())
+        val shelf = PlaylistShelf(4, items = listOf(ShelfItem(removed.id), ShelfItem("shelf-only"), ShelfItem(kept.id)))
+        val album = Album(removed.id, "Saved album", "Artist")
+        val albumItem = LibraryItem(album.libraryRef(), album.title, album.artist, null, 1)
+        fun playlistItem(id: String) = LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, id), id, null, null, 2)
+        val library = PersonalLibrary(9, listOf(playlistItem(removed.id), albumItem, playlistItem("mixed-only"), playlistItem(kept.id)))
+        try {
+            repo.attach(owner)
+            withTimeout(5_000) { repo.networkAvailable.first { it } }
+            repo.savePlaylist(previousDetail, owner, cacheCovers = false)
+            repo.savePlaylist(keptDetail, owner, cacheCovers = false)
+            repo.updateBrowsing(owner) { it.copy(
+                playlists = listOf(removed, kept), playlistShelf = shelf, personalLibrary = library,
+                albumDetails = mapOf(album.id to AlbumDetail(album, emptyList())),
+            ) }
+            val previous = repo.readBrowsing(owner)
+            api.summaries = { throw ApiFailure(Failure.INVALID_RESPONSE) }
+            assertFalse(repo.refreshLibrary(owner, verifyAudioVersions = false).summariesUpdated)
+            assertEquals(previous, repo.readBrowsing(owner))
+
+            api.summaries = { listOf(kept) }
+            api.loadPlaylist = { keptDetail }
+            api.loadShelf = { throw ApiFailure(Failure.NETWORK) }
+            api.loadPersonal = { throw ApiFailure(Failure.NETWORK) }
+            val partial = repo.refreshLibrary(owner, verifyAudioVersions = false)
+            assertFalse(partial.playlists)
+            assertTrue(partial.summariesUpdated)
+            val updated = repo.readBrowsing(owner)
+            assertEquals(listOf(kept), updated.playlists)
+            assertEquals(listOf(keptDetail), updated.playlistDetails)
+            assertEquals(shelf.copy(items = listOf(ShelfItem(kept.id))), updated.playlistShelf)
+            assertEquals(library.copy(items = listOf(albumItem, playlistItem(kept.id))), updated.personalLibrary)
+            assertEquals(setOf(removed.id, "shelf-only", "mixed-only"), updated.deletedPlaylistIds)
+            assertTrue(updated.search("Deleted remotely").playlists.isEmpty())
+            assertEquals(listOf(keptDetail), store(owner).read().playlists)
+            repo.savePlaylist(previousDetail, owner, cacheCovers = false)
+            assertEquals(updated, repo.readBrowsing(owner))
+
+            repo.detach()
+            val cold = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+            cold.attach(owner)
+            try { assertEquals(updated, cold.readBrowsing(owner)) } finally { cold.detach() }
+        } finally { repo.detach() }
+    }
+
+    @Test fun completeEmptyListStartedBeforeAConfirmedCreateCannotRetireIt() = runBlocking<Unit> {
+        setNetwork(NetworkCapabilities.TRANSPORT_WIFI)
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val api = BrowseTestApi()
+        val owner = connection("browse-create-during-summary", api)
+        val created = PlaylistDetail(PlaylistSummary("created", "Created while reading", "regular"), emptyList())
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        api.summaries = {
+            started.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            emptyList()
+        }
+        try {
+            repo.attach(owner)
+            withTimeout(5_000) { repo.networkAvailable.first { it } }
+            val ongoing = async(Dispatchers.IO) { repo.refreshLibrary(owner, verifyAudioVersions = false) }
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                repo.savePlaylist(created, owner, cacheCovers = false)
+            } finally { release.countDown() }
+            assertFalse(ongoing.await().summariesUpdated)
+            val saved = repo.readBrowsing(owner)
+            assertEquals(listOf(created), saved.playlistDetails)
+            assertTrue(saved.deletedPlaylistIds.isEmpty())
+        } finally {
+            release.countDown()
+            repo.detach()
+        }
+    }
+
+    @Test fun playlistMemberAndCoverRevisionsPersistIndependentlyInBothSnapshots() = runBlocking<Unit> {
+        setNetwork(NetworkCapabilities.TRANSPORT_WIFI)
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val api = BrowseTestApi()
+        val owner = connection("browse-playlist-cover-revisions", api)
+        val older = PlaylistSummary("p", "First members", "regular", songCount = 1, revision = 3,
+            customCoverUrl = "$origin/api/images/cover-1", coverRevision = 1)
+        val covered = older.copy(customCoverUrl = "$origin/api/images/cover-2", coverRevision = 2)
+        val latestMembers = older.copy(name = "Latest members", revision = 4)
+        val firstSong = PlaylistSong(song("first"))
+        val latestSong = PlaylistSong(song("latest"))
+        val browsingStore = OfflineBrowsingStore(store(owner).directory, owner.network.address)
+        try {
+            repo.attach(owner)
+            withTimeout(5_000) { repo.networkAvailable.first { it } }
+            repo.updateBrowsing(owner) { it.copy(playlists = listOf(older)) }
+            repo.savePlaylist(PlaylistDetail(covered, listOf(firstSong)), owner, cacheCovers = false)
+            repo.savePlaylist(PlaylistDetail(older, listOf(firstSong)), owner, cacheCovers = false)
+            repo.updateBrowsing(owner) { it.copy(playlists = listOf(older)) }
+            assertEquals(listOf(covered), browsingStore.read().playlists)
+            assertEquals(covered, store(owner).read().playlists.single().playlist)
+
+            // The summary has newer members while the lagging detail carries a newer cover clear.
+            api.summaries = { listOf(latestMembers) }
+            api.loadPlaylist = { PlaylistDetail(older.copy(customCoverUrl = null, coverRevision = 3), listOf(firstSong)) }
+            val refreshed = repo.refreshLibrary(owner, verifyAudioVersions = false)
+            assertTrue(refreshed.summariesUpdated)
+            assertFalse(refreshed.playlists)
+            val newest = latestMembers.copy(customCoverUrl = null, coverRevision = 3)
+            assertEquals(listOf(newest), browsingStore.read().playlists)
+            val oldDetail = store(owner).read().playlists.single()
+            assertEquals(3L, oldDetail.playlist.revision)
+            assertEquals(3L, oldDetail.playlist.coverRevision)
+            assertNull(oldDetail.playlist.customCoverUrl)
+            assertEquals(listOf(firstSong.song.id), oldDetail.songIds)
+
+            // Later members arrive with an older cover. A cold read keeps the newer clear.
+            repo.savePlaylist(PlaylistDetail(latestMembers.copy(customCoverUrl = covered.customCoverUrl, coverRevision = 2),
+                listOf(latestSong)), owner, cacheCovers = false)
+            repo.updateBrowsing(owner) { it.copy(playlists = listOf(older.copy(customCoverUrl = null, coverRevision = 4))) }
+            val latest = newest.copy(coverRevision = 4)
+            repo.detach()
+            val cold = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+            cold.attach(owner)
+            try {
+                val restored = cold.readBrowsing(owner)
+                assertEquals(listOf(latest), restored.playlists)
+                assertEquals(latest, restored.playlistDetails.single().playlist)
+                assertEquals(listOf(latestSong.song.id), restored.playlistDetails.single().songIds)
+                assertEquals(latest, store(owner).read().playlists.single().playlist)
+            } finally { cold.detach() }
+        } finally { repo.detach() }
+    }
+
+    @Test fun overlappingLibraryReadsShareWorkAndAReboundOwnerRejectsTheLateResponse() = runBlocking<Unit> {
+        setNetwork(NetworkCapabilities.TRANSPORT_WIFI)
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val api = BrowseTestApi()
+        val owner = connection("browse-owner", api)
+        val another = connection("browse-other")
+        val sameIdDifferentInstance = connection("browse-owner", address = "https://other.example")
+        val legacy = PlaylistSummary("p", "Private playlist", "regular", revision = 1)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val lateStarted = CountDownLatch(1)
+        val lateRelease = CountDownLatch(1)
+        val reads = AtomicInteger()
+        api.summaries = {
+            reads.incrementAndGet()
+            started.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            listOf(legacy)
+        }
+        api.loadPlaylist = { PlaylistDetail(legacy, emptyList()) }
+        try {
+            repo.attach(owner)
+            withTimeout(5_000) { repo.networkAvailable.first { it } }
+            withContext(Dispatchers.IO) {
+                val first = async(start = CoroutineStart.UNDISPATCHED) { repo.refreshLibrary(owner, verifyAudioVersions = false) }
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                val second = async(start = CoroutineStart.UNDISPATCHED) { repo.refreshLibrary(owner, verifyAudioVersions = false) }
+                release.countDown()
+                assertTrue(first.await().playlists)
+                assertTrue(second.await().playlists)
+            }
+            assertEquals(1, reads.get())
+            assertTrue(repo.readBrowsing(owner).personalLibraryUnsupported)
+            api.summaries = {
+                lateStarted.countDown()
+                check(lateRelease.await(5, TimeUnit.SECONDS))
+                emptyList()
+            }
+            val late = async(Dispatchers.IO) { repo.refreshLibrary(owner, verifyAudioVersions = false) }
+            try {
+                assertTrue(lateStarted.await(5, TimeUnit.SECONDS))
+                repo.attach(another)
+                assertEquals(OfflineBrowsingSnapshot(), repo.readBrowsing(owner))
+                assertFalse(repo.updateBrowsing(owner) { it.copy(playlists = emptyList()) })
+                assertEquals(OfflineBrowsingSnapshot(), repo.readBrowsing(another))
+                repo.attach(sameIdDifferentInstance)
+                assertEquals(OfflineBrowsingSnapshot(), repo.readBrowsing(sameIdDifferentInstance))
+                repo.attach(owner)
+            } finally { lateRelease.countDown() }
+            assertFalse(late.await().playlists)
+            assertEquals(listOf(legacy), repo.readBrowsing(owner).playlists)
+            repo.detach()
+            assertEquals(OfflineBrowsingSnapshot(), repo.readBrowsing(owner))
+            repo.revoke(HistoryIdentity(origin, owner.auth.account.id))
+            val offline = connection(owner.auth.account.id).also { it.network.setOnlineVerified(false) }
+            repo.attach(offline)
+            assertEquals(OfflineBrowsingSnapshot(), repo.readBrowsing(offline))
+        } finally {
+            release.countDown()
+            lateRelease.countDown()
+            repo.detach()
+        }
+    }
 
     @Test fun offlineRefreshCannotRemoveANewSnapshotOrRestoreADeletedPlaylist() = runBlocking<Unit> {
         setNetwork(NetworkCapabilities.TRANSPORT_WIFI)
@@ -122,6 +464,55 @@ class OfflineMediaTest {
             release.countDown()
             repo.detach()
         }
+    }
+
+    @Test fun confirmedPlaylistDeletionSurvivesQueuedWritesAndAnUnprunedLegacyIndex() = runBlocking<Unit> {
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val owner = connection("browse-deletion")
+        val other = connection("browse-deletion-other")
+        val deleted = PlaylistSummary("deleted", "Deleted mix", "regular", revision = 2)
+        val kept = PlaylistSummary("kept", "Kept mix", "regular", revision = 1)
+        val oldDetail = PlaylistDetail(deleted, emptyList())
+        val keptDetail = PlaylistDetail(kept, emptyList())
+        val oldShelf = PlaylistShelf(7, items = listOf(ShelfItem(deleted.id), ShelfItem(kept.id)))
+        val confirmedShelf = PlaylistShelf(8, items = listOf(ShelfItem(kept.id)))
+        val playlistItem = LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, deleted.id), deleted.name, null, null, 1)
+        val albumItem = LibraryItem(Album(deleted.id, "Same ID album", "Artist").libraryRef(), "Same ID album", null, null, 2)
+        val oldLibrary = PersonalLibrary(5, listOf(playlistItem, albumItem))
+        try {
+            repo.attach(owner)
+            repo.savePlaylist(oldDetail, owner)
+            repo.savePlaylist(keptDetail, owner)
+            repo.updateBrowsing(owner) { it.copy(playlists = listOf(deleted, kept), playlistShelf = oldShelf, personalLibrary = oldLibrary) }
+            repo.removePlaylist(owner, deleted.id, confirmedShelf)
+
+            // Neither an already fetched detail nor a queued catalog write can restore the deleted row.
+            repo.savePlaylist(oldDetail, owner)
+            repo.updateBrowsing(owner) { it.copy(playlists = listOf(deleted, kept), playlistShelf = oldShelf, personalLibrary = oldLibrary) }
+            val saved = repo.readBrowsing(owner)
+            assertEquals(listOf(kept), saved.playlists)
+            assertEquals(listOf(keptDetail), saved.playlistDetails)
+            assertEquals(confirmedShelf, saved.playlistShelf)
+            assertEquals(listOf(albumItem), saved.personalLibrary?.items)
+            assertEquals(listOf(keptDetail), store(owner).read().playlists)
+
+            repo.attach(other)
+            repo.savePlaylist(oldDetail, other)
+            repo.removePlaylist(owner, deleted.id, confirmedShelf)
+            assertEquals(listOf(oldDetail), repo.readBrowsing(other).playlistDetails)
+            assertEquals(OfflineBrowsingSnapshot(), repo.readBrowsing(owner))
+            repo.detach()
+
+            // Simulate a restart after the browse commit but before the older media file was pruned.
+            store(owner).write(OfflineIndex(playlists = listOf(oldDetail, keptDetail)))
+            val cold = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+            cold.attach(owner)
+            try {
+                assertEquals(saved, cold.readBrowsing(owner))
+                val projected = withTimeout(5_000) { cold.state.first { it.playlists.isNotEmpty() } }
+                assertEquals(listOf(kept.id), projected.playlists.map { it.playlist.id })
+            } finally { cold.detach() }
+        } finally { repo.detach() }
     }
 
     @Test fun calibrationReplacesOnlyTheSameOwnersDownloadedRecordingLyrics() = runBlocking<Unit> {
@@ -1025,7 +1416,7 @@ class OfflineMediaTest {
     private fun store(owner: ActiveConnection): OfflineStore {
         val identity = HistoryIdentity(owner.network.address.origin, owner.auth.account.id)
         return OfflineStore(RuntimeEnvironment.getApplication().noBackupFilesDir.resolve("offline_media_v1")
-            .resolve(OfflineMediaRepository.identityKey(identity)))
+            .resolve(OfflineMediaRepository.identityKey(identity)), owner.network.address)
     }
 
     private fun setNetwork(transport: Int) {
@@ -1056,6 +1447,32 @@ class OfflineMediaTest {
                 try { test(host, owner) } finally { network.retire() }
             }
         } finally { client.connectionPool.evictAll() }
+    }
+
+    private class BrowseTestApi : AccountApi {
+        var summaries: () -> List<PlaylistSummary> = { emptyList() }
+        var personal: PersonalLibrary? = null
+        var loadShelf: () -> PlaylistShelf = { throw ApiFailure(Failure.REQUEST, httpStatus = 404) }
+        var loadPersonal: () -> PersonalLibrary? = { personal }
+        var loadPlaylist: (String) -> PlaylistDetail = { throw AssertionError("Unexpected playlist request") }
+        var loadAlbum: (String) -> AlbumDetail = { throw AssertionError("Unexpected album request") }
+        var loadArtist: (String) -> ArtistDetail = { throw AssertionError("Unexpected artist request") }
+        val audioOrLyricCalls = AtomicInteger()
+
+        override fun playlists() = summaries()
+        override fun playlistShelf() = loadShelf()
+        override fun personalLibrary() = loadPersonal()
+        override fun playlist(id: String) = loadPlaylist(id)
+        override fun album(id: String) = loadAlbum(id)
+        override fun artist(name: String, offset: Int) = loadArtist(name)
+        override fun songs(query: String, offset: Int) = SongPage(emptyList(), 0, false)
+        override fun favorites() = emptyList<Song>()
+        override fun resolveSongs(ids: List<String>): List<Song> = emptyList<Song>().also { audioOrLyricCalls.incrementAndGet() }
+        override fun song(id: String): Song = throw ApiFailure(Failure.REQUEST).also { audioOrLyricCalls.incrementAndGet() }
+        override fun lyrics(songId: String, resultRef: String?): LyricDocument =
+            throw ApiFailure(Failure.REQUEST).also { audioOrLyricCalls.incrementAndGet() }
+        override fun changePassword(current: String, replacement: String) = Unit
+        override fun logout() = Unit
     }
 
     private class TestApi(

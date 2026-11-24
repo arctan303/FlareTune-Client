@@ -99,17 +99,6 @@ internal fun CatalogScreen(
     val inPlaylistDetail = selectedPlaylist != null
 
     if (inFavoritesDetail) {
-        if (!state.offline.connected) {
-            val cached = state.offline.playlists.firstOrNull { it.playlist.kind == "favorite" }
-            if (cached != null) {
-                OfflinePlaylistDetailPage(state.copy(selectedPlaylist = cached.playlist), actions, loader, topInset, bottomInset) {
-                    actions.selectTab(LibraryTab.CATALOG)
-                }
-            } else {
-                OfflineNetworkRequiredPage(state, actions, topInset) { actions.selectTab(LibraryTab.CATALOG) }
-            }
-            return
-        }
         val favLeadCover = state.latestFavoriteCoverUrl
             ?: state.favoriteSongs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
         val previewCovers = remember(state.favoriteSongs) {
@@ -163,10 +152,10 @@ internal fun CatalogScreen(
                 }
             },
             loading = state.favoritesLoading && state.favoriteSongs.isEmpty(),
-            notice = state.favoritesNotice,
+            notice = state.favoritesNotice.browseNotice(),
             noticeTag = "list_retry",
             onRetry = actions::refreshFavorites,
-            emptyMessage = stringResource(if (state.favoritesNotice != null) R.string.ft_unavailable else R.string.ft_empty_catalog),
+            emptyMessage = stringResource(if (state.favoritesNotice.browseNotice() != null) R.string.ft_unavailable else R.string.ft_empty_catalog),
             isEmpty = state.favoriteSongs.isEmpty(),
             listTestTag = "favorites_song_list",
         ) {
@@ -243,7 +232,7 @@ internal fun CatalogScreen(
 
         if (searchPage) {
             SearchField(state, actions)
-            state.notice?.let { InlineNotice(it, actions::refresh, "list_retry") }
+            state.notice.browseNotice()?.let { InlineNotice(it, actions::refresh, "list_retry") }
             if (state.query.isBlank() && state.songs.isNotEmpty()) {
                 Text(
                     stringResource(R.string.ft_from_your_library),
@@ -262,7 +251,7 @@ internal fun CatalogScreen(
             }
         } else if (inPlaylistDetail) {
             val playlist = selectedPlaylist
-            state.playlistNotice?.let { InlineNotice(it, actions::refreshPlaylist, "playlist_retry") }
+            state.playlistNotice.browseNotice()?.let { InlineNotice(it, actions::refreshPlaylist, "playlist_retry") }
             when {
                 state.playlistLoading && state.playlistSongs.isEmpty() -> {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -271,8 +260,8 @@ internal fun CatalogScreen(
                 }
                 state.playlistSongs.isEmpty() -> {
                     EmptyContent(
-                        message = stringResource(if (state.playlistNotice != null) R.string.ft_unavailable else R.string.ft_empty_catalog),
-                        retry = if (state.playlistNotice != null) actions::refreshPlaylist else null,
+                        message = stringResource(if (state.playlistNotice.browseNotice() != null) R.string.ft_unavailable else R.string.ft_empty_catalog),
+                        retry = if (state.playlistNotice.browseNotice() != null) actions::refreshPlaylist else null,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                     )
                 }
@@ -304,7 +293,7 @@ internal fun CatalogScreen(
                 }
             }
         } else if (inFavoritesDetail) {
-            state.favoritesNotice?.let { InlineNotice(it, actions::refreshFavorites, "list_retry") }
+            state.favoritesNotice.browseNotice()?.let { InlineNotice(it, actions::refreshFavorites, "list_retry") }
             when {
                 state.favoritesLoading && state.favoriteSongs.isEmpty() -> {
                     Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -354,7 +343,7 @@ internal fun CatalogScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomInset),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                state.playlistsNotice?.let { notice ->
+                state.playlistsNotice.browseNotice()?.let { notice ->
                     item(key = "library-playlists-notice") {
                         InlineNotice(notice, actions::refreshPlaylists, "library_playlists_retry")
                     }
@@ -662,14 +651,14 @@ internal fun SongFeed(
             EmptyContent(
                 message = stringResource(
                     when {
-                        state.notice != null -> R.string.ft_unavailable
+                        state.notice.browseNotice() != null -> R.string.ft_unavailable
                         state.query.isNotBlank() -> R.string.ft_empty_search
                         state.destination == MainDestination.SEARCH -> R.string.ft_search_intro
                         state.tab == LibraryTab.FAVORITES -> R.string.ft_empty_favorites
                         else -> R.string.ft_empty_catalog
                     },
                 ),
-                retry = if (state.notice != null) actions::refresh else null,
+                retry = if (state.notice.browseNotice() != null) actions::refresh else null,
                 modifier = Modifier.weight(1f).testTag("catalog_empty"),
             )
         }
@@ -722,12 +711,12 @@ internal fun AlbumGrid(
     modifier: Modifier,
 ) {
     Column(modifier) {
-        state.albumsNotice?.let { InlineNotice(it, actions::refresh, "albums_retry") }
+        state.albumsNotice.browseNotice()?.let { InlineNotice(it, actions::refresh, "albums_retry") }
         when {
             state.albumsLoading && state.albums.isEmpty() -> LoadingContent(Modifier.fillMaxSize())
             state.albums.isEmpty() -> EmptyContent(
-                stringResource(if (state.albumsNotice != null) R.string.ft_unavailable else R.string.ft_empty_catalog),
-                if (state.albumsNotice != null) actions::refresh else null,
+                stringResource(if (state.albumsNotice.browseNotice() != null) R.string.ft_unavailable else R.string.ft_empty_catalog),
+                if (state.albumsNotice.browseNotice() != null) actions::refresh else null,
                 Modifier.fillMaxSize().testTag("albums_empty"),
             )
             else -> {
@@ -837,11 +826,11 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
             }
         },
         loading = state.albumLoading,
-        notice = state.albumNotice,
+        notice = state.albumNotice.browseNotice(),
         noticeTag = "album_retry",
         onRetry = { actions.openAlbum(album) },
         emptyMessage = stringResource(R.string.ft_album_empty),
-        isEmpty = !state.albumLoading && state.albumNotice == null && state.albumSongs.isEmpty(),
+        isEmpty = !state.albumLoading && state.albumNotice.browseNotice() == null && state.albumSongs.isEmpty(),
         listTestTag = "album_song_list",
     ) {
         items(state.albumSongs, key = { it.id }) { song ->

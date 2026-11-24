@@ -3,25 +3,16 @@ package com.arcinks.flaretune.ui
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,26 +21,19 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BasicAlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -57,9 +41,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,11 +60,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,9 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import coil.ImageLoader
 import com.arcinks.flaretune.R
-import com.arcinks.flaretune.model.PlaylistDetail
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.model.relatedAlbum
 import com.arcinks.flaretune.offline.OfflineDownload
 import com.arcinks.flaretune.offline.OfflineDownloadStatus
 import com.arcinks.flaretune.offline.OfflineLyricsStatus
@@ -329,380 +306,9 @@ internal fun DownloadConfirmation(state: ClientUiState, actions: ClientActions) 
     }
 }
 
-@Composable
-internal fun OfflineHomePage(
-    state: ClientUiState,
-    actions: ClientActions,
-    loader: ImageLoader?,
-    topInset: Dp,
-    bottomInset: Dp,
-    scrollToTopNonce: Int = 0,
-    onOpenDownloads: (() -> Unit)? = null,
-) {
-    val listState = rememberLazyListState()
-    LaunchedEffect(scrollToTopNonce) {
-        if (scrollToTopNonce > 0) listState.animateScrollToItem(0)
-    }
-    FrostedHeaderScaffold(
-        topInset = topInset,
-        modifier = Modifier.fillMaxSize().testTag("offline_home"),
-        headerContent = {
-            AccountAvatar(state, actions)
-            Text(
-                stringResource(R.string.ft_offline_on_device),
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        },
-    ) { topClearance ->
-        val songs = state.offline.playableSongs
-        val cachedPlaylists = state.offline.playlists
-        OfflinePageBody {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
-                contentPadding = PaddingValues(top = topClearance + 4.dp, bottom = bottomInset),
-            ) {
-                item(key = "offline_banner") {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    ) {
-                        Column(
-                            Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(
-                                    ClientIcons.Offline,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    stringResource(R.string.ft_offline_mode_banner),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (onOpenDownloads != null) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
-                                        onClick = onOpenDownloads,
-                                        shape = CircleShape,
-                                        modifier = Modifier.heightIn(min = 40.dp),
-                                    ) {
-                                        Text(stringResource(R.string.ft_offline_open_downloads))
-                                    }
-                                    TextButton(
-                                        onClick = actions::refresh,
-                                        modifier = Modifier.heightIn(min = 40.dp),
-                                    ) {
-                                        Text(stringResource(R.string.ft_retry))
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (cachedPlaylists.isNotEmpty()) {
-                    item(key = "offline_cached_playlists_heading") {
-                        Text(
-                            stringResource(R.string.ft_offline_cached_playlists),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
-                        )
-                    }
-                    item(key = "offline_cached_playlists") {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(cachedPlaylists, key = { it.playlist.id }) { detail ->
-                                val pl = detail.playlist
-                                val name = pl.displayName()
-                                Column(
-                                    Modifier.width(124.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .clickable { actions.openPlaylist(pl) }
-                                        .padding(4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    PlaylistCoverArt(
-                                        name = name,
-                                        customCoverUrl = pl.customCoverUrl,
-                                        previewCovers = pl.previewCovers,
-                                        isFavorite = pl.kind == "favorite",
-                                        loader = loader,
-                                        modifier = Modifier.size(116.dp),
-                                        radius = 12.dp,
-                                    )
-                                    Text(
-                                        name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-                if (songs.isEmpty()) {
-                    item(key = "offline_empty") {
-                        OfflineEmpty(R.string.ft_offline_empty_local)
-                    }
-                } else {
-                    item(key = "offline_play_all") {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Button(
-                                onClick = { actions.playSongs(songs) },
-                                shape = CircleShape,
-                                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
-                            ) {
-                                Icon(ClientIcons.Play, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.ft_play_all))
-                            }
-                            if (songs.size > 1) {
-                                FilledTonalIconButton(
-                                    onClick = { actions.playSongs(songs, shuffle = true) },
-                                    modifier = Modifier.size(FlareTokens.TouchTargetMin),
-                                ) {
-                                    Icon(ClientIcons.Shuffle, stringResource(R.string.ft_quick_shuffle), Modifier.size(20.dp))
-                                }
-                            }
-                        }
-                    }
-                }
-                itemsIndexed(songs, key = { _, song -> song.id }) { index, _ ->
-                    OfflineSongRow(songs, index, state, actions, loader)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun OfflineNetworkRequiredPage(
-    state: ClientUiState,
-    actions: ClientActions,
-    topInset: Dp,
-    bottomInset: Dp = 0.dp,
-    title: String? = null,
-    onOpenDownloads: (() -> Unit)? = null,
-    onBack: (() -> Unit)? = null,
-) {
-    FrostedHeaderScaffold(
-        topInset = topInset,
-        modifier = Modifier.fillMaxSize(),
-        headerContent = {
-            if (onBack == null) AccountAvatar(state, actions)
-            else ActionIcon(ClientIcons.ChevronLeft, stringResource(R.string.ft_back), onBack)
-            if (!title.isNullOrBlank()) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        },
-    ) { topClearance ->
-        Box(
-            Modifier.fillMaxSize()
-                .padding(top = topClearance, bottom = bottomInset, start = 24.dp, end = 24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Column(
-                Modifier.widthIn(max = 380.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Box(
-                    Modifier.size(64.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        ClientIcons.Offline,
-                        contentDescription = null,
-                        modifier = Modifier.size(30.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Text(
-                    stringResource(R.string.ft_offline_needs_network),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    stringResource(R.string.ft_offline_network_browse_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(4.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedButton(
-                        onClick = actions::refresh,
-                        shape = CircleShape,
-                        modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
-                    ) {
-                        Text(stringResource(R.string.ft_retry))
-                    }
-                    if (onOpenDownloads != null) {
-                        Button(
-                            onClick = onOpenDownloads,
-                            shape = CircleShape,
-                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
-                        ) {
-                            Text(stringResource(R.string.ft_offline_open_downloads))
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun OfflinePlaylistDetailPage(
-    state: ClientUiState,
-    actions: ClientActions,
-    loader: ImageLoader?,
-    topInset: Dp,
-    bottomInset: Dp,
-    onBack: () -> Unit = actions::closePlaylist,
-) {
-    val selected = state.selectedPlaylist ?: return
-    val detail = state.offline.playlists.firstOrNull { it.playlist.id == selected.id }
-    val summary = detail?.playlist ?: selected
-    val entries = detail?.entries ?: state.selectedPlaylistEntries.map { it.copy(song = it.song.copy(audioUrl = "")) }
-    val playable = remember(entries) { entries.filter { it.canPlay }.map { it.song } }
-    val offlineLabel = stringResource(R.string.ft_offline_needs_network)
-    CollectionDetailScaffold(
-        kindLabel = stringResource(R.string.ft_playlist_label),
-        title = summary.displayName(),
-        subtitle = summary.description.takeIf(String::isNotBlank),
-        metaLine = pluralStringResource(R.plurals.ft_track_count, entries.size, entries.size),
-        coverUrl = summary.customCoverUrl,
-        previewCovers = summary.previewCovers,
-        isFavorite = summary.kind == "favorite",
-        fallbackIcon = if (summary.kind == "favorite") ClientIcons.Heart else ClientIcons.Music,
-        loader = loader,
-        topInset = topInset,
-        bottomInset = bottomInset,
-        testTag = "offline_playlist",
-        backTag = "library_playlist_back",
-        onBack = onBack,
-        primaryActions = {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FilledIconButton(
-                    onClick = { actions.playSongs(playable) },
-                    enabled = playable.isNotEmpty(),
-                    shape = CircleShape,
-                    modifier = Modifier.size(64.dp).testTag("playlist_play"),
-                ) {
-                    Icon(ClientIcons.Play, stringResource(R.string.ft_play_all), Modifier.size(30.dp))
-                }
-                FilledTonalIconButton(
-                    onClick = { actions.playSongs(playable, shuffle = true) },
-                    enabled = playable.size > 1,
-                    shape = CircleShape,
-                    modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("playlist_shuffle"),
-                ) {
-                    Icon(ClientIcons.Shuffle, stringResource(R.string.ft_quick_shuffle), Modifier.size(24.dp))
-                }
-            }
-        },
-        emptyMessage = stringResource(if (detail == null) R.string.ft_offline_needs_network else R.string.ft_listening_empty_playlist),
-        isEmpty = entries.isEmpty(),
-        listTestTag = "offline_playlist_members",
-    ) {
-        items(count = entries.size, key = { it }) { index ->
-            val entry = entries[index]
-            val song = entry.song
-            SongRow(
-                song = song,
-                imageLoader = loader,
-                current = entry.canPlay && state.playback.current?.let {
-                    song.id == it.id && song.audioVersion == it.audioVersion
-                } == true,
-                playing = state.playback.playing,
-                buffering = state.playback.buffering,
-                clickEnabled = entry.canPlay,
-                subtitleOverride = if (!entry.canPlay) {
-                    listOf(song.artist, offlineLabel).filter(String::isNotBlank).joinToString(" · ")
-                } else null,
-                showMenu = entry.canPlay,
-                modifier = Modifier.testTag("offline_member_${song.id}").semantics {
-                    if (!entry.canPlay) stateDescription = offlineLabel
-                },
-            ) {
-                if (entry.canPlay) actions.playSongs(playable, entries.take(index).count { it.canPlay })
-            }
-        }
-    }
-}
-
 internal enum class DownloadsTab(val label: Int) {
     SONGS(R.string.ft_offline_tab_songs),
     QUEUE(R.string.ft_offline_tab_queue),
-}
-
-internal data class DownloadedGroup(
-    val id: String,
-    val name: String,
-    val artist: String?,
-    val songs: List<Song>,
-    val coverUrl: String? = songs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
-    val previewCovers: List<String> = emptyList(),
-    val isFavorite: Boolean = false,
-)
-
-internal fun downloadedPlaylistGroups(playlists: List<PlaylistDetail>, songs: List<Song>): List<DownloadedGroup> {
-    val downloadsByVersion = songs.associateBy { it.id to it.audioVersion }
-    return playlists.mapNotNull { detail ->
-        val tracks = detail.songs.mapNotNull { downloadsByVersion[it.id to it.audioVersion] }
-        tracks.takeIf(List<Song>::isNotEmpty)?.let {
-            DownloadedGroup(
-                id = detail.playlist.id,
-                name = detail.playlist.name,
-                artist = null,
-                songs = it,
-                coverUrl = detail.playlist.customCoverUrl,
-                previewCovers = detail.playlist.previewCovers.ifEmpty {
-                    it.mapNotNull { track -> track.coverUrl?.takeIf(String::isNotBlank) }.distinct().take(4)
-                },
-                isFavorite = detail.playlist.kind == "favorite",
-            )
-        }
-    }
 }
 
 @Composable
@@ -910,14 +516,6 @@ private fun DownloadsUsageSummaryCard(state: ClientUiState) {
             )
         }
     }
-}
-
-@Composable
-private fun OfflinePageBody(content: @Composable () -> Unit) {
-    Box(
-        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
-        contentAlignment = Alignment.TopCenter,
-    ) { content() }
 }
 
 @Composable

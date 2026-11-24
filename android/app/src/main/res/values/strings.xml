@@ -315,7 +315,6 @@
     <string name="ft_offline_download_wifi">Download on Wi-Fi</string>
     <string name="ft_offline_downloaded">Downloads</string>
     <string name="ft_offline_empty_downloads">No downloaded tracks here yet</string>
-    <string name="ft_offline_empty_local">No tracks are ready to play offline</string>
     <string name="ft_offline_empty_queue">No downloads in the queue</string>
     <string name="ft_offline_estimate_failed">Could not check download size. Try opening Downloads again when connected.</string>
     <string name="ft_offline_estimated_size">Estimated size %1$s</string>
@@ -367,16 +366,12 @@
     <string name="ft_crash_share">Share diagnostic logs</string>
     <string name="ft_crash_share_desc">Share recent events and crash reports stored on this device</string>
     <string name="ft_playback_track_skipped">Skipped a track that could not play</string>
-    <string name="ft_offline_mode_banner">Offline mode · Showing tracks available on this device</string>
-    <string name="ft_offline_network_browse_hint">Connect to the internet to browse and search your library, or open your downloaded music.</string>
-    <string name="ft_offline_open_downloads">View downloads</string>
     <string name="ft_offline_download_start">Download</string>
     <string name="ft_offline_wifi_ready">Connected to Wi-Fi · Ready to download</string>
     <string name="ft_offline_mobile_policy">Not on Wi-Fi. By default, downloads wait for Wi-Fi.</string>
     <string name="ft_offline_status_in_queue">In download queue · %1$s</string>
     <string name="ft_offline_already_downloaded">Downloaded on this device</string>
     <string name="ft_offline_online_actions_unavailable">Offline mode · Online actions require a connection</string>
-    <string name="ft_offline_cached_playlists">Cached playlists</string>
     <plurals name="ft_offline_download_count">
         <item quantity="one">%1$d track to download</item>
         <item quantity="other">%1$d tracks to download</item>

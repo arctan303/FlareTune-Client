@@ -367,6 +367,46 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
+    @Test fun aCoverPickerResultOnlyReachesTheAccountThatOpenedIt() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            advanceUntilIdle()
+            val owner = requireNotNull(f.model.state.value.navigationIdentity)
+            f.model.setPlaylistCoverForOwner(f.api.regular, "content://local/cover", "different-owner")
+            advanceUntilIdle()
+            assertTrue(f.api.coverCalls.isEmpty())
+            f.model.setPlaylistCoverForOwner(f.api.regular, "content://local/cover", owner)
+            advanceUntilIdle()
+            assertEquals(listOf("slot", "process", "upload", "apply:44"), f.api.coverCalls)
+            assertEquals(1L, f.model.state.value.libraryMutationVersion)
+        } finally { f.close() }
+    }
+
+    @Test fun newerCoverResetAppliesWithoutRollingBackMembersFromAnOlderDetail() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            f.api.regular = f.api.regular.copy(name = "Current Playlist", revision = 7, coverRevision = 4,
+                customCoverUrl = "https://music.example/media/cover")
+            advanceUntilIdle()
+            f.model.openPlaylist(f.api.regular)
+            advanceUntilIdle()
+            val members = f.model.state.value.selectedPlaylistEntries
+            assertTrue(members.isNotEmpty())
+            f.api.regular = f.api.regular.copy(name = "Old Playlist", revision = 6, coverRevision = 5, customCoverUrl = null)
+            f.api.entries = listOf(PlaylistSong(librarySong("stale-member")))
+            f.model.refreshPlaylist()
+            advanceUntilIdle()
+            val ui = f.model.state.value
+            assertEquals(members, ui.selectedPlaylistEntries)
+            val selected = requireNotNull(ui.selectedPlaylist)
+            assertEquals("Current Playlist", selected.name)
+            assertEquals(7L, selected.revision)
+            assertEquals(5L, selected.coverRevision)
+            assertNull(selected.customCoverUrl)
+            assertEquals(selected, ui.playlists.first { it.id == selected.id })
+        } finally { f.close() }
+    }
+
 
     @Test fun knownCapacityErrorsGiveActionableSafeNoticesWithoutPretendingToBeRevisionConflicts() = runTest {
         for ((code, expected) in listOf("PLAYLIST_LIMIT_REACHED" to ClientNotice.PLAYLIST_LIMIT,
