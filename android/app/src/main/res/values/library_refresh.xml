@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_library_refresh_running">Refreshing…</string>
+    <string name="ft_library_refresh_done">Refresh complete</string>
+    <string name="ft_library_refresh_offline">Local content refreshed. Server sync needs a connection.</string>
+    <string name="ft_library_refresh_local_incomplete">Local refresh was incomplete. Server sync needs a connection.</string>
+    <string name="ft_library_refresh_partial">Couldn’t fully refresh: %1$s</string>
+    <string name="ft_library_refresh_local">Local data</string>
+    <string name="ft_library_refresh_playlists">Playlists and favorites</string>
+    <string name="ft_library_refresh_catalog">Catalog</string>
+    <string name="ft_library_refresh_detail">Current details</string>
+    <string name="ft_library_refresh_listening">Listening activity</string>
+    <string name="ft_library_refresh_offline_playlists">Offline playlists</string>
+    <string name="ft_library_refresh_audio_versions">Downloaded audio versions</string>
+</resources>

@@ -59,8 +59,15 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     private fun execute(request: Request, lyricOperation: String? = null): JSONObject {
         val url = request.url
         if (!address.sameOrigin(url)) throw ApiFailure(Failure.REQUEST)
+        val operation = diagnosticOperation(url.pathSegments)
+        val started = System.nanoTime()
+        var status: Int? = null
+        fun finish(result: DiagnosticResult) {
+            DiagnosticEvents.record(operation, result, status, (System.nanoTime() - started) / 1_000_000)
+        }
         try {
             network.apiClient.newCall(request).execute().use { response ->
+                status = response.code
                 if (!response.isSuccessful) {
                     // Error text is untrusted. Only bounded identifiers and typed current-state facts cross this boundary.
                     val source = response.body?.source()
@@ -91,11 +98,39 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                 source.request(8L * 1024 * 1024 + 1)
                 if (source.buffer.size > 8L * 1024 * 1024) invalidResponse()
                 val bytes = source.buffer.readByteArray()
-                return try { JSONObject(bytes.toString(Charsets.UTF_8)) }
+                val payload = try { JSONObject(bytes.toString(Charsets.UTF_8)) }
                 catch (_: Exception) { invalidResponse() }
+                finish(DiagnosticResult.OK)
+                return payload
             }
-        } catch (e: ApiFailure) { throw e }
-        catch (_: IOException) { throw ApiFailure(if (network.isActive) Failure.NETWORK else Failure.RETIRED) }
+        } catch (error: ApiFailure) {
+            finish(DiagnosticEvents.failure(error))
+            throw error
+        } catch (error: IOException) {
+            finish(if (network.isActive) DiagnosticEvents.failure(error) else DiagnosticResult.RETIRED)
+            throw ApiFailure(if (network.isActive) Failure.NETWORK else Failure.RETIRED)
+        }
+    }
+
+    private fun diagnosticOperation(segments: List<String>): DiagnosticOperation = when (segments.getOrNull(1)) {
+        "instance" -> DiagnosticOperation.INSTANCE
+        "auth" -> DiagnosticOperation.AUTH
+        "songs" -> DiagnosticOperation.SONGS
+        "albums" -> DiagnosticOperation.ALBUMS
+        "artists", "artist-photo" -> DiagnosticOperation.ARTISTS
+        "playlists" -> DiagnosticOperation.PLAYLISTS
+        "lyrics" -> when {
+            segments.size == 4 && segments.last() == "timeline" -> DiagnosticOperation.LYRICS_TIMELINE
+            segments.getOrNull(2) == "translation" -> DiagnosticOperation.LYRICS_TRANSLATION
+            else -> DiagnosticOperation.LYRICS
+        }
+        "account" -> when (segments.getOrNull(2)) {
+            "playlists", "playlist-songs", "playlist-shelf" -> DiagnosticOperation.PLAYLISTS
+            "library" -> DiagnosticOperation.PERSONAL_LIBRARY
+            "play-stats" -> DiagnosticOperation.PLAY_STATS
+            else -> DiagnosticOperation.ACCOUNT
+        }
+        else -> DiagnosticOperation.OTHER_API
     }
     private fun machineField(json: JSONObject?, field: String): String? = (json?.opt(field) as? String)
         ?.takeIf { it.matches(Regex("[A-Za-z0-9_]{1,100}")) }
@@ -904,7 +939,13 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             LyricsDiagnostics.parsed(operation, payload, failed = false)
             return document
         } catch (error: ApiFailure) {
-            payload?.let { LyricsDiagnostics.parsed(operation, it, failed = true) }
+            payload?.let {
+                LyricsDiagnostics.parsed(operation, it, failed = true)
+                DiagnosticEvents.record(
+                    if (operation == "translation") DiagnosticOperation.LYRICS_TRANSLATION else DiagnosticOperation.LYRICS,
+                    DiagnosticEvents.failure(error),
+                )
+            }
             throw error
         }
     }

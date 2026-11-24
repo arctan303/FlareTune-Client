@@ -207,6 +207,12 @@ class OfflineListeningUiTest {
         render { ClientApp(state, actions) }
 
         rule.onNodeWithTag("downloaded_playlist_cover", useUnmergedTree = true).assertIsDisplayed()
+        val playlistBounds = rule.onNodeWithTag("library_playlist_${playlist.id}").getBoundsInRoot()
+        val downloadsBounds = rule.onNodeWithTag("library_downloads").getBoundsInRoot()
+        assertTrue(
+            "Downloaded entry must sit after playlists (playlist=$playlistBounds, downloads=$downloadsBounds)",
+            playlistBounds.bottom <= downloadsBounds.top,
+        )
         rule.onNodeWithTag("library_downloads").performClick()
         rule.onNodeWithTag("downloaded_playlist_cover").assertIsDisplayed()
         rule.onNodeWithTag("downloads_play_all").assertIsDisplayed()

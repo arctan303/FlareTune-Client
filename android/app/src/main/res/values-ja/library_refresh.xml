@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_library_refresh_running">更新中…</string>
+    <string name="ft_library_refresh_done">更新完了</string>
+    <string name="ft_library_refresh_offline">端末内のデータを更新しました。サーバーとは未同期です。</string>
+    <string name="ft_library_refresh_local_incomplete">端末内の更新を完了できませんでした。サーバーとは未同期です。</string>
+    <string name="ft_library_refresh_partial">一部を更新できませんでした：%1$s</string>
+    <string name="ft_library_refresh_local">端末内のデータ</string>
+    <string name="ft_library_refresh_playlists">プレイリストとお気に入り</string>
+    <string name="ft_library_refresh_catalog">楽曲カタログ</string>
+    <string name="ft_library_refresh_detail">表示中の詳細</string>
+    <string name="ft_library_refresh_listening">再生履歴と統計</string>
+    <string name="ft_library_refresh_offline_playlists">オフラインのプレイリスト</string>
+    <string name="ft_library_refresh_audio_versions">ダウンロードした音源のバージョン</string>
+</resources>

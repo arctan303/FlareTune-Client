@@ -193,6 +193,8 @@ data class ClientUiState(
     val playedCollections: List<PlayedCollection> = emptyList(),
     val queueSnapshots: List<QueueSnapshot> = emptyList(),
     val playbackFeedback: PlaybackFeedbackEvent? = null,
+    val libraryRefreshing: Boolean = false,
+    val libraryRefreshFeedback: LibraryRefreshFeedback? = null,
     val connectStep: ConnectStep = ConnectStep.INSTANCE,
     val googleStatusProbeFailed: Boolean = false,
     val googleLoginEnabled: Boolean = false,
@@ -235,6 +237,10 @@ data class PlaybackFeedbackEvent(
     val kind: PlaybackFeedbackKind,
     val omittedCount: Int = 0,
 )
+
+enum class LibraryRefreshSection { LOCAL, PLAYLISTS, CATALOG, DETAIL, LISTENING, OFFLINE_PLAYLISTS, OFFLINE_AUDIO }
+
+data class LibraryRefreshFeedback(val id: Long, val offline: Boolean, val failed: Set<LibraryRefreshSection>)
 
 sealed interface DownloadTarget {
     data class Track(val song: Song) : DownloadTarget
@@ -399,6 +405,7 @@ interface ClientActions {
     fun playSingleAsNext(song: Song, fromSearch: Boolean = false) {}
     fun setSecondaryOverlayActive(active: Boolean) {}
     fun dismissPlaybackFeedback(eventId: Long) {}
+    fun dismissLibraryRefreshFeedback(eventId: Long) {}
     fun playPlaylist(playlist: PlaylistSummary, shuffle: Boolean = false) {}
     fun enqueuePlaylist(playlist: PlaylistSummary) {}
     fun playNext(song: Song) {}

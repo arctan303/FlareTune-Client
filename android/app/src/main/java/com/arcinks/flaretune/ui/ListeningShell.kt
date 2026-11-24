@@ -128,7 +128,7 @@ private fun secondaryPageDepth(route: String?): Int = when {
     else -> 1
 }
 
-private fun secondaryPageTransition(forward: Boolean, offsetPx: Int): ContentTransform {
+internal fun secondaryPageTransition(forward: Boolean, offsetPx: Int): ContentTransform {
     val enterOffset = if (forward) offsetPx else -offsetPx / 3
     val exitOffset = if (forward) -offsetPx / 3 else offsetPx
     val enter = slideInHorizontally(tween(270, easing = FastOutSlowInEasing)) { enterOffset } +
@@ -1178,8 +1178,9 @@ internal fun AccountAvatar(state: ClientUiState, actions: ClientActions) {
                 }
                 HorizontalDivider()
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.ft_refresh)) },
+                    text = { Text(stringResource(if (state.libraryRefreshing) R.string.ft_library_refresh_running else R.string.ft_refresh)) },
                     leadingIcon = { Icon(ClientIcons.Refresh, null) },
+                    enabled = !state.libraryRefreshing,
                     onClick = { expanded = false; actions.refresh() },
                     modifier = Modifier.testTag("account_refresh"),
                 )

@@ -12,6 +12,10 @@ import com.arcinks.flaretune.data.AndroidSessionStore
 import com.arcinks.flaretune.data.AndroidTranslationPreferences
 import com.arcinks.flaretune.data.AndroidAppUpdateInstaller
 import com.arcinks.flaretune.data.ConnectionManager
+import com.arcinks.flaretune.data.DiagnosticEvents
+import com.arcinks.flaretune.data.DiagnosticJournal
+import com.arcinks.flaretune.data.DiagnosticOperation
+import com.arcinks.flaretune.data.DiagnosticResult
 import com.arcinks.flaretune.data.GitHubAppUpdateRepository
 import com.arcinks.flaretune.data.LyricsDiagnostics
 import com.arcinks.flaretune.data.PlaybackHistoryRepository
@@ -38,6 +42,8 @@ class ClientApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         crashJournal.install()
+        DiagnosticEvents.install(diagnosticJournal)
+        DiagnosticEvents.record(DiagnosticOperation.APP, DiagnosticResult.STARTED)
         if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             LyricsDiagnostics.install { android.util.Log.d("FlareTuneLyrics", it) }
         } else LyricsDiagnostics.install(null)
@@ -45,12 +51,17 @@ class ClientApplication : Application() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val offlineMedia by lazy { OfflineMediaRepository(this) }
     internal val crashJournal by lazy { com.arcinks.flaretune.data.CrashJournal(noBackupFilesDir.resolve("crash_journal"), cacheDir.resolve("crash_export")) }
+    private val diagnosticJournal by lazy {
+        DiagnosticJournal(noBackupFilesDir.resolve("diagnostics"), cacheDir.resolve("crash_export"), scope)
+    }
 
     internal suspend fun shareCrashLogs(): Boolean {
-        val file = withContext(Dispatchers.IO) { crashJournal.prepareExport() } ?: return false
+        val file = withContext(Dispatchers.IO) {
+            diagnosticJournal.prepareExport(crashJournal.prepareExport(), BuildConfig.VERSION_CODE)
+        } ?: return false
         val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_STREAM, uri)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri("Crash log", uri) }
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).apply { clipData = ClipData.newRawUri("FlareTune diagnostics", uri) }
         startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         return true
     }

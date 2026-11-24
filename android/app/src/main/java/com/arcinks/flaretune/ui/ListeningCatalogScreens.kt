@@ -2079,7 +2079,7 @@ internal fun ListeningLibraryOverview(
     val libraryEntries = if (mixed != null && filter in setOf(LibraryItemKind.ALBUM, LibraryItemKind.ARTIST)) {
         contentEntries
     } else {
-        contentEntries.toMutableList().apply { add(indexOfFirst { it.isFavorite } + 1, downloadsEntry) }
+        contentEntries + downloadsEntry
     }
 
     FrostedHeaderScaffold(

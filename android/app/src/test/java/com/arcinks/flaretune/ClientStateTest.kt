@@ -19,6 +19,63 @@ class ClientStateTest {
     private val song = Song("one", "First song", audioUrl = "https://music.example/media/one.mp3")
     private val auth = AuthSession(Account("account-one", "listener", "Listener"), "csrf", false)
 
+    @Test fun fullRefreshFromAnAlbumCoalescesAndKeepsDetailsAndPlaybackOnFailure() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val api = FakeAccountApi(listOf(song)).apply { favoritePlaylistSongs = listOf(song) }
+        val player = FakePlayback()
+        val model = ClientViewModel(FakeConnections(active(api)), player, dispatcher)
+        try {
+            advanceUntilIdle()
+            model.playSong(song)
+            model.openAlbum(api.albumItem)
+            advanceUntilIdle()
+            val before = model.state.value
+            val playlistsBefore = api.playlistsRequests
+            val statsBefore = api.requestedStatsDays.size
+            api.onDetail = { throw ApiFailure(Failure.NETWORK) }
+            model.refresh()
+            model.refresh()
+            assertTrue(model.state.value.libraryRefreshing)
+            advanceUntilIdle()
+            val refreshed = model.state.value
+            assertEquals(playlistsBefore + 1, api.playlistsRequests)
+            assertEquals(setOf(null, 1, 7), api.requestedStatsDays.drop(statsBefore).toSet())
+            assertEquals(before.albumSongs, refreshed.albumSongs)
+            assertEquals(before.playback.queue, refreshed.playback.queue)
+            assertEquals(ClientNotice.NETWORK, refreshed.albumNotice)
+            assertFalse(refreshed.libraryRefreshing)
+            assertTrue(LibraryRefreshSection.DETAIL in requireNotNull(refreshed.libraryRefreshFeedback).failed)
+        } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
+    }
+
+    @Test fun fullRefreshOfflineReloadsLocalHistoryWithoutRemoteReads() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val api = FakeAccountApi(listOf(song))
+        val connection = active(api)
+        val storage = object : HistoryStorage {
+            private val values = mutableMapOf<String, String>()
+            override fun read(key: String) = values[key]
+            override fun write(key: String, value: String) { values[key] = value }
+            override fun remove(key: String) { values.remove(key) }
+        }
+        val searchHistory = SearchHistoryStore(storage)
+        val model = ClientViewModel(FakeConnections(connection), FakePlayback(), dispatcher, searchHistoryStore = searchHistory)
+        try {
+            advanceUntilIdle()
+            connection.network.setOnlineVerified(false)
+            searchHistory.addTerm(HistoryIdentity(connection.network.address.origin, auth.account.id), "local search")
+            val reads = api.requests + api.playlistsRequests + api.requestedStatsDays.size
+            model.refresh()
+            advanceUntilIdle()
+            assertEquals(reads, api.requests + api.playlistsRequests + api.requestedStatsDays.size)
+            assertTrue(requireNotNull(model.state.value.libraryRefreshFeedback).offline)
+            assertEquals(listOf("local search"), model.state.value.recentSearchTerms)
+            assertEquals(listOf(song), model.state.value.songs)
+        } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
+    }
+
     @Test fun restoredSessionLoadsSongsAndRefreshFailurePreservesContent() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
@@ -125,9 +182,9 @@ class ClientStateTest {
             model.loadMore(); advanceUntilIdle()
             assertEquals(failedRequests, api.requests)
             api.fail = false
+            val requestsBeforeRefresh = api.songRequests.size
             model.refresh(); advanceUntilIdle()
-            assertEquals("different", api.lastQuery)
-            assertEquals(0, api.lastOffset)
+            assertTrue(("different" to 0) in api.songRequests.drop(requestsBeforeRefresh))
             assertEquals(listOf(song), model.state.value.songs)
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
@@ -232,10 +289,17 @@ class ClientStateTest {
         try {
             advanceUntilIdle()
             model.navigate(MainDestination.LIBRARY)
+            var switchedDuringLoad = false
+            api.onSongs = {
+                if (model.state.value.loading && model.state.value.tab == LibraryTab.CATALOG) {
+                    switchedDuringLoad = true
+                    model.selectTab(LibraryTab.ALBUMS)
+                }
+            }
             model.refresh()
-            assertTrue(model.state.value.loading)
-            model.selectTab(LibraryTab.ALBUMS)
+            assertTrue(model.state.value.libraryRefreshing)
             advanceUntilIdle()
+            assertTrue(switchedDuringLoad)
             assertFalse(model.state.value.loading)
             assertFalse(model.state.value.loadingMore)
             assertFalse(model.state.value.albumsLoading)
@@ -834,8 +898,12 @@ private open class FakeAccountApi(private val songs: List<Song>) : AccountApi {
     var lastSongLanguage = "all"
     var lastAlbumLanguage = "all"
     var lastArtistLanguage = "all"
+    val songRequests = mutableListOf<Pair<String, Int>>()
+    var onSongs: (() -> Unit)? = null
     override fun songs(query: String, offset: Int): SongPage {
         requests++; lastQuery = query; lastOffset = offset
+        songRequests += query to offset
+        onSongs?.invoke()
         if (fail) throw ApiFailure(Failure.NETWORK)
         return SongPage(songs, offset + 50, true)
     }

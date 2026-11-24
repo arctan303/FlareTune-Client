@@ -68,9 +68,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -595,7 +599,7 @@ internal fun OfflinePlaylistDetailPage(
     val selected = state.selectedPlaylist ?: return
     val detail = state.offline.playlists.firstOrNull { it.playlist.id == selected.id }
     val summary = detail?.playlist ?: selected
-    val entries = detail?.entries.orEmpty()
+    val entries = detail?.entries ?: state.selectedPlaylistEntries.map { it.copy(song = it.song.copy(audioUrl = "")) }
     val playable = remember(entries) { entries.filter { it.canPlay }.map { it.song } }
     val offlineLabel = stringResource(R.string.ft_offline_needs_network)
     CollectionDetailScaffold(
@@ -720,151 +724,161 @@ internal fun DownloadsPage(
                 it.lyricsStatus == OfflineLyricsStatus.PENDING
         }
     }
-
-    if (tab == DownloadsTab.SONGS) {
-        val metaLine = listOfNotNull(
-            pluralStringResource(R.plurals.ft_listening_tracks_count, songs.size, songs.size),
-            fileSize(state.offline.downloadBytes).takeIf { state.offline.downloadBytes > 0L },
-        ).joinToString(" · ")
-        CollectionDetailScaffold(
-            kindLabel = stringResource(R.string.ft_offline_on_device),
-            title = stringResource(R.string.ft_offline_downloaded),
-            subtitle = null,
-            metaLine = metaLine,
-            isDownloaded = true,
-            loader = loader,
-            topInset = topInset,
-            bottomInset = bottomInset,
-            testTag = "downloads_page",
-            backTag = "downloads_back",
-            onBack = onBack,
-            headerExtraActions = {
-                TextButton(
-                    onClick = { tab = DownloadsTab.QUEUE },
-                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("downloads_queue"),
-                ) {
-                    Text(
-                        if (activeQueueCount > 0) {
-                            "${stringResource(R.string.ft_offline_tab_queue)} ($activeQueueCount)"
-                        } else {
-                            stringResource(R.string.ft_offline_tab_queue)
-                        },
-                        maxLines = 1,
-                    )
-                }
-            },
-            primaryActions = {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilledIconButton(
-                        onClick = { actions.playSongs(songs) },
-                        enabled = songs.isNotEmpty(),
-                        shape = CircleShape,
-                        modifier = Modifier.size(64.dp).testTag("downloads_play_all"),
-                    ) {
-                        Icon(ClientIcons.Play, stringResource(R.string.ft_play_all), Modifier.size(30.dp))
-                    }
-                    FilledTonalIconButton(
-                        onClick = { actions.playSongs(songs, shuffle = true) },
-                        enabled = songs.size > 1,
-                        shape = CircleShape,
-                        modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("downloads_shuffle"),
-                    ) {
-                        Icon(ClientIcons.Shuffle, stringResource(R.string.ft_quick_shuffle), Modifier.size(24.dp))
-                    }
-                }
-            },
-            secondaryNotice = state.offlineNotice,
-            emptyMessage = stringResource(R.string.ft_offline_empty_downloads),
-            isEmpty = songs.isEmpty(),
-            listTestTag = "downloads_song_list",
-        ) {
-            itemsIndexed(songs, key = { _, song -> "${song.id}:${song.audioVersion}" }) { index, _ ->
-                OfflineSongRow(songs, index, state, actions, loader)
-            }
-        }
-        return
-    }
-
     val returnToSongsOnBack = initialTab == DownloadsTab.SONGS
-    BackHandler(enabled = LocalSecondaryPageActive.current && returnToSongsOnBack) {
+    BackHandler(enabled = LocalSecondaryPageActive.current && returnToSongsOnBack && tab == DownloadsTab.QUEUE) {
         tab = DownloadsTab.SONGS
     }
 
-    Column(
-        Modifier.fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-            .testTag("downloads_page"),
-    ) {
-        Row(
-            Modifier.fillMaxWidth()
-                .padding(top = topInset + 4.dp, start = 8.dp, end = 12.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ActionIcon(
-                ClientIcons.ChevronLeft,
-                stringResource(R.string.ft_back),
-                { if (returnToSongsOnBack) tab = DownloadsTab.SONGS else onBack() },
-                modifier = Modifier.testTag("downloads_back"),
-            )
-            Text(
-                stringResource(R.string.ft_offline_tab_queue),
-                modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            TextButton(
-                onClick = { tab = DownloadsTab.SONGS },
-                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("downloads_songs"),
-            ) {
-                Text(stringResource(R.string.ft_offline_downloaded), maxLines = 1)
-            }
-        }
-        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-            LazyColumn(
-                modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
-                contentPadding = PaddingValues(top = 6.dp, bottom = bottomInset),
-            ) {
-                item(key = "downloads_usage") {
-                    Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                        DownloadsUsageSummaryCard(state)
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
+        val density = LocalDensity.current
+        val forwardSign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
+        val offsetPx = with(density) { (if (maxWidth >= 840.dp) 72.dp else 52.dp).roundToPx() } * forwardSign
+
+        AnimatedContent(
+            targetState = tab,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                secondaryPageTransition(
+                    forward = targetState == DownloadsTab.QUEUE,
+                    offsetPx = offsetPx,
+                )
+            },
+            label = "downloads_tab_transition",
+        ) { activeTab ->
+            if (activeTab == DownloadsTab.SONGS) {
+                val metaLine = listOfNotNull(
+                    pluralStringResource(R.plurals.ft_listening_tracks_count, songs.size, songs.size),
+                    fileSize(state.offline.downloadBytes).takeIf { state.offline.downloadBytes > 0L },
+                ).joinToString(" · ")
+                CollectionDetailScaffold(
+                    kindLabel = stringResource(R.string.ft_offline_on_device),
+                    title = stringResource(R.string.ft_offline_downloaded),
+                    subtitle = null,
+                    metaLine = metaLine,
+                    isDownloaded = true,
+                    loader = loader,
+                    topInset = topInset,
+                    bottomInset = bottomInset,
+                    testTag = "downloads_page",
+                    backTag = "downloads_back",
+                    onBack = onBack,
+                    headerExtraActions = {
+                        TextButton(
+                            onClick = { tab = DownloadsTab.QUEUE },
+                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("downloads_queue"),
+                        ) {
+                            Text(
+                                if (activeQueueCount > 0) {
+                                    "${stringResource(R.string.ft_offline_tab_queue)} ($activeQueueCount)"
+                                } else {
+                                    stringResource(R.string.ft_offline_tab_queue)
+                                },
+                                maxLines = 1,
+                            )
+                        }
+                    },
+                    primaryActions = {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FilledIconButton(
+                                onClick = { actions.playSongs(songs) },
+                                enabled = songs.isNotEmpty(),
+                                shape = CircleShape,
+                                modifier = Modifier.size(64.dp).testTag("downloads_play_all"),
+                            ) {
+                                Icon(ClientIcons.Play, stringResource(R.string.ft_play_all), Modifier.size(30.dp))
+                            }
+                            FilledTonalIconButton(
+                                onClick = { actions.playSongs(songs, shuffle = true) },
+                                enabled = songs.size > 1,
+                                shape = CircleShape,
+                                modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("downloads_shuffle"),
+                            ) {
+                                Icon(ClientIcons.Shuffle, stringResource(R.string.ft_quick_shuffle), Modifier.size(24.dp))
+                            }
+                        }
+                    },
+                    secondaryNotice = state.offlineNotice,
+                    emptyMessage = stringResource(R.string.ft_offline_empty_downloads),
+                    isEmpty = songs.isEmpty(),
+                    listTestTag = "downloads_song_list",
+                ) {
+                    itemsIndexed(songs, key = { _, song -> "${song.id}:${song.audioVersion}" }) { index, _ ->
+                        OfflineSongRow(songs, index, state, actions, loader)
                     }
                 }
-                if (state.offline.downloads.any { it.lyricsStatus == OfflineLyricsStatus.PAUSED }) {
-                    item(key = "downloads_retry_lyrics") {
-                        OutlinedButton(
-                            onClick = actions::retryOfflineLyrics,
-                            enabled = state.offline.connected,
-                            shape = CircleShape,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .heightIn(min = FlareTokens.TouchTargetMin)
-                                .testTag("download_retry_lyrics"),
-                        ) { Text(stringResource(R.string.ft_offline_retry_lyrics)) }
-                    }
-                }
-                state.offlineNotice?.let { notice ->
-                    item(key = "downloads_notice") {
-                        Notice(notice, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                    }
-                }
-                if (state.offline.downloads.isEmpty()) {
-                    item { OfflineEmpty(R.string.ft_offline_empty_queue) }
-                }
-                itemsIndexed(state.offline.downloads, key = { _, item -> item.song.id }) { index, entry ->
-                    if (index > 0) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                            modifier = Modifier.padding(horizontal = 16.dp),
+            } else {
+                Column(
+                    Modifier.fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                        .testTag("downloads_page"),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .padding(top = topInset + 4.dp, start = 8.dp, end = 12.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ActionIcon(
+                            ClientIcons.ChevronLeft,
+                            stringResource(R.string.ft_back),
+                            { if (returnToSongsOnBack) tab = DownloadsTab.SONGS else onBack() },
+                            modifier = Modifier.testTag("downloads_back"),
                         )
+                        Text(
+                            stringResource(R.string.ft_offline_tab_queue),
+                            modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(
+                            onClick = { tab = DownloadsTab.SONGS },
+                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("downloads_songs"),
+                        ) {
+                            Text(stringResource(R.string.ft_offline_downloaded), maxLines = 1)
+                        }
                     }
-                    DownloadQueueRow(entry, loader, actions)
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        LazyColumn(
+                            modifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+                            contentPadding = PaddingValues(top = 6.dp, bottom = bottomInset + 8.dp),
+                        ) {
+                            item(key = "downloads_usage") {
+                                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                                    DownloadsUsageSummaryCard(state)
+                                }
+                            }
+                            if (state.offline.downloads.any { it.lyricsStatus == OfflineLyricsStatus.PAUSED }) {
+                                item(key = "downloads_retry_lyrics") {
+                                    OutlinedButton(
+                                        onClick = actions::retryOfflineLyrics,
+                                        enabled = state.offline.connected,
+                                        shape = CircleShape,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                                            .heightIn(min = FlareTokens.TouchTargetMin)
+                                            .testTag("download_retry_lyrics"),
+                                    ) { Text(stringResource(R.string.ft_offline_retry_lyrics)) }
+                                }
+                            }
+                            state.offlineNotice?.let { notice ->
+                                item(key = "downloads_notice") {
+                                    Notice(notice, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                                }
+                            }
+                            if (state.offline.downloads.isEmpty()) {
+                                item { OfflineEmpty(R.string.ft_offline_empty_queue) }
+                            }
+                            itemsIndexed(state.offline.downloads, key = { _, item -> item.song.id }) { _, entry ->
+                                DownloadQueueRow(entry, loader, actions)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -939,92 +953,184 @@ private fun DownloadQueueRow(entry: OfflineDownload, loader: ImageLoader?, actio
     val status = entry.status
     val total = entry.totalBytes?.takeIf { it > 0 }
     var pendingDelete by rememberSaveable(entry.song.id) { mutableStateOf(false) }
-    Row(
-        Modifier.fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
+    val sizeText = when {
+        status == OfflineDownloadStatus.COMPLETE && (total != null || entry.downloadedBytes > 0) ->
+            fileSize(total ?: entry.downloadedBytes)
+        entry.downloadedBytes > 0 || total != null -> {
+            val completed = fileSize(entry.downloadedBytes)
+            if (total == null) completed else stringResource(R.string.ft_offline_progress_size, completed, fileSize(total))
+        }
+        else -> null
+    }
+    val metaLine = listOfNotNull(
+        entry.song.artist.takeIf(String::isNotBlank),
+        sizeText,
+    ).joinToString(" · ")
+    val audioBadgeBg = when (status) {
+        OfflineDownloadStatus.COMPLETE -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        OfflineDownloadStatus.FAILED, OfflineDownloadStatus.NO_SPACE -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHighest
+    }
+    val audioBadgeFg = when (status) {
+        OfflineDownloadStatus.COMPLETE -> MaterialTheme.colorScheme.primary
+        OfflineDownloadStatus.FAILED, OfflineDownloadStatus.NO_SPACE -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp)
             .testTag("download_queue_${entry.song.id}"),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Artwork(
-            song = entry.song,
-            loader = loader,
-            modifier = Modifier.size(48.dp),
-            radius = 8.dp,
-            placeholderSize = 22.dp,
-            decodeSize = 48.dp,
-        )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                entry.song.title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (entry.song.artist.isNotBlank()) {
-                Text(
-                    entry.song.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Artwork(
+                    song = entry.song,
+                    loader = loader,
+                    modifier = Modifier.size(52.dp),
+                    radius = 10.dp,
+                    placeholderSize = 22.dp,
+                    decodeSize = 52.dp,
                 )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        entry.song.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (metaLine.isNotBlank()) {
+                        Text(
+                            metaLine,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        DownloadStatusPill(
+                            text = stringResource(R.string.ft_offline_audio_status, stringResource(downloadStatusLabel(status))),
+                            containerColor = audioBadgeBg,
+                            contentColor = audioBadgeFg,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                        DownloadStatusPill(
+                            text = stringResource(R.string.ft_offline_lyric_status, stringResource(lyricsStatusLabel(entry.lyricsStatus))),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    when (status) {
+                        OfflineDownloadStatus.QUEUED, OfflineDownloadStatus.WAITING_WIFI,
+                        OfflineDownloadStatus.WAITING_NETWORK, OfflineDownloadStatus.DOWNLOADING -> {
+                            ActionIcon(
+                                icon = ClientIcons.Pause,
+                                description = stringResource(R.string.ft_pause),
+                                onClick = { actions.pauseDownload(entry.song.id) },
+                                modifier = Modifier.testTag("download_pause"),
+                            )
+                            ActionIcon(
+                                icon = ClientIcons.Close,
+                                description = stringResource(R.string.ft_offline_cancel_download),
+                                onClick = { actions.cancelDownload(entry.song.id) },
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("download_cancel"),
+                            )
+                        }
+                        OfflineDownloadStatus.PAUSED, OfflineDownloadStatus.FAILED, OfflineDownloadStatus.NO_SPACE -> {
+                            ActionIcon(
+                                icon = ClientIcons.Refresh,
+                                description = stringResource(R.string.ft_retry),
+                                onClick = { actions.retryDownload(entry.song.id) },
+                                modifier = Modifier.testTag("download_retry"),
+                            )
+                            ActionIcon(
+                                icon = ClientIcons.Close,
+                                description = stringResource(R.string.ft_offline_cancel_download),
+                                onClick = { actions.cancelDownload(entry.song.id) },
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("download_cancel"),
+                            )
+                        }
+                        OfflineDownloadStatus.COMPLETE -> {
+                            ActionIcon(
+                                icon = ClientIcons.Trash,
+                                description = stringResource(R.string.ft_offline_delete_download),
+                                onClick = { pendingDelete = true },
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("download_delete"),
+                            )
+                        }
+                    }
+                }
             }
-            Text(
-                stringResource(R.string.ft_offline_audio_status, stringResource(downloadStatusLabel(status))),
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (status == OfflineDownloadStatus.FAILED || status == OfflineDownloadStatus.NO_SPACE) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            )
             if (status == OfflineDownloadStatus.DOWNLOADING) {
                 if (total == null) {
-                    LinearProgressIndicator(Modifier.fillMaxWidth().clip(CircleShape))
+                    LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp).clip(CircleShape))
                 } else {
                     LinearProgressIndicator(
                         progress = { (entry.downloadedBytes.toDouble() / total).coerceIn(0.0, 1.0).toFloat() },
-                        modifier = Modifier.fillMaxWidth().clip(CircleShape),
+                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
                     )
                 }
             }
-            if (entry.downloadedBytes > 0 || total != null) {
-                val completed = fileSize(entry.downloadedBytes)
-                val size = if (total == null) completed else stringResource(R.string.ft_offline_progress_size, completed, fileSize(total))
-                Text(size, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Text(
-                stringResource(R.string.ft_offline_lyric_status, stringResource(lyricsStatusLabel(entry.lyricsStatus))),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                when (status) {
-                    OfflineDownloadStatus.QUEUED, OfflineDownloadStatus.WAITING_WIFI,
-                    OfflineDownloadStatus.WAITING_NETWORK, OfflineDownloadStatus.DOWNLOADING -> {
-                        DownloadQueueAction(R.string.ft_pause, "download_pause") { actions.pauseDownload(entry.song.id) }
-                        if (status == OfflineDownloadStatus.WAITING_WIFI) {
-                            DownloadQueueAction(R.string.ft_offline_mobile_once, "download_retry_mobile") { actions.retryDownload(entry.song.id, true) }
-                        }
-                    }
-                    OfflineDownloadStatus.PAUSED, OfflineDownloadStatus.FAILED, OfflineDownloadStatus.NO_SPACE -> {
-                        DownloadQueueAction(R.string.ft_retry, "download_retry") { actions.retryDownload(entry.song.id) }
-                    }
-                    OfflineDownloadStatus.COMPLETE -> Unit
-                }
-                if (status == OfflineDownloadStatus.COMPLETE) {
-                    DownloadQueueAction(R.string.ft_offline_delete_download, "download_delete") { pendingDelete = true }
-                } else {
-                    DownloadQueueAction(R.string.ft_offline_cancel_download, "download_cancel") { actions.cancelDownload(entry.song.id) }
+            if (status == OfflineDownloadStatus.WAITING_WIFI) {
+                OutlinedButton(
+                    onClick = { actions.retryDownload(entry.song.id, true) },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.heightIn(min = 40.dp).testTag("download_retry_mobile"),
+                ) {
+                    Text(stringResource(R.string.ft_offline_mobile_once), style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
     }
     if (pendingDelete && status == OfflineDownloadStatus.COMPLETE) {
         OfflineDeleteDownloadDialog(entry.song, onDismiss = { pendingDelete = false }) { actions.deleteDownload(entry.song.id) }
+    }
+}
+
+@Composable
+private fun DownloadStatusPill(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(6.dp),
+        color = containerColor,
+        modifier = modifier,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+        )
     }
 }
 
@@ -1038,11 +1144,6 @@ internal fun OfflineDeleteDownloadDialog(song: Song, onDismiss: () -> Unit, onDe
         onDismiss = onDismiss,
         onConfirm = onDelete,
     )
-}
-
-@Composable
-private fun DownloadQueueAction(label: Int, tag: String, action: () -> Unit) {
-    TextButton(onClick = action, modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag(tag)) { Text(stringResource(label)) }
 }
 
 internal fun downloadStatusLabel(status: OfflineDownloadStatus): Int = when (status) {

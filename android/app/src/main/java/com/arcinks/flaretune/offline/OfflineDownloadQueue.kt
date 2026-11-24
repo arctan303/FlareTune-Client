@@ -8,6 +8,9 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.ApiFailure
+import com.arcinks.flaretune.data.DiagnosticEvents
+import com.arcinks.flaretune.data.DiagnosticOperation
+import com.arcinks.flaretune.data.DiagnosticResult
 import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.data.LyricLaneBusy
 import com.arcinks.flaretune.data.LyricRequestLane
@@ -61,6 +64,8 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
                     fun current() = read().firstOrNull { it.song.id == candidate.song.id }
                     val loading = candidate.copy(status = OfflineDownloadStatus.DOWNLOADING)
                     if (candidate != loading && !replace(candidate, loading)) continue
+                    val transferStarted = System.nanoTime()
+                    DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, DiagnosticResult.STARTED)
                     var expectedVersion = candidate.song.audioVersion
                     fun mayTransfer(): Boolean = current()?.let {
                         it.intentId == candidate.intentId && it.song.audioVersion == expectedVersion &&
@@ -101,6 +106,7 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
                         saveCover(song.coverUrl)
                         OfflineDownloadStatus.COMPLETE
                     } catch (cancelled: CancellationException) {
+                        DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, DiagnosticResult.CANCELLED)
                         current()?.takeIf {
                             it.intentId == candidate.intentId && it.song.audioVersion == expectedVersion &&
                                 it.status == OfflineDownloadStatus.DOWNLOADING
@@ -110,9 +116,19 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
                         OfflineDownloadStatus.NO_SPACE
                     } catch (_: TransferInterrupted) {
                         OfflineDownloadStatus.QUEUED
-                    } catch (_: Exception) {
+                    } catch (error: Exception) {
+                        DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, DiagnosticEvents.failure(error),
+                            status = (error as? ApiFailure)?.httpStatus)
                         if (mayTransfer()) OfflineDownloadStatus.FAILED else OfflineDownloadStatus.QUEUED
                     }
+                    val outcome = when (status) {
+                        OfflineDownloadStatus.COMPLETE -> DiagnosticResult.COMPLETE
+                        OfflineDownloadStatus.NO_SPACE -> DiagnosticResult.NO_SPACE
+                        OfflineDownloadStatus.FAILED -> DiagnosticResult.FAILED
+                        else -> DiagnosticResult.QUEUED
+                    }
+                    DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, outcome,
+                        durationMs = (System.nanoTime() - transferStarted) / 1_000_000)
                     val latest = current()
                     if (latest != null && latest.intentId == candidate.intentId &&
                         latest.song.audioVersion == expectedVersion && latest.status == OfflineDownloadStatus.DOWNLOADING) {
@@ -346,7 +362,20 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
             val after = latest.copy(lyricsStatus = status, lyricsReference = reference,
                 lyrics = document?.takeIf { it.instrumental || it.lines.isNotEmpty() || status == OfflineLyricsStatus.COMPLETE }
                     ?.copy(resultRef = null, translationSupported = false) ?: latest.lyrics)
-            if (latest == after || replace(latest, after)) return true
+            if (latest == after) return true
+            if (replace(latest, after)) {
+                if (latest.lyricsStatus != status) {
+                    val outcome = when (status) {
+                        OfflineLyricsStatus.COMPLETE -> DiagnosticResult.COMPLETE
+                        OfflineLyricsStatus.PENDING -> DiagnosticResult.WAITING
+                        OfflineLyricsStatus.FAILED -> DiagnosticResult.FAILED
+                        OfflineLyricsStatus.PAUSED -> DiagnosticResult.PAUSED
+                        OfflineLyricsStatus.QUEUED -> DiagnosticResult.QUEUED
+                    }
+                    DiagnosticEvents.record(DiagnosticOperation.OFFLINE_LYRICS, outcome)
+                }
+                return true
+            }
         }
         return false
     }

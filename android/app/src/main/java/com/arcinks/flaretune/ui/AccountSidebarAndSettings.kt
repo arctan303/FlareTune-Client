@@ -428,8 +428,9 @@ internal fun SpotifyAccountDrawer(
             )
             DrawerMenuItem(
                 icon = ClientIcons.Refresh,
-                label = stringResource(R.string.ft_refresh),
+                label = stringResource(if (state.libraryRefreshing) R.string.ft_library_refresh_running else R.string.ft_refresh),
                 tag = "account_refresh",
+                enabled = !state.libraryRefreshing,
                 onClick = {
                     onClose()
                     actions.refresh()
@@ -510,13 +511,14 @@ private fun DrawerMenuItem(
     label: String,
     subtitle: String? = null,
     tag: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 12.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
@@ -1878,28 +1880,46 @@ private fun SettingsDetailPane(
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
                                     Text(
                                         label,
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = if (account.active) FontWeight.SemiBold else FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (account.active) {
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            stringResource(R.string.ft_account_current),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                        ) {
+                                            Text(
+                                                stringResource(R.string.ft_account_current),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
                                     } else if (account.needsReauth) {
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            stringResource(R.string.ft_account_reauth_required),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                        ) {
+                                            Text(
+                                                stringResource(R.string.ft_account_reauth_required),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.error,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
@@ -2042,17 +2062,20 @@ private fun SettingsDetailPane(
             SettingsSectionCard(tag = "ft_settings_section_about") {
                 if (state.instanceUrl.isNotBlank()) {
                     SettingsInfoRow(
+                        icon = ClientIcons.Globe,
                         title = stringResource(R.string.ft_settings_current_instance),
                         subtitle = state.instanceUrl,
                     )
                     SettingsDivider()
                 }
                 SettingsInfoRow(
+                    icon = ClientIcons.Settings,
                     title = stringResource(R.string.ft_settings_version),
                     subtitle = resolvedVersionName,
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
+                    icon = ClientIcons.Refresh,
                     title = stringResource(R.string.ft_settings_include_prereleases_title),
                     subtitle = stringResource(R.string.ft_settings_include_prereleases_desc),
                     checked = state.appUpdate.includePrereleases,
@@ -2550,6 +2573,7 @@ internal fun SettingsInfoRow(
     title: String,
     subtitle: String,
     trailingText: String? = null,
+    icon: ImageVector? = null,
 ) {
     Row(
         Modifier
@@ -2558,6 +2582,15 @@ internal fun SettingsInfoRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.width(14.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
@@ -2569,11 +2602,19 @@ internal fun SettingsInfoRow(
         }
         if (!trailingText.isNullOrBlank()) {
             Spacer(Modifier.width(12.dp))
-            Text(
-                trailingText,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+            ) {
+                Text(
+                    trailingText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
         }
     }
 }

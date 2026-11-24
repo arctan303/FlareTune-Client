@@ -17,6 +17,8 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.FileDataSource
 import com.arcinks.flaretune.data.ActiveConnection
+import com.arcinks.flaretune.data.DiagnosticEvents
+import com.arcinks.flaretune.data.DiagnosticOperation
 import com.arcinks.flaretune.data.HistoryIdentity
 import com.arcinks.flaretune.data.LyricRequestLane
 import com.arcinks.flaretune.model.LyricDocument
@@ -94,6 +96,7 @@ class OfflineMediaRepository(context: Context) {
 
     private class Binding(val connection: ActiveConnection, val owner: String, val store: OfflineStore, var index: OfflineIndex? = null) {
         val retries = mutableMapOf<String, Any>()
+        var playlistWriteRevision = 0L
     }
 
     private data class ScopedMediaVersion(val binding: Binding, val metadata: OfflineDownloadQueue.MediaMetadata)
@@ -352,11 +355,17 @@ class OfflineMediaRepository(context: Context) {
 
     suspend fun removePlaylist(connection: ActiveConnection, id: String) = withContext(Dispatchers.IO) {
         val active = capture(connection) ?: return@withContext
-        update(active) { index -> index.copy(playlists = index.playlists.filterNot { it.playlist.id == id }) }
+        update(active) { index ->
+            active.playlistWriteRevision++
+            index.copy(playlists = index.playlists.filterNot { it.playlist.id == id })
+        }
     }
 
-    private suspend fun savePlaylist(active: Binding, detail: PlaylistDetail) {
+    private suspend fun savePlaylist(active: Binding, detail: PlaylistDetail, expectedWriteRevision: Long? = null): Boolean {
+        var accepted = false
         update(active) { index ->
+            if (expectedWriteRevision != null && active.playlistWriteRevision != expectedWriteRevision) return@update index
+            accepted = true
             val at = index.playlists.indexOfFirst { it.playlist.id == detail.playlist.id }
             val before = index.playlists.getOrNull(at)
             if (before != null && before.playlist.revision > detail.playlist.revision) return@update index
@@ -370,53 +379,109 @@ class OfflineMediaRepository(context: Context) {
                     isManagedAudioUrl(active.connection, track.audioUrl)) entry.copy(song = trusted)
                 else entry
             })
+            if (expectedWriteRevision == null && before != snapshot) active.playlistWriteRevision++
             index.copy(playlists = if (at == -1) index.playlists + snapshot
                 else index.playlists.toMutableList().also { it[at] = snapshot })
         }
+        if (!accepted) return false
         saveCover(active, detail.playlist.customCoverUrl)
         detail.entries.forEach { saveCover(active, it.song.coverUrl) }
+        return true
     }
 
-    suspend fun refreshLibrary(connection: ActiveConnection? = null) = withContext(Dispatchers.IO) {
-        val active = capture(connection) ?: return@withContext
-        if (!online(active)) return@withContext
+    internal data class LibrarySyncResult(val playlists: Boolean, val audioVersions: Boolean)
+
+    internal suspend fun refreshLibrary(connection: ActiveConnection? = null) =
+        withContext(Dispatchers.IO) {
+            val active = capture(connection) ?: return@withContext LibrarySyncResult(false, false)
+            val playlists = syncPlaylists(active)
+            val versions = syncAudioVersions(active)
+            if (online(active)) kickWorker()
+            LibrarySyncResult(playlists, versions)
+        }
+
+    private suspend fun syncPlaylists(active: Binding): Boolean {
+        if (!online(active)) return false
         val api = active.connection.api
-        val summaries = runCatching { api.playlists() }.getOrNull() ?: return@withContext
-        val currentIds = summaries.mapTo(mutableSetOf()) { it.id }
+        val writeRevision = synchronized(lock) { active.playlistWriteRevision }
+        val summaries = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) { api.playlists() } ?: return false
+        var complete = true
         for (summary in summaries) {
-            if (!online(active)) return@withContext
-            runCatching { api.playlist(summary.id) }.getOrNull()?.let { savePlaylist(active, it) }
+            if (!online(active)) return false
+            val saved = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) {
+                val detail = api.playlist(summary.id)
+                currentCoroutineContext().ensureActive()
+                if (detail.playlist.id != summary.id || !online(active)) return@syncStep false
+                savePlaylist(active, detail, writeRevision)
+            }
+            if (saved != true) complete = false
         }
-        if (!online(active)) return@withContext
-        update(active) { it.copy(playlists = it.playlists.filter { detail -> detail.playlist.id in currentIds }) }
-        val songs = synchronized(lock) {
-            if (!authorized(active)) return@synchronized emptyList()
-            val current = index(active)
-            (current.songs.values.map { it.id } + current.downloads.keys).distinct()
+        currentCoroutineContext().ensureActive()
+        if (!online(active)) return false
+        val currentIds = summaries.mapTo(mutableSetOf()) { it.id }
+        val pruned = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) {
+            var accepted = false
+            update(active) { index ->
+                if (active.playlistWriteRevision != writeRevision) return@update index
+                accepted = true
+                index.copy(playlists = index.playlists.filter { detail -> detail.playlist.id in currentIds })
+            }
+            accepted
         }
+        return complete && pruned == true && online(active)
+    }
+
+    private suspend fun syncAudioVersions(active: Binding): Boolean {
+        if (!online(active)) return false
+        val api = active.connection.api
+        val songs = syncStep(DiagnosticOperation.OFFLINE_AUDIO) {
+            synchronized(lock) {
+                if (!authorized(active)) return@synchronized emptyList()
+                val current = index(active)
+                (current.songs.values.map { it.id } + current.downloads.keys).distinct()
+            }
+        } ?: return false
+        var complete = true
         for (ids in songs.filter { it.length <= 80 }.chunked(50)) {
-            if (!online(active)) return@withContext
-            val updates = runCatching { api.resolveSongs(ids) }.getOrNull() ?: continue
-            syncTrackedVersions(active, updates.filter { it.id in ids })
+            if (!online(active)) return false
+            val verified = syncStep(DiagnosticOperation.OFFLINE_AUDIO) {
+                val updates = api.resolveSongs(ids).filter { it.id in ids }
+                syncTrackedVersions(active, updates) && updates.map { it.id }.toSet().containsAll(ids)
+            }
+            if (verified != true) complete = false
         }
         for (id in songs.filter { it.length > 80 }) {
-            if (!online(active)) return@withContext
-            val update = runCatching { api.song(id) }.getOrNull() ?: continue
-            if (update.id == id) syncTrackedVersions(active, listOf(update))
+            if (!online(active)) return false
+            val verified = syncStep(DiagnosticOperation.OFFLINE_AUDIO) {
+                val song = api.song(id)
+                song.id == id && syncTrackedVersions(active, listOf(song))
+            }
+            if (verified != true) complete = false
         }
-        kickWorker()
+        return complete && online(active)
     }
 
-    private suspend fun syncTrackedVersions(active: Binding, updates: List<Song>) {
+    private suspend inline fun <T> syncStep(operation: DiagnosticOperation, read: () -> T): T? = try {
+        currentCoroutineContext().ensureActive()
+        read()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        DiagnosticEvents.record(operation, DiagnosticEvents.failure(error))
+        null
+    }
+
+    private suspend fun syncTrackedVersions(active: Binding, updates: List<Song>): Boolean {
         val valid = updates.mapNotNull { song ->
             currentCoroutineContext().ensureActive()
             if (!online(active) || !isSelfHosted(song) || !isManagedAudioUrl(active.connection, song.audioUrl)) return@mapNotNull null
             // Existing local entries can use first-party HEAD on older hosts. One request at a time,
             // and no body fetch or new download intent is created by this check.
-            if (mediaKey(song) == null) queue.inspect(active.connection, song) else song
+            if (mediaKey(song) == null) queue.inspect(active.connection, song)?.takeIf { mediaKey(it) != null } else song
         }
         currentCoroutineContext().ensureActive()
         if (valid.isNotEmpty()) update(active) { index -> reconcileVersions(active, index, valid) }
+        return valid.size == updates.size && online(active)
     }
 
     private fun reconcileVersions(active: Binding, index: OfflineIndex, updates: List<Song>): OfflineIndex {

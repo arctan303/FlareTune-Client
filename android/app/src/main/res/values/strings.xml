@@ -363,9 +363,9 @@
     <string name="ft_audio_effects">Audio effects</string>
     <string name="ft_audio_normalize">Volume normalization</string>
     <string name="ft_audio_normalize_description">Keep the playback volume consistent across supported tracks</string>
-    <string name="ft_crash_none">No crash logs on this device</string>
-    <string name="ft_crash_share">Share crash logs</string>
-    <string name="ft_crash_share_desc">Share diagnostic logs saved on this device</string>
+    <string name="ft_crash_none">No diagnostic logs yet</string>
+    <string name="ft_crash_share">Share diagnostic logs</string>
+    <string name="ft_crash_share_desc">Share recent events and crash reports stored on this device</string>
     <string name="ft_playback_track_skipped">Skipped a track that could not play</string>
     <string name="ft_offline_mode_banner">Offline mode · Showing tracks available on this device</string>
     <string name="ft_offline_network_browse_hint">Connect to the internet to browse and search your library, or open your downloaded music.</string>

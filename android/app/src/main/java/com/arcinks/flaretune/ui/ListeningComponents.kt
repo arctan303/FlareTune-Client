@@ -88,6 +88,7 @@ import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -334,18 +335,29 @@ internal fun PlaylistSummary.displayName(): String =
 internal fun FavoriteHeartCover(
     modifier: Modifier = Modifier,
 ) {
+    val dark = isFlareDarkTheme()
+    val bgTop = if (dark) Color(0xFF261C20) else Color(0xFFFFFFFF)
+    val bgBottom = if (dark) Color(0xFF181619) else Color(0xFFFFFFFF)
+    val glowColor = if (dark) Color(0x36FF4D6D) else Color(0x18EF3150)
+    val starColor = if (dark) Color(0xFFFF4D6D) else Color(0xFFEF3150)
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val minDim = minOf(w, h)
-        drawRect(color = Color(0xFFFFFFFF))
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(bgTop, bgBottom),
+                start = Offset.Zero,
+                end = Offset(w, h),
+            ),
+        )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0x18EF3150), Color.Transparent),
+                colors = listOf(glowColor, Color.Transparent),
                 center = Offset(w * 0.5f, h * 0.5f),
-                radius = minDim * 0.44f,
+                radius = minDim * 0.46f,
             ),
-            radius = minDim * 0.44f,
+            radius = minDim * 0.46f,
             center = Offset(w * 0.5f, h * 0.5f),
         )
         val s = minDim / 256f
@@ -377,37 +389,47 @@ internal fun FavoriteHeartCover(
         }
         drawPath(
             path = path,
-            color = Color(0xFFEF3150),
+            color = starColor,
         )
     }
 }
 
 /**
- * Programmatically drawn emerald-green download emblem on a crisp white canvas for the special
- * "Downloaded / 已下载" playlist entry, styled as a sibling to [FavoriteHeartCover].
+ * Programmatically drawn emerald-green download emblem adapting to light and dark themes
+ * for the special "Downloaded / 已下载" playlist entry, styled as a sibling to [FavoriteHeartCover].
  */
 @Composable
 internal fun DownloadedCover(
     modifier: Modifier = Modifier,
 ) {
+    val dark = isFlareDarkTheme()
+    val bgTop = if (dark) Color(0xFF18261F) else Color(0xFFFFFFFF)
+    val bgBottom = if (dark) Color(0xFF141917) else Color(0xFFFFFFFF)
+    val glowColor = if (dark) Color(0x3226D06C) else Color(0x16159D56)
+    val accent = if (dark) Color(0xFF26D06C) else Color(0xFF159D56)
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val minDim = minOf(w, h)
-        drawRect(color = Color(0xFFFFFFFF))
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(bgTop, bgBottom),
+                start = Offset.Zero,
+                end = Offset(w, h),
+            ),
+        )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0x16159D56), Color.Transparent),
+                colors = listOf(glowColor, Color.Transparent),
                 center = Offset(w * 0.5f, h * 0.5f),
-                radius = minDim * 0.44f,
+                radius = minDim * 0.46f,
             ),
-            radius = minDim * 0.44f,
+            radius = minDim * 0.46f,
             center = Offset(w * 0.5f, h * 0.5f),
         )
         val s = minDim / 256f
         val ox = (w - minDim) * 0.5f
         val oy = (h - minDim) * 0.5f
-        val accent = Color(0xFF159D56)
         val stroke = Stroke(width = 16f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
         val arrowPath = Path().apply {
@@ -449,6 +471,7 @@ internal fun PlaylistCoverArt(
 ) {
     val validPreviews = remember(previewCovers) { previewCovers.filter { it.isNotBlank() }.distinct() }
     val shape = RoundedCornerShape(radius)
+    val dark = isFlareDarkTheme()
     val bgBrush = Brush.linearGradient(
         listOf(
             MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -461,7 +484,11 @@ internal fun PlaylistCoverArt(
             .background(bgBrush)
             .border(
                 0.7.dp,
-                if (isFavorite || isDownloaded) Color(0x14000000) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                if (isFavorite || isDownloaded) {
+                    if (dark) Color.White.copy(alpha = 0.08f) else Color(0x14000000)
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                },
                 shape,
             ),
         contentAlignment = Alignment.Center,

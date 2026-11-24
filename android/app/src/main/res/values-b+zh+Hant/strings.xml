@@ -359,9 +359,9 @@
     <string name="ft_audio_effects">音效</string>
     <string name="ft_audio_normalize">音量正規化</string>
     <string name="ft_audio_normalize_description">讓支援的歌曲播放音量更一致</string>
-    <string name="ft_crash_none">此裝置沒有當機記錄</string>
-    <string name="ft_crash_share">分享當機記錄</string>
-    <string name="ft_crash_share_desc">分享儲存在此裝置上的診斷記錄</string>
+    <string name="ft_crash_none">暫無診斷日誌</string>
+    <string name="ft_crash_share">分享診斷日誌</string>
+    <string name="ft_crash_share_desc">分享儲存在此裝置上的近期執行日誌和當機記錄</string>
     <string name="ft_playback_track_skipped">已略過無法播放的歌曲</string>
     <string name="ft_offline_mode_banner">離線模式 · 僅顯示此裝置可播放的歌曲</string>
     <string name="ft_offline_network_browse_hint">連線至網路即可瀏覽與搜尋完整曲庫，或前往查看已下載的歌曲。</string>

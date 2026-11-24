@@ -15,10 +15,13 @@ internal fun OfflineLibraryState.withoutActiveCatalog() = OfflineLibraryState(
 
 internal fun ClientUiState.showCachedPlaylist(playlist: PlaylistSummary, offline: OfflineLibraryState): ClientUiState {
     val detail = offline.playlists.firstOrNull { it.playlist.id == playlist.id }
+    val previousEntries = if (detail == null && selectedPlaylist?.id == playlist.id) {
+        selectedPlaylistEntries.map { it.copy(song = it.song.copy(audioUrl = "")) }
+    } else emptyList()
     return copy(
         selectedPlaylist = detail?.playlist ?: playlist,
         playlistSongs = detail?.songs.orEmpty(),
-        selectedPlaylistEntries = detail?.entries.orEmpty(),
+        selectedPlaylistEntries = detail?.entries ?: previousEntries,
         playlistLoading = false,
         playlistNotice = if (detail == null) ClientNotice.NETWORK else null,
     )

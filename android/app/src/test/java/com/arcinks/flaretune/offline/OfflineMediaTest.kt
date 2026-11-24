@@ -91,6 +91,39 @@ class OfflineMediaTest {
         SessionNetwork(InstanceAddress.parse(origin)), api, AuthSession(Account(id, id, id), "csrf", false),
     )
 
+    @Test fun offlineRefreshCannotRemoveANewSnapshotOrRestoreADeletedPlaylist() = runBlocking<Unit> {
+        setNetwork(NetworkCapabilities.TRANSPORT_WIFI)
+        val deleted = PlaylistDetail(PlaylistSummary("deleted", "Deleted playlist", "regular"), emptyList())
+        val added = PlaylistDetail(PlaylistSummary("added", "New playlist", "regular"), emptyList())
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val api = TestApi(library = listOf(deleted))
+        val owner = connection("playlist-refresh-race", api)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            repo.attach(owner)
+            withTimeout(5_000) { repo.networkAvailable.first { it } }
+            repo.savePlaylist(deleted, owner)
+            api.onPlaylist = {
+                started.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+            val refresh = async(Dispatchers.IO) { repo.refreshLibrary(owner) }
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                repo.savePlaylist(added, owner)
+                repo.removePlaylist(owner, deleted.playlist.id)
+            } finally { release.countDown() }
+            val result = refresh.await()
+            assertFalse(result.playlists)
+            assertTrue(result.audioVersions)
+            assertEquals(listOf(added), store(owner).read().playlists)
+        } finally {
+            release.countDown()
+            repo.detach()
+        }
+    }
+
     @Test fun calibrationReplacesOnlyTheSameOwnersDownloadedRecordingLyrics() = runBlocking<Unit> {
         val context = RuntimeEnvironment.getApplication()
         val repo = OfflineMediaRepository(context)
@@ -1031,12 +1064,16 @@ class OfflineMediaTest {
     ) : AccountApi {
         var middleReady = false
         var onSong: () -> Unit = {}
+        var onPlaylist: () -> Unit = {}
         var onLyrics: (String, String?) -> Unit = { _, _ -> }
         val lyricRequests = mutableListOf<Pair<String, String?>>()
         override fun songs(query: String, offset: Int) = SongPage(emptyList(), 0, false)
         override fun favorites() = emptyList<Song>()
         override fun playlists() = library.map { it.playlist }
-        override fun playlist(id: String) = library.single { it.playlist.id == id }
+        override fun playlist(id: String): PlaylistDetail {
+            onPlaylist()
+            return library.single { it.playlist.id == id }
+        }
         override fun song(id: String): Song {
             onSong()
             return songs.single { it.id == id }

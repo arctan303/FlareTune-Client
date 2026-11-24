@@ -105,6 +105,26 @@ import kotlin.math.sign
 
 private enum class PlayerPanel { NONE, PLAYER, QUEUE }
 
+@Composable
+private fun libraryRefreshMessage(feedback: LibraryRefreshFeedback): String {
+    if (feedback.offline) {
+        return stringResource(if (feedback.failed.isEmpty()) R.string.ft_library_refresh_offline else R.string.ft_library_refresh_local_incomplete)
+    }
+    if (feedback.failed.isEmpty()) return stringResource(R.string.ft_library_refresh_done)
+    val labels = feedback.failed.sortedBy { it.ordinal }.map { section ->
+        stringResource(when (section) {
+            LibraryRefreshSection.LOCAL -> R.string.ft_library_refresh_local
+            LibraryRefreshSection.PLAYLISTS -> R.string.ft_library_refresh_playlists
+            LibraryRefreshSection.CATALOG -> R.string.ft_library_refresh_catalog
+            LibraryRefreshSection.DETAIL -> R.string.ft_library_refresh_detail
+            LibraryRefreshSection.LISTENING -> R.string.ft_library_refresh_listening
+            LibraryRefreshSection.OFFLINE_PLAYLISTS -> R.string.ft_library_refresh_offline_playlists
+            LibraryRefreshSection.OFFLINE_AUDIO -> R.string.ft_library_refresh_audio_versions
+        })
+    }
+    return stringResource(R.string.ft_library_refresh_partial, labels.joinToString(" / "))
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ClientApp(
@@ -193,15 +213,19 @@ private fun ClientAppContent(
     }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var feedbackNonce by remember { mutableIntStateOf(0) }
+    var feedbackDuration by remember { mutableLongStateOf(1800L) }
+    var feedbackMultiline by remember { mutableStateOf(false) }
     LaunchedEffect(feedbackNonce) {
         if (feedbackNonce > 0) {
-            delay(1800)
+            delay(feedbackDuration)
             feedbackMessage = null
         }
     }
     val showFeedback: (String) -> Unit = { msg ->
         if (msg.isNotBlank()) {
             feedbackMessage = msg
+            feedbackDuration = 1800L
+            feedbackMultiline = false
             feedbackNonce++
         }
     }
@@ -239,6 +263,20 @@ private fun ClientAppContent(
         lastHandledFeedbackId = event.id
         pendingFeedbackMessage?.let(showFeedback)
         actions.dismissPlaybackFeedback(event.id)
+    }
+    val pendingRefresh = state.libraryRefreshFeedback
+    val refreshMessage = pendingRefresh?.let { libraryRefreshMessage(it) }
+    val refreshingMessage = stringResource(R.string.ft_library_refresh_running)
+    LaunchedEffect(state.libraryRefreshing, pendingRefresh?.id) {
+        if (pendingRefresh != null) {
+            feedbackMessage = refreshMessage
+            feedbackDuration = if (pendingRefresh.failed.isEmpty() && !pendingRefresh.offline) 2200L else 5000L
+            feedbackMultiline = true
+            feedbackNonce++
+            actions.dismissLibraryRefreshFeedback(pendingRefresh.id)
+        } else if (state.libraryRefreshing) {
+            showFeedback(refreshingMessage)
+        }
     }
     val playerOverlayVisible = state.screen == ClientScreen.LIBRARY &&
         state.playback.current != null &&
@@ -633,7 +671,7 @@ private fun ClientAppContent(
             ) {
                 feedbackMessage?.let { text ->
                     Surface(
-                        shape = CircleShape,
+                        shape = if (feedbackMultiline) RoundedCornerShape(20.dp) else CircleShape,
                         color = MaterialTheme.colorScheme.inverseSurface,
                         contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                         shadowElevation = 8.dp,
@@ -644,8 +682,8 @@ private fun ClientAppContent(
                         Text(
                             text = text,
                             style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            maxLines = if (feedbackMultiline) Int.MAX_VALUE else 1,
+                            overflow = if (feedbackMultiline) TextOverflow.Clip else TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                         )
                     }

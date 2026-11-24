@@ -101,6 +101,23 @@ class ClientUiTest {
         screenshot("v2-search")
     }
 
+    @Test fun refreshShowsEachIncompleteSectionAtLargeTextSize() {
+        render(fixture().copy(libraryRefreshFeedback = LibraryRefreshFeedback(
+            id = 1, offline = false, failed = setOf(LibraryRefreshSection.PLAYLISTS, LibraryRefreshSection.CATALOG,
+                LibraryRefreshSection.OFFLINE_PLAYLISTS, LibraryRefreshSection.OFFLINE_AUDIO),
+        )), artwork = false, largeText = true)
+        rule.onNodeWithTag("action_feedback_toast").assertIsDisplayed()
+        rule.onNodeWithText(rule.activity.getString(R.string.ft_library_refresh_audio_versions), substring = true).assertIsDisplayed()
+        screenshot("android-refresh-partial-large")
+    }
+
+    @Test fun accountMenuDisablesRefreshWhileSyncIsRunning() {
+        render(fixture().copy(libraryRefreshing = true), artwork = false)
+        rule.onNodeWithTag("account_menu").performClick()
+        rule.onNodeWithTag("account_refresh").assertIsNotEnabled()
+        screenshot("android-refresh-running-drawer")
+    }
+
     @Test fun homeAlbumCardsOpenARealDetailAndPlayItsFirstTrack() {
         render(fixture())
         rule.onNodeWithTag("home_page").assertExists()

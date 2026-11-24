@@ -71,7 +71,9 @@ class ClientViewModel(
     private var downloadRequestId = 0L
     private var downloadRequestJob: Job? = null
     private var downloadIntent: PendingDownload? = null
-    private var offlineRefreshJob: Job? = null
+    private var fullRefreshJob: Job? = null
+    private var refreshFeedbackId = 0L
+    private val favoritePublisher = Any()
     private var offlineConnectionJob: Job? = null
     private val mutable = MutableStateFlow(
         if (offlineMedia == null) freshUi()
@@ -278,7 +280,8 @@ class ClientViewModel(
 
     private fun cancelRequests() {
         downloadRequestJob?.cancel(); downloadIntent = null
-        offlineRefreshJob?.cancel()
+        fullRefreshJob?.cancel()
+        fullRefreshJob = null
         offlineConnectionJob?.cancel()
         requestRevision++; albumRevision++; detailRevision++
         playlistsRevision++; playlistRevision++; favoritesRevision++; playRevision++
@@ -384,7 +387,7 @@ class ClientViewModel(
         }
         systemMediaFavorites?.let { changes -> viewModelScope.launch {
             changes.updates.collect { update ->
-                if (current() !== update.connection) return@collect
+                if (update.publisher === favoritePublisher || current() !== update.connection) return@collect
                 if (update.detail.playlist.kind == "favorite")
                     publishPlaylist(update.detail, notifySystem = false)
             }
@@ -495,16 +498,9 @@ class ClientViewModel(
             mutable.value = before.copy(offline = value.withoutActiveCatalog())
             return
         }
-        val isOnline = online(connection)
-        val projected = (offlineMedia?.snapshot(connection) ?: value).copy(connected = isOnline)
-        mutable.value = before.copy(offline = projected)
-        if (!isOnline) {
-            projected.playlists.firstOrNull { it.playlist.kind == "favorite" }?.let { favorites ->
-                mutable.value = mutable.value.copy(favoriteSongs = favorites.songs, favoriteSongIds = favorites.songIds.toSet(),
-                    latestFavoriteCoverUrl = favorites.songs.lastOrNull()?.coverUrl)
-            }
-            before.selectedPlaylist?.let { openCachedPlaylist(it, projected) }
-        } else if (!before.offline.connected && before.playbackReady) {
+        val projected = (offlineMedia?.snapshot(connection) ?: value).copy(connected = online(connection))
+        publishOfflineSnapshot(projected)
+        if (projected.connected && !before.offline.connected && before.playbackReady) {
             val account = connection.auth.account
             mutable.value = mutable.value.copy(username = account.username, accountName = account.displayName,
                 avatarUrl = account.avatarUrl, avatarRevision = account.avatarRevision,
@@ -513,6 +509,18 @@ class ClientViewModel(
             loadListeningOverview()
             refreshAvatarSlot(connection, identity)
             lyrics.retry()
+        }
+    }
+
+    private fun publishOfflineSnapshot(projected: OfflineLibraryState) {
+        val before = mutable.value
+        mutable.value = before.copy(offline = projected)
+        if (!projected.connected) {
+            projected.playlists.firstOrNull { it.playlist.kind == "favorite" }?.let { favorites ->
+                mutable.value = mutable.value.copy(favoriteSongs = favorites.songs, favoriteSongIds = favorites.songIds.toSet(),
+                    latestFavoriteCoverUrl = favorites.songs.lastOrNull()?.coverUrl)
+            }
+            before.selectedPlaylist?.let { openCachedPlaylist(it, projected) }
         }
     }
 
@@ -1639,7 +1647,7 @@ class ClientViewModel(
         if (!(allStatsReady && recentStatsReady && favoritesReadyForContinue && continueSearchReady)) return
         homeContinueLocked = true
         val failure = snapshot.statsNotice ?: snapshot.favoritesNotice ?: homeContinueFailure
-        if (snapshot.homeRefreshing && failure != null) {
+        if ((snapshot.homeRefreshing || LibraryRefresh.run.get() != null) && failure != null) {
             mutable.value = snapshot.copy(homeRefreshing = false, homeRefreshNotice = failure)
             return
         }
@@ -1659,7 +1667,7 @@ class ClientViewModel(
 
     override fun refreshHome() {
         val snapshot = mutable.value
-        if (snapshot.homeRefreshing || snapshot.destination != MainDestination.HOME || current() == null) return
+        if (snapshot.homeRefreshing || snapshot.libraryRefreshing || snapshot.destination != MainDestination.HOME || current() == null) return
         mutable.value = snapshot.copy(homeRefreshing = true, homeRefreshNotice = null)
         beginHomeSnapshotRefresh(unlockHistoryPreview = true)
         refreshFavorites()
@@ -1670,25 +1678,87 @@ class ClientViewModel(
 
     override fun refresh() {
         val connection = current() ?: return
-        if (!online(connection)) {
-            mutable.value.selectedPlaylist?.let { openCachedPlaylist(it, mutable.value.offline) }
-            emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
-            return
+        if (fullRefreshJob?.isActive == true) return
+        val ticket = identity
+        val run = LibraryRefresh()
+        mutable.value = mutable.value.copy(libraryRefreshing = true, libraryRefreshFeedback = null)
+        fullRefreshJob = viewModelScope.launch(run.context()) {
+            val started = System.nanoTime()
+            var result = DiagnosticResult.CANCELLED
+            DiagnosticEvents.record(DiagnosticOperation.REFRESH, DiagnosticResult.STARTED)
+            try {
+                updateSearchHistory { store, key -> store.load(key) }
+                offlineMedia?.let { media ->
+                    launchRefreshWork(LibraryRefreshSection.LOCAL) {
+                        val snapshot = try { media.snapshot(connection) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: Exception) { LibraryRefresh.fail(error); return@launchRefreshWork }
+                        if (valid(ticket, connection)) publishOfflineSnapshot(snapshot.copy(connected = online(connection)))
+                    }
+                }
+                run.awaitLoads()
+                if (!valid(ticket, connection)) return@launch
+                val offline = !online(connection)
+                if (!offline) {
+                    refreshLibraryReads()
+                    run.awaitLoads()
+                    if (!valid(ticket, connection)) return@launch
+                    offlineMedia?.let { media ->
+                        val synced = media.refreshLibrary(connection)
+                        run.report(LibraryRefreshSection.OFFLINE_PLAYLISTS, synced.playlists)
+                        run.report(LibraryRefreshSection.OFFLINE_AUDIO, synced.audioVersions)
+                    }
+                }
+                if (!valid(ticket, connection)) return@launch
+                val failures = run.failures()
+                result = when {
+                    offline -> DiagnosticResult.OFFLINE
+                    failures.isNotEmpty() -> DiagnosticResult.PARTIAL
+                    else -> DiagnosticResult.OK
+                }
+                mutable.value = mutable.value.copy(
+                    libraryRefreshing = false,
+                    libraryRefreshFeedback = LibraryRefreshFeedback(++refreshFeedbackId, offline, failures),
+                )
+            } finally {
+                DiagnosticEvents.record(DiagnosticOperation.REFRESH, result, durationMs = (System.nanoTime() - started) / 1_000_000)
+                if (valid(ticket, connection)) mutable.value = mutable.value.copy(libraryRefreshing = false)
+            }
         }
-        offlineMedia?.let { media ->
-            offlineRefreshJob?.cancel()
-            offlineRefreshJob = viewModelScope.launch { runCatching { media.refreshLibrary(connection) } }
+    }
+
+    private fun launchRefreshWork(section: LibraryRefreshSection, block: suspend CoroutineScope.() -> Unit): Job =
+        LibraryRefresh.run.get()?.launch(viewModelScope, section, block) ?: viewModelScope.launch(block = block)
+
+    override fun dismissLibraryRefreshFeedback(eventId: Long) {
+        if (mutable.value.libraryRefreshFeedback?.id == eventId) {
+            mutable.value = mutable.value.copy(libraryRefreshFeedback = null)
         }
-        mutable.value.selectedArtist?.let { openArtist(it); return }
-        mutable.value.selectedPlaylist?.let { openPlaylist(it); return }
-        mutable.value.selectedAlbum?.let { openAlbum(it); return }
-        if (mutable.value.homeRefreshing) return
-        beginHomeSnapshotRefresh(unlockHistoryPreview = true)
-        updateSearchHistory { store, key -> store.load(key) }
-        refreshContinueSearchSongs()
-        refreshCatalogAndPlaylists()
+    }
+
+    private fun refreshLibraryReads() {
+        if (!mutable.value.homeRefreshing) beginHomeSnapshotRefresh(unlockHistoryPreview = true)
+        refreshPlaylists()
+        loadAlbums(true)
+        loadArtists(true)
+        if (mutable.value.tab != LibraryTab.ALBUMS) load(true)
+        loadHomeLibrarySongs()
+        if (mutable.value.destination == MainDestination.SEARCH && mutable.value.albumSearchQuery.isNotBlank()) {
+            loadAlbumSearch(true)
+        }
         refreshPlayStats()
         refreshRecentPlayStats()
+        refreshContinueSearchSongs()
+
+        val state = mutable.value
+        when {
+            state.selectedArtist != null -> {
+                loadArtist(true, recordVisit = false)
+                loadArtistAlbums(true)
+            }
+            state.selectedPlaylist != null -> openPlaylist(state.selectedPlaylist)
+            state.selectedAlbum != null -> openAlbum(state.selectedAlbum)
+        }
     }
 
     private fun refreshCatalogAndPlaylists() {
@@ -1761,10 +1831,10 @@ class ClientViewModel(
         val language = mutable.value.albumLanguage
         albumJob?.cancel()
         mutable.value = mutable.value.copy(albumsLoading = reset, albumsLoadingMore = !reset, albumsNotice = null)
-        albumJob = viewModelScope.launch {
+        albumJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
                 val page = withContext(ioDispatcher) { connection.api.albums(requestedOffset, language) }
-                if (!valid(ticket, connection) || revision != albumRevision) return@launch
+                if (!valid(ticket, connection) || revision != albumRevision) return@launchRefreshWork
                 albumOffset = page.nextOffset
                 mutable.value = mutable.value.copy(
                     albums = (if (reset) page.albums else mutable.value.albums + page.albums).distinctBy { it.id },
@@ -1784,16 +1854,19 @@ class ClientViewModel(
         ensurePersonalLibrary()
         val canonical = (mutable.value.albums + mutable.value.searchAlbums + mutable.value.artistAlbums).find { it.id == album.id }
             ?: mutable.value.selectedAlbum?.takeIf { it.id == album.id } ?: album
-        closePlaylist()
-        closeArtist()
+        if (mutable.value.selectedAlbum?.id != canonical.id) {
+            closePlaylist()
+            closeArtist()
+        }
         val ticket = identity
         val revision = ++detailRevision
         detailJob?.cancel()
-        mutable.value = mutable.value.copy(selectedAlbum = canonical, albumSongs = emptyList(), albumLoading = true, albumNotice = null)
-        detailJob = viewModelScope.launch {
+        val previousSongs = mutable.value.albumSongs.takeIf { mutable.value.selectedAlbum?.id == canonical.id }.orEmpty()
+        mutable.value = mutable.value.copy(selectedAlbum = canonical, albumSongs = previousSongs, albumLoading = true, albumNotice = null)
+        detailJob = launchRefreshWork(LibraryRefreshSection.DETAIL) {
             try {
                 val detail = withContext(ioDispatcher) { connection.api.album(canonical.id) }
-                if (!valid(ticket, connection) || revision != detailRevision) return@launch
+                if (!valid(ticket, connection) || revision != detailRevision) return@launchRefreshWork
                 if (detail.album.id != canonical.id) throw ApiFailure(Failure.INVALID_RESPONSE)
                 mutable.value = mutable.value.copy(selectedAlbum = detail.album, albumSongs = detail.songs, albumLoading = false)
             } catch (error: Exception) {
@@ -1815,39 +1888,46 @@ class ClientViewModel(
         val revision = ++homeLibraryRevision
         homeLibraryJob?.cancel()
         mutable.value = mutable.value.copy(homeLibraryLoading = true)
-        homeLibraryJob = viewModelScope.launch {
+        homeLibraryJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val mixed = withContext(ioDispatcher) {
+                val (mixed, incomplete) = withContext(ioDispatcher) {
                     val counts = runCatching { connection.api.languageCounts(includeUntagged = true) }.getOrNull()
                     if (counts.isNullOrEmpty()) {
-                        connection.api.songs("", 0, "all", "desc").songs.take(HOME_LIBRARY_LIMIT)
+                        val page = connection.api.songs("", 0, "all", "desc")
+                        page.songs.take(HOME_LIBRARY_LIMIT) to page.partialSources
                     } else {
                         val quotas = allocateHomeLibraryQuotas(counts, HOME_LIBRARY_LIMIT)
                         val fetched = coroutineScope {
                             quotas.keys.associateWith { lang ->
                                 async {
-                                    runCatching { connection.api.songs("", 0, lang, "desc").songs }.getOrNull()
+                                    runCatching { connection.api.songs("", 0, lang, "desc") }.getOrNull()
                                 }
                             }.mapValues { (_, deferred) -> deferred.await() }
                         }
-                        val tracksByLang = fetched.mapNotNull { (lang, list) ->
-                            list?.let { lang to it }
+                        val tracksByLang = fetched.mapNotNull { (lang, page) ->
+                            page?.let { lang to it.songs }
                         }.toMap()
-                        val anyFailed = fetched.values.any { it == null }
+                        val anyFailed = fetched.values.any { it == null || it.partialSources }
                         val targetCount = minOf(HOME_LIBRARY_LIMIT, counts.values.filter { it > 0 }.sum())
                         val pre = interleaveProportionalTracks(tracksByLang, quotas, limit = HOME_LIBRARY_LIMIT)
                         val fallback = if (anyFailed || pre.size < targetCount) {
-                            runCatching { connection.api.songs("", 0, "all", "desc").songs }.getOrDefault(emptyList())
-                        } else emptyList()
-                        if (fallback.isEmpty()) pre
-                        else interleaveProportionalTracks(tracksByLang, quotas, fallbackSongs = fallback, limit = HOME_LIBRARY_LIMIT)
+                            runCatching { connection.api.songs("", 0, "all", "desc") }.getOrNull()
+                        } else null
+                        val tracks = if (fallback == null) pre else interleaveProportionalTracks(
+                            tracksByLang, quotas, fallbackSongs = fallback.songs, limit = HOME_LIBRARY_LIMIT,
+                        )
+                        tracks to (anyFailed && (fallback == null || fallback.partialSources))
                     }
                 }
-                if (!valid(ticket, connection) || revision != homeLibraryRevision) return@launch
-                mutable.value = mutable.value.copy(homeLibrarySongs = mixed, homeLibraryLoading = false)
+                if (!valid(ticket, connection) || revision != homeLibraryRevision) return@launchRefreshWork
+                if (incomplete) LibraryRefresh.fail()
+                val previous = mutable.value
+                val retain = incomplete && LibraryRefresh.run.get() != null && previous.homeLibrarySongs.isNotEmpty()
+                mutable.value = previous.copy(homeLibrarySongs = if (retain) previous.homeLibrarySongs else mixed, homeLibraryLoading = false)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == homeLibraryRevision) {
+                    LibraryRefresh.fail(error)
                     mutable.value = mutable.value.copy(homeLibraryLoading = false)
                 }
             }
@@ -1870,7 +1950,7 @@ class ClientViewModel(
         requestJob?.cancel()
         retrySongContinuation = false
         mutable.value = snapshot.copy(loading = reset, loadingMore = !reset, notice = null)
-        requestJob = viewModelScope.launch {
+        requestJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
                 val page = withContext(ioDispatcher) {
                     if (tab == LibraryTab.FAVORITES) {
@@ -1881,7 +1961,14 @@ class ClientViewModel(
                         SongPage(songs, 0, false)
                     } else connection.api.songs(query, requestedOffset, language, snapshot.songSort)
                 }
-                if (!valid(ticket, connection) || revision != requestRevision) return@launch
+                if (!valid(ticket, connection) || revision != requestRevision) return@launchRefreshWork
+                if (page.partialSources) {
+                    LibraryRefresh.fail()
+                    if (reset && LibraryRefresh.run.get() != null && mutable.value.songs.isNotEmpty()) {
+                        mutable.value = mutable.value.copy(loading = false, notice = ClientNotice.SOME_SOURCES_UNAVAILABLE)
+                        return@launchRefreshWork
+                    }
+                }
                 offset = page.nextOffset
                 retrySongContinuation = page.retryContinuation
                 mutable.value = mutable.value.copy(
@@ -1907,17 +1994,18 @@ class ClientViewModel(
         val revision = ++playlistsRevision
         playlistsJob?.cancel()
         mutable.value = mutable.value.copy(playlistsLoading = true, playlistsNotice = null)
-        playlistsJob = viewModelScope.launch {
+        playlistsJob = launchRefreshWork(LibraryRefreshSection.PLAYLISTS) {
             try {
                 val (items, shelf) = withContext(ioDispatcher) {
                     val rows = connection.api.playlists()
                     val order = try { connection.api.playlistShelf() } catch (error: Exception) {
                         if (error is CancellationException) throw error
+                        LibraryRefresh.fail(error)
                         null
                     }
                     rows to order
                 }
-                if (!valid(ticket, connection) || revision != playlistsRevision) return@launch
+                if (!valid(ticket, connection) || revision != playlistsRevision) return@launchRefreshWork
                 val retainedItems = retainFavoriteSummary(items)
                 val selected = mutable.value.selectedPlaylist
                 val updated = selected?.let { detail ->
@@ -1950,14 +2038,17 @@ class ClientViewModel(
 
     override fun refreshPersonalLibrary() {
         val connection = current() ?: return
-        if (!online(connection) || mutable.value.libraryMutationBusy) return
+        if (!online(connection) || mutable.value.libraryMutationBusy) {
+            LibraryRefresh.run.get()?.report(LibraryRefreshSection.PLAYLISTS, false)
+            return
+        }
         val ticket = identity
         val request = ++personalLibraryRequest
         personalLibraryJob?.cancel()
-        personalLibraryJob = viewModelScope.launch {
+        personalLibraryJob = launchRefreshWork(LibraryRefreshSection.PLAYLISTS) {
             try {
                 val result = withContext(ioDispatcher) { connection.api.personalLibrary() }
-                if (!valid(ticket, connection) || request != personalLibraryRequest) return@launch
+                if (!valid(ticket, connection) || request != personalLibraryRequest) return@launchRefreshWork
                 personalLibraryUnsupported = result == null
                 mutable.value = mutable.value.copy(personalLibrary = result, personalLibraryNotice = null)
             } catch (error: Exception) {
@@ -1981,21 +2072,26 @@ class ClientViewModel(
         val canonical = mutable.value.playlists.find { it.id == playlist.id }
             ?: mutable.value.selectedPlaylist?.takeIf { it.id == playlist.id }
             ?: mutable.value.offline.playlists.firstOrNull { it.playlist.id == playlist.id }?.playlist ?: return
-        closeAlbum()
-        closeArtist()
-        closePlaylistSongPicker()
+        val samePlaylist = mutable.value.selectedPlaylist?.id == canonical.id
+        if (!samePlaylist) {
+            closeAlbum()
+            closeArtist()
+            closePlaylistSongPicker()
+        }
         val ticket = identity
         val revision = ++playlistRevision
         playlistJob?.cancel()
-        val samePlaylist = mutable.value.selectedPlaylist?.id == canonical.id
-        mutable.value = mutable.value.copy(selectedPlaylist = canonical, playlistSongs = emptyList(), selectedPlaylistEntries = emptyList(),
+        val previous = mutable.value
+        mutable.value = previous.copy(selectedPlaylist = if (samePlaylist) previous.selectedPlaylist else canonical,
+            playlistSongs = previous.playlistSongs.takeIf { samePlaylist }.orEmpty(),
+            selectedPlaylistEntries = previous.selectedPlaylistEntries.takeIf { samePlaylist }.orEmpty(),
             playlistSongSort = if (samePlaylist) mutable.value.playlistSongSort else PlaylistSongSortMode.DEFAULT,
             playlistLoading = true, playlistNotice = null)
-        playlistJob = viewModelScope.launch {
+        playlistJob = launchRefreshWork(LibraryRefreshSection.DETAIL) {
             try {
                 val detail = withContext(ioDispatcher) { connection.api.playlist(canonical.id) }
                 if (!valid(ticket, connection) || revision != playlistRevision ||
-                    mutable.value.selectedPlaylist?.id != canonical.id) return@launch
+                    mutable.value.selectedPlaylist?.id != canonical.id) return@launchRefreshWork
                 publishPlaylist(detail)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -2096,7 +2192,7 @@ class ClientViewModel(
             playlistSongs = if (selectedFavorite) detail!!.songs else snapshot.playlistSongs,
             playlistLoading = if (selectedFavorite) false else snapshot.playlistLoading,
             playlistNotice = if (selectedFavorite) null else snapshot.playlistNotice)
-        if (notifySystem && detail != null) current()?.let { systemMediaFavorites?.publish(it, detail) }
+        if (notifySystem && detail != null) current()?.let { systemMediaFavorites?.publish(it, detail, favoritePublisher) }
         favoritesLoadedOnce = true
         favoritesReadyForContinue = true
         maybeUpdateContinueListeningSnapshot(homeSnapshotEpoch)
@@ -2156,10 +2252,10 @@ class ClientViewModel(
         }
         val revision = ++favoritesRevision
         favoritesJob?.cancel()
-        favoritesJob = viewModelScope.launch {
+        favoritesJob = launchRefreshWork(LibraryRefreshSection.PLAYLISTS) {
             try {
                 val detail = withContext(ioDispatcher) { readFavorites(connection, known) }
-                if (!valid(ticket, connection) || revision != favoritesRevision) return@launch
+                if (!valid(ticket, connection) || revision != favoritesRevision) return@launchRefreshWork
                 publishFavorites(detail)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -2563,7 +2659,7 @@ class ClientViewModel(
         }
         if (editId != null) publishSearchHistory()
 
-        viewModelScope.launch {
+        launchRefreshWork(LibraryRefreshSection.LOCAL) {
             searchMutex.withLock {
                 if (!valid(ticket, connection)) return@withLock
                 var failure: ClientNotice? = null
@@ -2826,10 +2922,10 @@ class ClientViewModel(
         val nextOffset = if (reset) 0 else albumSearchOffset
         albumSearchJob?.cancel()
         mutable.value = mutable.value.copy(albumSearchLoading = reset, albumSearchLoadingMore = !reset, albumSearchNotice = null)
-        albumSearchJob = viewModelScope.launch {
+        albumSearchJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
                 val page = withContext(ioDispatcher) { connection.api.browseAlbums(query = query, offset = nextOffset) }
-                if (!valid(ticket, connection) || revision != albumSearchRevision) return@launch
+                if (!valid(ticket, connection) || revision != albumSearchRevision) return@launchRefreshWork
                 albumSearchOffset = page.nextOffset
                 mutable.value = mutable.value.copy(searchAlbums = (if (reset) page.albums else mutable.value.searchAlbums + page.albums).distinctBy { it.id },
                     albumSearchLoading = false, albumSearchLoadingMore = false, albumSearchHasMore = page.hasMore,
@@ -2860,10 +2956,10 @@ class ClientViewModel(
         val nextOffset = if (reset) 0 else artistsOffset
         artistsJob?.cancel()
         mutable.value = mutable.value.copy(artistsLoading = reset, artistsLoadingMore = !reset, artistsNotice = null)
-        artistsJob = viewModelScope.launch {
+        artistsJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
                 val page = withContext(ioDispatcher) { connection.api.artists(query, nextOffset, language) }
-                if (!valid(ticket, connection) || revision != artistsRevision) return@launch
+                if (!valid(ticket, connection) || revision != artistsRevision) return@launchRefreshWork
                 artistsOffset = page.nextOffset
                 mutable.value = mutable.value.copy(artists = (if (reset) page.artists else mutable.value.artists + page.artists).distinctBy { it.name },
                     artistsLoading = false, artistsLoadingMore = false, artistsHasMore = page.hasMore,
@@ -2898,7 +2994,7 @@ class ClientViewModel(
     override fun loadMoreArtistSongs() {
         if (mutable.value.artistHasMore && !mutable.value.artistLoading && !mutable.value.artistLoadingMore) loadArtist(false)
     }
-    private fun loadArtist(reset: Boolean) {
+    private fun loadArtist(reset: Boolean, recordVisit: Boolean = reset) {
         val connection = current() ?: return
         val selected = mutable.value.selectedArtist ?: return
         val ticket = identity
@@ -2906,13 +3002,13 @@ class ClientViewModel(
         val nextOffset = if (reset) 0 else artistOffset
         artistJob?.cancel()
         mutable.value = mutable.value.copy(artistLoading = reset, artistLoadingMore = !reset, artistNotice = null)
-        artistJob = viewModelScope.launch {
+        artistJob = launchRefreshWork(LibraryRefreshSection.DETAIL) {
             try {
                 val detail = withContext(ioDispatcher) { connection.api.artist(selected.id ?: selected.name, nextOffset) }
                 if (!valid(ticket, connection) || revision != artistRevision || mutable.value.selectedArtist?.name != selected.name ||
-                    mutable.value.selectedArtist?.id != selected.id) return@launch
+                    mutable.value.selectedArtist?.id != selected.id) return@launchRefreshWork
                 artistOffset = detail.nextOffset
-                if (reset) {
+                if (recordVisit) {
                     val artistEntry = VisitedArtistEntry(
                         id = detail.artist.id,
                         name = detail.artist.name,
@@ -2949,10 +3045,10 @@ class ClientViewModel(
         val nextOffset = if (reset) 0 else artistAlbumsOffset
         artistAlbumsJob?.cancel()
         mutable.value = mutable.value.copy(artistAlbumsLoading = reset, artistAlbumsLoadingMore = !reset, artistAlbumsNotice = null)
-        artistAlbumsJob = viewModelScope.launch {
+        artistAlbumsJob = launchRefreshWork(LibraryRefreshSection.DETAIL) {
             try {
                 val page = withContext(ioDispatcher) { connection.api.browseAlbums(offset = nextOffset, artist = selected.name) }
-                if (!valid(ticket, connection) || revision != artistAlbumsRevision || mutable.value.selectedArtist?.name != selected.name) return@launch
+                if (!valid(ticket, connection) || revision != artistAlbumsRevision || mutable.value.selectedArtist?.name != selected.name) return@launchRefreshWork
                 artistAlbumsOffset = page.nextOffset
                 mutable.value = mutable.value.copy(artistAlbums = (if (reset) page.albums else mutable.value.artistAlbums + page.albums).distinctBy { it.id },
                     artistAlbumsLoading = false, artistAlbumsLoadingMore = false, artistAlbumsHasMore = page.hasMore,
@@ -2971,7 +3067,7 @@ class ClientViewModel(
         val revision = ++statsRevision
         statsJob?.cancel()
         mutable.value = mutable.value.copy(statsLoading = true, statsNotice = null)
-        statsJob = viewModelScope.launch {
+        statsJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
             try {
                 val stats = withContext(ioDispatcher) { connection.api.playStats(limit = 50) }
                 if (valid(ticket, connection) && revision == statsRevision) {
@@ -3004,7 +3100,7 @@ class ClientViewModel(
             return
         }
         val key = listeningIdentity(connection)
-        continueSearchJob = viewModelScope.launch {
+        continueSearchJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
             var failure: ClientNotice? = null
             val songs = try {
                 // Read committed history and resolve the songs under the current account.
@@ -3032,13 +3128,14 @@ class ClientViewModel(
         val epoch = homeSnapshotEpoch
         val revision = ++recentStatsRevision
         recentStatsJob?.cancel()
-        recentStatsJob = viewModelScope.launch {
+        recentStatsJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
             try {
                 val windows = coroutineScope {
                     listOf(7, 1).map { days -> async(ioDispatcher) {
                         try { connection.api.playStats(limit = 50, summaryOnly = true, days = days) }
                         catch (error: Exception) {
                             if (error is CancellationException) throw error
+                            LibraryRefresh.fail(error)
                             null
                         }
                     } }.awaitAll()
@@ -3174,6 +3271,9 @@ class ClientViewModel(
     }
 
     private fun rememberOfflinePlaylist(detail: PlaylistDetail) {
+        // The explicit refresh commits offline details in its final phase. Do not race that phase
+        // with a detached cache write from an earlier page read within the very same refresh.
+        if (LibraryRefresh.run.get() != null) return
         val active = current()?.takeIf(::online) ?: return
         val repository = offlineMedia ?: return
         viewModelScope.launch { runCatching { repository.savePlaylist(detail, active) } }
@@ -4218,6 +4318,7 @@ private fun limitNotice(code: String?): ClientNotice? = when (code) {
 }
 
 private fun notice(error: Exception): ClientNotice {
+    LibraryRefresh.fail(error)
     limitNotice((error as? ApiFailure)?.code)?.let { return it }
     return when ((error as? ApiFailure)?.failure) {
         Failure.INVALID_URL -> ClientNotice.INVALID_URL

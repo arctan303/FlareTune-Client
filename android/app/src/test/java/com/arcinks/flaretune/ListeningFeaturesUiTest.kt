@@ -505,15 +505,17 @@ class ListeningFeaturesUiTest {
             )
         }
         val pixels = crop.asImageBitmap().toPixelMap()
+        var darkPixels = 0
         var whitePixels = 0
         var redPixels = 0
         for (y in 0 until pixels.height) for (x in 0 until pixels.width) {
             val px = pixels[x, y]
+            if (px.red < 0.25f && px.green < 0.25f && px.blue < 0.25f) darkPixels++
             if (px.red > 0.90f && px.green > 0.90f && px.blue > 0.90f) whitePixels++
             if (px.red > 0.70f && (px.red - px.green) > 0.35f && (px.red - px.blue) > 0.35f) redPixels++
         }
-        assertTrue("Favorites cover must have clean white background (white=$whitePixels)", whitePixels > 1000)
-        assertTrue("Favorites cover must draw vibrant red heart (red=$redPixels)", redPixels > 400)
+        assertTrue("Favorites cover must adapt to dark theme surface (dark=$darkPixels, white=$whitePixels)", darkPixels > 1000 && whitePixels == 0)
+        assertTrue("Favorites cover must draw vibrant red star (red=$redPixels)", redPixels > 400)
     }
 
     @Test @Config(qualifiers = "zh-rCN-w1280dp-h800dp-mdpi")

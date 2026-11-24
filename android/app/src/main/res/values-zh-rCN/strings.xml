@@ -359,9 +359,9 @@
     <string name="ft_audio_effects">音效</string>
     <string name="ft_audio_normalize">音量均衡</string>
     <string name="ft_audio_normalize_description">让支持此功能的歌曲播放音量更一致</string>
-    <string name="ft_crash_none">此设备暂无崩溃日志</string>
-    <string name="ft_crash_share">分享崩溃日志</string>
-    <string name="ft_crash_share_desc">分享保存在此设备上的诊断日志</string>
+    <string name="ft_crash_none">暂无诊断日志</string>
+    <string name="ft_crash_share">分享诊断日志</string>
+    <string name="ft_crash_share_desc">分享保存在此设备上的近期运行日志和崩溃记录</string>
     <string name="ft_playback_track_skipped">已跳过无法播放的歌曲</string>
     <string name="ft_offline_mode_banner">离线模式 · 仅显示本机可播歌曲</string>
     <string name="ft_offline_network_browse_hint">联网后即可浏览和搜索完整曲库，也可前往查看本机已下载歌曲。</string>

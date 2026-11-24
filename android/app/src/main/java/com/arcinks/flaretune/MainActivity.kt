@@ -80,7 +80,7 @@ class MainActivity : ComponentActivity() {
                     appVersionName = BuildConfig.VERSION_NAME,
                     appLanguagePreferences = app.appLanguagePreferences,
                     offlineMedia = app.offlineMedia,
-                    hasCrashLogs = app.crashJournal::available,
+                    hasCrashLogs = com.arcinks.flaretune.data.DiagnosticEvents::enabled,
                     shareCrashLogs = app::shareCrashLogs,
                 ) as T
             }

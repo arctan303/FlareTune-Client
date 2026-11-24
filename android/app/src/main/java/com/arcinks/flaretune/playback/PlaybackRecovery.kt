@@ -15,6 +15,9 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.arcinks.flaretune.data.ActiveConnection
+import com.arcinks.flaretune.data.DiagnosticEvents
+import com.arcinks.flaretune.data.DiagnosticOperation
+import com.arcinks.flaretune.data.DiagnosticResult
 import com.arcinks.flaretune.data.PLAYBACK_VERIFICATION_HEADER
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.isYouTube
@@ -74,12 +77,16 @@ internal class PlaybackRecovery(
     private fun setWaiting(value: Boolean) {
         if (waiting == value) return
         waiting = value
+        if (value) DiagnosticEvents.record(DiagnosticOperation.PLAYBACK, DiagnosticResult.WAITING)
         onWaitingChanged()
     }
 
     override fun onPlayerError(error: PlaybackException) {
         val player = engine ?: return
-        if (!isCurrent() || !player.playWhenReady) return
+        if (!isCurrent()) return
+        DiagnosticEvents.record(DiagnosticOperation.PLAYBACK, DiagnosticResult.FAILED,
+            status = error.httpFailure()?.responseCode, playerCode = error.errorCode)
+        if (!player.playWhenReady) return
         val uid = player.windowUid() ?: return
         val item = player.currentMediaItem ?: return
         if (attemptUid != uid) {
@@ -107,6 +114,14 @@ internal class PlaybackRecovery(
 
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (!playWhenReady) cancel()
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (!isCurrent() || engine?.playWhenReady != true) return
+        when (playbackState) {
+            Player.STATE_BUFFERING -> DiagnosticEvents.record(DiagnosticOperation.PLAYBACK, DiagnosticResult.BUFFERING)
+            Player.STATE_READY -> DiagnosticEvents.record(DiagnosticOperation.PLAYBACK, DiagnosticResult.READY)
+        }
     }
 
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
@@ -163,6 +178,7 @@ internal class PlaybackRecovery(
             }
             // Retain the original queue occurrence and position. Replacing a MediaItem also resets
             // statistics and history, even when only a short-lived locator has changed.
+            DiagnosticEvents.record(DiagnosticOperation.PLAYBACK, DiagnosticResult.RETRYING)
             player.prepare()
         }
     }
@@ -187,6 +203,7 @@ internal class PlaybackRecovery(
     }
 
     private fun skip(player: ExoPlayer, failure: Failure) {
+        DiagnosticEvents.record(DiagnosticOperation.PLAYBACK, DiagnosticResult.SKIPPED)
         exhausted += failure.windowUid
         onTrackFailed(failure.item.song())
         val timeline = player.currentTimeline

@@ -359,9 +359,9 @@
     <string name="ft_audio_effects">オーディオエフェクト</string>
     <string name="ft_audio_normalize">音量の均一化</string>
     <string name="ft_audio_normalize_description">対応する曲の再生音量をそろえます</string>
-    <string name="ft_crash_none">この端末にクラッシュログはありません</string>
-    <string name="ft_crash_share">クラッシュログを共有</string>
-    <string name="ft_crash_share_desc">この端末に保存された診断ログを共有します</string>
+    <string name="ft_crash_none">診断ログはまだありません</string>
+    <string name="ft_crash_share">診断ログを共有</string>
+    <string name="ft_crash_share_desc">この端末に保存された最近の動作ログとクラッシュ記録を共有</string>
     <string name="ft_playback_track_skipped">再生できなかった曲をスキップしました</string>
     <string name="ft_offline_mode_banner">オフラインモード · 端末内で再生可能な曲のみ表示</string>
     <string name="ft_offline_network_browse_hint">インターネットに接続するとライブラリ全体を閲覧・検索できます。ダウンロード済みの曲はオフラインでも再生できます。</string>
