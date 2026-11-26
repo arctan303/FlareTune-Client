@@ -1636,8 +1636,8 @@ internal fun ListeningSearchPage(
                                                 key = playlist.id,
                                                 name = playlist.displayName(),
                                                 subtitle = pluralStringResourceText(playlist.songCount),
-                                                customCoverUrl = playlist.customCoverUrl,
-                                                previewCovers = playlist.previewCovers,
+                                                customCoverUrl = state.offline.playlistCover(playlist.customCoverUrl),
+                                                previewCovers = playlist.previewCovers.mapNotNull(state.offline::playlistCover),
                                                 isFavorite = playlist.kind == "favorite",
                                                 cardTag = "search_playlist_${playlist.id}",
                                                 moreTag = null,
@@ -2052,8 +2052,8 @@ internal fun ListeningLibraryOverview(
                     key = playlist.id,
                     name = playlist.displayName(),
                     subtitle = pluralStringResource(R.plurals.ft_listening_tracks_count, playlist.songCount, playlist.songCount),
-                    customCoverUrl = playlist.customCoverUrl,
-                    previewCovers = playlist.previewCovers,
+                    customCoverUrl = state.offline.playlistCover(playlist.customCoverUrl),
+                    previewCovers = playlist.previewCovers.mapNotNull(state.offline::playlistCover),
                     isFavorite = playlist.kind == "favorite",
                     cardTag = if (playlist.kind == "favorite") "library_tab_favorites" else "library_playlist_" + playlist.id,
                     moreTag = "playlist_more_" + playlist.id,
@@ -2080,7 +2080,7 @@ internal fun ListeningLibraryOverview(
             key = ref.key,
             name = title,
             subtitle = listOfNotNull(kindLabel, item.subtitle).joinToString(" · "),
-            customCoverUrl = item.coverUrl,
+            customCoverUrl = if (ref.kind == LibraryItemKind.PLAYLIST) state.offline.playlistCover(item.coverUrl) else item.coverUrl,
             previewCovers = emptyList(),
             isFavorite = false,
             cardTag = "library_item_${ref.key}",
@@ -2766,13 +2766,14 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
         state = state,
         actions = actions,
         removeMode = if (isFav) BatchRemoveMode.FAVORITE else BatchRemoveMode.PLAYLIST,
+        playlistId = playlist.id,
         onExitMultiSelect = multiSelect::exit,
     )
 
-    val previewCovers = remember(playlist, state.selectedPlaylistEntries) {
+    val previewCovers = remember(playlist, state.selectedPlaylistEntries, state.offline.playlistCoverFiles) {
         playlist.previewCovers.ifEmpty {
             state.selectedPlaylistEntries.mapNotNull { it.song.coverUrl?.takeIf(String::isNotBlank) }.distinct().take(4)
-        }
+        }.mapNotNull(state.offline::playlistCover)
     }
     val unplayableLabel = stringResource(R.string.ft_listening_unplayable)
 
@@ -2781,7 +2782,7 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
         title = playlist.displayName(),
         subtitle = playlist.description.takeIf { it.isNotBlank() },
         metaLine = pluralStringResource(R.plurals.ft_listening_tracks_count, playlist.songCount, playlist.songCount),
-        coverUrl = playlist.customCoverUrl ?: previewCovers.firstOrNull()?.takeIf { previewCovers.size < 4 },
+        coverUrl = state.offline.playlistCover(playlist.customCoverUrl) ?: previewCovers.firstOrNull()?.takeIf { previewCovers.size < 4 },
         previewCovers = previewCovers,
         isFavorite = isFav,
         fallbackIcon = if (isFav) ClientIcons.Heart else ClientIcons.Music,
@@ -2828,7 +2829,7 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
                         if (checkAudioOnPlay || state.playlistSongSort == PlaylistSongSortMode.DEFAULT) {
                             actions.playPlaylist(playlist)
                         } else {
-                            actions.playSongs(sortedSongs, 0)
+                            actions.playPlaylistSongs(playlist.id, sortedSongs)
                         }
                     },
                     enabled = sortedSongs.isNotEmpty(),
@@ -2877,10 +2878,10 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
                 if (multiSelect.active) {
                     multiSelect.toggle(entry.song.id)
                 } else if (state.playlistSongSort == PlaylistSongSortMode.DEFAULT) {
-                    actions.playSong(entry.song)
+                    actions.playPlaylistSong(playlist.id, entry.song)
                 } else {
                     val idx = sortedSongs.indexOfFirst { it.id == entry.song.id }
-                    if (idx >= 0) actions.playSongs(sortedSongs, idx)
+                    if (idx >= 0) actions.playPlaylistSongs(playlist.id, sortedSongs, idx)
                 }
             }
         }

@@ -113,11 +113,14 @@ class OfflineMediaRepository(context: Context) {
         val browsingStore = OfflineBrowsingStore(store.directory, connection.network.address)
         var browsing: OfflineBrowsingSnapshot? = null
         var playlistWriteRevision = 0L
+        var audioObservationRevision = 0L
+        val observedAudio = mutableMapOf<String, ObservedAudio>()
         var playlistSync: Deferred<LibrarySyncResult>? = null
         var audioVersionSync: Deferred<LibrarySyncResult>? = null
     }
 
     private data class ScopedMediaVersion(val binding: Binding, val metadata: OfflineDownloadQueue.MediaMetadata)
+    private data class ObservedAudio(val revision: Long, val song: Song)
 
     init {
         scope.launch { observeNetwork(context) }
@@ -453,9 +456,37 @@ class OfflineMediaRepository(context: Context) {
             }
         }
 
-    suspend fun savePlaylist(detail: PlaylistDetail, connection: ActiveConnection? = null, cacheCovers: Boolean = true) {
+    internal fun playlistAudioReadVersion(connection: ActiveConnection): Long? =
+        synchronized(lock) { capture(connection)?.let { ++it.audioObservationRevision } }
+
+    internal fun playbackRecordings(connection: ActiveConnection, songs: List<Song>, readVersion: Long): List<Song> =
+        synchronized(lock) {
+            val active = capture(connection) ?: return@synchronized emptyList()
+            songs.map { song ->
+                if (!isSelfHosted(song) || !isManagedAudioUrl(connection, song.audioUrl)) return@map song
+                val observed = active.observedAudio[song.id]
+                val recording = when {
+                    observed != null && observed.revision > readVersion -> observed.song
+                    mediaKey(song) != null -> {
+                        active.observedAudio[song.id] = ObservedAudio(readVersion, song)
+                        song
+                    }
+                    observed?.song?.audioUrl == song.audioUrl -> observed.song
+                    else -> song
+                }
+                if (recording === song) song else song.copy(
+                    audioUrl = recording.audioUrl, audioVersion = recording.audioVersion, audioSizeBytes = recording.audioSizeBytes,
+                    audioSha256 = recording.audioSha256, durationSeconds = recording.durationSeconds,
+                    trackGainDb = recording.trackGainDb, trackPeak = recording.trackPeak,
+                )
+            }
+        }
+
+    suspend fun savePlaylist(
+        detail: PlaylistDetail, connection: ActiveConnection? = null, cacheCovers: Boolean = true, audioReadVersion: Long? = null,
+    ) {
         val active = capture(connection) ?: return
-        withContext(Dispatchers.IO) { savePlaylist(active, detail, cacheCovers = cacheCovers) }
+        withContext(Dispatchers.IO) { savePlaylist(active, detail, cacheCovers = cacheCovers, audioReadVersion = audioReadVersion) }
     }
 
     suspend fun removePlaylist(connection: ActiveConnection, id: String, confirmedShelf: PlaylistShelf? = null) {
@@ -485,45 +516,55 @@ class OfflineMediaRepository(context: Context) {
         detail: PlaylistDetail,
         expectedWriteRevision: Long? = null,
         cacheCovers: Boolean = false,
+        audioReadVersion: Long? = null,
     ): Boolean {
         currentCoroutineContext().ensureActive()
         val address = active.connection.network.address
         var accepted = false
         var coverUrl: String? = null
-        update(active) { index ->
-            if (expectedWriteRevision != null && active.playlistWriteRevision != expectedWriteRevision) return@update index
-            val catalog = browsing(active)
-            val incoming = detail.playlist.forOfflineBrowsing(address)
-            if (incoming.id in catalog.deletedPlaylistIds) return@update index
-            val at = index.playlists.indexOfFirst { it.playlist.id == incoming.id }
-            val before = index.playlists.getOrNull(at)
-            val summary = catalog.playlists?.firstOrNull { it.id == incoming.id }
-            val detailCover = before?.playlist?.mergeCoverRevision(incoming) ?: incoming
-            val newestCover = summary?.mergeCoverRevision(detailCover) ?: detailCover
-            accepted = before == null || before.playlist.revision <= incoming.revision
-            val members = if (accepted) {
-                val previous = before?.entries.orEmpty().associateBy { it.song.id }
-                val known = index.songs.values.associateBy { it.id } + index.downloads.mapValues { (_, record) -> record.song }
-                detail.copy(playlist = incoming, entries = detail.entries.map { entry ->
-                    val track = entry.song
-                    val trusted = previous[track.id]?.song?.takeIf { mediaKey(it) != null }
-                        ?: known[track.id]?.takeIf { mediaKey(it) != null }
-                    val versioned = if (trusted != null && mediaKey(track) == null && isSelfHosted(track) &&
-                        isManagedAudioUrl(active.connection, track.audioUrl)) track.copy(
-                            audioVersion = trusted.audioVersion, audioSizeBytes = trusted.audioSizeBytes, audioSha256 = trusted.audioSha256,
-                        ) else track
-                    entry.copy(song = versioned.forOfflineBrowsing(address))
-                })
-            } else requireNotNull(before)
-            val snapshot = members.copy(playlist = members.playlist.mergeCoverRevision(newestCover))
-            coverUrl = snapshot.playlist.customCoverUrl
-            val summaries = if (summary == null) catalog.playlists else catalog.playlists?.map {
-                if (it.id == incoming.id) it.mergeRevisions(snapshot.playlist) else it
+        synchronized(lock) {
+            val observed = mutableListOf<Song>()
+            update(active) { index ->
+                if (expectedWriteRevision != null && active.playlistWriteRevision != expectedWriteRevision) return@update index
+                val catalog = browsing(active)
+                val incoming = detail.playlist.forOfflineBrowsing(address)
+                if (incoming.id in catalog.deletedPlaylistIds) return@update index
+                val at = index.playlists.indexOfFirst { it.playlist.id == incoming.id }
+                val before = index.playlists.getOrNull(at)
+                val summary = catalog.playlists?.firstOrNull { it.id == incoming.id }
+                val detailCover = before?.playlist?.mergeCoverRevision(incoming) ?: incoming
+                val newestCover = summary?.mergeCoverRevision(detailCover) ?: detailCover
+                accepted = before == null || before.playlist.revision <= incoming.revision
+                val members = if (accepted) {
+                    val previous = before?.entries.orEmpty().associateBy { it.song.id }
+                    val known = index.songs.values.associateBy { it.id } + index.downloads.mapValues { (_, record) -> record.song }
+                    detail.copy(playlist = incoming, entries = detail.entries.map { entry ->
+                        val track = entry.song
+                        val newer = audioReadVersion?.let { startedAt ->
+                            active.observedAudio[track.id]?.takeIf { it.revision > startedAt }?.song
+                        }
+                        val trusted = newer ?: previous[track.id]?.song?.takeIf { mediaKey(it) != null }
+                            ?: known[track.id]?.takeIf { mediaKey(it) != null }
+                        val version = mediaKey(track)
+                        val managed = isSelfHosted(track) && isManagedAudioUrl(active.connection, track.audioUrl)
+                        if (audioReadVersion != null && newer == null && version != null && managed) observed.add(track)
+                        val versioned = if (trusted != null && (newer != null || version == null) && managed) track.copy(
+                                audioVersion = trusted.audioVersion, audioSizeBytes = trusted.audioSizeBytes, audioSha256 = trusted.audioSha256,
+                            ) else track
+                        entry.copy(song = versioned.forOfflineBrowsing(address))
+                    })
+                } else requireNotNull(before)
+                val snapshot = members.copy(playlist = members.playlist.mergeCoverRevision(newestCover))
+                coverUrl = snapshot.playlist.customCoverUrl
+                val summaries = if (summary == null) catalog.playlists else catalog.playlists?.map {
+                    if (it.id == incoming.id) it.mergeRevisions(snapshot.playlist) else it
+                }
+                if (expectedWriteRevision == null && (before != snapshot || summaries != catalog.playlists)) active.playlistWriteRevision++
+                writeBrowsing(active, catalog, catalog.copy(playlists = summaries))
+                index.copy(playlists = if (at == -1) index.playlists + snapshot
+                    else index.playlists.toMutableList().also { it[at] = snapshot })
             }
-            if (expectedWriteRevision == null && (before != snapshot || summaries != catalog.playlists)) active.playlistWriteRevision++
-            writeBrowsing(active, catalog, catalog.copy(playlists = summaries))
-            index.copy(playlists = if (at == -1) index.playlists + snapshot
-                else index.playlists.toMutableList().also { it[at] = snapshot })
+            if (audioReadVersion != null) for (song in observed) active.observedAudio[song.id] = ObservedAudio(audioReadVersion, song)
         }
         if (!accepted) return false
         if (cacheCovers) {
@@ -616,6 +657,7 @@ class OfflineMediaRepository(context: Context) {
         for (summary in summaries) {
             if (!online(active)) return failed
             val saved = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) {
+                val audioReadVersion = playlistAudioReadVersion(active.connection)
                 val detail = api.playlist(summary.id)
                 currentCoroutineContext().ensureActive()
                 if (detail.playlist.id != summary.id || detail.playlist.kind != summary.kind || !online(active)) return@syncStep false
@@ -623,7 +665,7 @@ class OfflineMediaRepository(context: Context) {
                     if (detail.playlist.coverRevision > summary.coverRevision) coversFromOlderDetails[summary.id] = detail.playlist
                     return@syncStep false
                 }
-                val accepted = savePlaylist(active, detail, writeRevision)
+                val accepted = savePlaylist(active, detail, writeRevision, audioReadVersion = audioReadVersion)
                 if (accepted && summary.kind == "favorite") favorite = detail
                 accepted
             }
@@ -721,16 +763,18 @@ class OfflineMediaRepository(context: Context) {
         for (ids in songs.filter { it.length <= 80 }.chunked(50)) {
             if (!online(active)) return false
             val verified = syncStep(DiagnosticOperation.OFFLINE_AUDIO) {
+                val readVersion = playlistAudioReadVersion(active.connection) ?: return@syncStep false
                 val updates = api.resolveSongs(ids).filter { it.id in ids }
-                syncTrackedVersions(active, updates) && updates.map { it.id }.toSet().containsAll(ids)
+                syncTrackedVersions(active, updates, readVersion) && updates.map { it.id }.toSet().containsAll(ids)
             }
             if (verified != true) complete = false
         }
         for (id in songs.filter { it.length > 80 }) {
             if (!online(active)) return false
             val verified = syncStep(DiagnosticOperation.OFFLINE_AUDIO) {
+                val readVersion = playlistAudioReadVersion(active.connection) ?: return@syncStep false
                 val song = api.song(id)
-                song.id == id && syncTrackedVersions(active, listOf(song))
+                song.id == id && syncTrackedVersions(active, listOf(song), readVersion)
             }
             if (verified != true) complete = false
         }
@@ -748,7 +792,7 @@ class OfflineMediaRepository(context: Context) {
         null
     }
 
-    private suspend fun syncTrackedVersions(active: Binding, updates: List<Song>): Boolean {
+    private suspend fun syncTrackedVersions(active: Binding, updates: List<Song>, readVersion: Long): Boolean {
         val valid = updates.mapNotNull { song ->
             currentCoroutineContext().ensureActive()
             if (!online(active) || !isSelfHosted(song) || !isManagedAudioUrl(active.connection, song.audioUrl)) return@mapNotNull null
@@ -757,7 +801,14 @@ class OfflineMediaRepository(context: Context) {
             if (mediaKey(song) == null) queue.inspect(active.connection, song)?.takeIf { mediaKey(it) != null } else song
         }
         currentCoroutineContext().ensureActive()
-        if (valid.isNotEmpty()) update(active) { index -> reconcileVersions(active, index, valid) }
+        if (valid.isNotEmpty()) synchronized(lock) {
+            if (!authorized(active)) return false
+            val current = valid.filter { (active.observedAudio[it.id]?.revision ?: 0L) <= readVersion }
+            if (current.isNotEmpty()) {
+                update(active) { index -> reconcileVersions(active, index, current) }
+                for (song in current) active.observedAudio[song.id] = ObservedAudio(readVersion, song)
+            }
+        }
         return valid.size == updates.size && online(active)
     }
 
@@ -1061,6 +1112,17 @@ class OfflineMediaRepository(context: Context) {
         val saved = synchronized(lock) { if (authorized(active)) browsing(active) else null }
         val retainedPlaylists = catalog.playlists.filterNot { it.playlist.id in saved?.deletedPlaylistIds.orEmpty() }
             .withPlaylistCovers(saved?.playlists)
+        val coverUrls = buildSet {
+            val summaries = saved?.playlists.orEmpty() + retainedPlaylists.map { it.playlist }
+            for (summary in summaries) {
+                summary.customCoverUrl?.let(::add)
+                addAll(summary.previewCovers)
+            }
+            for (detail in retainedPlaylists) {
+                detail.entries.mapNotNullTo(this) { it.song.coverUrl }
+            }
+        }
+        val playlistCoverFiles = coverUrls.mapNotNull { url -> localCover(active, url)?.let { url to it } }.toMap()
         val downloaded = catalog.downloads.values.mapNotNull { record ->
             val song = record.song.takeIf { record.status == OfflineDownloadStatus.COMPLETE } ?: record.previousSong
             val key = song?.let(::mediaKey) ?: return@mapNotNull null
@@ -1094,17 +1156,18 @@ class OfflineMediaRepository(context: Context) {
         }
         val playlists = retainedPlaylists.map { detail ->
             detail.copy(
-                playlist = detail.playlist.copy(customCoverUrl = localCover(active, detail.playlist.customCoverUrl),
-                    previewCovers = detail.entries.mapNotNull { localCover(active, it.song.coverUrl) }.distinct().take(4)),
+                playlist = detail.playlist.copy(customCoverUrl = playlistCoverFiles[detail.playlist.customCoverUrl],
+                    previewCovers = detail.entries.mapNotNull { playlistCoverFiles[it.song.coverUrl] }.distinct().take(4)),
                 entries = detail.entries.map { entry ->
                     val song = entry.song
                     val playable = if (song.audioVersion == null) ready[song.id] else mediaKey(song)?.let(readyByKey::get)
-                    entry.copy(song = playable ?: song.copy(audioUrl = "", coverUrl = localCover(active, song.coverUrl)))
+                    entry.copy(song = playable ?: song.copy(audioUrl = "", coverUrl = playlistCoverFiles[song.coverUrl]))
                 },
             )
         }
         return OfflineLibraryState(connected, status.wifi, cacheEnabled, cacheLimit, audioCache.bytes(active.owner),
-            bytesIn(active.store.downloads), downloads, ready.values.toList(), downloaded.values.toList(), playlists)
+            bytesIn(active.store.downloads), downloads, ready.values.toList(), downloaded.values.toList(), playlists,
+            playlistCoverFiles = playlistCoverFiles)
     }
 
     private fun localDisplay(active: Binding, song: Song, key: String) =
@@ -1117,17 +1180,43 @@ class OfflineMediaRepository(context: Context) {
         if (capture(connection) === active) ready else emptyMap()
     }
 
-    suspend fun localQueueEntries(connection: ActiveConnection, requested: List<Song>): List<Pair<Int, Song>> =
+    internal suspend fun playlistRecordings(connection: ActiveConnection, playlistId: String): Map<String, Song> =
+        withContext(Dispatchers.IO) {
+            synchronized(lock) {
+                val active = capture(connection) ?: return@synchronized emptyMap()
+                playlistRecordings(active, index(active), playlistId)
+            }
+        }
+
+    private fun playlistRecordings(active: Binding, catalog: OfflineIndex, playlistId: String): Map<String, Song> {
+        if (playlistId in browsing(active).deletedPlaylistIds) return emptyMap()
+        val known = catalog.songs.values.associateBy { it.id } + catalog.downloads.mapValues { it.value.song }
+        val detail = catalog.playlists.firstOrNull { it.playlist.id == playlistId }
+        return if (detail == null) known + active.observedAudio.mapValues { it.value.song }
+        else detail.entries.associate { entry ->
+            val member = entry.song
+            member.id to (active.observedAudio[member.id]?.song
+                ?: member.takeIf { it.audioVersion != null } ?: known[member.id] ?: member)
+        }
+    }
+
+    suspend fun localQueueEntries(connection: ActiveConnection, requested: List<Song>, playlistId: String? = null): List<Pair<Int, Song>> =
         withContext(Dispatchers.IO) {
             val active = capture(connection) ?: return@withContext emptyList()
-            val catalog = synchronized(lock) { if (authorized(active)) index(active) else null }
-                ?: return@withContext emptyList()
+            val (catalog, recordings) = synchronized(lock) {
+                if (!authorized(active) || playlistId in browsing(active).deletedPlaylistIds) return@withContext emptyList()
+                val catalog = index(active)
+                catalog to playlistId?.let { playlistRecordings(active, catalog, it) }.orEmpty()
+            }
             val ready = libraryState(active, catalog)
             val variants = ready.playableSongs + ready.downloadedSongs + ready.playlists.flatMap { it.songs }
             val versions = variants.associateBy { it.id to it.audioVersion }
             val byId = ready.playableSongs.associateBy { it.id }
+            val savedMembership = playlistId != null && catalog.playlists.any { it.playlist.id == playlistId }
             val matches = requested.mapIndexedNotNull { index, song ->
-                val found = if (song.audioVersion == null) byId[song.id] else versions[song.id to song.audioVersion]
+                // Page rows can precede the last recording check even when membership revisions match.
+                val current = recordings[song.id] ?: if (savedMembership) return@mapIndexedNotNull null else song
+                val found = if (current.audioVersion == null) byId[current.id] else versions[current.id to current.audioVersion]
                 found?.let { index to it }
             }
             if (capture(connection) === active) matches else emptyList()

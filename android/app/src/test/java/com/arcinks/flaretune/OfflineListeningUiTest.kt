@@ -57,6 +57,8 @@ import com.arcinks.flaretune.ui.DownloadTarget
 import com.arcinks.flaretune.ui.DownloadsPage
 import com.arcinks.flaretune.ui.DownloadsTab
 import com.arcinks.flaretune.ui.LibraryTab
+import com.arcinks.flaretune.ui.ListeningLibraryOverview
+import com.arcinks.flaretune.ui.ListeningPlaylistDetailPage
 import com.arcinks.flaretune.ui.MainDestination
 import com.arcinks.flaretune.ui.PlaybackFeedbackEvent
 import com.arcinks.flaretune.ui.PlaybackFeedbackKind
@@ -72,6 +74,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "en-rUS-w390dp-h844dp-mdpi", application = Application::class)
@@ -103,6 +106,48 @@ class OfflineListeningUiTest {
         rule.onNodeWithTag("playlist_detail_tracks").assertIsDisplayed()
         rule.onNodeWithText("즐겨찾기").assertIsDisplayed()
         rule.onNodeWithText("我的收藏").assertDoesNotExist()
+    }
+
+    @Test fun ordinaryPlaylistCardAndDetailRequestTheMatchingAccountCoverFile() {
+        val coverUrl = "https://fixture.invalid/media/image/current"
+        val localCover = "file:///account/covers/current"
+        val summary = playlist.copy(customCoverUrl = coverUrl, coverRevision = 2)
+        val state = ClientUiState(screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY,
+            playlists = listOf(summary), selectedPlaylist = summary, selectedPlaylistEntries = detail.entries,
+            playlistFromCache = true, offline = fixture.copy(playlistCoverFiles = mapOf(coverUrl to localCover)))
+        val requests = ConcurrentLinkedQueue<String>()
+        val application = rule.activity.applicationContext
+        val loader = coil.ImageLoader.Builder(application).components {
+            add(object : coil.intercept.Interceptor {
+                override suspend fun intercept(chain: coil.intercept.Interceptor.Chain): coil.request.ImageResult {
+                    requests.add(chain.request.data.toString())
+                    val bitmap = Bitmap.createBitmap(16, 16, Bitmap.Config.ARGB_8888)
+                    return coil.request.SuccessResult(android.graphics.drawable.BitmapDrawable(application.resources, bitmap),
+                        chain.request, coil.decode.DataSource.DISK)
+                }
+            })
+        }.build()
+        val openDetail = mutableStateOf(false)
+        val actions = TestOfflineActions()
+        try {
+            render {
+                if (openDetail.value) ListeningPlaylistDetailPage(state, actions, loader, 0.dp, 0.dp)
+                else ListeningLibraryOverview(state, actions, loader, 0.dp, 0.dp)
+            }
+            rule.onNodeWithTag("library_playlist_${summary.id}").assertIsDisplayed()
+            rule.waitUntil(5_000) { localCover in requests }
+            assertTrue(coverUrl !in requests)
+
+            rule.runOnIdle {
+                requests.clear()
+                openDetail.value = true
+            }
+            rule.onNodeWithTag("playlist_detail_tracks").assertIsDisplayed()
+            rule.waitUntil(5_000) { localCover in requests }
+            assertTrue(coverUrl !in requests)
+        } finally {
+            loader.shutdown()
+        }
     }
 
     @Test fun cachedPlaylistShowsOrdinaryRowsAndPresentsFeedbackOnlyAfterATap() {

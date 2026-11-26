@@ -41,4 +41,7 @@ data class OfflineLibraryState(
     val downloadedSongs: List<Song> = emptyList(),
     val playlists: List<PlaylistDetail> = emptyList(),
     val retained: List<RetainedDownloads> = emptyList(),
-)
+    internal val playlistCoverFiles: Map<String, String> = emptyMap(),
+) {
+    internal fun playlistCover(url: String?): String? = playlistCoverFiles[url] ?: url
+}

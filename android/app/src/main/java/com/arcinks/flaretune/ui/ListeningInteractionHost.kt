@@ -22,6 +22,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.ImageLoader
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.*
@@ -74,6 +76,12 @@ internal fun listeningArtistNames(raw: String): List<String> = raw
 
 private enum class ListeningConfirmation { DELETE_PLAYLIST, CLEAR_HISTORY, CLEAR_QUEUE, REMOVE_SONG, REMOVE_SONGS, REMOVE_FAVORITES }
 
+internal class PlaylistCoverPickerViewModel : ViewModel() {
+    data class Selection(val owner: String, val playlistId: String, val uri: Uri)
+
+    var selection by mutableStateOf<Selection?>(null)
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ListeningInteractionHost(
@@ -113,7 +121,7 @@ internal fun ListeningInteractionHost(
     var pendingFeedback by remember { mutableStateOf<String?>(null) }
     var coverTargetOwner by rememberSaveable { mutableStateOf<String?>(null) }
     var coverTargetPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pickedCoverUri by remember { mutableStateOf<Uri?>(null) }
+    val coverSelection = viewModel<PlaylistCoverPickerViewModel>()
     var coverAccountResolved by remember { mutableStateOf(state.screen != ClientScreen.RESTORING) }
     val songActionsDismiss = remember { FlareSheetDismissHandle() }
     val targetDismiss = remember { FlareSheetDismissHandle() }
@@ -184,34 +192,37 @@ internal fun ListeningInteractionHost(
             actions.openPlaylist(target)
         }
     }
-    fun clearCoverRequest() {
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        val targetOwner = coverTargetOwner
+        val targetId = coverTargetPlaylistId
+        // Keep only outstanding launches in saved state. A delivered URI is process-local.
         coverTargetPlaylistId = null
         coverTargetOwner = null
-        pickedCoverUri = null
+        if (uri != null && targetOwner != null && targetId != null) {
+            coverSelection.selection = PlaylistCoverPickerViewModel.Selection(targetOwner, targetId, uri)
+        }
     }
-    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null || coverTargetPlaylistId == null) clearCoverRequest()
-        else pickedCoverUri = uri
-    }
-    val coverPlaylist = state.playlists.firstOrNull { it.id == coverTargetPlaylistId }
-        ?: state.selectedPlaylist?.takeIf { it.id == coverTargetPlaylistId && it.name.isNotBlank() }
-    LaunchedEffect(state.screen, owner, coverPlaylist, pickedCoverUri, state.libraryMutationBusy) {
+    val pickedCover = coverSelection.selection
+    val coverPlaylist = state.playlists.firstOrNull { it.id == pickedCover?.playlistId }
+        ?: state.selectedPlaylist?.takeIf { it.id == pickedCover?.playlistId && it.name.isNotBlank() }
+    LaunchedEffect(state.screen, owner, coverPlaylist, pickedCover, state.libraryMutationBusy) {
         // Only initial restoration can inherit a picker request from a prior Activity.
         if (state.screen == ClientScreen.RESTORING && !coverAccountResolved) return@LaunchedEffect
         coverAccountResolved = true
         if (state.screen != ClientScreen.LIBRARY || coverTargetOwner != owner) {
             // Reserve the launcher until its result arrives, even after invalidating the target.
             coverTargetPlaylistId = null
-            if (pickedCoverUri != null) clearCoverRequest()
+        }
+        if (state.screen != ClientScreen.LIBRARY || pickedCover == null || pickedCover.owner != owner) {
+            coverSelection.selection = null
             return@LaunchedEffect
         }
 
-        val uri = pickedCoverUri ?: return@LaunchedEffect
         val playlist = coverPlaylist ?: return@LaunchedEffect
         if (state.libraryMutationBusy) return@LaunchedEffect
-        clearCoverRequest()
+        coverSelection.selection = null
         if (playlist.kind != "favorite") {
-            submit { actions.setPlaylistCoverForOwner(playlist, uri.toString(), owner) }
+            submit { actions.setPlaylistCoverForOwner(playlist, pickedCover.uri.toString(), pickedCover.owner) }
         }
     }
     LaunchedEffect(state.screen, owner) {
@@ -324,7 +335,10 @@ internal fun ListeningInteractionHost(
     song?.let { target ->
         val selected = target.song
         val online = state.offline.connected
+        val playlistId = (target.source as? SongMenuSource.Playlist)?.id
         val playable = if (online) selected.takeIf { it.canPlay }
+            else if (playlistId != null) state.offline.playlists.firstOrNull { it.playlist.id == playlistId }
+                ?.songs?.firstOrNull { it.id == selected.id }
             else state.offline.playableSongs.firstOrNull { it.id == selected.id }
         val downloadSupported = OfflineMediaRepository.isSelfHosted(selected)
         val isDownloaded = state.offline.downloadedSongs.any {
@@ -373,15 +387,21 @@ internal fun ListeningInteractionHost(
             },
             onPlayNext = {
                 playable?.let { item ->
-                    actions.playNext(item)
-                    onFeedback(playNextFeedback)
+                    if (playlistId != null) actions.enqueuePlaylistSongs(playlistId, listOf(item), next = true)
+                    else {
+                        actions.playNext(item)
+                        onFeedback(playNextFeedback)
+                    }
                     songActionsDismiss.dismiss { song = null }
                 }
             },
             onEnqueue = {
                 playable?.let { item ->
-                    actions.enqueue(listOf(item))
-                    onFeedback(enqueuedFeedback)
+                    if (playlistId != null) actions.enqueuePlaylistSongs(playlistId, listOf(item))
+                    else {
+                        actions.enqueue(listOf(item))
+                        onFeedback(enqueuedFeedback)
+                    }
                     songActionsDismiss.dismiss { song = null }
                 }
             },
@@ -594,8 +614,8 @@ internal fun ListeningInteractionHost(
             } else null,
             onChangeCover = if (latestTarget.kind != "favorite") {
                 requirePlaylistConnection {
-                    if (coverTargetOwner == null || pickedCoverUri != null) {
-                        pickedCoverUri = null
+                    if (coverTargetOwner == null) {
+                        coverSelection.selection = null
                         coverTargetOwner = owner
                         coverTargetPlaylistId = latestTarget.id
                         coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))

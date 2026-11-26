@@ -13,7 +13,9 @@ import com.arcinks.flaretune.ui.ClientScreen
 import com.arcinks.flaretune.ui.MainDestination
 import com.arcinks.flaretune.ui.PlaybackFeedbackKind
 import com.arcinks.flaretune.ui.PlaybackSnapshot
+import com.arcinks.flaretune.ui.PlaylistSongSortMode
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -43,6 +46,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -140,6 +145,332 @@ class OfflineStartupTest {
             Dispatchers.resetMain()
         }
     }
+
+    @Test fun connectedStartupRestoresPausedQueueWhenOnlySongResolutionReturnsGatewayFailure() = runBlocking<Unit> {
+        val repo = connectedRepository()
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(dispatcher)
+        try {
+            for (status in listOf(502, 503, 504)) {
+                val identity = HistoryIdentity("https://music.example", "queue-gateway-$status")
+                val available = Song("local", "Local", audioUrl = "", audioVersion = "\"v1\"", durationSeconds = 96.0)
+                val video = QueueEntry("yt:abcdefghijk", "Video", durationSeconds = 120.0)
+                val saved = SavedPlaybackQueue(listOf(video, QueueEntry("local", "Local", durationSeconds = 96.0)), 1, 12_345L, true, 2)
+                val disk = InMemoryPlaybackQueueStore().apply { write(identity, saved) }
+                val store = mediaStore(identity)
+                val key = requireNotNull(OfflineMediaRepository.mediaKey(available))
+                assertTrue(store.downloads.mkdirs())
+                store.complete(key).writeBytes(byteArrayOf(1, 2, 3, 4))
+                store.write(OfflineIndex(downloads = mapOf(available.id to DownloadRecord(available,
+                    OfflineDownloadStatus.COMPLETE, completedBytes = 4))))
+                val resolutionAttempts = AtomicInteger()
+                val api = object : AccountApi by NoRemoteCalls() {
+                    override fun resolveSongs(ids: List<String>): List<Song> {
+                        resolutionAttempts.incrementAndGet()
+                        throw ApiFailure(Failure.REQUEST, status, "service_unavailable")
+                    }
+                }
+                val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse(identity.origin)), api,
+                    AuthSession(Account(identity.accountId, "listener", "Listener"), "", false))
+                assertTrue(connection.network.onlineVerified.value)
+                val player = OfflinePlayer()
+                val queueScope = CoroutineScope(Job() + dispatcher)
+                val model = ClientViewModel(OfflineConnections(connection), player, queueRepository =
+                    PlaybackQueueRepository(disk, queueScope, dispatcher), offlineMedia = repo)
+                try {
+                    val ready = withTimeout(6_000) {
+                        model.state.first { it.playbackReady && !it.queueRestoring && resolutionAttempts.get() > 0 }
+                    }
+                    assertTrue(ready.offline.connected)
+                    assertEquals(1, resolutionAttempts.get())
+                    assertEquals(saved.entries.map { it.id }, ready.playback.queue.map { it.id })
+                    assertTrue(ready.playback.queue.first().audioUrl.startsWith("flaretune://pending/"))
+                    assertEquals(key, ready.playback.current?.audioUrl)
+                    assertEquals(saved.currentIndex, ready.playback.currentIndex)
+                    assertEquals(saved.positionMs, ready.playback.positionMs)
+                    assertEquals(saved.shuffle, ready.playback.shuffle)
+                    assertEquals(saved.repeatMode, ready.playback.repeatMode)
+                    assertFalse(ready.playback.playing)
+                    assertNull(ready.queueNotice)
+                } finally {
+                    model.viewModelScope.cancel()
+                    queueScope.cancel()
+                    repo.detach()
+                    connection.network.retire()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+            dispatcher.close()
+        }
+    }
+
+    @Test fun openPlaylistUsesVerifiedRecordingAfterRefreshEvenWhenMembershipIsUnchanged() = runBlocking<Unit> {
+        val repo = connectedRepository()
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(dispatcher)
+        val identity = HistoryIdentity("https://music.example", "playlist-recording-refresh")
+        val old = Song("same-song", "Old recording", audioUrl = "${identity.origin}/media/song", audioVersion = "\"v1\"", audioSizeBytes = 4)
+        val replacement = old.copy(title = "New recording", audioVersion = "\"v2\"", audioSizeBytes = 6)
+        val later = replacement.copy(audioVersion = "\"v3\"", audioSizeBytes = 8)
+        val oldKey = requireNotNull(OfflineMediaRepository.mediaKey(old))
+        val playlist = PlaylistSummary("list", "Playlist", "regular", revision = 3)
+        val favorite = PlaylistSummary("favorite", "Favorites", "favorite", revision = 1)
+        val unavailableSource = Song("source-missing", "Source unavailable", audioUrl = "")
+        val originalDetail = PlaylistDetail(playlist, listOf(PlaylistSong(old), PlaylistSong(unavailableSource)))
+        val favoriteDetail = PlaylistDetail(favorite, listOf(PlaylistSong(old)))
+        val resolved = AtomicReference(old)
+        val holdDetail = AtomicBoolean()
+        val detailInFlight = CompletableDeferred<Unit>()
+        val finishDetail = CountDownLatch(1)
+        val gatewayFailed = AtomicBoolean()
+        val rejectedResolutions = AtomicInteger()
+        val api = object : AccountApi by NoRemoteCalls() {
+            override fun playlists() = listOf(playlist, favorite)
+            override fun playlist(id: String): PlaylistDetail {
+                if (id == favorite.id) return favoriteDetail
+                if (holdDetail.compareAndSet(true, false)) {
+                    detailInFlight.complete(Unit)
+                    check(finishDetail.await(6, TimeUnit.SECONDS))
+                }
+                return originalDetail
+            }
+            override fun playlistShelf() = PlaylistShelf(1)
+            override fun personalLibrary(): PersonalLibrary? = null
+            override fun resolveSongs(ids: List<String>): List<Song> {
+                if (gatewayFailed.get()) {
+                    rejectedResolutions.incrementAndGet()
+                    throw ApiFailure(Failure.REQUEST, 502)
+                }
+                return listOf(resolved.get())
+            }
+        }
+        val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse(identity.origin)), api,
+            AuthSession(Account(identity.accountId, "listener", "Listener"), "", false))
+        val store = mediaStore(identity)
+        assertTrue(store.downloads.mkdirs())
+        store.complete(oldKey).writeBytes(byteArrayOf(1, 2, 3, 4))
+        store.write(OfflineIndex(downloads = mapOf(old.id to DownloadRecord(old,
+            OfflineDownloadStatus.COMPLETE, completedBytes = 4)), playlists = listOf(originalDetail, favoriteDetail)))
+        val player = OfflinePlayer()
+        val model = ClientViewModel(OfflineConnections(connection), player, offlineMedia = repo)
+        try {
+            withTimeout(6_000) { model.state.first { it.playbackReady && it.offline.connected } }
+            withContext(dispatcher) { model.openPlaylist(playlist) }
+            withTimeout(6_000) { model.state.first { it.selectedPlaylist?.id == playlist.id && !it.playlistFromCache } }
+            val other = Song("playing", "Already playing", audioUrl = "${identity.origin}/media/other")
+            val originalPlayback = PlaybackSnapshot(current = other, queue = listOf(other), currentIndex = 0,
+                positionMs = 1_931, playing = true)
+            player.state.value = originalPlayback
+
+            withContext(dispatcher) { model.refresh() }
+            withTimeout(6_000) { model.state.first { it.libraryRefreshFeedback != null && !it.libraryRefreshing } }
+            holdDetail.set(true)
+            withContext(dispatcher) { model.playPlaylist(playlist) }
+            withTimeout(6_000) { detailInFlight.await() }
+            resolved.set(replacement)
+            withContext(dispatcher) { model.refresh() }
+            withTimeout(6_000) { model.state.first { it.libraryRefreshFeedback != null && !it.libraryRefreshing } }
+            val retained = repo.readBrowsing(connection).playlistDetails.single { it.playlist.id == playlist.id }
+            assertEquals(playlist.revision, retained.playlist.revision)
+            assertEquals(replacement.audioVersion, retained.entries.first().song.audioVersion)
+            assertTrue(store.complete(oldKey).isFile)
+            finishDetail.countDown()
+            val afterPlayAll = withTimeout(6_000) { player.state.first { it.current?.id == old.id } }
+            assertEquals(replacement.audioVersion, afterPlayAll.current?.audioVersion)
+            player.state.value = originalPlayback
+
+            gatewayFailed.set(true)
+            val stale = model.state.value.playlistSongs.single().copy(audioVersion = null)
+            assertTrue(model.state.value.offline.connected)
+            withContext(dispatcher) { model.playPlaylistSong(playlist.id, stale) }
+            withTimeout(6_000) { model.state.first { it.playbackFeedback?.kind == PlaybackFeedbackKind.TRACK_UNAVAILABLE } }
+            assertTrue(rejectedResolutions.get() > 0)
+            assertEquals(originalPlayback, player.state.value)
+
+            gatewayFailed.set(false)
+            resolved.set(later)
+            withContext(dispatcher) { model.playPlaylistSong(playlist.id, stale) }
+            val afterFreshRead = withTimeout(6_000) { player.state.first { it.current?.id == old.id } }
+            assertEquals(later.audioVersion, afterFreshRead.current?.audioVersion)
+            player.state.value = originalPlayback
+
+            connection.network.setOnlineVerified(false)
+            withTimeout(6_000) { model.state.first { !it.offline.connected } }
+
+            for (play in listOf<() -> Unit>(
+                { model.playPlaylistSong(playlist.id, stale) },
+                { model.playPlaylistSong(playlist.id, unavailableSource) },
+                { model.playPlaylistSongs(playlist.id, listOf(stale), 0) },
+                { model.enqueuePlaylistSongs(playlist.id, listOf(stale), next = true) },
+                { model.playFavorites() },
+            )) {
+                val previousFeedback = model.state.value.playbackFeedback?.id
+                withContext(dispatcher) { play() }
+                withTimeout(6_000) { model.state.first {
+                    it.playbackFeedback?.kind == PlaybackFeedbackKind.NETWORK_REQUIRED && it.playbackFeedback.id != previousFeedback
+                } }
+                assertEquals(originalPlayback, player.state.value)
+            }
+        } finally {
+            finishDetail.countDown()
+            model.viewModelScope.cancel()
+            repo.detach()
+            connection.network.retire()
+            Dispatchers.resetMain()
+            dispatcher.close()
+        }
+    }
+
+    @Test fun completedCatalogPaginationRemovesStaleRowsAfterRetryingAFailedPage() = runBlocking<Unit> {
+        val repo = connectedRepository()
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(dispatcher)
+        val first = Song("a", "A", audioUrl = "")
+        val second = Song("b", "B", audioUrl = "")
+        val third = Song("c", "C", audioUrl = "")
+        val deleted = Song("old", "Removed", audioUrl = "")
+        val failLast = AtomicBoolean(true)
+        val api = object : AccountApi by NoRemoteCalls() {
+            override fun songs(query: String, offset: Int, language: String, sort: String): SongPage {
+                if (offset == 0) return SongPage(listOf(first, second), 50, true)
+                if (failLast.get()) throw ApiFailure(Failure.REQUEST, 500)
+                return SongPage(listOf(third), 100, false)
+            }
+        }
+        val address = InstanceAddress.parse("https://music.example")
+        val connection = ActiveConnection(SessionNetwork(address), api,
+            AuthSession(Account("page-refresh", "listener", "Listener"), "", false))
+        repo.attach(connection)
+        repo.updateBrowsing(connection) { it.copy(songsByLanguage = mapOf("all" to listOf(second, deleted, first))) }
+        val model = ClientViewModel(OfflineConnections(connection), OfflinePlayer(), offlineMedia = repo)
+        try {
+            val partial = withTimeout(6_000) { model.state.first { it.hasMore && !it.loading } }
+            assertEquals(listOf(first, second, deleted), partial.songs)
+            withContext(dispatcher) { model.loadMore() }
+            val failed = withTimeout(6_000) { model.state.first { it.notice == ClientNotice.REQUEST_FAILED } }
+            assertEquals(partial.songs, failed.songs)
+            assertTrue(failed.hasMore)
+
+            failLast.set(false)
+            withContext(dispatcher) { model.loadMore() }
+            val complete = withTimeout(6_000) {
+                model.state.first { !it.loadingMore && it.songs.any { song -> song.id == third.id } }
+            }
+            assertEquals(listOf(first, second, third), complete.songs)
+            assertFalse(complete.hasMore)
+        } finally {
+            model.viewModelScope.cancel()
+            repo.detach()
+            connection.network.retire()
+            Dispatchers.resetMain()
+            dispatcher.close()
+        }
+    }
+
+    @Test fun favoritesPlaybackUsesTheAcceptedRetryRecordingBeforeDiskPublication() = runBlocking<Unit> {
+        val repo = connectedRepository()
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(dispatcher)
+        val identity = HistoryIdentity("https://music.example", "favorite-audio-retry")
+        val favorite = PlaylistSummary("favorite", "Favorites", "favorite", revision = 2)
+        val old = Song("song", "Song", audioUrl = "${identity.origin}/media/song", audioVersion = "\"v1\"")
+        val observed = old.copy(audioVersion = "\"v2\"")
+        val retried = old.copy(audioVersion = "\"v3\"")
+        val stale = PlaylistDetail(favorite.copy(revision = 1), listOf(PlaylistSong(old)))
+        val winning = PlaylistDetail(favorite, listOf(PlaylistSong(retried)))
+        val playing = AtomicBoolean()
+        val attempts = AtomicInteger()
+        lateinit var connection: ActiveConnection
+        val api = object : AccountApi by NoRemoteCalls() {
+            override fun playlists() = listOf(favorite)
+            override fun playlistShelf() = PlaylistShelf(1)
+            override fun personalLibrary(): PersonalLibrary? = null
+            override fun playlist(id: String): PlaylistDetail {
+                if (!playing.get()) return stale
+                if (attempts.incrementAndGet() != 1) return winning
+                val observedAt = requireNotNull(repo.playlistAudioReadVersion(connection))
+                repo.playbackRecordings(connection, listOf(observed), observedAt)
+                return stale
+            }
+        }
+        connection = ActiveConnection(SessionNetwork(InstanceAddress.parse(identity.origin)), api,
+            AuthSession(Account(identity.accountId, "listener", "Listener"), "", false))
+        val store = mediaStore(identity)
+        OfflineBrowsingStore(store.directory, connection.network.address).write(OfflineBrowsingSnapshot(playlists = listOf(favorite)))
+        val player = OfflinePlayer()
+        val model = ClientViewModel(OfflineConnections(connection), player, offlineMedia = repo)
+        val writes = ClientViewModel::class.java.getDeclaredField("browsingWrites").apply { isAccessible = true }.get(model) as Mutex
+        try {
+            withTimeout(6_000) { model.state.first { it.playbackReady && it.offline.connected } }
+            withContext(dispatcher) { model.refresh() }
+            withTimeout(6_000) { model.state.first { !it.libraryRefreshing && it.libraryRefreshFeedback != null } }
+            // Keep the accepted retry's disk publication pending while the playback command proceeds.
+            writes.lock()
+            try {
+                playing.set(true)
+                withContext(dispatcher) { model.playFavorites() }
+                val result = withTimeout(6_000) { player.state.first { it.playing } }
+                assertEquals(2, attempts.get())
+                assertEquals(retried.audioVersion, result.current?.audioVersion)
+            } finally { writes.unlock() }
+        } finally {
+            model.viewModelScope.cancel()
+            repo.detach()
+            connection.network.retire()
+            Dispatchers.resetMain()
+            dispatcher.close()
+        }
+    }
+
+    @Test fun offlineColdStartupSelectsLatestFavoriteAndResolvesOnlyMatchingAccountCoverFiles() = runBlocking<Unit> {
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val origin = "https://music.example"
+        val identity = HistoryIdentity(origin, "playlist-cover-listener")
+        val previousCover = "$origin/media/images/old"
+        val currentCover = "$origin/media/images/current"
+        val preview = "$origin/media/images/preview"
+        val favorite = PlaylistSummary("favorite", "Favorites", "favorite")
+        val playlist = PlaylistSummary("p", "Playlist", "regular", coverRevision = 2,
+            customCoverUrl = currentCover, previewCovers = listOf(preview))
+        val first = Song("first", "First", audioUrl = "", coverUrl = previousCover)
+        val latest = Song("latest", "Latest", audioUrl = "", coverUrl = preview)
+        val oldAccount = HistoryIdentity(origin, "other-cover-listener")
+        val store = mediaStore(identity)
+        val oldStore = mediaStore(oldAccount)
+        assertTrue(store.covers.mkdirs())
+        assertTrue(oldStore.covers.mkdirs())
+        store.cover(currentCover).writeBytes(byteArrayOf(1))
+        store.cover(preview).writeBytes(byteArrayOf(2))
+        oldStore.cover(previousCover).writeBytes(byteArrayOf(3))
+        val list = PlaylistDetail(playlist, listOf(PlaylistSong(latest)))
+        store.write(OfflineIndex(playlists = listOf(list, PlaylistDetail(favorite,
+            listOf(PlaylistSong(first, sortOrder = 1, addedAt = 123), PlaylistSong(latest, sortOrder = 2, addedAt = 123))))))
+        val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse(origin)), NoRemoteCalls(),
+            AuthSession(Account(identity.accountId, "listener", "Listener"), "", false))
+        connection.network.setOnlineVerified(false)
+        val model = ClientViewModel(OfflineConnections(connection), OfflinePlayer(), offlineMedia = repo)
+        try {
+            val ready = withTimeout(6_000) { model.state.first { it.playbackReady && it.offline.playlists.isNotEmpty() } }
+            assertEquals(preview, ready.latestFavoriteCoverUrl)
+            val listed = ready.playlists.single { it.id == playlist.id }
+            assertEquals(android.net.Uri.fromFile(store.cover(currentCover)).toString(), ready.offline.playlistCover(listed.customCoverUrl))
+            assertEquals(previousCover, ready.offline.playlistCover(previousCover))
+            model.openPlaylist(listed)
+            val detail = model.state.value
+            assertEquals(listed, detail.selectedPlaylist)
+            assertEquals(android.net.Uri.fromFile(store.cover(preview)).toString(), detail.offline.playlistCover(preview))
+        } finally {
+            model.viewModelScope.cancel()
+            repo.detach()
+            connection.network.retire()
+            Dispatchers.resetMain()
+        }
+    }
+
+    private fun mediaStore(identity: HistoryIdentity) = OfflineStore(RuntimeEnvironment.getApplication().noBackupFilesDir
+        .resolve("offline_media_v1").resolve(OfflineMediaRepository.identityKey(identity)))
 
     @Test fun verificationUpdatesConnectivityWhenTheOfflineCatalogHasNotChanged() = runBlocking<Unit> {
         val repo = connectedRepository()
@@ -431,6 +762,96 @@ class OfflineStartupTest {
         }
     }
 
+    @Test fun playAllKeepsTheDisplayedOrderOfflineAndWhenThePlaylistEndpointTimesOut() =
+        withCachedQueuePlaylist { model, connection, player, playlist ->
+            model.openPlaylist(playlist)
+            model.selectPlaylistSongSort(PlaylistSongSortMode.REVERSED)
+
+            model.playPlaylist(playlist)
+            val played = withTimeout(6_000) { player.state.first { it.playing } }
+            assertEquals(listOf("last", "first"), played.queue.map { it.id })
+            assertEquals("last", played.current?.id)
+            assertTrue(played.queue.all { it.audioUrl.startsWith("flaretune://") })
+
+            connection.network.setOnlineVerified(true)
+            withTimeout(6_000) { model.state.first { it.offline.connected } }
+            assertTrue(model.state.value.playlistFromCache)
+            player.state.value = PlaybackSnapshot()
+            model.playPlaylist(playlist)
+            val replayed = withTimeout(6_000) { player.state.first { it.playing } }
+            assertEquals(listOf("last", "first"), replayed.queue.map { it.id })
+            assertEquals("last", replayed.current?.id)
+        }
+
+    @Test fun enqueueOnGatewayTimeoutAppendsOnlyCompleteMembersAndPromptsWhenNoneAreAvailable() =
+        withCachedQueuePlaylist { model, connection, player, playlist ->
+            val originalSong = Song("original", "Already playing", audioUrl = "https://music.example/original")
+            val original = PlaybackSnapshot(current = originalSong, queue = listOf(originalSong), currentIndex = 0,
+                positionMs = 4321, playing = true)
+            player.state.value = original
+            connection.network.setOnlineVerified(true)
+            withTimeout(6_000) { model.state.first { it.offline.connected } }
+            model.openPlaylist(playlist)
+            model.selectPlaylistSongSort(PlaylistSongSortMode.REVERSED)
+
+            model.enqueuePlaylist(playlist)
+            val added = withTimeout(6_000) { model.state.first {
+                it.playbackFeedback?.kind == PlaybackFeedbackKind.ENQUEUED_BATCH
+            } }
+            assertNull(added.playlistNotice)
+            val queued = player.state.value
+            assertEquals(listOf("original", "first", "last"), queued.queue.map { it.id })
+            assertEquals(original, queued.copy(queue = original.queue))
+
+            model.enqueuePlaylist(PlaylistSummary("unavailable", "Unavailable", "regular"))
+            val failed = withTimeout(6_000) { model.state.first {
+                it.playbackFeedback?.kind == PlaybackFeedbackKind.NETWORK_REQUIRED
+            } }
+            assertNull(failed.playlistNotice)
+            assertNotEquals(added.playbackFeedback?.id, failed.playbackFeedback?.id)
+            assertEquals(queued, player.state.value)
+        }
+
+    private fun withCachedQueuePlaylist(
+        check: suspend (ClientViewModel, ActiveConnection, OfflinePlayer, PlaylistSummary) -> Unit,
+    ) = runBlocking {
+        val repo = connectedRepository()
+        val context = RuntimeEnvironment.getApplication()
+        val identity = HistoryIdentity("https://music.example", "cached-queue-listener")
+        val first = Song("first", "First", audioUrl = "", audioVersion = "\"v1\"", audioSizeBytes = 4)
+        val missing = Song("missing", "Missing", audioUrl = "", audioVersion = "\"v1\"", audioSizeBytes = 4)
+        val last = Song("last", "Last", audioUrl = "", audioVersion = "\"v1\"", audioSizeBytes = 4)
+        val playlist = PlaylistSummary("cached", "Cached", "regular", songCount = 3)
+        val detail = PlaylistDetail(playlist, listOf(first, missing, last).mapIndexed { i, song -> PlaylistSong(song, i) })
+        val store = OfflineStore(context.noBackupFilesDir.resolve("offline_media_v1").resolve(OfflineMediaRepository.identityKey(identity)))
+        assertTrue(store.downloads.mkdirs())
+        val downloads = listOf(first, last).associate { song ->
+            store.complete(requireNotNull(OfflineMediaRepository.mediaKey(song))).writeBytes(byteArrayOf(1, 2, 3, 4))
+            song.id to DownloadRecord(song, OfflineDownloadStatus.COMPLETE, completedBytes = 4,
+                lyricsStatus = OfflineLyricsStatus.COMPLETE)
+        }
+        store.write(OfflineIndex(downloads = downloads, playlists = listOf(detail)))
+        val api = object : AccountApi by NoRemoteCalls() {
+            override fun playlists() = listOf(playlist)
+            override fun playlist(id: String): PlaylistDetail = throw ApiFailure(Failure.REQUEST, 503)
+        }
+        val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse(identity.origin)), api,
+            AuthSession(Account(identity.accountId, "listener", "Listener"), "", false))
+        connection.network.setOnlineVerified(false)
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        val player = OfflinePlayer(repo)
+        val model = ClientViewModel(OfflineConnections(connection), player, offlineMedia = repo)
+        try {
+            withTimeout(6_000) { model.state.first { it.playbackReady && it.offline.playableSongs.size == 2 } }
+            check(model, connection, player, playlist)
+        } finally {
+            model.viewModelScope.cancel()
+            repo.detach()
+            connection.network.retire()
+            Dispatchers.resetMain()
+        }
+    }
+
     private class OfflineConnections(override val current: ActiveConnection) : Connections {
         override val lastOrigin = current.network.address.origin
         override val invalidations = MutableSharedFlow<ClientNotice>()
@@ -466,6 +887,10 @@ class OfflineStartupTest {
         }
         override fun play(songs: List<Song>, index: Int) {
             state.value = state.value.copy(current = songs[index], queue = songs, currentIndex = index, positionMs = 0, playing = true)
+        }
+        override fun enqueue(songs: List<Song>, next: Boolean) {
+            check(!next)
+            state.value = state.value.copy(queue = state.value.queue + songs)
         }
         override fun restoreQueue(songs: List<Song>, currentIndex: Int, positionMs: Long, shuffle: Boolean, repeatMode: Int) {
             state.value = PlaybackSnapshot(current = songs[currentIndex], queue = songs, currentIndex = currentIndex,

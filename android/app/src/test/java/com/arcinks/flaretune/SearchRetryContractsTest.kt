@@ -182,6 +182,54 @@ class SearchRetryContractsTest {
         }
     }
 
+    @Test fun successfulLaterPageDoesNotDismissAnEarlierSourceGap() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val api = SearchApi()
+        val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
+        val connection = ActiveConnection(network, api, AuthSession(Account("account", "listener", "Listener"), "csrf", false))
+        val model = ClientViewModel(SearchConnections(connection), SearchPlayback(), dispatcher)
+        val first = Song("first", "First", audioUrl = "https://music.example/first")
+        val missing = Song("yt:12345678901", "Missing", audioUrl = "https://music.example/missing", source = "youtube")
+        val later = Song("later", "Later", audioUrl = "https://music.example/later")
+        try {
+            advanceUntilIdle()
+            model.navigate(MainDestination.SEARCH)
+            api.songPages[0] = SongPage(listOf(first), 50, true, partialSources = true)
+            api.songPages[50] = SongPage(listOf(later), 100, false)
+            model.search("query")
+            advanceUntilIdle()
+            model.loadMore()
+            advanceUntilIdle()
+            assertEquals(listOf(first, later), model.state.value.songs)
+            assertEquals(ClientNotice.SOME_SOURCES_UNAVAILABLE, model.state.value.notice)
+
+            api.calls.clear()
+            api.failingCategory = "songs"
+            model.retrySearchSongs()
+            advanceUntilIdle()
+            assertEquals(listOf("songs:query:0"), api.calls)
+            assertEquals(listOf(first, later), model.state.value.songs)
+
+            api.failingCategory = null
+            api.calls.clear()
+            api.songPages[0] = SongPage(listOf(first, missing), 20, true, partialSources = true, retryContinuation = true)
+            api.songPages[20] = SongPage(listOf(later), 70, false)
+            model.retrySearchSongs()
+            advanceUntilIdle()
+            assertEquals(ClientNotice.SOME_SOURCES_UNAVAILABLE, model.state.value.notice)
+            model.retrySearchSongs()
+            advanceUntilIdle()
+            assertEquals(listOf("songs:query:0", "songs:query:20"), api.calls)
+            assertEquals(listOf(first, missing, later), model.state.value.songs)
+            assertNull(model.state.value.notice)
+        } finally {
+            model.viewModelScope.cancel()
+            network.retire()
+            Dispatchers.resetMain()
+        }
+    }
+
     private class SearchApi : AccountApi {
         val calls = mutableListOf<String>()
         var failingCategory: String? = null

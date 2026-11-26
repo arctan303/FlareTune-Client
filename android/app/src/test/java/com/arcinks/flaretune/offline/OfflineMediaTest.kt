@@ -1092,6 +1092,71 @@ class OfflineMediaTest {
         repo.detach()
     }
 
+    @Test fun equalMembershipResponseStartedBeforeRecordingVerificationCannotRestoreItsOldStrongVersion() = runBlocking<Unit> {
+        setNetwork(NetworkCapabilities.TRANSPORT_CELLULAR)
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val summary = PlaylistSummary("a", "Same membership", "regular", revision = 5)
+        val old = song("same-id")
+        val verified = song("same-id", "second", 6)
+        val later = song("same-id", "third", 8)
+        val newest = song("same-id", "fourth", 10)
+        val original = PlaylistDetail(summary, listOf(PlaylistSong(old)))
+        val nextDetail = java.util.concurrent.atomic.AtomicReference(original)
+        val holdResolve = java.util.concurrent.atomic.AtomicBoolean()
+        val startedResolve = CompletableDeferred<Unit>()
+        val finishResolve = CountDownLatch(1)
+        val api = object : AccountApi by TestApi(library = listOf(original)) {
+            override fun playlist(id: String) = nextDetail.get()
+            override fun resolveSongs(ids: List<String>): List<Song> {
+                if (holdResolve.get()) {
+                    startedResolve.complete(Unit)
+                    check(finishResolve.await(5, TimeUnit.SECONDS))
+                }
+                return listOf(verified)
+            }
+        }
+        val owner = connection("delayed-recording-version", api)
+        val disk = store(owner)
+        val oldKey = requireNotNull(OfflineMediaRepository.mediaKey(old))
+        assertTrue(disk.downloads.mkdirs())
+        disk.complete(oldKey).writeBytes(byteArrayOf(1, 2, 3, 4))
+        disk.write(OfflineIndex(downloads = mapOf(old.id to DownloadRecord(old, OfflineDownloadStatus.COMPLETE, completedBytes = 4)),
+            playlists = listOf(original)))
+        try {
+            repo.attach(owner)
+            withTimeout(5_000) { repo.networkAvailable.first { it } }
+            val startedWithOldRecording = repo.playlistAudioReadVersion(owner)
+            assertNotNull(startedWithOldRecording)
+            assertTrue(repo.refreshLibrary(owner).audioVersions)
+
+            repo.savePlaylist(original, owner, cacheCovers = false, audioReadVersion = startedWithOldRecording)
+            assertEquals(verified.audioVersion, disk.read().playlists.single().entries.single().song.audioVersion)
+            assertTrue(repo.localQueueEntries(owner, listOf(old), summary.id).isEmpty())
+            assertEquals(oldKey, repo.localQueueEntries(owner, listOf(old)).single().second.audioUrl)
+
+            val startedAfterVerification = repo.playlistAudioReadVersion(owner)
+            repo.savePlaylist(original.copy(entries = listOf(PlaylistSong(later))), owner,
+                cacheCovers = false, audioReadVersion = startedAfterVerification)
+            repo.savePlaylist(original, owner, cacheCovers = false, audioReadVersion = startedWithOldRecording)
+            assertEquals(later.audioVersion, disk.read().playlists.single().entries.single().song.audioVersion)
+
+            nextDetail.set(original.copy(entries = listOf(PlaylistSong(later))))
+            holdResolve.set(true)
+            val oldResolver = async { repo.refreshLibrary(owner) }
+            withTimeout(5_000) { startedResolve.await() }
+            val startedDuringResolve = repo.playlistAudioReadVersion(owner)
+            repo.savePlaylist(original.copy(entries = listOf(PlaylistSong(newest))), owner,
+                cacheCovers = false, audioReadVersion = startedDuringResolve)
+            finishResolve.countDown()
+            assertTrue(oldResolver.await().audioVersions)
+            assertEquals(newest.audioVersion, disk.read().playlists.single().entries.single().song.audioVersion)
+        } finally {
+            finishResolve.countDown()
+            repo.detach()
+            owner.network.retire()
+        }
+    }
+
     @Test fun cancelledTransferCannotReuseNewAttemptWithTheSameSongAndVersion() = runTest {
         val track = song("same")
         val old = DownloadRecord(track, lyricsStatus = OfflineLyricsStatus.COMPLETE)

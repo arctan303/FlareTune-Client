@@ -413,6 +413,11 @@ interface ClientActions {
     fun dismissLibraryRefreshFeedback(eventId: Long) {}
     fun playPlaylist(playlist: PlaylistSummary, shuffle: Boolean = false) {}
     fun enqueuePlaylist(playlist: PlaylistSummary) {}
+    fun playPlaylistSong(playlistId: String, song: Song) = playSong(song)
+    fun playPlaylistSongs(playlistId: String, songs: List<Song>, startIndex: Int = 0) = playSongs(songs, startIndex)
+    fun enqueuePlaylistSongs(playlistId: String, songs: List<Song>, next: Boolean = false) {
+        if (next) songs.singleOrNull()?.let(::playNext) else enqueue(songs)
+    }
     fun playNext(song: Song) {}
     fun playNextSongs(songs: List<Song>) {}
     fun enqueue(songs: List<Song>) {}

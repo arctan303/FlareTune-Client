@@ -37,6 +37,9 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import coil.ImageLoader
 import coil.decode.DataSource
 import coil.intercept.Interceptor
@@ -498,6 +501,46 @@ class BatchCUiTest {
         checkCoverPickerAfterProcessRecreation(resultBeforeAccount = true)
     }
 
+    @Test fun deliveredCoverSurvivesAnotherRecreationBeforeTheAccountAndPlaylistAreReady() {
+        checkCoverPickerAfterProcessRecreation(resultBeforeAccount = true, recreateAfterResult = true)
+    }
+
+    @Test fun losingTheProcessAfterDeliveryStillLetsTheAccountSelectANewCover() {
+        val signedIn = baseState().copy(navigationIdentity = "owner-a")
+        val state = mutableStateOf(signedIn)
+        val owner = CoverPickerRegistryOwner()
+        val originalScope = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        val newScope = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        var processScope: ViewModelStoreOwner = originalScope
+        actions = BatchCTestActions(state, songs)
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent {
+            val scope = remember { processScope }
+            CompositionLocalProvider(
+                LocalViewModelStoreOwner provides scope,
+                LocalActivityResultRegistryOwner provides owner,
+            ) { FlareTuneTheme { ClientApp(state.value, actions) } }
+        }
+        openPlaylistCoverPicker()
+        rule.runOnIdle { state.value = signedIn.copy(libraryMutationBusy = true) }
+        rule.runOnIdle { owner.respond("content://picker.fixture/lost-cover") }
+        rule.runOnIdle {
+            assertTrue(actions.chosenCovers.isEmpty())
+            originalScope.viewModelStore.clear()
+            processScope = newScope
+        }
+        restoration.emulateSavedInstanceStateRestore()
+        rule.runOnIdle { state.value = signedIn }
+        rule.runOnIdle { assertTrue(actions.chosenCovers.isEmpty()) }
+        openPlaylistCoverPicker()
+        val replacement = "content://picker.fixture/reselected-cover"
+        rule.runOnIdle { owner.respond(replacement) }
+        rule.runOnIdle {
+            assertEquals(listOf(commute.id to replacement), actions.chosenCovers)
+            newScope.viewModelStore.clear()
+        }
+    }
+
     @Test fun restoredCoverWaitsForThePlaylistWhenTheAccountArrivesFirst() {
         checkCoverPickerAfterProcessRecreation(resultBeforeAccount = false)
     }
@@ -506,7 +549,11 @@ class BatchCUiTest {
         checkCoverPickerAfterProcessRecreation(resultBeforeAccount = true, account = "owner-b")
     }
 
-    private fun checkCoverPickerAfterProcessRecreation(resultBeforeAccount: Boolean, account: String = "owner-a") {
+    private fun checkCoverPickerAfterProcessRecreation(
+        resultBeforeAccount: Boolean,
+        account: String = "owner-a",
+        recreateAfterResult: Boolean = false,
+    ) {
         val signedIn = baseState().copy(navigationIdentity = "owner-a")
         val state = mutableStateOf(signedIn)
         val waitingForSession = mutableStateOf(true)
@@ -529,6 +576,7 @@ class BatchCUiTest {
         restoration.emulateSavedInstanceStateRestore()
         val chosen = "content://picker.fixture/restored-cover"
         if (resultBeforeAccount) rule.runOnIdle { owner.respond(chosen) }
+        if (recreateAfterResult) restoration.emulateSavedInstanceStateRestore()
         rule.runOnIdle {
             assertTrue(actions.chosenCovers.isEmpty())
             state.value = signedIn.copy(

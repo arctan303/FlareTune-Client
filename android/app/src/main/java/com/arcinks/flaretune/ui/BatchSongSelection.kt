@@ -192,6 +192,7 @@ internal fun BindBatchSongActions(
     actions: ClientActions,
     removeMode: BatchRemoveMode = BatchRemoveMode.NONE,
     allowMetadataOnlyPlayback: Boolean = false,
+    playlistId: String? = null,
     onExitMultiSelect: () -> Unit,
 ) {
     val host = LocalDockMultiSelectHost.current
@@ -253,7 +254,8 @@ internal fun BindBatchSongActions(
                 if (playable.isEmpty()) {
                     interaction?.feedback?.invoke(unavailableText)
                 } else {
-                    actions.playSongs(playable, 0)
+                    if (playlistId == null) actions.playSongs(playable, 0)
+                    else actions.playPlaylistSongs(playlistId, playable)
                     onExitMultiSelect()
                 }
             }
@@ -262,8 +264,10 @@ internal fun BindBatchSongActions(
                 if (playable.isEmpty()) {
                     interaction?.feedback?.invoke(unavailableText)
                 } else {
-                    actions.enqueue(playable)
-                    interaction?.feedback?.invoke(enqueueText)
+                    if (playlistId == null) {
+                        actions.enqueue(playable)
+                        interaction?.feedback?.invoke(enqueueText)
+                    } else actions.enqueuePlaylistSongs(playlistId, playable)
                     onExitMultiSelect()
                 }
             }

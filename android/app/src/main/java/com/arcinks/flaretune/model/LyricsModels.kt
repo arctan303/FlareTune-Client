@@ -19,7 +19,11 @@ data class LyricTimeline(val etag: String, val document: LyricDocument) {
 
     fun allows(deltaMs: Int): Boolean {
         val seconds = deltaMs / 1000.0
-        return deltaMs in -5000..5000 && bounds.first + seconds >= 0 && bounds.second + seconds <= 86400
+        // Match the server's tolerance for the rounding error of sequential offsets.
+        val roundingToleranceSeconds = 1e-10
+        return deltaMs in -5000..5000 &&
+            bounds.first + seconds >= -roundingToleranceSeconds &&
+            bounds.second + seconds <= 86400 + roundingToleranceSeconds
     }
 }
 

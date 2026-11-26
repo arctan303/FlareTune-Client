@@ -6,6 +6,7 @@ import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.model.LibraryItemKind
 import com.arcinks.flaretune.model.PersonalLibrary
 import com.arcinks.flaretune.model.PlaylistDetail
+import com.arcinks.flaretune.model.PlaylistSong
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.libraryRef
@@ -34,15 +35,21 @@ internal fun Exception.isBrowsingUnavailable(): Boolean = this is ApiFailure && 
         (failure == Failure.REQUEST && httpStatus in setOf(502, 503, 504) && code != "phase_not_ready")
     )
 
-internal fun <T, K> mergeBrowsePage(current: List<T>, received: List<T>, reset: Boolean, incomplete: Boolean,
-    key: (T) -> K): List<T> = when {
-    !reset -> {
-        val updated = received.associateBy(key)
-        current.map { updated[key(it)] ?: it } + received
+internal class BrowsePages<T, K>(private val key: (T) -> K) {
+    private val received = linkedMapOf<K, T>()
+
+    fun clear() = received.clear()
+
+    fun merge(current: List<T>, page: List<T>, reset: Boolean, preserveCached: Boolean): List<T> {
+        if (reset) clear()
+        page.distinctBy(key).forEach { received[key(it)] = it }
+        val fresh = received.values.toList()
+        return if (preserveCached) (fresh + current).distinctBy(key) else fresh
     }
-    incomplete -> received + current
-    else -> received
-}.distinctBy(key)
+}
+
+internal fun PlaylistDetail.latestFavoriteCoverUrl(): String? =
+    entries.maxWithOrNull(compareBy<PlaylistSong> { it.addedAt }.thenBy { it.sortOrder })?.song?.coverUrl
 
 internal fun ClientUiState.showCachedPlaylist(detail: PlaylistDetail): ClientUiState = copy(
     selectedPlaylist = detail.playlist,
@@ -64,7 +71,7 @@ internal fun ClientUiState.withSavedBrowsing(saved: OfflineBrowsingSnapshot, con
         personalLibrary = saved.personalLibrary.takeUnless { saved.personalLibraryUnsupported && connected },
         favoriteSongIds = favorite?.songIds.orEmpty().toSet(),
         favoriteSongs = favorite?.entries.orEmpty().map { it.song },
-        latestFavoriteCoverUrl = favorite?.entries?.maxByOrNull { it.addedAt }?.song?.coverUrl,
+        latestFavoriteCoverUrl = favorite?.latestFavoriteCoverUrl(),
         songs = if (query.isBlank()) saved.songsByLanguage[songLanguage].orEmpty() else emptyList(),
         albums = saved.albumsByLanguage[albumLanguage].orEmpty(),
         artists = if (query.isBlank()) saved.artistsByLanguage[discoverLanguage].orEmpty() else emptyList(),
