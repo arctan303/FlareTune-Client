@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import coil.compose.AsyncImage
@@ -1243,14 +1245,29 @@ private fun SwipeToRemoveQueueRow(
         (rowWidthPx * 0.25f).coerceIn(minThresholdPx, thresholdCapPx)
     } else thresholdCapPx
 
-    val absOffset = abs(offsetX.value)
-    val rawProgress = if (thresholdPx > 0f) absOffset / thresholdPx else 0f
-    val clampedProgress = rawProgress.coerceIn(0f, 1f)
-    val armed = absOffset >= thresholdPx
+    val latestThresholdPx by rememberUpdatedState(thresholdPx)
+    val latestRowWidthPx by rememberUpdatedState(rowWidthPx)
+    val latestOnRemove by rememberUpdatedState(onRemove)
+    val latestRemoving by rememberUpdatedState(removing)
+
+    // Only recompose on discrete state transitions (idle <-> swiping, armed <-> unarmed, side switch).
+    val swipeSide by remember(entryKey) {
+        derivedStateOf {
+            val x = offsetX.value
+            when {
+                x < -1f -> -1
+                x > 1f -> 1
+                else -> 0
+            }
+        }
+    }
+    val armed by remember(entryKey) {
+        derivedStateOf { abs(offsetX.value) >= latestThresholdPx }
+    }
 
     var wasArmed by remember(entryKey) { mutableStateOf(false) }
     LaunchedEffect(armed) {
-        if (armed != wasArmed && absOffset > 0f) {
+        if (armed != wasArmed && abs(offsetX.value) > 0f) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }
         wasArmed = armed
@@ -1258,16 +1275,10 @@ private fun SwipeToRemoveQueueRow(
 
     val baseBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
     val dangerRed = Color(0xFFDC2626)
-    val targetBg = when {
-        absOffset < 2f -> Color.Transparent
-        armed -> dangerRed.copy(alpha = 0.90f)
-        else -> lerp(baseBg, dangerRed.copy(alpha = 0.68f), clampedProgress)
-    }
-    val animatedBg by animateColorAsState(targetBg, tween(80), label = "swipe_remove_bg")
-    val iconScale by animateFloatAsState(
-        targetValue = if (armed) 1.14f else 0.86f + 0.18f * clampedProgress,
-        animationSpec = tween(70),
-        label = "swipe_icon_scale",
+    val armedBoost by animateFloatAsState(
+        targetValue = if (armed) 1f else 0f,
+        animationSpec = tween(90),
+        label = "swipe_armed_boost",
     )
 
     Box(
@@ -1275,68 +1286,108 @@ private fun SwipeToRemoveQueueRow(
             .clipToBounds()
             .onGloballyPositioned { rowWidthPx = it.size.width.toFloat() },
     ) {
-        if (absOffset > 1f) {
-            val align = if (offsetX.value < 0f) Alignment.CenterEnd else Alignment.CenterStart
+        if (swipeSide != 0) {
+            val align = if (swipeSide < 0) Alignment.CenterEnd else Alignment.CenterStart
             Box(
                 Modifier.matchParentSize()
-                    .background(animatedBg)
+                    .drawBehind {
+                        val absOffset = abs(offsetX.value)
+                        if (absOffset >= 1f) {
+                            val thresh = latestThresholdPx.coerceAtLeast(1f)
+                            val p = (absOffset / thresh).coerceIn(0f, 1f)
+                            val dragColor = lerp(baseBg, dangerRed.copy(alpha = 0.68f), p)
+                            val color = lerp(dragColor, dangerRed.copy(alpha = 0.90f), armedBoost)
+                            drawRect(color)
+                        }
+                    }
                     .padding(horizontal = 24.dp),
                 contentAlignment = align,
             ) {
                 AnimatedTrashIcon(
-                    progress = clampedProgress,
+                    progressProvider = {
+                        (abs(offsetX.value) / latestThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    },
                     armed = armed,
-                    tint = if (armed) Color.White else Color.White.copy(alpha = 0.72f + 0.28f * clampedProgress),
+                    tintProvider = {
+                        val p = (abs(offsetX.value) / latestThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        val alpha = lerp(0.72f + 0.28f * p, 1f, armedBoost)
+                        Color.White.copy(alpha = alpha)
+                    },
                     modifier = Modifier.graphicsLayer {
-                        scaleX = iconScale
-                        scaleY = iconScale
+                        val p = (abs(offsetX.value) / latestThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                        val scale = lerp(0.86f + 0.18f * p, 1.14f, armedBoost)
+                        scaleX = scale
+                        scaleY = scale
                     },
                 )
             }
         }
 
         val tracker = remember { VelocityTracker() }
+        // Place pointerInput BEFORE translation graphicsLayer so VelocityTracker receives stable
+        // parent-space coordinates instead of oscillating self-translated positions.
         Box(
             Modifier.fillMaxWidth()
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .pointerInput(entryKey, gesturesEnabled, thresholdPx) {
-                    if (!gesturesEnabled || removing) return@pointerInput
+                .pointerInput(entryKey, gesturesEnabled) {
+                    if (!gesturesEnabled) return@pointerInput
                     detectHorizontalDragGestures(
-                        onDragStart = { tracker.resetTracking() },
+                        onDragStart = {
+                            if (latestRemoving) return@detectHorizontalDragGestures
+                            tracker.resetTracking()
+                        },
                         onHorizontalDrag = { change, dragAmount ->
+                            if (latestRemoving) return@detectHorizontalDragGestures
                             change.consume()
                             tracker.addPosition(change.uptimeMillis, change.position)
                             val next = offsetX.value + dragAmount
                             // Gentle rubberband once far past the delete threshold
-                            val softLimit = thresholdPx * 1.6f
+                            val softLimit = latestThresholdPx * 1.6f
                             val damped = if (abs(next) > softLimit) {
                                 sign(next) * (softLimit + (abs(next) - softLimit) * 0.35f)
                             } else next
                             scope.launch { offsetX.snapTo(damped) }
                         },
                         onDragEnd = {
+                            if (latestRemoving) return@detectHorizontalDragGestures
                             val vx = tracker.calculateVelocity().x
                             val cur = offsetX.value
-                            val shouldRemove = abs(cur) >= thresholdPx ||
-                                (abs(vx) >= flingVelocityPx && abs(cur) >= thresholdPx * 0.35f && sign(vx) == sign(cur))
-                            scope.launch {
-                                if (shouldRemove && !removing) {
-                                    removing = true
-                                    val exitTarget = (if (cur != 0f) sign(cur) else -1f) * (rowWidthPx.takeIf { it > 0f } ?: 1080f)
-                                    offsetX.animateTo(exitTarget, tween(160))
-                                    onRemove()
-                                } else {
-                                    offsetX.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow))
+                            val thresh = latestThresholdPx
+                            val shouldRemove = abs(cur) >= thresh ||
+                                (abs(vx) >= flingVelocityPx && abs(cur) >= thresh * 0.35f && sign(vx) == sign(cur))
+                            if (shouldRemove && !removing) {
+                                removing = true
+                                scope.launch {
+                                    val dir = if (cur != 0f) sign(cur) else -1f
+                                    val width = latestRowWidthPx.takeIf { it > 0f } ?: 1080f
+                                    val exitTarget = dir * width
+                                    val remainingPx = abs(exitTarget - cur)
+                                    val effectiveSpeed = abs(vx).coerceAtLeast(width * 3.5f)
+                                    val durationMs = ((remainingPx / effectiveSpeed) * 1000f).roundToInt().coerceIn(90, 180)
+                                    offsetX.animateTo(
+                                        targetValue = exitTarget,
+                                        animationSpec = tween(durationMillis = durationMs, easing = FlareMotion.StandardDecelerate),
+                                    )
+                                    latestOnRemove()
+                                }
+                            } else {
+                                scope.launch {
+                                    offsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = FlareMotion.SnappyFloatSpring,
+                                        initialVelocity = vx,
+                                    )
                                 }
                             }
                         },
                         onDragCancel = {
+                            if (latestRemoving) return@detectHorizontalDragGestures
                             scope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow))
+                                offsetX.animateTo(0f, FlareMotion.SnappyFloatSpring)
                             }
                         },
                     )
-                },
+                }
+                .graphicsLayer { translationX = offsetX.value },
         ) {
             content()
         }

@@ -6,22 +6,33 @@ import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LocalPinnableContainer
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.PinnableContainer
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidatePlacement
+import androidx.compose.ui.node.observeReads
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import kotlinx.coroutines.isActive
 
 /** One owner for the entire handle gesture, independent of the moving LazyColumn item. */
@@ -62,6 +73,7 @@ internal class ListReorderState(
     }?.key
 
     fun positionItem(key: String, value: LayoutCoordinates) {
+        if (!owned) return
         itemTops[key] = value.positionInWindow().y - listTop
     }
 
@@ -97,23 +109,31 @@ internal class ListReorderState(
     fun reorder() {
         val key = activeKey ?: return
         val currentKeys = keys()
-        val from = currentKeys.indexOf(key)
-        if (from < 0) return
+        val indexByKey = HashMap<Any, Int>(currentKeys.size)
+        for (i in currentKeys.indices) {
+            indexByKey[currentKeys[i]] = i
+        }
+        val from = indexByKey[key] ?: return
         val visible = listState.layoutInfo.visibleItemsInfo
         // A taller dragged row must still be able to cross a shorter neighbor at either edge.
         val center = pointerCenter.coerceIn(0f, viewportHeight)
         val slot = visible.firstOrNull { it.key == key }
         val slotCenter = slot?.let { it.offset + it.size / 2f } ?: center
-        val target = if (center >= slotCenter) {
-            visible.filter { info ->
-                val index = currentKeys.indexOfFirst { it == info.key }
-                index > from && center >= info.offset + info.size / 2f
-            }.maxOfOrNull { currentKeys.indexOfFirst { key -> key == it.key } }
+        var target: Int? = null
+        if (center >= slotCenter) {
+            for (info in visible) {
+                val index = indexByKey[info.key] ?: continue
+                if (index > from && center >= info.offset + info.size / 2f) {
+                    if (target == null || index > target) target = index
+                }
+            }
         } else {
-            visible.filter { info ->
-                val index = currentKeys.indexOfFirst { it == info.key }
-                index in 0 until from && center <= info.offset + info.size / 2f
-            }.minOfOrNull { currentKeys.indexOfFirst { key -> key == it.key } }
+            for (info in visible) {
+                val index = indexByKey[info.key] ?: continue
+                if (index in 0 until from && center <= info.offset + info.size / 2f) {
+                    if (target == null || index < target) target = index
+                }
+            }
         }
         if (target != null && target != from) {
             // Reordering the first visible key must not scroll the viewport with that row.
@@ -245,20 +265,141 @@ internal fun Modifier.reorderListInput(state: ListReorderState, enabled: Boolean
         }
     }
 
-internal fun Modifier.reorderHandle(state: ListReorderState, key: String, enabled: Boolean = true): Modifier = composed {
-    DisposableEffect(state, key, enabled) { onDispose { state.removeHandle(key) } }
-    onGloballyPositioned { if (enabled) state.positionHandle(key, it.boundsInWindow()) else state.removeHandle(key) }
+internal fun Modifier.reorderHandle(state: ListReorderState, key: String, enabled: Boolean = true): Modifier =
+    this then ReorderHandleElement(state, key, enabled)
+
+private data class ReorderHandleElement(
+    val state: ListReorderState,
+    val key: String,
+    val enabled: Boolean,
+) : ModifierNodeElement<ReorderHandleNode>() {
+    override fun create() = ReorderHandleNode(state, key, enabled)
+    override fun update(node: ReorderHandleNode) {
+        if (node.state !== state || node.key != key) {
+            node.state.removeHandle(node.key)
+        }
+        node.state = state
+        node.key = key
+        node.enabled = enabled
+        node.refreshRegistration()
+    }
+    override fun InspectorInfo.inspectableProperties() {
+        name = "reorderHandle"
+        properties["key"] = key
+        properties["enabled"] = enabled
+    }
+}
+
+private class ReorderHandleNode(
+    var state: ListReorderState,
+    var key: String,
+    var enabled: Boolean,
+) : Modifier.Node(), GlobalPositionAwareModifierNode {
+    private var lastCoordinates: LayoutCoordinates? = null
+
+    fun refreshRegistration() {
+        val coords = lastCoordinates
+        if (enabled && coords != null && coords.isAttached) {
+            state.positionHandle(key, coords.boundsInWindow())
+        } else {
+            state.removeHandle(key)
+        }
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        lastCoordinates = coordinates
+        refreshRegistration()
+    }
+
+    override fun onDetach() {
+        lastCoordinates = null
+        state.removeHandle(key)
+    }
 }
 
 /** Pin the dragged item while edge scrolling; its gesture stays on the list container. */
-internal fun Modifier.reorderItem(state: ListReorderState, key: String): Modifier = composed {
-    val active = state.activeKey == key
-    val pinnable = LocalPinnableContainer.current
-    DisposableEffect(pinnable, active) {
-        val pin = if (active) pinnable?.pin() else null
-        onDispose { pin?.release() }
+internal fun Modifier.reorderItem(state: ListReorderState, key: String): Modifier =
+    this then ReorderItemElement(state, key)
+
+private data class ReorderItemElement(
+    val state: ListReorderState,
+    val key: String,
+) : ModifierNodeElement<ReorderItemNode>() {
+    override fun create() = ReorderItemNode(state, key)
+    override fun update(node: ReorderItemNode) {
+        val changed = node.state !== state || node.key != key
+        node.state = state
+        node.key = key
+        if (changed) {
+            node.refreshPin()
+            node.invalidatePlacement()
+        }
     }
-    onGloballyPositioned { state.positionItem(key, it) }
-        .zIndex(if (active) 10f else 0f)
-        .graphicsLayer { translationY = state.translation(key) }
+    override fun InspectorInfo.inspectableProperties() {
+        name = "reorderItem"
+        properties["key"] = key
+    }
+}
+
+private class ReorderItemNode(
+    var state: ListReorderState,
+    var key: String,
+) : Modifier.Node(),
+    CompositionLocalConsumerModifierNode,
+    GlobalPositionAwareModifierNode,
+    LayoutModifierNode,
+    ObserverModifierNode {
+
+    private var pinnedContainer: PinnableContainer? = null
+    private var pinnedHandle: PinnableContainer.PinnedHandle? = null
+
+    override fun onAttach() {
+        refreshPin()
+    }
+
+    override fun onObservedReadsChanged() {
+        refreshPin()
+    }
+
+    fun refreshPin() {
+        if (!isAttached) return
+        var shouldPin = false
+        var container: PinnableContainer? = null
+        observeReads {
+            shouldPin = state.activeKey == key
+            container = currentValueOf(LocalPinnableContainer)
+        }
+        if (!shouldPin || container !== pinnedContainer) {
+            pinnedHandle?.release()
+            pinnedHandle = null
+            pinnedContainer = null
+        }
+        if (shouldPin && pinnedHandle == null && container != null) {
+            pinnedHandle = container?.pin()
+            pinnedContainer = container
+        }
+    }
+
+    override fun onDetach() {
+        pinnedHandle?.release()
+        pinnedHandle = null
+        pinnedContainer = null
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
+        state.positionItem(key, coordinates)
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            val z = if (state.activeKey == key) 10f else 0f
+            placeable.placeRelativeWithLayer(0, 0, zIndex = z) {
+                translationY = state.translation(key)
+            }
+        }
+    }
 }

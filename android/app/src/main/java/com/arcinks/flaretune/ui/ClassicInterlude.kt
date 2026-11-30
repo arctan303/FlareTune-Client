@@ -51,17 +51,24 @@ private fun finiteNonNegative(value: Double?): Double? =
 private fun reliableWordBounds(line: LyricLine): Pair<Double, Double>? {
     if (line.words.isEmpty()) return null
     var prevStart = Double.NEGATIVE_INFINITY
+    var vocalStart = Double.NaN
+    var vocalEnd = Double.NEGATIVE_INFINITY
     for (word in line.words) {
         if (!word.startTimeSeconds.isFinite() || !word.endTimeSeconds.isFinite()) return null
         if (word.startTimeSeconds < 0.0 || word.endTimeSeconds < word.startTimeSeconds) return null
         if (word.startTimeSeconds < prevStart) return null
         prevStart = word.startTimeSeconds
+        if (word.text.isNotBlank()) {
+            if (vocalStart.isNaN()) {
+                vocalStart = word.startTimeSeconds
+            }
+            if (word.endTimeSeconds > vocalEnd) {
+                vocalEnd = word.endTimeSeconds
+            }
+        }
     }
-    val vocalWords = line.words.filter { it.text.isNotBlank() }
-    if (vocalWords.isEmpty()) return null
-    val start = vocalWords.first().startTimeSeconds
-    val end = vocalWords.maxOf { it.endTimeSeconds }
-    return start to end
+    if (vocalStart.isNaN() || vocalEnd == Double.NEGATIVE_INFINITY) return null
+    return vocalStart to vocalEnd
 }
 
 private fun firstVocalStart(line: LyricLine): Double? =

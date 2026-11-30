@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -273,54 +274,64 @@ internal fun FlareSheetHeader(
  */
 @Composable
 internal fun AnimatedTrashIcon(
-    progress: Float,
+    progressProvider: () -> Float,
     armed: Boolean,
-    tint: Color,
+    tintProvider: () -> Color,
     modifier: Modifier = Modifier,
 ) {
-    val lidAngle by animateFloatAsState(
-        targetValue = -36f * progress.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 60),
-        label = "trash_lid",
+    Box(
+        modifier
+            .size(24.dp)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val sx = w / 24f
+                val sy = h / 24f
+                val stroke = Stroke(width = 2.0f * sx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val lidHandleStroke = Stroke(width = 1.9f * sx)
+                val bin = Path().apply {
+                    moveTo(6.2f * sx, 7.2f * sy)
+                    lineTo(7.2f * sx, 19.3f * sy)
+                    quadraticTo(7.35f * sx, 21.0f * sy, 9.0f * sx, 21.0f * sy)
+                    lineTo(15.0f * sx, 21.0f * sy)
+                    quadraticTo(16.65f * sx, 21.0f * sy, 16.8f * sx, 19.3f * sy)
+                    lineTo(17.8f * sx, 7.2f * sy)
+                }
+                val ribLeftStart = Offset(10f * sx, 11f * sy)
+                val ribLeftEnd = Offset(10.3f * sx, 17f * sy)
+                val ribRightStart = Offset(14f * sx, 11f * sy)
+                val ribRightEnd = Offset(13.7f * sx, 17f * sy)
+                val lidPivot = Offset(4.5f * sx, 6.2f * sy)
+                val lidStart = Offset(4.2f * sx, 6.2f * sy)
+                val lidEnd = Offset(19.8f * sx, 6.2f * sy)
+                val handleTopLeft = Offset(9.2f * sx, 3.2f * sy)
+                val handleSize = Size(5.6f * sx, 3.0f * sy)
+                val handleCorner = CornerRadius(1.2f * sx, 1.2f * sy)
+                onDrawBehind {
+                    val tint = tintProvider()
+                    val lidAngle = -36f * progressProvider().coerceIn(0f, 1f)
+                    drawPath(bin, color = tint, style = stroke)
+                    drawLine(tint, ribLeftStart, ribLeftEnd, strokeWidth = 1.9f * sx, cap = StrokeCap.Round)
+                    drawLine(tint, ribRightStart, ribRightEnd, strokeWidth = 1.9f * sx, cap = StrokeCap.Round)
+                    rotate(degrees = lidAngle, pivot = lidPivot) {
+                        drawLine(
+                            color = tint,
+                            start = lidStart,
+                            end = lidEnd,
+                            strokeWidth = 2.1f * sx,
+                            cap = StrokeCap.Round,
+                        )
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = handleTopLeft,
+                            size = handleSize,
+                            cornerRadius = handleCorner,
+                            style = lidHandleStroke,
+                        )
+                    }
+                }
+            },
     )
-    Canvas(modifier.size(24.dp)) {
-        val w = size.width
-        val h = size.height
-        val sx = w / 24f
-        val sy = h / 24f
-        val stroke = Stroke(width = 2.0f * sx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-
-        // Body bin outline + ribs
-        val bin = Path().apply {
-            moveTo(6.2f * sx, 7.2f * sy)
-            lineTo(7.2f * sx, 19.3f * sy)
-            quadraticTo(7.35f * sx, 21.0f * sy, 9.0f * sx, 21.0f * sy)
-            lineTo(15.0f * sx, 21.0f * sy)
-            quadraticTo(16.65f * sx, 21.0f * sy, 16.8f * sx, 19.3f * sy)
-            lineTo(17.8f * sx, 7.2f * sy)
-        }
-        drawPath(bin, color = tint, style = stroke)
-        drawLine(tint, Offset(10f * sx, 11f * sy), Offset(10.3f * sx, 17f * sy), strokeWidth = 1.9f * sx, cap = StrokeCap.Round)
-        drawLine(tint, Offset(14f * sx, 11f * sy), Offset(13.7f * sx, 17f * sy), strokeWidth = 1.9f * sx, cap = StrokeCap.Round)
-
-        // Hinged lid rotating around the left edge of the bin mouth
-        rotate(degrees = lidAngle, pivot = Offset(4.5f * sx, 6.2f * sy)) {
-            drawLine(
-                color = tint,
-                start = Offset(4.2f * sx, 6.2f * sy),
-                end = Offset(19.8f * sx, 6.2f * sy),
-                strokeWidth = 2.1f * sx,
-                cap = StrokeCap.Round,
-            )
-            drawRoundRect(
-                color = tint,
-                topLeft = Offset(9.2f * sx, 3.2f * sy),
-                size = Size(5.6f * sx, 3.0f * sy),
-                cornerRadius = CornerRadius(1.2f * sx, 1.2f * sy),
-                style = Stroke(width = 1.9f * sx),
-            )
-        }
-    }
 }
 
 @Composable
@@ -340,58 +351,57 @@ internal fun FavoriteHeartCover(
     val bgBottom = if (dark) Color(0xFF181619) else Color(0xFFFFFFFF)
     val glowColor = if (dark) Color(0x36FF4D6D) else Color(0x18EF3150)
     val starColor = if (dark) Color(0xFFFF4D6D) else Color(0xFFEF3150)
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val minDim = minOf(w, h)
-        drawRect(
-            brush = Brush.linearGradient(
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val minDim = minOf(w, h)
+            val bgBrush = Brush.linearGradient(
                 colors = listOf(bgTop, bgBottom),
                 start = Offset.Zero,
                 end = Offset(w, h),
-            ),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
+            )
+            val center = Offset(w * 0.5f, h * 0.5f)
+            val glowRadius = (minDim * 0.46f).coerceAtLeast(1f)
+            val glowBrush = Brush.radialGradient(
                 colors = listOf(glowColor, Color.Transparent),
-                center = Offset(w * 0.5f, h * 0.5f),
-                radius = minDim * 0.46f,
-            ),
-            radius = minDim * 0.46f,
-            center = Offset(w * 0.5f, h * 0.5f),
-        )
-        val s = minDim / 256f
-        val ox = (w - minDim) * 0.5f
-        val oy = (h - minDim) * 0.5f
-        val path = Path().apply {
-            moveTo(ox + 129.43f * s, oy + 63.74f * s)
-            lineTo(ox + 144.15f * s, oy + 102.2f * s)
-            quadraticTo(ox + 145.05f * s, oy + 104.54f * s, ox + 147.54f * s, oy + 104.67f * s)
-            lineTo(ox + 188.68f * s, oy + 106.78f * s)
-            quadraticTo(ox + 192.67f * s, oy + 106.99f * s, ox + 189.56f * s, oy + 109.5f * s)
-            lineTo(ox + 157.53f * s, oy + 135.39f * s)
-            quadraticTo(ox + 155.58f * s, oy + 136.96f * s, ox + 156.23f * s, oy + 139.38f * s)
-            lineTo(ox + 166.93f * s, oy + 179.15f * s)
-            quadraticTo(ox + 167.97f * s, oy + 183.01f * s, ox + 164.62f * s, oy + 180.83f * s)
-            lineTo(ox + 130.1f * s, oy + 158.36f * s)
-            quadraticTo(ox + 128f * s, oy + 157f * s, ox + 125.9f * s, oy + 158.36f * s)
-            lineTo(ox + 91.38f * s, oy + 180.83f * s)
-            quadraticTo(ox + 88.03f * s, oy + 183.01f * s, ox + 89.07f * s, oy + 179.15f * s)
-            lineTo(ox + 99.77f * s, oy + 139.38f * s)
-            quadraticTo(ox + 100.42f * s, oy + 136.96f * s, ox + 98.47f * s, oy + 135.39f * s)
-            lineTo(ox + 66.44f * s, oy + 109.5f * s)
-            quadraticTo(ox + 63.33f * s, oy + 106.99f * s, ox + 67.32f * s, oy + 106.78f * s)
-            lineTo(ox + 108.46f * s, oy + 104.67f * s)
-            quadraticTo(ox + 110.95f * s, oy + 104.54f * s, ox + 111.85f * s, oy + 102.2f * s)
-            lineTo(ox + 126.57f * s, oy + 63.74f * s)
-            quadraticTo(ox + 128f * s, oy + 60f * s, ox + 129.43f * s, oy + 63.74f * s)
-            close()
-        }
-        drawPath(
-            path = path,
-            color = starColor,
-        )
-    }
+                center = center,
+                radius = glowRadius,
+            )
+            val s = minDim / 256f
+            val ox = (w - minDim) * 0.5f
+            val oy = (h - minDim) * 0.5f
+            val path = Path().apply {
+                moveTo(ox + 129.43f * s, oy + 63.74f * s)
+                lineTo(ox + 144.15f * s, oy + 102.2f * s)
+                quadraticTo(ox + 145.05f * s, oy + 104.54f * s, ox + 147.54f * s, oy + 104.67f * s)
+                lineTo(ox + 188.68f * s, oy + 106.78f * s)
+                quadraticTo(ox + 192.67f * s, oy + 106.99f * s, ox + 189.56f * s, oy + 109.5f * s)
+                lineTo(ox + 157.53f * s, oy + 135.39f * s)
+                quadraticTo(ox + 155.58f * s, oy + 136.96f * s, ox + 156.23f * s, oy + 139.38f * s)
+                lineTo(ox + 166.93f * s, oy + 179.15f * s)
+                quadraticTo(ox + 167.97f * s, oy + 183.01f * s, ox + 164.62f * s, oy + 180.83f * s)
+                lineTo(ox + 130.1f * s, oy + 158.36f * s)
+                quadraticTo(ox + 128f * s, oy + 157f * s, ox + 125.9f * s, oy + 158.36f * s)
+                lineTo(ox + 91.38f * s, oy + 180.83f * s)
+                quadraticTo(ox + 88.03f * s, oy + 183.01f * s, ox + 89.07f * s, oy + 179.15f * s)
+                lineTo(ox + 99.77f * s, oy + 139.38f * s)
+                quadraticTo(ox + 100.42f * s, oy + 136.96f * s, ox + 98.47f * s, oy + 135.39f * s)
+                lineTo(ox + 66.44f * s, oy + 109.5f * s)
+                quadraticTo(ox + 63.33f * s, oy + 106.99f * s, ox + 67.32f * s, oy + 106.78f * s)
+                lineTo(ox + 108.46f * s, oy + 104.67f * s)
+                quadraticTo(ox + 110.95f * s, oy + 104.54f * s, ox + 111.85f * s, oy + 102.2f * s)
+                lineTo(ox + 126.57f * s, oy + 63.74f * s)
+                quadraticTo(ox + 128f * s, oy + 60f * s, ox + 129.43f * s, oy + 63.74f * s)
+                close()
+            }
+            onDrawBehind {
+                drawRect(brush = bgBrush)
+                drawCircle(brush = glowBrush, radius = glowRadius, center = center)
+                drawPath(path = path, color = starColor)
+            }
+        },
+    )
 }
 
 /**
@@ -407,50 +417,50 @@ internal fun DownloadedCover(
     val bgBottom = if (dark) Color(0xFF141917) else Color(0xFFFFFFFF)
     val glowColor = if (dark) Color(0x3226D06C) else Color(0x16159D56)
     val accent = if (dark) Color(0xFF26D06C) else Color(0xFF159D56)
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val minDim = minOf(w, h)
-        drawRect(
-            brush = Brush.linearGradient(
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val minDim = minOf(w, h)
+            val bgBrush = Brush.linearGradient(
                 colors = listOf(bgTop, bgBottom),
                 start = Offset.Zero,
                 end = Offset(w, h),
-            ),
-        )
-        drawCircle(
-            brush = Brush.radialGradient(
+            )
+            val center = Offset(w * 0.5f, h * 0.5f)
+            val glowRadius = (minDim * 0.46f).coerceAtLeast(1f)
+            val glowBrush = Brush.radialGradient(
                 colors = listOf(glowColor, Color.Transparent),
-                center = Offset(w * 0.5f, h * 0.5f),
-                radius = minDim * 0.46f,
-            ),
-            radius = minDim * 0.46f,
-            center = Offset(w * 0.5f, h * 0.5f),
-        )
-        val s = minDim / 256f
-        val ox = (w - minDim) * 0.5f
-        val oy = (h - minDim) * 0.5f
-        val stroke = Stroke(width = 16f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
-
-        val arrowPath = Path().apply {
-            moveTo(ox + 128f * s, oy + 66f * s)
-            lineTo(ox + 128f * s, oy + 148f * s)
-            moveTo(ox + 92f * s, oy + 116f * s)
-            lineTo(ox + 128f * s, oy + 152f * s)
-            lineTo(ox + 164f * s, oy + 116f * s)
-        }
-        drawPath(path = arrowPath, color = accent, style = stroke)
-
-        val trayPath = Path().apply {
-            moveTo(ox + 76f * s, oy + 162f * s)
-            lineTo(ox + 76f * s, oy + 174f * s)
-            quadraticTo(ox + 76f * s, oy + 186f * s, ox + 88f * s, oy + 186f * s)
-            lineTo(ox + 168f * s, oy + 186f * s)
-            quadraticTo(ox + 180f * s, oy + 186f * s, ox + 180f * s, oy + 174f * s)
-            lineTo(ox + 180f * s, oy + 162f * s)
-        }
-        drawPath(path = trayPath, color = accent, style = stroke)
-    }
+                center = center,
+                radius = glowRadius,
+            )
+            val s = minDim / 256f
+            val ox = (w - minDim) * 0.5f
+            val oy = (h - minDim) * 0.5f
+            val stroke = Stroke(width = 16f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val arrowPath = Path().apply {
+                moveTo(ox + 128f * s, oy + 66f * s)
+                lineTo(ox + 128f * s, oy + 148f * s)
+                moveTo(ox + 92f * s, oy + 116f * s)
+                lineTo(ox + 128f * s, oy + 152f * s)
+                lineTo(ox + 164f * s, oy + 116f * s)
+            }
+            val trayPath = Path().apply {
+                moveTo(ox + 76f * s, oy + 162f * s)
+                lineTo(ox + 76f * s, oy + 174f * s)
+                quadraticTo(ox + 76f * s, oy + 186f * s, ox + 88f * s, oy + 186f * s)
+                lineTo(ox + 168f * s, oy + 186f * s)
+                quadraticTo(ox + 180f * s, oy + 186f * s, ox + 180f * s, oy + 174f * s)
+                lineTo(ox + 180f * s, oy + 162f * s)
+            }
+            onDrawBehind {
+                drawRect(brush = bgBrush)
+                drawCircle(brush = glowBrush, radius = glowRadius, center = center)
+                drawPath(path = arrowPath, color = accent, style = stroke)
+                drawPath(path = trayPath, color = accent, style = stroke)
+            }
+        },
+    )
 }
 
 /**
@@ -511,8 +521,9 @@ internal fun PlaylistCoverArt(
                 )
             }
             loader != null && !customCoverUrl.isNullOrBlank() -> {
+                val customReq = rememberCoverImageRequestPx(customCoverUrl, loader, PlayerPrewarmArtworkPx)
                 AsyncImage(
-                    model = customCoverUrl,
+                    model = customReq,
                     imageLoader = loader,
                     contentDescription = name,
                     contentScale = ContentScale.Crop,
@@ -520,20 +531,25 @@ internal fun PlaylistCoverArt(
                 )
             }
             loader != null && validPreviews.size >= 4 -> {
+                val tile0 = rememberCoverImageRequestPx(validPreviews[0], loader, ThumbArtworkPx)
+                val tile1 = rememberCoverImageRequestPx(validPreviews[1], loader, ThumbArtworkPx)
+                val tile2 = rememberCoverImageRequestPx(validPreviews[2], loader, ThumbArtworkPx)
+                val tile3 = rememberCoverImageRequestPx(validPreviews[3], loader, ThumbArtworkPx)
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        AsyncImage(validPreviews[0], null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
-                        AsyncImage(validPreviews[1], null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        AsyncImage(tile0, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        AsyncImage(tile1, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
                     }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        AsyncImage(validPreviews[2], null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
-                        AsyncImage(validPreviews[3], null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        AsyncImage(tile2, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        AsyncImage(tile3, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
                     }
                 }
             }
             loader != null && validPreviews.isNotEmpty() -> {
+                val firstReq = rememberCoverImageRequestPx(validPreviews.first(), loader, PlayerPrewarmArtworkPx)
                 AsyncImage(
-                    model = validPreviews.first(),
+                    model = firstReq,
                     imageLoader = loader,
                     contentDescription = name,
                     contentScale = ContentScale.Crop,
@@ -650,7 +666,7 @@ private fun UnifiedSongSectionListContent(
         contentPadding = PaddingValues(horizontal = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        itemsIndexed(columns, key = { colIdx, col -> "col_${colIdx}_${col.firstOrNull()?.id}" }) { colIdx, columnSongs ->
+        itemsIndexed(columns, key = { colIdx, _ -> "col_$colIdx" }) { colIdx, columnSongs ->
             Column(
                 Modifier.width(columnWidth),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1329,9 +1345,10 @@ internal fun PlayHistoryPage(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(ClientIcons.Artist, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        if (!cover.isNullOrBlank() && loader != null) {
+                                        val artistCoverReq = rememberCoverImageRequest(cover, loader, 48.dp)
+                                        if (artistCoverReq != null && loader != null) {
                                             AsyncImage(
-                                                model = cover,
+                                                model = artistCoverReq,
                                                 contentDescription = null,
                                                 imageLoader = loader,
                                                 contentScale = ContentScale.Crop,
@@ -1934,6 +1951,8 @@ internal fun MarqueeFadedText(
         }
     }
 
+    val fadeBrushCache = remember { MarqueeFadeBrushCache() }
+
     Layout(
         modifier = modifier
             .fillMaxWidth()
@@ -1956,13 +1975,15 @@ internal fun MarqueeFadedText(
                             val leftFrac = (maxLeftPx / size.width).coerceIn(0.005f, 0.25f)
                             val rightFrac = (maxRightPx / size.width).coerceIn(0.005f, 0.30f)
                             val safeRightStart = (1f - rightFrac).coerceAtLeast(leftFrac + 0.01f)
+                            val brush = fadeBrushCache.resolve(
+                                width = size.width,
+                                leftFrac = leftFrac,
+                                rightStart = safeRightStart,
+                                leftStrength = leftStrength,
+                                rightStrength = rightStrength,
+                            )
                             drawRect(
-                                brush = Brush.horizontalGradient(
-                                    0f to Color.Black.copy(alpha = 1f - leftStrength),
-                                    leftFrac to Color.Black,
-                                    safeRightStart to Color.Black,
-                                    1f to Color.Black.copy(alpha = 1f - rightStrength),
-                                ),
+                                brush = brush,
                                 blendMode = BlendMode.DstIn,
                             )
                         }
@@ -2010,5 +2031,45 @@ internal fun MarqueeFadedText(
         layout(containerW, placeable.height) {
             placeable.placeRelative(0, 0)
         }
+    }
+}
+
+private class MarqueeFadeBrushCache {
+    private var lastWidth = Float.NaN
+    private var lastLeftFrac = Float.NaN
+    private var lastRightStart = Float.NaN
+    private var lastLeftStrength = Float.NaN
+    private var lastRightStrength = Float.NaN
+    private var cached: Brush? = null
+
+    fun resolve(
+        width: Float,
+        leftFrac: Float,
+        rightStart: Float,
+        leftStrength: Float,
+        rightStrength: Float,
+    ): Brush {
+        val current = cached
+        if (
+            current != null &&
+            width == lastWidth &&
+            leftFrac == lastLeftFrac &&
+            rightStart == lastRightStart &&
+            kotlin.math.abs(leftStrength - lastLeftStrength) < 0.004f &&
+            kotlin.math.abs(rightStrength - lastRightStrength) < 0.004f
+        ) {
+            return current
+        }
+        lastWidth = width
+        lastLeftFrac = leftFrac
+        lastRightStart = rightStart
+        lastLeftStrength = leftStrength
+        lastRightStrength = rightStrength
+        return Brush.horizontalGradient(
+            0f to Color.Black.copy(alpha = 1f - leftStrength),
+            leftFrac to Color.Black,
+            rightStart to Color.Black,
+            1f to Color.Black.copy(alpha = 1f - rightStrength),
+        ).also { cached = it }
     }
 }

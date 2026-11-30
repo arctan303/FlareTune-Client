@@ -96,11 +96,6 @@ internal object LyricMotionSpecs {
         delay = 0,
         easing = FastOutSlowInEasing,
     )
-    val BlurFloatTween = FloatTweenSpec(
-        duration = 300,
-        delay = 0,
-        easing = FastOutSlowInEasing,
-    )
 }
 
 /**
@@ -364,23 +359,20 @@ internal class LyricsSpringLayoutController {
         initialPushYPx: Float,
         initialScale: Float,
         initialOpacity: Float,
-        initialBlurPx: Float,
     ) {
         val yTrack = ScalarTrack(initialY, LyricMotionSpecs.SCROLL_DEADZONE_PX)
         val pushYTrack = ScalarTrack(initialPushYPx, LyricMotionSpecs.SCROLL_DEADZONE_PX)
         val scaleTrack = ScalarTrack(initialScale, 0.001f)
         val opacityTrack = ScalarTrack(initialOpacity, 0.004f)
-        val blurTrack = ScalarTrack(initialBlurPx, 0.1f)
 
         val displayY: Float get() = yTrack.current
         val displayPushYPx: Float get() = pushYTrack.current
         val displayScale: Float get() = scaleTrack.current
         val displayOpacity: Float get() = opacityTrack.current
-        val displayBlurPx: Float get() = blurTrack.current
 
         val isActive: Boolean
             get() = yTrack.isActive || pushYTrack.isActive || scaleTrack.isActive ||
-                opacityTrack.isActive || blurTrack.isActive
+                opacityTrack.isActive
     }
 
     private val measuredHeights = HashMap<Any, Float>()
@@ -388,7 +380,6 @@ internal class LyricsSpringLayoutController {
     private val lastSolvedY = HashMap<Any, Float>()
     private val lastSolvedScale = HashMap<Any, Float>()
     private val lastSolvedOpacity = HashMap<Any, Float>()
-    private val lastSolvedBlurPx = HashMap<Any, Float>()
     private val lastSolvedPushYPx = HashMap<Any, Float>()
 
     private var scrollOffsetPx = 0f
@@ -470,7 +461,6 @@ internal class LyricsSpringLayoutController {
         targets: List<LyricsSpringLayoutTarget>,
         presentations: List<LyricLinePresentation>,
         pushYPxList: List<Float>,
-        blurPxList: List<Float>,
         scene: LyricsMotionScene,
         animatorsEnabled: Boolean,
         visibleIndices: Set<Int>,
@@ -489,7 +479,6 @@ internal class LyricsSpringLayoutController {
             val target = targets[idx]
             val presentation = presentations[idx]
             val pushYPx = pushYPxList[idx]
-            val blurPx = blurPxList[idx]
             val delayNanos = if (effectiveScene == LyricsMotionScene.LINE_ADVANCE) {
                 (target.delaySeconds * 1_000_000_000f).toLong().coerceAtLeast(0L)
             } else {
@@ -504,8 +493,7 @@ internal class LyricsSpringLayoutController {
                 val initPush = if (instantPosition) pushYPx else (lastSolvedPushYPx[key] ?: pushYPx)
                 val initScale = if (instantPosition) target.scale else (lastSolvedScale[key] ?: target.scale)
                 val initOpacity = if (instantPosition) presentation.opacity else (lastSolvedOpacity[key] ?: presentation.opacity)
-                val initBlur = if (instantPosition) blurPx else (lastSolvedBlurPx[key] ?: blurPx)
-                RowVisualState(initY, initPush, initScale, initOpacity, initBlur).also {
+                RowVisualState(initY, initPush, initScale, initOpacity).also {
                     rowStates[key] = it
                 }
             }
@@ -534,12 +522,6 @@ internal class LyricsSpringLayoutController {
                 instant = instantPosition,
                 tween = true,
             )
-            state.blurTrack.setTarget(
-                newTarget = blurPx,
-                delayNanos = delayNanos,
-                instant = instantPosition,
-                tween = true,
-            )
         }
 
         // Remove stale settled row states that are no longer needed.
@@ -555,14 +537,12 @@ internal class LyricsSpringLayoutController {
         lastSolvedY.clear()
         lastSolvedScale.clear()
         lastSolvedOpacity.clear()
-        lastSolvedBlurPx.clear()
         lastSolvedPushYPx.clear()
         for (i in targets.indices) {
             val k = keys[i]
             lastSolvedY[k] = targets[i].y
             lastSolvedScale[k] = targets[i].scale
             lastSolvedOpacity[k] = presentations[i].opacity
-            lastSolvedBlurPx[k] = blurPxList[i]
             lastSolvedPushYPx[k] = pushYPxList[i]
         }
 
@@ -581,7 +561,6 @@ internal class LyricsSpringLayoutController {
             state.pushYTrack.step(frameNanos, LyricMotionSpecs.PositionFloatSpring, LyricMotionSpecs.ResizeFloatTween)
             state.scaleTrack.step(frameNanos, LyricMotionSpecs.ScaleFloatSpring, LyricMotionSpecs.ResizeFloatTween)
             state.opacityTrack.step(frameNanos, LyricMotionSpecs.OpacityFloatTween, LyricMotionSpecs.OpacityFloatTween)
-            state.blurTrack.step(frameNanos, LyricMotionSpecs.BlurFloatTween, LyricMotionSpecs.BlurFloatTween)
         }
     }
 
@@ -606,7 +585,6 @@ internal class LyricsSpringLayoutController {
         lastSolvedY.clear()
         lastSolvedScale.clear()
         lastSolvedOpacity.clear()
-        lastSolvedBlurPx.clear()
         lastSolvedPushYPx.clear()
         scrollOffsetPx = 0f
         limits = LyricsScrollOffsetLimits(0f, 0f)

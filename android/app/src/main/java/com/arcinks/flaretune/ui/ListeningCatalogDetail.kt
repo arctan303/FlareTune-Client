@@ -490,9 +490,10 @@ private fun PlaylistRow(
                     .background(MaterialTheme.colorScheme.surfaceContainer),
                 contentAlignment = Alignment.Center,
             ) {
-                if (loader != null && !coverUrl.isNullOrBlank()) {
+                val cardCoverReq = rememberCoverImageRequest(coverUrl, loader, 56.dp)
+                if (loader != null && cardCoverReq != null) {
                     AsyncImage(
-                        model = coverUrl,
+                        model = cardCoverReq,
                         imageLoader = loader,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
@@ -551,11 +552,12 @@ private fun PlaylistDetailHeader(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
+            val headerCoverReq = rememberCoverImageRequest(coverUrl, loader, 72.dp)
             if (playlist.kind == "favorite") {
                 FavoriteHeartCover(Modifier.fillMaxSize())
-            } else if (loader != null && !coverUrl.isNullOrBlank()) {
+            } else if (loader != null && headerCoverReq != null) {
                 AsyncImage(
-                    model = coverUrl,
+                    model = headerCoverReq,
                     imageLoader = loader,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,

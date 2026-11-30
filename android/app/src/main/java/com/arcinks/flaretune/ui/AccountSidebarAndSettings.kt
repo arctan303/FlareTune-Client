@@ -172,9 +172,10 @@ internal fun AccountAvatarBadge(
             fontWeight = FontWeight.Bold,
             color = fgColor,
         )
-        if (loader != null && !avatarUrl.isNullOrBlank()) {
+        val avatarRequest = rememberCoverImageRequest(avatarUrl, loader, size)
+        if (loader != null && avatarRequest != null) {
             AsyncImage(
-                model = avatarUrl,
+                model = avatarRequest,
                 imageLoader = loader,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
@@ -259,7 +260,6 @@ internal fun SpotifyAccountDrawer(
     val containerColor = if (dark) Color(0xFF1F1F1F) else MaterialTheme.colorScheme.surfaceContainer
     val dividerColor = if (dark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     val drawerShape = if (tabletMode) RoundedCornerShape(18.dp) else RoundedCornerShape(0.dp)
-    val sleepSubtitle = rememberLiveSleepTimerSubtitle()
 
     val accountName = state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
     val activeSummary = state.savedAccounts.firstOrNull { it.active }
@@ -416,11 +416,7 @@ internal fun SpotifyAccountDrawer(
                     onOpenHistory()
                 },
             )
-            DrawerMenuItem(
-                icon = ClientIcons.SleepTimer,
-                label = stringResource(R.string.ft_drawer_sleep_timer),
-                subtitle = sleepSubtitle,
-                tag = "drawer_sleep_timer",
+            DrawerSleepTimerMenuItem(
                 onClick = {
                     onClose()
                     onOpenSleepTimer()
@@ -447,6 +443,34 @@ internal fun SpotifyAccountDrawer(
             )
         }
     }
+}
+
+@Composable
+private fun DrawerSleepTimerMenuItem(
+    onClick: () -> Unit,
+) {
+    val sleepSubtitle = rememberLiveSleepTimerSubtitle()
+    DrawerMenuItem(
+        icon = ClientIcons.SleepTimer,
+        label = stringResource(R.string.ft_drawer_sleep_timer),
+        subtitle = sleepSubtitle,
+        tag = "drawer_sleep_timer",
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun SettingsSleepTimerRow(
+    onClick: () -> Unit,
+) {
+    val sleepSubtitle = rememberLiveSleepTimerSubtitle()
+    SettingsActionRow(
+        icon = ClientIcons.SleepTimer,
+        title = stringResource(R.string.ft_drawer_sleep_timer),
+        subtitle = sleepSubtitle ?: stringResource(R.string.ft_settings_sleep_fade_note),
+        tag = "settings_sleep_timer",
+        onClick = onClick,
+    )
 }
 
 @Composable
@@ -854,7 +878,6 @@ internal fun SettingsScreen(
         avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
     val versionName = BuildConfig.VERSION_NAME.ifBlank { "FlareTune" }
-    val sleepSubtitle = rememberLiveSleepTimerSubtitle()
 
     BoxWithConstraints(
         Modifier
@@ -990,7 +1013,6 @@ internal fun SettingsScreen(
                                                 actions = actions,
                                                 listeningInteractions = listeningInteractions,
                                                 versionName = versionName,
-                                                sleepSubtitle = sleepSubtitle,
                                                 onOpenSleepTimer = onOpenSleepTimer,
                                                 onOpenDownloads = onOpenDownloads,
                                                 onShowAvatarViewer = { showAvatarViewer = true },
@@ -1040,7 +1062,6 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         listeningInteractions = listeningInteractions,
                                         versionName = versionName,
-                                        sleepSubtitle = sleepSubtitle,
                                         onOpenSleepTimer = onOpenSleepTimer,
                                         onOpenDownloads = onOpenDownloads,
                                         onShowAvatarViewer = { showAvatarViewer = true },
@@ -1752,7 +1773,6 @@ private fun SettingsDetailPane(
     actions: ClientActions,
     listeningInteractions: ListeningInteractions?,
     versionName: String,
-    sleepSubtitle: String?,
     onOpenSleepTimer: () -> Unit,
     onOpenDownloads: () -> Unit,
     onShowAvatarViewer: () -> Unit,
@@ -2010,13 +2030,7 @@ private fun SettingsDetailPane(
                     tag = "settings_keep_screen_on_switch",
                 )
                 SettingsDivider()
-                SettingsActionRow(
-                    icon = ClientIcons.SleepTimer,
-                    title = stringResource(R.string.ft_drawer_sleep_timer),
-                    subtitle = sleepSubtitle ?: stringResource(R.string.ft_settings_sleep_fade_note),
-                    tag = "settings_sleep_timer",
-                    onClick = onOpenSleepTimer,
-                )
+                SettingsSleepTimerRow(onClick = onOpenSleepTimer)
             }
         }
 

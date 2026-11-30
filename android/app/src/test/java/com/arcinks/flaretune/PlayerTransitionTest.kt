@@ -26,43 +26,38 @@ import org.robolectric.annotation.Config
 class PlayerTransitionTest {
 
     @Test
-    fun wideMorphingWindowShapeInterpolatesFromMiniBarToFullScreenReversibly() {
+    fun computeWideWindowRectInterpolatesFromMiniBarToFullScreenReversibly() {
         val registry = PlayerTransitionRegistry().apply {
             miniBarBounds = Rect(760f, 700f, 1180f, 778f)
             miniBarCornerDp = 22.dp
         }
-        var progress = 0f
-        val shape = WideMorphingWindowShape(registry) { progress }
         val fullSize = Size(1280f, 800f)
         val density = Density(1f)
 
-        val startOutline = shape.createOutline(fullSize, LayoutDirection.Ltr, density) as Outline.Rounded
-        assertEquals(760f, startOutline.roundRect.left, 0.5f)
-        assertEquals(700f, startOutline.roundRect.top, 0.5f)
-        assertEquals(1180f, startOutline.roundRect.right, 0.5f)
-        assertEquals(778f, startOutline.roundRect.bottom, 0.5f)
-        assertEquals(22f, startOutline.roundRect.topLeftCornerRadius.x, 0.5f)
+        val (startRect, startCorner) = computeWideWindowRect(fullSize, density, registry, 0f)
+        assertEquals(760f, startRect.left, 0.5f)
+        assertEquals(700f, startRect.top, 0.5f)
+        assertEquals(1180f, startRect.right, 0.5f)
+        assertEquals(778f, startRect.bottom, 0.5f)
+        assertEquals(22f, startCorner, 0.5f)
 
-        progress = 0.5f
-        val midOutline = shape.createOutline(fullSize, LayoutDirection.Ltr, density) as Outline.Rounded
-        assertTrue(midOutline.roundRect.left in 1f..759f)
-        assertTrue(midOutline.roundRect.top in 1f..699f)
-        assertTrue(midOutline.roundRect.right in 1181f..1279f)
-        assertTrue(midOutline.roundRect.bottom in 779f..799f)
-        assertTrue(midOutline.roundRect.topLeftCornerRadius.x in 1f..21f)
+        val (midRect, midCorner) = computeWideWindowRect(fullSize, density, registry, 0.5f)
+        assertTrue(midRect.left in 1f..759f)
+        assertTrue(midRect.top in 1f..699f)
+        assertTrue(midRect.right in 1181f..1279f)
+        assertTrue(midRect.bottom in 779f..799f)
+        assertTrue(midCorner in 1f..21f)
 
-        progress = 1f
-        val endOutline = shape.createOutline(fullSize, LayoutDirection.Ltr, density) as Outline.Rounded
-        assertEquals(0f, endOutline.roundRect.left, 0.5f)
-        assertEquals(0f, endOutline.roundRect.top, 0.5f)
-        assertEquals(1280f, endOutline.roundRect.right, 0.5f)
-        assertEquals(800f, endOutline.roundRect.bottom, 0.5f)
-        assertEquals(0f, endOutline.roundRect.topLeftCornerRadius.x, 0.5f)
+        val (endRect, endCorner) = computeWideWindowRect(fullSize, density, registry, 1f)
+        assertEquals(0f, endRect.left, 0.5f)
+        assertEquals(0f, endRect.top, 0.5f)
+        assertEquals(1280f, endRect.right, 0.5f)
+        assertEquals(800f, endRect.bottom, 0.5f)
+        assertEquals(0f, endCorner, 0.5f)
 
-        // Reversible return back to miniBarBounds
-        progress = 0f
-        val reversedOutline = shape.createOutline(fullSize, LayoutDirection.Ltr, density) as Outline.Rounded
-        assertEquals(startOutline.roundRect, reversedOutline.roundRect)
+        val (reversedRect, reversedCorner) = computeWideWindowRect(fullSize, density, registry, 0f)
+        assertEquals(startRect, reversedRect)
+        assertEquals(startCorner, reversedCorner, 0.01f)
     }
 
     @Test
@@ -184,15 +179,15 @@ class PlayerTransitionTest {
     }
 
     @Test
-    fun compactPlayerSettleTweenPreserves300msTapAndShortensGestureReleases() {
-        val tapSpec = compactPlayerSettleTween(remainingFraction = 1f, initialVelocity = 0f)
-        assertEquals(300, tapSpec.durationMillis)
-
-        val partialSpec = compactPlayerSettleTween(remainingFraction = 0.5f, initialVelocity = 0f)
-        assertTrue(partialSpec.durationMillis in 140..160)
-
-        val fastFlingSpec = compactPlayerSettleTween(remainingFraction = 0.6f, initialVelocity = -6f)
-        assertTrue(fastFlingSpec.durationMillis in 110 until partialSpec.durationMillis)
+    fun flareMotionSpecsMaintainRestrainedTimingsAndCriticallyDampedSprings() {
+        assertTrue(FlareMotion.Fast in 120..180)
+        assertTrue(FlareMotion.Standard in 200..260)
+        assertTrue(FlareMotion.PageEnter in 240..300)
+        assertTrue(FlareMotion.PageExit in 180..250)
+        assertTrue(FlareMotion.SnappyFloatSpring.dampingRatio >= 0.9f)
+        assertTrue(FlareMotion.GentleFloatSpring.dampingRatio >= 0.9f)
+        assertEquals(0f, FlareMotion.StandardDecelerate.transform(0f), 0.001f)
+        assertEquals(1f, FlareMotion.StandardDecelerate.transform(1f), 0.001f)
     }
 
     @Test

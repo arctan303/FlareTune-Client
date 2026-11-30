@@ -42,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
@@ -238,14 +239,15 @@ internal fun ListeningArtistCard(artist: Artist, loader: ImageLoader?, modifier:
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         val imageUrl = artist.photoUrl ?: artist.coverUrl
+        val artistImageReq = rememberCoverImageRequest(imageUrl, loader, 112.dp)
         Box(
             Modifier.size(112.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
             Icon(ClientIcons.Artist, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (loader != null && !imageUrl.isNullOrBlank()) {
+            if (loader != null && artistImageReq != null) {
                 AsyncImage(
-                    model = imageUrl,
+                    model = artistImageReq,
                     imageLoader = loader,
                     contentDescription = artist.name,
                     contentScale = ContentScale.Crop,
@@ -352,7 +354,7 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
     val scrolledPastHero by remember(subview) {
         derivedStateOf { subview != "overview" || listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 260 }
     }
-    val topBarAlpha by animateFloatAsState(
+    val topBarAlphaState = animateFloatAsState(
         targetValue = if (scrolledPastHero) 0.94f else 0f,
         animationSpec = tween(180),
         label = "artist_bar_alpha",
@@ -427,9 +429,10 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Icon(ClientIcons.Artist, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                if (loader != null && !heroImageUrl.isNullOrBlank()) {
+                                                val splitHeroReq = rememberCoverImageRequest(heroImageUrl, loader, 116.dp)
+                                                if (loader != null && splitHeroReq != null) {
                                                     AsyncImage(
-                                                        model = heroImageUrl,
+                                                        model = splitHeroReq,
                                                         imageLoader = loader,
                                                         contentDescription = artist.name,
                                                         contentScale = ContentScale.Crop,
@@ -532,9 +535,10 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                         ) {
                         item(key = "artist-hero") {
                             Box(Modifier.fillMaxWidth().height(316.dp + topInset)) {
-                                if (loader != null && !heroImageUrl.isNullOrBlank()) {
+                                val heroCoverReq = rememberCoverImageRequestPx(heroImageUrl, loader, PlayerPrewarmArtworkPx)
+                                if (loader != null && heroCoverReq != null) {
                                     AsyncImage(
-                                        model = heroImageUrl,
+                                        model = heroCoverReq,
                                         imageLoader = loader,
                                         contentDescription = artist.name,
                                         contentScale = ContentScale.Crop,
@@ -698,7 +702,12 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                     // Overlay floating/sticky bar over hero
                     Row(
                         Modifier.fillMaxWidth()
-                            .background(bgColor.copy(alpha = topBarAlpha))
+                            .drawBehind {
+                                val alpha = topBarAlphaState.value
+                                if (alpha > 0.001f) {
+                                    drawRect(bgColor.copy(alpha = alpha))
+                                }
+                            }
                             .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1103,20 +1112,28 @@ internal fun ListeningSearchPage(
     val songNotice = state.notice.browseNotice()
     val artistNotice = state.artistsNotice.browseNotice()
     val albumNotice = state.albumSearchNotice.browseNotice()
-    val songCoverLookup = remember(state.songs, state.discoverySongs, state.playHistory) {
-        (state.songs + state.discoverySongs + state.playHistory)
-            .filter { !it.coverUrl.isNullOrBlank() }
-            .associate { it.id to it.coverUrl!! }
+    val songCoverLookup = remember(activeSearching, state.songs, state.discoverySongs, state.playHistory) {
+        if (activeSearching) {
+            emptyMap()
+        } else {
+            (state.songs + state.discoverySongs + state.playHistory)
+                .filter { !it.coverUrl.isNullOrBlank() }
+                .associate { it.id to it.coverUrl!! }
+        }
     }
-    val artistCoverLookup = remember(state.artists, state.spotlightArtist) {
-        buildMap {
-            state.artists.forEach { a ->
-                val url = a.photoUrl ?: a.coverUrl
-                if (!url.isNullOrBlank()) put(a.name.lowercase(), url)
-            }
-            state.spotlightArtist?.let { s ->
-                val url = s.photoUrl ?: s.coverUrl
-                if (!url.isNullOrBlank()) put(s.artist.lowercase(), url)
+    val artistCoverLookup = remember(activeSearching, state.artists, state.spotlightArtist) {
+        if (activeSearching) {
+            emptyMap()
+        } else {
+            buildMap {
+                state.artists.forEach { a ->
+                    val url = a.photoUrl ?: a.coverUrl
+                    if (!url.isNullOrBlank()) put(a.name.lowercase(), url)
+                }
+                state.spotlightArtist?.let { s ->
+                    val url = s.photoUrl ?: s.coverUrl
+                    if (!url.isNullOrBlank()) put(s.artist.lowercase(), url)
+                }
             }
         }
     }
@@ -1824,9 +1841,10 @@ private fun RecentSearchEntityCard(
                     Modifier.size(30.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (loader != null && !coverUrl.isNullOrBlank()) {
+                val entityCoverReq = rememberCoverImageRequest(coverUrl, loader, 80.dp)
+                if (loader != null && entityCoverReq != null) {
                     AsyncImage(
-                        model = coverUrl,
+                        model = entityCoverReq,
                         imageLoader = loader,
                         contentDescription = entry.name,
                         contentScale = ContentScale.Crop,
@@ -2016,108 +2034,157 @@ internal fun ListeningLibraryOverview(
     val personalLibraryNotice = state.personalLibraryNotice.browseNotice()
     val networkRequired = stringResource(R.string.ft_offline_needs_network)
     val useMixedSort = mixed != null && filter != LibraryItemKind.PLAYLIST
-    val downloadsEntry = LibraryRowModel(
-        key = "downloads-entry",
-        name = stringResource(R.string.ft_offline_downloaded),
-        subtitle = pluralStringResource(R.plurals.ft_listening_tracks_count, state.offline.downloadedSongs.size, state.offline.downloadedSongs.size),
-        customCoverUrl = null,
-        previewCovers = emptyList(),
-        isFavorite = false,
-        isDownloaded = true,
-        cardTag = "library_downloads",
-        moreTag = null,
-        onOpen = onOpenDownloads,
-        onMore = null,
+    val downloadsTitle = stringResource(R.string.ft_offline_downloaded)
+    val downloadsSubtitle = pluralStringResource(
+        R.plurals.ft_listening_tracks_count,
+        state.offline.downloadedSongs.size,
+        state.offline.downloadedSongs.size,
     )
-    val playlistRows = buildList {
-        if (playlists.none { it.kind == "favorite" }) {
-            add(
-                LibraryRowModel(
-                    key = "favorite-entry",
-                    name = stringResource(R.string.ft_liked_songs),
-                    subtitle = pluralStringResourceText(state.favoriteSongs.size),
-                    customCoverUrl = state.latestFavoriteCoverUrl,
-                    previewCovers = state.favoriteSongs.mapNotNull { it.coverUrl }.distinct().take(4),
-                    isFavorite = true,
-                    cardTag = "library_tab_favorites",
-                    moreTag = null,
-                    onOpen = { actions.selectTab(LibraryTab.FAVORITES) },
-                    onMore = null,
-                ),
-            )
-        }
-        playlists.forEach { playlist ->
-            add(
-                LibraryRowModel(
-                    key = playlist.id,
-                    name = playlist.displayName(),
-                    subtitle = pluralStringResource(R.plurals.ft_listening_tracks_count, playlist.songCount, playlist.songCount),
-                    customCoverUrl = state.offline.playlistCover(playlist.customCoverUrl),
-                    previewCovers = playlist.previewCovers.mapNotNull(state.offline::playlistCover),
-                    isFavorite = playlist.kind == "favorite",
-                    cardTag = if (playlist.kind == "favorite") "library_tab_favorites" else "library_playlist_" + playlist.id,
-                    moreTag = "playlist_more_" + playlist.id,
-                    onOpen = { actions.openPlaylist(playlist) },
-                    onMore = { interaction?.playlist?.invoke(playlist) },
-                ),
-            )
+    val downloadsEntry = remember(downloadsTitle, downloadsSubtitle, onOpenDownloads) {
+        LibraryRowModel(
+            key = "downloads-entry",
+            name = downloadsTitle,
+            subtitle = downloadsSubtitle,
+            customCoverUrl = null,
+            previewCovers = emptyList(),
+            isFavorite = false,
+            isDownloaded = true,
+            cardTag = "library_downloads",
+            moreTag = null,
+            onOpen = onOpenDownloads,
+            onMore = null,
+        )
+    }
+    val likedSongsTitle = stringResource(R.string.ft_liked_songs)
+    val favoriteEntrySubtitle = pluralStringResourceText(state.favoriteSongs.size)
+    val playlistLabels = playlists.map { playlist ->
+        playlist.displayName() to pluralStringResource(
+            R.plurals.ft_listening_tracks_count,
+            playlist.songCount,
+            playlist.songCount,
+        )
+    }
+    val playlistRows = remember(
+        playlists,
+        playlistLabels,
+        likedSongsTitle,
+        favoriteEntrySubtitle,
+        state.favoriteSongs,
+        state.latestFavoriteCoverUrl,
+        state.offline.playlistCoverFiles,
+        actions,
+        interaction,
+    ) {
+        buildList {
+            if (playlists.none { it.kind == "favorite" }) {
+                add(
+                    LibraryRowModel(
+                        key = "favorite-entry",
+                        name = likedSongsTitle,
+                        subtitle = favoriteEntrySubtitle,
+                        customCoverUrl = state.latestFavoriteCoverUrl,
+                        previewCovers = state.favoriteSongs.mapNotNull { it.coverUrl }.distinct().take(4),
+                        isFavorite = true,
+                        cardTag = "library_tab_favorites",
+                        moreTag = null,
+                        onOpen = { actions.selectTab(LibraryTab.FAVORITES) },
+                        onMore = null,
+                    ),
+                )
+            }
+            playlists.forEachIndexed { index, playlist ->
+                val (displayName, subtitle) = playlistLabels[index]
+                add(
+                    LibraryRowModel(
+                        key = playlist.id,
+                        name = displayName,
+                        subtitle = subtitle,
+                        customCoverUrl = state.offline.playlistCover(playlist.customCoverUrl),
+                        previewCovers = playlist.previewCovers.mapNotNull(state.offline::playlistCover),
+                        isFavorite = playlist.kind == "favorite",
+                        cardTag = if (playlist.kind == "favorite") "library_tab_favorites" else "library_playlist_" + playlist.id,
+                        moreTag = "playlist_more_" + playlist.id,
+                        onOpen = { actions.openPlaylist(playlist) },
+                        onMore = { interaction?.playlist?.invoke(playlist) },
+                    ),
+                )
+            }
         }
     }
 
-    val playlistRowsById = playlistRows.associateBy { it.key }
-    val mixedEntries = mixed?.items.orEmpty().map { item ->
-        val ref = item.ref
-        val kindLabel = stringResource(when (ref.kind) {
-            LibraryItemKind.PLAYLIST -> R.string.ft_playlist_label
-            LibraryItemKind.ALBUM -> R.string.ft_album_label
-            LibraryItemKind.ARTIST -> R.string.ft_artist_label
-        })
-        val knownPlaylist = if (ref.kind == LibraryItemKind.PLAYLIST) playlistRowsById[ref.id] else null
-        val localArtist = ref.kind == LibraryItemKind.ARTIST && ref.source == LibraryItemSource.LOCAL
-        val title = item.title ?: if (localArtist) ref.id else kindLabel
-        if (knownPlaylist != null) knownPlaylist.copy(key = ref.key)
-        else LibraryRowModel(
-            key = ref.key,
-            name = title,
-            subtitle = listOfNotNull(kindLabel, item.subtitle).joinToString(" · "),
-            customCoverUrl = if (ref.kind == LibraryItemKind.PLAYLIST) state.offline.playlistCover(item.coverUrl) else item.coverUrl,
-            previewCovers = emptyList(),
-            isFavorite = false,
-            cardTag = "library_item_${ref.key}",
-            moreTag = null,
-            onOpen = {
-                when (ref.kind) {
-                    LibraryItemKind.PLAYLIST -> actions.openPlaylist(PlaylistSummary(ref.id, title, "regular"))
-                    LibraryItemKind.ALBUM -> actions.openAlbum(Album(ref.id, title, item.subtitle.orEmpty(), item.coverUrl, knownTrackCount = null))
-                    LibraryItemKind.ARTIST -> actions.openArtist(Artist(
-                        if (localArtist) ref.id else title,
-                        photoUrl = item.coverUrl, id = ref.id.takeUnless { localArtist },
-                        knownSongCount = null, knownAlbumCount = null,
-                    ))
-                }
-            },
-            onMore = null,
-            kind = ref.kind,
-        )
-    }
-    val contentEntries = if (mixed == null || filter == LibraryItemKind.PLAYLIST) playlistRows else {
-        val visible = mixedEntries.filter { filter == null || it.kind == filter }
-        when (personalSort) {
-            PersonalLibrarySort.CUSTOM -> visible
-            PersonalLibrarySort.NAME -> {
-                val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
-                visible.sortedWith { left, right -> collator.compare(left.name, right.name) }
+    val playlistRowsById = remember(playlistRows) { playlistRows.associateBy { it.key } }
+    val playlistKindLabel = stringResource(R.string.ft_playlist_label)
+    val albumKindLabel = stringResource(R.string.ft_album_label)
+    val artistKindLabel = stringResource(R.string.ft_artist_label)
+    val mixedEntries = remember(
+        mixed,
+        playlistRowsById,
+        playlistKindLabel,
+        albumKindLabel,
+        artistKindLabel,
+        state.offline.playlistCoverFiles,
+        actions,
+    ) {
+        mixed?.items.orEmpty().map { item ->
+            val ref = item.ref
+            val kindLabel = when (ref.kind) {
+                LibraryItemKind.PLAYLIST -> playlistKindLabel
+                LibraryItemKind.ALBUM -> albumKindLabel
+                LibraryItemKind.ARTIST -> artistKindLabel
             }
-            PersonalLibrarySort.ADDED -> {
-                val addedAt = mixed.items.associate { it.ref.key to it.addedAt }
-                visible.sortedByDescending { addedAt[it.key] ?: 0 }
+            val knownPlaylist = if (ref.kind == LibraryItemKind.PLAYLIST) playlistRowsById[ref.id] else null
+            val localArtist = ref.kind == LibraryItemKind.ARTIST && ref.source == LibraryItemSource.LOCAL
+            val title = item.title ?: if (localArtist) ref.id else kindLabel
+            if (knownPlaylist != null) knownPlaylist.copy(key = ref.key)
+            else LibraryRowModel(
+                key = ref.key,
+                name = title,
+                subtitle = listOfNotNull(kindLabel, item.subtitle).joinToString(" · "),
+                customCoverUrl = if (ref.kind == LibraryItemKind.PLAYLIST) state.offline.playlistCover(item.coverUrl) else item.coverUrl,
+                previewCovers = emptyList(),
+                isFavorite = false,
+                cardTag = "library_item_${ref.key}",
+                moreTag = null,
+                onOpen = {
+                    when (ref.kind) {
+                        LibraryItemKind.PLAYLIST -> actions.openPlaylist(PlaylistSummary(ref.id, title, "regular"))
+                        LibraryItemKind.ALBUM -> actions.openAlbum(Album(ref.id, title, item.subtitle.orEmpty(), item.coverUrl, knownTrackCount = null))
+                        LibraryItemKind.ARTIST -> actions.openArtist(Artist(
+                            if (localArtist) ref.id else title,
+                            photoUrl = item.coverUrl, id = ref.id.takeUnless { localArtist },
+                            knownSongCount = null, knownAlbumCount = null,
+                        ))
+                    }
+                },
+                onMore = null,
+                kind = ref.kind,
+            )
+        }
+    }
+    val contentEntries = remember(mixed, filter, personalSort, playlistRows, mixedEntries) {
+        if (mixed == null || filter == LibraryItemKind.PLAYLIST) {
+            playlistRows
+        } else {
+            val visible = mixedEntries.filter { filter == null || it.kind == filter }
+            when (personalSort) {
+                PersonalLibrarySort.CUSTOM -> visible
+                PersonalLibrarySort.NAME -> {
+                    val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
+                    visible.sortedWith { left, right -> collator.compare(left.name, right.name) }
+                }
+                PersonalLibrarySort.ADDED -> {
+                    val addedAt = mixed.items.associate { it.ref.key to it.addedAt }
+                    visible.sortedByDescending { addedAt[it.key] ?: 0 }
+                }
             }
         }
     }
-    val libraryEntries = if (mixed != null && filter in setOf(LibraryItemKind.ALBUM, LibraryItemKind.ARTIST)) {
-        contentEntries
-    } else {
-        contentEntries + downloadsEntry
+    val libraryEntries = remember(mixed, filter, contentEntries, downloadsEntry) {
+        if (mixed != null && filter in setOf(LibraryItemKind.ALBUM, LibraryItemKind.ARTIST)) {
+            contentEntries
+        } else {
+            contentEntries + downloadsEntry
+        }
     }
 
     FrostedHeaderScaffold(
@@ -2857,7 +2924,7 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
         isEmpty = !state.playlistLoading && sortedEntries.isEmpty(),
         listTestTag = "playlist_detail_tracks",
     ) {
-        items(sortedEntries, key = { it.song.id }) { entry ->
+        itemsIndexed(sortedEntries, key = { index, entry -> "${index}:${entry.song.id}" }) { _, entry ->
             val canClick = entry.canPlay || checkAudioOnPlay
             val unplayableSub = if (canClick) null else {
                 listOfNotNull(

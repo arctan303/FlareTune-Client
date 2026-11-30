@@ -90,8 +90,9 @@ internal fun WideMiniPlayerArtwork(
     ) {
         Icon(ClientIcons.Music, contentDescription = null, modifier = Modifier.size(26.dp), tint = Color.White.copy(alpha = 0.72f))
         if (loader != null && !coverUrl.isNullOrBlank()) {
-            val request = remember(context, coverUrl, targetPx, loader) {
-                buildCoverImageRequest(context, coverUrl, targetPx, loader, allowHardware = false)
+            val allowHardwareForLoad = remember(coverUrl) { cachedTone != null }
+            val request = remember(context, coverUrl, targetPx, loader, allowHardwareForLoad) {
+                buildCoverImageRequest(context, coverUrl, targetPx, loader, allowHardware = allowHardwareForLoad)
             }
             AsyncImage(
                 model = request,

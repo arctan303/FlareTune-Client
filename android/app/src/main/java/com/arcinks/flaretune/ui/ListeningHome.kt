@@ -66,6 +66,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -977,19 +978,19 @@ private fun FeaturedHeroCard(
         Box(
             Modifier
                 .fillMaxSize()
-                .drawBehind {
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color(0xFF121820), Color(0xFF0B1016)),
-                        ),
+                .drawWithCache {
+                    val baseBrush = Brush.verticalGradient(
+                        colors = listOf(Color(0xFF121820), Color(0xFF0B1016)),
                     )
-                    drawRect(
-                        brush = Brush.radialGradient(
-                            colors = listOf(spec.accentColor.copy(alpha = 0.32f), Color.Transparent),
-                            center = Offset(size.width * 0.78f, size.height * 0.22f),
-                            radius = size.maxDimension * 0.85f,
-                        ),
+                    val glowBrush = Brush.radialGradient(
+                        colors = listOf(spec.accentColor.copy(alpha = 0.32f), Color.Transparent),
+                        center = Offset(size.width * 0.78f, size.height * 0.22f),
+                        radius = size.maxDimension.coerceAtLeast(1f) * 0.85f,
                     )
+                    onDrawBehind {
+                        drawRect(brush = baseBrush)
+                        drawRect(brush = glowBrush)
+                    }
                 },
         )
 
@@ -1047,22 +1048,22 @@ private fun FeaturedHeroCard(
         Box(
             Modifier
                 .fillMaxSize()
-                .drawBehind {
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0f to Color(0xFF090E14).copy(alpha = 0.86f),
-                            0.52f to Color(0xFF090E14).copy(alpha = 0.46f),
-                            0.88f to Color.Transparent,
-                        ),
+                .drawWithCache {
+                    val horizScrim = Brush.horizontalGradient(
+                        0f to Color(0xFF090E14).copy(alpha = 0.86f),
+                        0.52f to Color(0xFF090E14).copy(alpha = 0.46f),
+                        0.88f to Color.Transparent,
                     )
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.35f to Color(0xFF080D13).copy(alpha = 0.28f),
-                            0.68f to Color(0xFF080D13).copy(alpha = 0.76f),
-                            1f to Color(0xFF080D13).copy(alpha = 0.95f),
-                        ),
+                    val vertScrim = Brush.verticalGradient(
+                        0f to Color.Transparent,
+                        0.35f to Color(0xFF080D13).copy(alpha = 0.28f),
+                        0.68f to Color(0xFF080D13).copy(alpha = 0.76f),
+                        1f to Color(0xFF080D13).copy(alpha = 0.95f),
                     )
+                    onDrawBehind {
+                        drawRect(brush = horizScrim)
+                        drawRect(brush = vertScrim)
+                    }
                 },
         )
 
@@ -1231,9 +1232,10 @@ private fun HeroCardCoverTile(
             .background(Color(0xFF1F2A36))
             .border(1.dp, Color.White.copy(alpha = borderAlpha), tileShape),
     ) {
-        if (loader != null) {
+        val coverReq = rememberCoverImageRequest(url, loader, tileSize)
+        if (loader != null && coverReq != null) {
             AsyncImage(
-                model = url,
+                model = coverReq,
                 imageLoader = loader,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
@@ -1550,12 +1552,13 @@ private fun ContinueListeningMixedShelf(
     Column(Modifier.fillMaxWidth()) {
         HorizontalPager(
             state = pagerState,
+            key = { pageIdx -> "continue_page_$pageIdx" },
             contentPadding = PaddingValues(horizontal = pageMargin),
             pageSpacing = 12.dp,
             verticalAlignment = Alignment.Top,
             modifier = Modifier.fillMaxWidth().testTag("home_continue_shelf"),
         ) { pageIdx ->
-            val pageRows = pages[pageIdx].chunked(cols)
+            val pageRows = remember(pages, pageIdx, cols) { pages[pageIdx].chunked(cols) }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(spacing),
@@ -1577,6 +1580,7 @@ private fun ContinueListeningMixedShelf(
                                         onClick = { onPlaySong(item.song, item.indexInContinue) },
                                         modifier = Modifier.testTag(item.testTag),
                                         artwork = {
+                                            val songCoverReq = rememberCoverImageRequest(item.song.coverUrl, loader, itemWidth)
                                             Box(
                                                 Modifier
                                                     .fillMaxSize()
@@ -1584,9 +1588,9 @@ private fun ContinueListeningMixedShelf(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Icon(ClientIcons.Music, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                if (loader != null && !item.song.coverUrl.isNullOrBlank()) {
+                                                if (loader != null && songCoverReq != null) {
                                                     AsyncImage(
-                                                        model = item.song.coverUrl,
+                                                        model = songCoverReq,
                                                         imageLoader = loader,
                                                         contentDescription = null,
                                                         contentScale = ContentScale.Crop,
@@ -1632,6 +1636,7 @@ private fun ContinueListeningMixedShelf(
                                         onClick = { onOpenArtist(item.artist) },
                                         modifier = Modifier.testTag(item.testTag),
                                         artwork = {
+                                            val artistCoverReq = rememberCoverImageRequest(artistCover, loader, itemWidth)
                                             Box(
                                                 Modifier
                                                     .fillMaxSize()
@@ -1646,9 +1651,9 @@ private fun ContinueListeningMixedShelf(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Icon(ClientIcons.Artist, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                if (loader != null && !artistCover.isNullOrBlank()) {
+                                                if (loader != null && artistCoverReq != null) {
                                                     AsyncImage(
-                                                        model = artistCover,
+                                                        model = artistCoverReq,
                                                         imageLoader = loader,
                                                         contentDescription = null,
                                                         contentScale = ContentScale.Crop,
@@ -1869,14 +1874,15 @@ internal fun AlbumCard(album: Album, loader: ImageLoader?, modifier: Modifier = 
 
 @Composable
 private fun AlbumArtwork(album: Album, loader: ImageLoader?, modifier: Modifier, radius: Dp = 12.dp) {
+    val coverReq = rememberCoverImageRequestPx(album.coverUrl, loader, PlayerPrewarmArtworkPx)
     Box(
         modifier.clip(RoundedCornerShape(radius)).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
         Icon(ClientIcons.Music, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (loader != null && !album.coverUrl.isNullOrBlank()) {
+        if (loader != null && coverReq != null) {
             AsyncImage(
-                model = album.coverUrl,
+                model = coverReq,
                 imageLoader = loader,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,

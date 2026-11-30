@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -663,8 +664,23 @@ internal fun <T> TrackCarouselViewport(
 
     val pendingSlide = controller.buildPendingSlideIfNeeded(songId, direction)
     val slide = pendingSlide ?: controller.activeSlide
-    val progress = if (pendingSlide != null) 0f else controller.slideProgress.value.coerceIn(0f, 1f)
-    val shouldClip = clipWhenIdle || slide != null || controller.isDragging || abs(controller.dragOffset.value) > 0.5f
+    val isPendingSlide = pendingSlide != null
+    val shouldClip by remember(clipWhenIdle, slide, controller) {
+        derivedStateOf {
+            clipWhenIdle || slide != null || controller.isDragging || abs(controller.dragOffset.value) > 0.5f
+        }
+    }
+    // Only triggers recomposition when drag direction crosses +/-0.5px, never per frame.
+    val peekSide by remember(controller) {
+        derivedStateOf {
+            val dragX = controller.dragOffset.value
+            when {
+                dragX < -0.5f -> 1
+                dragX > 0.5f -> -1
+                else -> 0
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -689,41 +705,51 @@ internal fun <T> TrackCarouselViewport(
             ),
         contentAlignment = contentAlignment,
     ) {
-        val span = controller.spanPx
         if (slide != null) {
-            val outX = lerp(slide.fromOffsetPx, -slide.direction * span, progress)
-            val inX = lerp(slide.fromOffsetPx + slide.direction * span, 0f, progress)
             Box(
-                Modifier.graphicsLayer { translationX = outX },
+                Modifier.graphicsLayer {
+                    val p = if (isPendingSlide) 0f else controller.slideProgress.value.coerceIn(0f, 1f)
+                    val span = controller.spanPx
+                    translationX = lerp(slide.fromOffsetPx, -slide.direction * span, p)
+                },
                 contentAlignment = contentAlignment,
             ) {
                 slotContent(slide.outgoing, false, false)
             }
             Box(
-                Modifier.graphicsLayer { translationX = inX },
+                Modifier.graphicsLayer {
+                    val p = if (isPendingSlide) 0f else controller.slideProgress.value.coerceIn(0f, 1f)
+                    val span = controller.spanPx
+                    translationX = lerp(slide.fromOffsetPx + slide.direction * span, 0f, p)
+                },
                 contentAlignment = contentAlignment,
             ) {
                 slotContent(currentSlot, true, false)
             }
         } else {
-            val dragX = controller.dragOffset.value
-            if (dragX < -0.5f && nextPreviewSlot != null) {
+            if (peekSide > 0 && nextPreviewSlot != null) {
                 Box(
-                    Modifier.graphicsLayer { translationX = dragX + span },
+                    Modifier.graphicsLayer {
+                        translationX = controller.dragOffset.value + controller.spanPx
+                    },
                     contentAlignment = contentAlignment,
                 ) {
                     slotContent(nextPreviewSlot, false, true)
                 }
-            } else if (dragX > 0.5f && previousPreviewSlot != null && canShowPreviousPreview()) {
+            } else if (peekSide < 0 && previousPreviewSlot != null && canShowPreviousPreview()) {
                 Box(
-                    Modifier.graphicsLayer { translationX = dragX - span },
+                    Modifier.graphicsLayer {
+                        translationX = controller.dragOffset.value - controller.spanPx
+                    },
                     contentAlignment = contentAlignment,
                 ) {
                     slotContent(previousPreviewSlot, false, true)
                 }
             }
             Box(
-                Modifier.graphicsLayer { translationX = dragX },
+                Modifier.graphicsLayer {
+                    translationX = controller.dragOffset.value
+                },
                 contentAlignment = contentAlignment,
             ) {
                 slotContent(currentSlot, true, false)

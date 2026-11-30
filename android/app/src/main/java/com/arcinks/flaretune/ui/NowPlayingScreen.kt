@@ -118,6 +118,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -629,6 +630,9 @@ internal fun NowPlayingScreen(
                         artSize,
                         (240.dp * metrics.controlScale).coerceAtMost(innerWidth * 0.42f),
                     )
+                    val isWideExpanded by remember(unifiedMode, expandProgress) {
+                        derivedStateOf { !unifiedMode || expandProgress() >= 0.999f }
+                    }
                     // Single-pass layout measures the left cover+controls rail first so the right lyrics rail
                     // matches its exact height and bottom baseline with zero deferred resize pass.
                     Layout(
@@ -655,7 +659,7 @@ internal fun NowPlayingScreen(
                                         sheetTranslationY = sheetTranslationY,
                                         unifiedMode = unifiedMode,
                                         modeKey = "wide",
-                                        swipeEnabled = sheetVisible && (!unifiedMode || expandProgress() >= 0.999f),
+                                        swipeEnabled = sheetVisible && isWideExpanded,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     Spacer(Modifier.height(20.dp * metrics.controlScale))
@@ -920,6 +924,9 @@ private fun ClassicMobileSongStage(
     interactionEnabled: Boolean = true,
 ) {
     val song = state.current ?: return
+    val isMobileExpanded by remember(unifiedMode, expandProgress) {
+        derivedStateOf { !unifiedMode || expandProgress() >= 0.999f }
+    }
     Column(Modifier.fillMaxSize().padding(top = 4.dp)) {
         BoxWithConstraints(
             Modifier.weight(1f).fillMaxWidth(),
@@ -942,7 +949,7 @@ private fun ClassicMobileSongStage(
                 sheetTranslationY = sheetTranslationY,
                 unifiedMode = unifiedMode,
                 modeKey = "mobile_song",
-                swipeEnabled = interactionEnabled && (!unifiedMode || expandProgress() >= 0.999f),
+                swipeEnabled = interactionEnabled && isMobileExpanded,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -1090,13 +1097,17 @@ private fun ClassicArtworkCarousel(
         clipWhenIdle = false,
         contentAlignment = Alignment.Center,
     ) { slotSong, isActiveSlot, isPreviewSlot ->
-        val hasActiveSlide = carouselController.activeSlide != null ||
-            carouselController.committedSongId != song.id
-        val pausedSwitchHold = carouselController.pauseHoldForSlot(
-            hasActiveSlide = hasActiveSlide,
-            isActiveSlot = isActiveSlot,
-            isPreviewSlot = isPreviewSlot,
-        )
+        val pausedSwitchHoldProvider = remember(carouselController, song.id, isActiveSlot, isPreviewSlot) {
+            {
+                val hasActiveSlide = carouselController.activeSlide != null ||
+                    carouselController.committedSongId != song.id
+                carouselController.pauseHoldForSlot(
+                    hasActiveSlide = hasActiveSlide,
+                    isActiveSlot = isActiveSlot,
+                    isPreviewSlot = isPreviewSlot,
+                )
+            }
+        }
         key(slotSong.id) {
             ClassicArtwork(
                 song = slotSong,
@@ -1104,7 +1115,7 @@ private fun ClassicArtworkCarousel(
                 playing = state.playing,
                 buffering = state.buffering,
                 modifier = Modifier.size(artSize),
-                pausedSwitchHold = pausedSwitchHold,
+                pausedSwitchHold = pausedSwitchHoldProvider,
                 onClick = if (isActiveSlot) onClick else null,
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = animatedVisibilityScope,
@@ -1119,6 +1130,11 @@ private fun ClassicArtworkCarousel(
     }
 }
 
+private val ClassicArtworkShape = RoundedCornerShape(FlareTokens.RadiusLg)
+private val ClassicArtworkPlaceholderBrush = Brush.linearGradient(
+    listOf(Color(0xFF1F2229), Color(0xFF14161B)),
+)
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun ClassicArtwork(
@@ -1127,7 +1143,7 @@ private fun ClassicArtwork(
     playing: Boolean,
     buffering: Boolean,
     modifier: Modifier = Modifier,
-    pausedSwitchHold: Float = 0f,
+    pausedSwitchHold: () -> Float = { 0f },
     onClick: (() -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
@@ -1139,7 +1155,7 @@ private fun ClassicArtwork(
     isPrimarySlot: Boolean = true,
 ) {
     val activePlaying = playing || buffering
-    val restingScale by animateFloatAsState(
+    val restingScaleState = animateFloatAsState(
         targetValue = if (activePlaying) CLASSIC_PLAYING_ARTWORK_SCALE else CLASSIC_PAUSED_ARTWORK_SCALE,
         animationSpec = if (activePlaying) {
             spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessLow)
@@ -1148,15 +1164,21 @@ private fun ClassicArtwork(
         },
         label = "classic_cover_scale",
     )
-    val restingAlpha by animateFloatAsState(
+    val restingAlphaState = animateFloatAsState(
         targetValue = if (activePlaying) CLASSIC_PLAYING_ARTWORK_ALPHA else CLASSIC_PAUSED_ARTWORK_ALPHA,
         animationSpec = tween(durationMillis = 300),
         label = "classic_cover_alpha",
     )
-    val clampedHold = pausedSwitchHold.coerceIn(0f, 1f)
-    val scale = lerp(restingScale, CLASSIC_PAUSED_ARTWORK_SCALE, clampedHold)
-    val alpha = lerp(restingAlpha, minOf(restingAlpha, CLASSIC_SWITCH_PAUSED_ALPHA), clampedHold)
-    val shape = RoundedCornerShape(FlareTokens.RadiusLg)
+    fun resolveScale(): Float {
+        val clampedHold = pausedSwitchHold().coerceIn(0f, 1f)
+        return lerp(restingScaleState.value, CLASSIC_PAUSED_ARTWORK_SCALE, clampedHold)
+    }
+    fun resolveAlpha(): Float {
+        val clampedHold = pausedSwitchHold().coerceIn(0f, 1f)
+        val restingAlpha = restingAlphaState.value
+        return lerp(restingAlpha, minOf(restingAlpha, CLASSIC_SWITCH_PAUSED_ALPHA), clampedHold)
+    }
+    val shape = ClassicArtworkShape
     val context = LocalContext.current
     val coverUrl = song.coverUrl
     val artworkRequest = remember(context, coverUrl, imageLoader) {
@@ -1189,8 +1211,8 @@ private fun ClassicArtwork(
                         transitionRegistry?.updateFullArtwork(
                             coords = coords,
                             cornerDp = FlareTokens.RadiusLg,
-                            scale = scale,
-                            alpha = alpha,
+                            scale = resolveScale(),
+                            alpha = resolveAlpha(),
                             expandProgress = expandProgress(),
                             sheetTranslationY = sheetTranslationY(),
                             modeKey = modeKey,
@@ -1201,6 +1223,7 @@ private fun ClassicArtwork(
                 },
             )
             .graphicsLayer {
+                val scale = resolveScale()
                 scaleX = scale
                 scaleY = scale
                 this.alpha = if (
@@ -1210,16 +1233,12 @@ private fun ClassicArtwork(
                 ) {
                     0f
                 } else {
-                    alpha
+                    resolveAlpha()
                 }
             }
             .shadow(24.dp, shape, ambientColor = Color.Black.copy(alpha = 0.6f), spotColor = Color.Black.copy(alpha = 0.7f))
             .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF1F2229), Color(0xFF14161B)),
-                ),
-            )
+            .background(ClassicArtworkPlaceholderBrush)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .border(1.dp, Color.White.copy(alpha = 0.10f), shape),
         contentAlignment = Alignment.Center,
@@ -1733,9 +1752,6 @@ private fun ClassicLyricsSceneContent(
                     val pushYPxList = remember(presentations, density) {
                         presentations.map { with(density) { it.verticalOffset.toPx() } }
                     }
-                    val blurPxList = remember(presentations, density) {
-                        presentations.map { with(density) { it.blurRadius.toPx() } }
-                    }
                     val topEdgeFadePx = remember(density, lyricScale) {
                         with(density) { (24.dp * lyricScale).toPx() }
                     }
@@ -1909,6 +1925,7 @@ private fun ClassicLyricsSceneContent(
                                     Modifier
                                 }
 
+                                val edgeFadeBrushCache = remember(key) { LyricsRowEdgeFadeCache() }
                                 Box(
                                     Modifier.fillMaxWidth()
                                         .graphicsLayer {
@@ -1947,7 +1964,7 @@ private fun ClassicLyricsSceneContent(
                                             val scale = liveState.displayScale.coerceAtLeast(0.01f)
                                             val scaledH = rawH * scale
                                             val viewTop = liveY + (rawH - scaledH) * 0.5f
-                                            val stops = computeLyricsRowEdgeFadeStops(
+                                            val brush = edgeFadeBrushCache.resolveBrush(
                                                 viewTop = viewTop,
                                                 scaledHeight = scaledH,
                                                 containerHeight = viewH,
@@ -1956,11 +1973,7 @@ private fun ClassicLyricsSceneContent(
                                                 isFocusedActiveLine = isActive && !userScrolling,
                                             ) ?: return@drawWithContent
                                             drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    colorStops = Array(stops.size) { idx ->
-                                                        stops[idx].first to Color.Black.copy(alpha = stops[idx].second)
-                                                    },
-                                                ),
+                                                brush = brush,
                                                 blendMode = BlendMode.DstIn,
                                             )
                                         }
@@ -2179,7 +2192,6 @@ private fun ClassicLyricsSceneContent(
                                 targets = finalTargets,
                                 presentations = presentations,
                                 pushYPxList = pushYPxList,
-                                blurPxList = blurPxList,
                                 scene = scene,
                                 animatorsEnabled = animatorsEnabled,
                                 visibleIndices = measuredPlaceables.keys,
@@ -2236,6 +2248,59 @@ internal fun computeKaraokeFocusCharOffset(words: List<LyricWord>, currentSec: D
     return cursor.toFloat()
 }
 
+private class LyricsRowEdgeFadeCache {
+    private var lastViewTop = Float.NaN
+    private var lastScaledHeight = Float.NaN
+    private var lastContainerHeight = Float.NaN
+    private var lastTopFadePx = Float.NaN
+    private var lastBottomFadePx = Float.NaN
+    private var lastFocused = false
+    private var cachedBrush: Brush? = null
+
+    fun resolveBrush(
+        viewTop: Float,
+        scaledHeight: Float,
+        containerHeight: Float,
+        topFadePx: Float,
+        bottomFadePx: Float,
+        isFocusedActiveLine: Boolean,
+    ): Brush? {
+        if (
+            !lastViewTop.isNaN() &&
+            kotlin.math.abs(viewTop - lastViewTop) < 0.25f &&
+            kotlin.math.abs(scaledHeight - lastScaledHeight) < 0.25f &&
+            containerHeight == lastContainerHeight &&
+            topFadePx == lastTopFadePx &&
+            bottomFadePx == lastBottomFadePx &&
+            isFocusedActiveLine == lastFocused
+        ) {
+            return cachedBrush
+        }
+        lastViewTop = viewTop
+        lastScaledHeight = scaledHeight
+        lastContainerHeight = containerHeight
+        lastTopFadePx = topFadePx
+        lastBottomFadePx = bottomFadePx
+        lastFocused = isFocusedActiveLine
+        val stops = computeLyricsRowEdgeFadeStops(
+            viewTop = viewTop,
+            scaledHeight = scaledHeight,
+            containerHeight = containerHeight,
+            topFadePx = topFadePx,
+            bottomFadePx = bottomFadePx,
+            isFocusedActiveLine = isFocusedActiveLine,
+        )
+        cachedBrush = stops?.let {
+            Brush.verticalGradient(
+                colorStops = Array(it.size) { idx ->
+                    it[idx].first to Color.Black.copy(alpha = it[idx].second)
+                },
+            )
+        }
+        return cachedBrush
+    }
+}
+
 @Composable
 internal fun KaraokeLyricText(
     line: LyricLine,
@@ -2257,31 +2322,36 @@ internal fun KaraokeLyricText(
     val fullText = remember(line) {
         if (line.words.isNotEmpty()) line.words.joinToString(separator = "") { it.text } else line.text
     }
+    val latestBasePositionMs by rememberUpdatedState(basePositionMs)
     val displayPosMsState = remember(line) { mutableLongStateOf(positionMsState?.value ?: basePositionMs) }
     val endMs = remember(line) {
         ((line.endTimeSeconds ?: line.words.lastOrNull()?.endTimeSeconds ?: 0.0) * 1000.0).toLong() + 300L
     }
-    LaunchedEffect(line, basePositionMs, playing, positionMsState) {
-        var anchorPos = positionMsState?.value ?: basePositionMs
+    LaunchedEffect(line, playing, positionMsState) {
+        var anchorPos = positionMsState?.value ?: latestBasePositionMs
         displayPosMsState.longValue = anchorPos
         if (!playing) {
-            if (positionMsState != null) {
-                snapshotFlow { positionMsState.value }.collect { latest ->
-                    displayPosMsState.longValue = latest
-                }
+            snapshotFlow { positionMsState?.value ?: latestBasePositionMs }.collect { latest ->
+                displayPosMsState.longValue = latest
             }
             return@LaunchedEffect
         }
-        var startWall = SystemClock.uptimeMillis()
-        while (isActive && displayPosMsState.longValue < endMs) {
-            withFrameNanos {
-                val external = positionMsState?.value
-                if (external != null && kotlin.math.abs(external - displayPosMsState.longValue) > 350L) {
-                    anchorPos = external
-                    startWall = SystemClock.uptimeMillis()
+        while (isActive) {
+            var startWall = SystemClock.uptimeMillis()
+            while (isActive && displayPosMsState.longValue < endMs) {
+                withFrameNanos {
+                    val external = positionMsState?.value ?: latestBasePositionMs
+                    if (kotlin.math.abs(external - displayPosMsState.longValue) > 350L) {
+                        anchorPos = external
+                        startWall = SystemClock.uptimeMillis()
+                    }
+                    displayPosMsState.longValue = anchorPos + (SystemClock.uptimeMillis() - startWall)
                 }
-                displayPosMsState.longValue = anchorPos + (SystemClock.uptimeMillis() - startWall)
             }
+            if (!isActive) break
+            val rewound = snapshotFlow { positionMsState?.value ?: latestBasePositionMs }.first { it < endMs }
+            anchorPos = rewound
+            displayPosMsState.longValue = rewound
         }
     }
 
@@ -2312,12 +2382,12 @@ internal fun KaraokeLyricText(
         val lowIdx = floor(focusChar).toInt().coerceIn(0, totalChars)
         val highIdx = ceil(focusChar).toInt().coerceIn(0, totalChars)
         val activeVisualLine = layout.getLineForOffset(lowIdx).coerceIn(0, layout.lineCount - 1)
-        for (l in 0 until activeVisualLine) {
+        if (activeVisualLine > 0) {
             clipRect(
                 left = -4f,
-                top = layout.getLineTop(l),
+                top = layout.getLineTop(0),
                 right = size.width + 4f,
-                bottom = layout.getLineBottom(l),
+                bottom = layout.getLineBottom(activeVisualLine - 1),
             ) {
                 this@drawWithContent.drawContent()
             }
@@ -2503,38 +2573,53 @@ private fun InterludeDotsRow(
     val window = interludeState.window
     val startMs = remember(window) { ((window.startSeconds ?: 0.0) * 1000.0).toLong() }
     val endMs = remember(window) { ((window.endSeconds ?: 0.0) * 1000.0).toLong() }
-    var displayPosMs by remember(window) { mutableLongStateOf(positionMsState?.value ?: playbackPositionMs) }
+    val latestPlaybackPositionMs by rememberUpdatedState(playbackPositionMs)
+    val displayPosMsState = remember(window) { mutableLongStateOf(positionMsState?.value ?: playbackPositionMs) }
 
-    LaunchedEffect(window, playbackPositionMs, active, animatorsEnabled, positionMsState) {
-        var anchorPos = positionMsState?.value ?: playbackPositionMs
-        displayPosMs = anchorPos
-        if (!active || !animatorsEnabled || !window.active || anchorPos >= endMs) {
-            if (positionMsState != null && window.active) {
-                snapshotFlow { positionMsState.value }.collect { latest ->
-                    displayPosMs = latest.coerceAtMost(endMs)
+    LaunchedEffect(window, active, animatorsEnabled, positionMsState) {
+        var anchorPos = positionMsState?.value ?: latestPlaybackPositionMs
+        displayPosMsState.longValue = anchorPos.coerceAtMost(endMs)
+        if (!active || !animatorsEnabled || !window.active) {
+            if (window.active) {
+                snapshotFlow { positionMsState?.value ?: latestPlaybackPositionMs }.collect { latest ->
+                    displayPosMsState.longValue = latest.coerceAtMost(endMs)
                 }
             }
             return@LaunchedEffect
         }
-        var startWall = SystemClock.uptimeMillis()
-        while (isActive && displayPosMs < endMs) {
-            withFrameNanos {
-                val external = positionMsState?.value
-                if (external != null && kotlin.math.abs(external - displayPosMs) > 350L) {
-                    anchorPos = external
-                    startWall = SystemClock.uptimeMillis()
+        while (isActive) {
+            var startWall = SystemClock.uptimeMillis()
+            while (isActive && displayPosMsState.longValue < endMs) {
+                withFrameNanos {
+                    val external = positionMsState?.value ?: latestPlaybackPositionMs
+                    if (kotlin.math.abs(external - displayPosMsState.longValue) > 350L) {
+                        anchorPos = external
+                        startWall = SystemClock.uptimeMillis()
+                    }
+                    displayPosMsState.longValue = (anchorPos + (SystemClock.uptimeMillis() - startWall)).coerceAtMost(endMs)
                 }
-                displayPosMs = (anchorPos + (SystemClock.uptimeMillis() - startWall)).coerceAtMost(endMs)
             }
+            if (!isActive) break
+            val rewound = snapshotFlow { positionMsState?.value ?: latestPlaybackPositionMs }.first { it < endMs }
+            anchorPos = rewound
+            displayPosMsState.longValue = rewound.coerceAtMost(endMs)
         }
     }
 
-    val liveState = remember(displayPosMs, interludeState, active) {
-        if (!active && interludeState.dotStates.all { it == InterludeDotFillState.COMPLETE }) {
-            interludeState
-        } else {
-            val computed = interludeUiFromWindow(displayPosMs / 1000.0, window)
-            if (computed.isInterlude) computed else interludeState
+    val holdAllComplete = !active && interludeState.dotStates.all { it == InterludeDotFillState.COMPLETE }
+    val dotTargetsSec = remember(window, interludeState) {
+        interludeUiFromWindow((window.startSeconds ?: 0.0), window).dotTimesSeconds
+            ?: interludeState.dotTimesSeconds
+    }
+    // Only recomposes semantics at the 3 discrete stage boundaries, never per frame.
+    val semanticStage by remember(window, holdAllComplete, interludeState) {
+        derivedStateOf {
+            if (holdAllComplete) {
+                3
+            } else {
+                val computed = interludeUiFromWindow(displayPosMsState.longValue / 1000.0, window)
+                if (computed.isInterlude) computed.stage else interludeState.stage
+            }
         }
     }
 
@@ -2547,31 +2632,30 @@ private fun InterludeDotsRow(
     val breatheCycles = remember(breatheSpanMs) {
         max(1, (breatheSpanMs / 4000.0).roundToInt())
     }
-    val rowBreathScale = if (active && animatorsEnabled && window.active) {
-        val elapsedMs = (displayPosMs - startMs).coerceAtLeast(0L)
-        if (elapsedMs < breatheSpanMs) {
-            val cycleMs = breatheSpanMs.toFloat() / breatheCycles
-            val u = ((elapsedMs % cycleMs) / cycleMs).coerceIn(0f, 1f)
-            val swell = sin(PI * u).toFloat().coerceIn(0f, 1f).pow(1.6f)
-            1f + 0.16f * swell
-        } else {
-            1f
-        }
-    } else {
-        1f
-    }
 
     val dotSize = 14.dp * lyricScale
-    val containerLabel = stringResource(R.string.ft_interlude_progress, liveState.stage)
-    val dotLabels = listOf(
-        stringResource(R.string.ft_interlude_dot_stage_1),
-        stringResource(R.string.ft_interlude_dot_stage_2),
-        stringResource(R.string.ft_interlude_dot_stage_3),
-    )
+    val containerLabel = stringResource(R.string.ft_interlude_progress, semanticStage)
+    val dotLabel0 = stringResource(R.string.ft_interlude_dot_stage_1)
+    val dotLabel1 = stringResource(R.string.ft_interlude_dot_stage_2)
+    val dotLabel2 = stringResource(R.string.ft_interlude_dot_stage_3)
+    val dotLabels = remember(dotLabel0, dotLabel1, dotLabel2) { listOf(dotLabel0, dotLabel1, dotLabel2) }
 
     Row(
         Modifier.padding(vertical = 6.dp)
             .graphicsLayer {
+                val rowBreathScale = if (active && animatorsEnabled && window.active) {
+                    val elapsedMs = (displayPosMsState.longValue - startMs).coerceAtLeast(0L)
+                    if (elapsedMs < breatheSpanMs) {
+                        val cycleMs = breatheSpanMs.toFloat() / breatheCycles
+                        val u = ((elapsedMs % cycleMs) / cycleMs).coerceIn(0f, 1f)
+                        val swell = sin(PI * u).toFloat().coerceIn(0f, 1f).pow(1.6f)
+                        1f + 0.16f * swell
+                    } else {
+                        1f
+                    }
+                } else {
+                    1f
+                }
                 scaleX = rowBreathScale
                 scaleY = rowBreathScale
                 transformOrigin = TransformOrigin(0f, 0.5f)
@@ -2582,27 +2666,8 @@ private fun InterludeDotsRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(3) { index ->
-            val dotState = liveState.dotStates.getOrElse(index) { InterludeDotFillState.PENDING }
-            val dotFill = liveState.dotFills.getOrElse(index) { 0f }.coerceIn(0f, 1f)
-            val easedFill = InterludeDotFillEasing.transform(dotFill)
-            val targetSec = liveState.dotTimesSeconds?.getOrNull(index)
-
-            // Keep ringed dot aesthetic while adopting Apple's smooth fill curve without 1s per-dot flicker.
-            val fillAlpha = when (dotState) {
-                InterludeDotFillState.PENDING -> 0.06f
-                InterludeDotFillState.FILLING -> 0.24f + 0.76f * easedFill
-                InterludeDotFillState.COMPLETE -> 1.0f
-            }
-            val borderAlpha = when (dotState) {
-                InterludeDotFillState.PENDING -> 0.30f
-                InterludeDotFillState.FILLING -> 0.50f + 0.46f * easedFill
-                InterludeDotFillState.COMPLETE -> 0.96f
-            }
-            val glowAlpha = when (dotState) {
-                InterludeDotFillState.PENDING -> 0f
-                InterludeDotFillState.FILLING -> 0.26f * easedFill
-                InterludeDotFillState.COMPLETE -> 0.32f
-            }
+            val targetSec = dotTargetsSec?.getOrNull(index)
+            val dotCompleted = semanticStage > index
 
             Box(
                 Modifier.size(dotSize),
@@ -2611,24 +2676,65 @@ private fun InterludeDotsRow(
                 Box(
                     Modifier.requiredSize(38.dp)
                         .then(if (interactive) Modifier.testTag("interlude_dot_$index") else Modifier)
-                        .drawBehind {
-                            if (glowAlpha > 0.01f) {
-                                val dotRadiusPx = dotSize.toPx() * 0.5f
-                                val haloRadius = dotRadiusPx * if (dotState == InterludeDotFillState.COMPLETE) {
-                                    1.58f
+                        .drawWithCache {
+                            val dotRadiusPx = dotSize.toPx() * 0.5f
+                            val borderStrokePx = 1.25.dp.toPx()
+                            val borderRadiusPx = (dotRadiusPx - borderStrokePx * 0.5f).coerceAtLeast(0f)
+                            val borderStroke = androidx.compose.ui.graphics.drawscope.Stroke(width = borderStrokePx)
+                            val maxHaloRadius = dotRadiusPx * 1.58f
+                            val dotCenter = Offset(size.width * 0.5f, size.height * 0.5f)
+                            val haloBrush = Brush.radialGradient(
+                                0f to Color.White,
+                                0.52f to Color.White.copy(alpha = 0.35f),
+                                1f to Color.Transparent,
+                                center = dotCenter,
+                                radius = maxHaloRadius,
+                            )
+                            onDrawBehind {
+                                val live = if (holdAllComplete) {
+                                    interludeState
                                 } else {
-                                    1.36f + 0.22f * easedFill
+                                    val computed = interludeUiFromWindow(displayPosMsState.longValue / 1000.0, window)
+                                    if (computed.isInterlude) computed else interludeState
+                                }
+                                val dotState = live.dotStates.getOrElse(index) { InterludeDotFillState.PENDING }
+                                val dotFill = live.dotFills.getOrElse(index) { 0f }.coerceIn(0f, 1f)
+                                val easedFill = InterludeDotFillEasing.transform(dotFill)
+                                val fillAlpha = when (dotState) {
+                                    InterludeDotFillState.PENDING -> 0.06f
+                                    InterludeDotFillState.FILLING -> 0.24f + 0.76f * easedFill
+                                    InterludeDotFillState.COMPLETE -> 1.0f
+                                }
+                                val borderAlpha = when (dotState) {
+                                    InterludeDotFillState.PENDING -> 0.30f
+                                    InterludeDotFillState.FILLING -> 0.50f + 0.46f * easedFill
+                                    InterludeDotFillState.COMPLETE -> 0.96f
+                                }
+                                val glowAlpha = when (dotState) {
+                                    InterludeDotFillState.PENDING -> 0f
+                                    InterludeDotFillState.FILLING -> 0.26f * easedFill
+                                    InterludeDotFillState.COMPLETE -> 0.32f
+                                }
+                                if (glowAlpha > 0.01f) {
+                                    val haloRadius = dotRadiusPx * if (dotState == InterludeDotFillState.COMPLETE) {
+                                        1.58f
+                                    } else {
+                                        1.36f + 0.22f * easedFill
+                                    }
+                                    drawCircle(
+                                        brush = haloBrush,
+                                        radius = haloRadius,
+                                        alpha = glowAlpha,
+                                    )
                                 }
                                 drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            Color.White.copy(alpha = glowAlpha),
-                                            Color.White.copy(alpha = glowAlpha * 0.35f),
-                                            Color.White.copy(alpha = 0f),
-                                        ),
-                                        radius = haloRadius,
-                                    ),
-                                    radius = haloRadius,
+                                    color = Color.White.copy(alpha = fillAlpha),
+                                    radius = dotRadiusPx,
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = borderAlpha),
+                                    radius = borderRadiusPx,
+                                    style = borderStroke,
                                 )
                             }
                         }
@@ -2643,18 +2749,10 @@ private fun InterludeDotsRow(
                         .semantics {
                             if (interactive) {
                                 contentDescription = dotLabels[index]
-                                selected = dotState == InterludeDotFillState.COMPLETE
+                                selected = dotCompleted
                             }
                         },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        Modifier.size(dotSize)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = fillAlpha))
-                            .border(1.25.dp, Color.White.copy(alpha = borderAlpha), CircleShape),
-                    )
-                }
+                )
             }
         }
     }
@@ -2941,7 +3039,7 @@ private fun ClassicPlayerTimelineRow(
 ) {
     var dragging by remember(songId) { mutableStateOf<Float?>(null) }
     var pendingSeekMs by remember(songId) { mutableStateOf<Long?>(null) }
-    val livePositionMs by rememberPlaybackPositionMsState(positionMs)
+    val livePositionMsState = rememberPlaybackPositionMsState(positionMs)
     LaunchedEffect(duration) {
         if (duration <= 0) {
             dragging = null
@@ -2951,13 +3049,21 @@ private fun ClassicPlayerTimelineRow(
     LaunchedEffect(pendingSeekMs) {
         val target = pendingSeekMs ?: return@LaunchedEffect
         withTimeoutOrNull(1200L) {
-            snapshotFlow { livePositionMs }.first { kotlin.math.abs(it - target) <= 750L }
+            snapshotFlow { livePositionMsState.value }.first { kotlin.math.abs(it - target) <= 750L }
         }
         if (pendingSeekMs == target) {
             pendingSeekMs = null
         }
     }
-    val position = (dragging?.toLong() ?: pendingSeekMs ?: livePositionMs).coerceIn(0, duration)
+    val displaySec by remember(songId, duration, livePositionMsState) {
+        derivedStateOf {
+            val pos = (dragging?.toLong() ?: pendingSeekMs ?: livePositionMsState.value).coerceIn(0, duration)
+            pos / 1000L
+        }
+    }
+    val valueProvider = remember(songId, duration, livePositionMsState) {
+        { (dragging?.toLong() ?: pendingSeekMs ?: livePositionMsState.value).coerceIn(0, duration).toFloat() }
+    }
     // Inline left-time / streamlined dotless track / right-time matching web classic-controls__timeline
     val timeStyle = MaterialTheme.typography.labelMedium.copy(
         fontSize = 12.sp * controlScale,
@@ -2969,9 +3075,9 @@ private fun ClassicPlayerTimelineRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp * controlScale),
     ) {
-        Text(playerTime(position), style = timeStyle, color = FlareTokens.ClassicTime)
+        Text(playerTime(displaySec * 1000L), style = timeStyle, color = FlareTokens.ClassicTime)
         StreamlinedTrackBar(
-            value = position.toFloat(),
+            valueProvider = valueProvider,
             range = 0f..duration.coerceAtLeast(1).toFloat(),
             enabled = duration > 0,
             description = stringResource(R.string.ft_seek_position),
@@ -3332,7 +3438,7 @@ private fun ClassicGlyphButton(
  */
 @Composable
 private fun StreamlinedTrackBar(
-    value: Float,
+    valueProvider: () -> Float,
     range: ClosedFloatingPointRange<Float>,
     enabled: Boolean,
     description: String,
@@ -3342,11 +3448,9 @@ private fun StreamlinedTrackBar(
     controlScale: Float = 1f,
 ) {
     val span = (range.endInclusive - range.start).coerceAtLeast(1e-4f)
-    val clamped = value.coerceIn(range.start, range.endInclusive)
-    val fraction = ((clamped - range.start) / span).coerceIn(0f, 1f)
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
     var activeDrag by remember { mutableStateOf(false) }
-    var latestValue by remember { mutableFloatStateOf(clamped) }
+    var latestValue by remember { mutableFloatStateOf(0f) }
     val haptic = LocalHapticFeedback.current
     val restingHeight = 6.dp * controlScale
     val dragHeight = 9.dp * controlScale
@@ -3412,6 +3516,8 @@ private fun StreamlinedTrackBar(
         val activeColor = if (enabled) FlareTokens.ClassicTrackActive else FlareTokens.ClassicTrackActive.copy(alpha = 0.35f)
         Box(
             Modifier.fillMaxWidth().height(trackHeight).drawBehind {
+                val clamped = valueProvider().coerceIn(range.start, range.endInclusive)
+                val fraction = ((clamped - range.start) / span).coerceIn(0f, 1f)
                 val radius = size.height / 2f
                 val corner = CornerRadius(radius, radius)
                 drawRoundRect(
