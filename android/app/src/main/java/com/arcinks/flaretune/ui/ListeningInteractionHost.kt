@@ -140,15 +140,15 @@ internal fun ListeningInteractionHost(
         actions.closePlaylistSongPicker()
     }
     fun closeEditorsAnimated() {
-        val activeHandle = when {
-            song != null -> songActionsDismiss
-            targetSongs != null -> targetDismiss
-            orderPlaylist != null -> orderDismiss
-            playlistOptions != null -> playlistOptionsDismiss
-            pickerTarget != null -> pickerDismiss
-            else -> null
-        }
-        if (activeHandle?.dismissWithAction != null) {
+        val handles = listOfNotNull(
+            song?.let { songActionsDismiss },
+            targetSongs?.let { targetDismiss },
+            orderPlaylist?.let { orderDismiss },
+            playlistOptions?.let { playlistOptionsDismiss },
+            pickerTarget?.let { pickerDismiss },
+        )
+        val activeHandle = handles.lastOrNull { it.dismissWithAction != null }
+        if (activeHandle != null) {
             activeHandle.dismiss { closeEditors() }
         } else {
             closeEditors()
@@ -618,8 +618,10 @@ internal fun ListeningInteractionHost(
                         coverSelection.selection = null
                         coverTargetOwner = owner
                         coverTargetPlaylistId = latestTarget.id
-                        coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        playlistOptionsDismiss.dismiss { playlistOptions = null }
+                        playlistOptionsDismiss.dismiss {
+                            playlistOptions = null
+                            coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
                     }
                 }
             } else null,
@@ -655,6 +657,7 @@ internal fun ListeningInteractionHost(
         )
     }
     confirm?.let { operation ->
+        RegisterModalOverlay()
         val removedFeedbackText = stringResource(R.string.ft_feedback_removed_playlist_songs)
         val removedFavoritesFeedback = stringResource(R.string.ft_feedback_removed_favorites)
         val title = stringResource(when (operation) {
@@ -777,7 +780,7 @@ private fun PlaylistSongPickerSheet(
                 items(state.pickerSongs, key = { it.id }) { candidate ->
                     val checked = candidate.id in selected
                     val toggle = { if (checked) selected = selected - candidate.id else if (selected.size < 100) selected = selected + candidate.id }
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !state.libraryMutationBusy, onClick = toggle).padding(vertical = 8.dp).testTag("picker_song_" + candidate.id), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().animateItem().clickable(enabled = !state.libraryMutationBusy, onClick = toggle).padding(vertical = 8.dp).testTag("picker_song_" + candidate.id), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked, onCheckedChange = { toggle() }, enabled = !state.libraryMutationBusy && (checked || selected.size < 100))
                         Artwork(candidate, loader, Modifier.size(44.dp), decodeSize = 44.dp)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {

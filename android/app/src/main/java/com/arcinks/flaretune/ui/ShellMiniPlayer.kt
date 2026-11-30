@@ -6,9 +6,13 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -339,7 +343,8 @@ internal fun ShellMiniPlayer(
             }
             .graphicsLayer {
                 if (wideStyle) {
-                    alpha = if (playerExpandProgress() >= 0.16f) 0f else 1f
+                    val p = playerExpandProgress().coerceIn(0f, 1f)
+                    alpha = (1f - (p / 0.24f)).coerceIn(0f, 1f)
                 }
             }
             .then(surfaceModifier)
@@ -567,11 +572,10 @@ internal fun ShellMiniPlayer(
                 }
             }
             Spacer(Modifier.width(if (wideStyle) 4.dp else 2.dp))
-            ActionIcon(
-                if (playing) ClientIcons.Pause else ClientIcons.Play,
-                stringResource(if (playing) R.string.ft_pause else R.string.ft_play),
-                actions::togglePlay,
-                tint = if (wideStyle) Color.White else MaterialTheme.colorScheme.onSurface,
+            val playTint = if (wideStyle) Color.White else MaterialTheme.colorScheme.onSurface
+            val playDesc = stringResource(if (playing) R.string.ft_pause else R.string.ft_play)
+            IconButton(
+                onClick = actions::togglePlay,
                 modifier = Modifier
                     .size(if (wideStyle) 52.dp else 48.dp)
                     .graphicsLayer {
@@ -583,7 +587,23 @@ internal fun ShellMiniPlayer(
                         }
                     }
                     .testTag("mini_play"),
-            )
+            ) {
+                AnimatedContent(
+                    targetState = playing,
+                    transitionSpec = {
+                        (fadeIn(FlareMotion.fastTween()) + scaleIn(FlareMotion.fastTween(), initialScale = 0.82f)) togetherWith
+                            (fadeOut(FlareMotion.fastTween()) + scaleOut(FlareMotion.fastTween(), targetScale = 0.82f))
+                    },
+                    label = "mini_play_icon",
+                ) { isPlaying ->
+                    Icon(
+                        if (isPlaying) ClientIcons.Pause else ClientIcons.Play,
+                        contentDescription = playDesc,
+                        modifier = Modifier.size(24.dp),
+                        tint = playTint,
+                    )
+                }
+            }
         }
         // Subtle hairline progress indicator flush inside the bottom edge (drawn without per-tick re-layout).
         val progressColor = if (wideStyle) Color.White else MaterialTheme.colorScheme.onSurface

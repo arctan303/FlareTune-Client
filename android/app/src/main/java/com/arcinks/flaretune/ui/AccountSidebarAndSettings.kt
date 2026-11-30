@@ -19,9 +19,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -81,6 +86,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -89,6 +95,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -637,7 +644,11 @@ internal fun SleepTimerSheet(
                 tag = "sleep_timer_custom",
                 onClick = { customOpen = !customOpen },
             )
-            if (customOpen) {
+            AnimatedVisibility(
+                visible = customOpen,
+                enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+                exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+            ) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -722,27 +733,33 @@ internal fun SleepTimerSheet(
                 )
             }
 
-            if (sleepState.mode != SleepTimerMode.OFF) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Button) {
-                            actions.cancelSleepTimer()
-                            dismissSheet()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 12.dp)
-                        .testTag("sleep_timer_off"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        stringResource(R.string.ft_sleep_timer_turn_off),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error,
-                    )
+            AnimatedVisibility(
+                visible = sleepState.mode != SleepTimerMode.OFF,
+                enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+                exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+            ) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button) {
+                                actions.cancelSleepTimer()
+                                dismissSheet()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .testTag("sleep_timer_off"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(R.string.ft_sleep_timer_turn_off),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
         }
@@ -788,14 +805,22 @@ private fun SleepTimerOptionRow(
     tag: String,
     onClick: () -> Unit,
 ) {
+    val optionBg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+        animationSpec = FlareMotion.fastTween(),
+        label = "sleep_option_bg",
+    )
+    val optionFg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        animationSpec = FlareMotion.fastTween(),
+        label = "sleep_option_fg",
+    )
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 50.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
-            )
+            .background(optionBg)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag(tag),
@@ -805,7 +830,7 @@ private fun SleepTimerOptionRow(
             label,
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            color = optionFg,
             modifier = Modifier.weight(1f),
         )
         if (selected) {
@@ -936,13 +961,19 @@ internal fun SettingsScreen(
                         Icon(ClientIcons.ChevronLeft, contentDescription = stringResource(R.string.ft_back))
                     }
                     Spacer(Modifier.width(4.dp))
-                    Text(
-                        headerTitle,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    AnimatedContent(
+                        targetState = headerTitle,
+                        transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                        label = "settings_header_title",
+                    ) { title ->
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -1028,9 +1059,17 @@ internal fun SettingsScreen(
                             }
                         }
                     } else {
+                        val density = LocalDensity.current
+                        val forwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
+                        val slideOffsetPx = with(density) { 52.dp.roundToPx() } * forwardSign
                         AnimatedContent(
                             targetState = activeCategory,
-                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                            transitionSpec = {
+                                secondaryPageTransition(
+                                    forward = targetState != null,
+                                    offsetPx = slideOffsetPx,
+                                )
+                            },
                             contentAlignment = Alignment.TopCenter,
                             modifier = Modifier
                                 .widthIn(max = 600.dp)
@@ -1498,22 +1537,39 @@ private fun AvatarViewerDialog(
     val context = LocalContext.current
     val imageLoader = LocalAccountImageLoader.current
     val scope = rememberCoroutineScope()
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
     var saving by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+    val enterAnim = remember { Animatable(0f) }
+    RegisterModalOverlay()
+    LaunchedEffect(Unit) {
+        enterAnim.animateTo(1f, FlareMotion.standardTween())
+    }
+    val dismissAnimated: () -> Unit = {
+        if (!closing) {
+            closing = true
+            scope.launch {
+                enterAnim.animateTo(0f, FlareMotion.fastTween())
+                latestOnDismiss()
+            }
+        }
+    }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismissAnimated,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Box(
             Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = enterAnim.value }
                 .background(Color.Black.copy(alpha = 0.92f))
-                .clickable(onClick = onDismiss)
+                .clickable(onClick = dismissAnimated)
                 .padding(24.dp)
                 .testTag("avatar_viewer_dialog"),
         ) {
             IconButton(
-                onClick = onDismiss,
+                onClick = dismissAnimated,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .size(48.dp)
@@ -1529,6 +1585,12 @@ private fun AvatarViewerDialog(
             Column(
                 Modifier
                     .align(Alignment.Center)
+                    .graphicsLayer {
+                        val p = enterAnim.value
+                        val s = 0.92f + 0.08f * p
+                        scaleX = s
+                        scaleY = s
+                    }
                     .clickable(enabled = false) {}
                     .widthIn(max = 340.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1549,7 +1611,7 @@ private fun AvatarViewerDialog(
                 ) {
                     OutlinedButton(
                         onClick = onChangeAvatar,
-                        enabled = !saving,
+                        enabled = !saving && !closing,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         modifier = Modifier.testTag("avatar_viewer_change"),
                     ) {
@@ -1560,7 +1622,7 @@ private fun AvatarViewerDialog(
                     if (!avatarUrl.isNullOrBlank()) {
                         Button(
                             onClick = {
-                                if (saving) return@Button
+                                if (saving || closing) return@Button
                                 saving = true
                                 scope.launch {
                                     val saved = saveAvatarToGallery(context, imageLoader, avatarUrl, username)
@@ -1569,7 +1631,7 @@ private fun AvatarViewerDialog(
                                     Toast.makeText(context, msgRes, Toast.LENGTH_SHORT).show()
                                 }
                             },
-                            enabled = !saving,
+                            enabled = !saving && !closing,
                             modifier = Modifier.testTag("avatar_viewer_save"),
                         ) {
                             if (saving) {
@@ -2151,15 +2213,22 @@ private fun SettingsCategoryRow(
     showChevron: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val contentTint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+    val contentTint by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        animationSpec = FlareMotion.fastTween(),
+        label = "settings_category_tint",
+    )
+    val rowBg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
+        animationSpec = FlareMotion.fastTween(),
+        label = "settings_category_bg",
+    )
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
-            )
+            .background(rowBg)
             .semantics { if (!showChevron) this.selected = selected }
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp)

@@ -1,5 +1,10 @@
 package com.arcinks.flaretune.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -261,7 +266,11 @@ internal fun AudioPlaybackSettingsRows(settings: AudioPlaybackSettings, actions:
         onCheckedChange = { actions.setAudioSettings(settings.copy(crossfadeEnabled = it)) },
         tag = "settings_crossfade_switch",
     )
-    if (settings.crossfadeEnabled) {
+    AnimatedVisibility(
+        visible = settings.crossfadeEnabled,
+        enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+        exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+    ) {
         AudioSettingsSlider(
             title = stringResource(R.string.ft_audio_crossfade_duration),
             valueText = { value -> pluralSeconds(value.roundToInt()) },
@@ -284,7 +293,11 @@ internal fun AudioPlaybackSettingsRows(settings: AudioPlaybackSettings, actions:
         triggerTag = "settings_audio_effects_trigger",
         onSelect = { actions.setAudioSettings(settings.copy(effectPreset = it)) },
     )
-    if (settings.effectPreset != AudioEffectPreset.ORIGINAL) {
+    AnimatedVisibility(
+        visible = settings.effectPreset != AudioEffectPreset.ORIGINAL,
+        enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+        exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+    ) {
         AudioSettingsSlider(
             title = stringResource(R.string.ft_audio_effect_strength),
             valueText = { stringResource(R.string.ft_audio_effect_percent, (it * 100).roundToInt()) },

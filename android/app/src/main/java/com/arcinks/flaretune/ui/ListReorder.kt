@@ -1,5 +1,6 @@
 package com.arcinks.flaretune.ui
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
@@ -33,12 +34,18 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 /** One owner for the entire handle gesture, independent of the moving LazyColumn item. */
 @Stable
 internal class ListReorderState(
     val listState: LazyListState,
+    private val scope: CoroutineScope,
     private val keys: () -> List<String>,
     private val move: (Int, Int) -> Unit,
     private val started: (String) -> Unit,
@@ -47,6 +54,11 @@ internal class ListReorderState(
 ) {
     var activeKey by mutableStateOf<String?>(null)
         private set
+    var settlingKey by mutableStateOf<String?>(null)
+        private set
+    private val settleOffset = Animatable(0f)
+    private var settleJob: Job? = null
+    private var settleSequence = 0
     val owned: Boolean get() = activeKey != null
     private var pointerWindowY by mutableFloatStateOf(0f)
     private var fingerOffsetFromCenter = 0f
@@ -79,6 +91,9 @@ internal class ListReorderState(
 
     fun begin(key: String, windowY: Float): Boolean {
         val item = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return false
+        settleSequence++
+        settleJob?.cancel()
+        settlingKey = null
         originalKeys = keys().toList()
         pointerWindowY = windowY
         originPointerWindowY = windowY
@@ -94,11 +109,18 @@ internal class ListReorderState(
     private val drawnCenter: Float get() = clampReorderCenter(pointerCenter, itemHeight, viewportHeight)
 
     fun translation(key: String): Float {
-        if (key != activeKey) return 0f
-        val top = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset?.toFloat()
-            ?: itemTops[key] ?: return 0f
-        return drawnCenter - top - itemHeight / 2f
+        if (key == activeKey) {
+            val top = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key }?.offset?.toFloat()
+                ?: itemTops[key] ?: return 0f
+            return drawnCenter - top - itemHeight / 2f
+        }
+        if (key == settlingKey) {
+            return settleOffset.value
+        }
+        return 0f
     }
+
+    fun isElevated(key: String): Boolean = key == activeKey || key == settlingKey
 
     fun update(windowY: Float) {
         if (!owned) return
@@ -155,12 +177,32 @@ internal class ListReorderState(
 
     fun finish(commit: Boolean) {
         val key = activeKey ?: return
+        val releaseTranslation = if (commit) translation(key) else 0f
         activeKey = null
         if (!commit) {
             // Restoring the draft must keep the viewport at the same list position.
             listState.requestScrollToItem(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
         }
-        try { finished(key, originalKeys, commit) } finally { ownershipChanged(false) }
+        try {
+            finished(key, originalKeys, commit)
+        } finally {
+            ownershipChanged(false)
+        }
+        if (commit && abs(releaseTranslation) > 0.5f) {
+            val token = ++settleSequence
+            settleJob?.cancel()
+            settlingKey = key
+            settleJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    settleOffset.snapTo(releaseTranslation)
+                    settleOffset.animateTo(0f, FlareMotion.SnappyFloatSpring)
+                } finally {
+                    if (settleSequence == token && settlingKey == key) {
+                        settlingKey = null
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -203,8 +245,9 @@ internal fun rememberListReorderState(
     val latestOwnership by rememberUpdatedState(onOwnershipChanged)
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-    val state = remember(listState) {
-        ListReorderState(listState, { latestKeys() }, { from, to ->
+    val scope = rememberCoroutineScope()
+    val state = remember(listState, scope) {
+        ListReorderState(listState, scope, { latestKeys() }, { from, to ->
             latestMove(from, to)
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         }, { key ->
@@ -238,13 +281,14 @@ internal fun rememberListReorderState(
 internal fun Modifier.reorderListInput(state: ListReorderState, enabled: Boolean = true): Modifier =
     onGloballyPositioned(state::positionList).pointerInput(state, enabled) {
         if (!enabled) return@pointerInput
+        val verticalSlopPx = minOf(5.dp.toPx(), viewConfiguration.touchSlop * 0.5f)
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             val coords = state.coordinates?.takeIf { it.isAttached } ?: return@awaitEachGesture
-            val point = coords.localToWindow(down.position)
-            val key = state.hitHandle(point) ?: return@awaitEachGesture
-            if (!state.begin(key, point.y)) return@awaitEachGesture
+            val startPoint = coords.localToWindow(down.position)
+            val key = state.hitHandle(startPoint) ?: return@awaitEachGesture
             down.consume()
+            var startedDrag = false
             var released = false
             try {
                 while (true) {
@@ -257,10 +301,18 @@ internal fun Modifier.reorderListInput(state: ListReorderState, enabled: Boolean
                     }
                     event.changes.forEach { it.consume() }
                     val currentCoords = state.coordinates?.takeIf { it.isAttached } ?: break
-                    state.update(currentCoords.localToWindow(change.position).y)
+                    val windowY = currentCoords.localToWindow(change.position).y
+                    if (!startedDrag) {
+                        if (abs(windowY - startPoint.y) < verticalSlopPx) continue
+                        if (!state.begin(key, startPoint.y)) break
+                        startedDrag = true
+                    }
+                    state.update(windowY)
                 }
             } finally {
-                state.finish(commit = released)
+                if (startedDrag) {
+                    state.finish(commit = released)
+                }
             }
         }
     }
@@ -396,7 +448,7 @@ private class ReorderItemNode(
     ): MeasureResult {
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
-            val z = if (state.activeKey == key) 10f else 0f
+            val z = if (state.isElevated(key)) 10f else 0f
             placeable.placeRelativeWithLayer(0, 0, zIndex = z) {
                 translationY = state.translation(key)
             }

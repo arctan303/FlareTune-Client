@@ -1,5 +1,11 @@
 package com.arcinks.flaretune.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -69,18 +75,34 @@ internal fun LyricTimelineDialog(
 
     val preview = timeline
     val valid = preview?.allows(delta) == true
+    RegisterModalOverlay()
     AlertDialog(
         onDismissRequest = { if (!saving) onDismiss() },
         title = { Text(stringResource(R.string.ft_timeline_title)) },
         text = {
             Column(
-                Modifier.fillMaxWidth().heightIn(max = 375.dp).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth()
+                    .heightIn(max = 375.dp)
+                    .verticalScroll(rememberScrollState())
+                    .animateContentSize(FlareMotion.standardTween()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(song.title, style = MaterialTheme.typography.titleSmall)
                 Text(stringResource(R.string.ft_timeline_shared))
-                if (loading) Text(stringResource(R.string.ft_timeline_loading))
-                message?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                AnimatedVisibility(
+                    visible = loading,
+                    enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+                    exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+                ) {
+                    Text(stringResource(R.string.ft_timeline_loading))
+                }
+                AnimatedVisibility(
+                    visible = message != null,
+                    enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+                    exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+                ) {
+                    message?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                }
                 if (preview != null) {
                     val label = when {
                         delta < 0 -> stringResource(R.string.ft_timeline_early_amount, -delta)
@@ -112,9 +134,19 @@ internal fun LyricTimelineDialog(
                         ) { Text(stringResource(R.string.ft_timeline_later)) }
                     }
                     if (valid) TimelinePreview(preview, positionMs, delta)
-                    if (!valid) Text(stringResource(R.string.ft_timeline_bounds), color = MaterialTheme.colorScheme.error)
+                    AnimatedVisibility(
+                        visible = !valid,
+                        enter = expandVertically(FlareMotion.fastTween()) + fadeIn(FlareMotion.fastTween()),
+                        exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+                    ) {
+                        Text(stringResource(R.string.ft_timeline_bounds), color = MaterialTheme.colorScheme.error)
+                    }
                 }
-                if (!loading && message != null && (preview == null || changed)) {
+                AnimatedVisibility(
+                    visible = !loading && message != null && (preview == null || changed),
+                    enter = expandVertically(FlareMotion.fastTween()) + fadeIn(FlareMotion.fastTween()),
+                    exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+                ) {
                     TextButton(onClick = { request++ }, enabled = !saving) { Text(stringResource(R.string.ft_retry)) }
                 }
             }

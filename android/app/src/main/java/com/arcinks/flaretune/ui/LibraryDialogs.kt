@@ -3,12 +3,18 @@ package com.arcinks.flaretune.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -26,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -308,26 +316,60 @@ private fun SongQuickActionTile(
     stateText: String? = null,
 ) {
     val tileShape = RoundedCornerShape(14.dp)
-    val containerColor = when {
+    val targetContainerColor = when {
         !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
         selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
-    val iconTint = when {
+    val targetIconTint = when {
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
         selected -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurface
     }
-    val labelTint = when {
+    val targetLabelTint = when {
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
         selected -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurface
     }
+    val containerColor by animateColorAsState(
+        targetValue = targetContainerColor,
+        animationSpec = FlareMotion.fastTween(),
+        label = "quick_action_bg",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = targetIconTint,
+        animationSpec = FlareMotion.fastTween(),
+        label = "quick_action_icon_tint",
+    )
+    val labelTint by animateColorAsState(
+        targetValue = targetLabelTint,
+        animationSpec = FlareMotion.fastTween(),
+        label = "quick_action_label_tint",
+    )
+    val starPulse = remember { Animatable(1f) }
+    var prevSelected by remember { mutableStateOf(selected) }
+    LaunchedEffect(selected) {
+        if (selected != prevSelected) {
+            prevSelected = selected
+            if (selected) {
+                starPulse.snapTo(1.22f)
+                starPulse.animateTo(1f, FlareMotion.SnappyFloatSpring)
+            }
+        }
+    }
+    val tileInteraction = remember { MutableInteractionSource() }
     Column(
         modifier = modifier
             .heightIn(min = FlareTokens.TouchTargetMin)
+            .flarePressScale(enabled = enabled, pressedScale = 0.96f, interactionSource = tileInteraction)
             .clip(tileShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(
+                interactionSource = tileInteraction,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
             .semantics {
                 this.selected = selected
                 if (!stateText.isNullOrBlank()) stateDescription = stateText
@@ -341,7 +383,17 @@ private fun SongQuickActionTile(
             modifier = Modifier.fillMaxWidth().height(56.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = iconTint)
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .size(22.dp)
+                        .graphicsLayer {
+                            scaleX = starPulse.value
+                            scaleY = starPulse.value
+                        },
+                    tint = iconTint,
+                )
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -368,6 +420,7 @@ fun PlaylistDraftDialog(
 ) {
     val id = playlist?.id
     val baseRevision by rememberSaveable(id) { mutableStateOf(playlist?.revision) }
+    RegisterModalOverlay()
     var name by rememberSaveable(id) { mutableStateOf(playlist?.name.orEmpty()) }
     var description by rememberSaveable(id) { mutableStateOf(playlist?.description.orEmpty()) }
     val stale = conflict || baseRevision != playlist?.revision
@@ -612,15 +665,51 @@ private fun PlaylistOrderListContent(
         itemsIndexed(draft, key = { _, entry -> entry.song.id }) { index, entry ->
             val id = entry.song.id
             val dragging = controller.draggedId == id
+            val dragScale by animateFloatAsState(
+                targetValue = if (dragging) 1.015f else 1f,
+                animationSpec = FlareMotion.SnappyFloatSpring,
+                label = "order_drag_scale",
+            )
+            val dragElevation by animateDpAsState(
+                targetValue = if (dragging) 8.dp else 0.dp,
+                animationSpec = FlareMotion.fastTween(),
+                label = "order_drag_elevation",
+            )
+            val dragCorner by animateDpAsState(
+                targetValue = if (dragging) 12.dp else 0.dp,
+                animationSpec = FlareMotion.fastTween(),
+                label = "order_drag_corner",
+            )
+            val rowBg by animateColorAsState(
+                targetValue = if (dragging) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
+                animationSpec = FlareMotion.fastTween(),
+                label = "order_drag_bg",
+            )
+            val handleTint by animateColorAsState(
+                targetValue = if (dragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                animationSpec = FlareMotion.fastTween(),
+                label = "order_drag_handle_tint",
+            )
+            val dragShape = RoundedCornerShape(dragCorner)
             Box(
                 Modifier.fillMaxWidth()
-                    .animateItem(fadeInSpec = null, fadeOutSpec = null,
-                        placementSpec = if (dragging || !canEdit) null else spring(stiffness = Spring.StiffnessMediumLow))
-                    .reorderItem(reorder, id).testTag("playlist_order_entry_" + id),
+                    .animateItem(
+                        fadeInSpec = FlareMotion.fastTween(),
+                        fadeOutSpec = FlareMotion.fastTween(),
+                        placementSpec = if (dragging || !canEdit) null else FlareMotion.snappySpring(),
+                    )
+                    .reorderItem(reorder, id)
+                    .graphicsLayer {
+                        scaleX = dragScale
+                        scaleY = dragScale
+                    }
+                    .testTag("playlist_order_entry_" + id),
             ) {
                 Column(
                     Modifier.fillMaxWidth()
-                        .then(if (dragging) Modifier.background(MaterialTheme.colorScheme.surfaceContainer) else Modifier),
+                        .then(if (dragElevation > 0.dp) Modifier.shadow(dragElevation, dragShape) else Modifier)
+                        .clip(dragShape)
+                        .background(rowBg),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(entry.song.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
@@ -631,7 +720,7 @@ private fun PlaylistOrderListContent(
                                 .reorderHandle(reorder, id, canEdit),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Icon(ClientIcons.DragHandle, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Icon(ClientIcons.DragHandle, null, tint = handleTint)
                         }
                     }
                     if (entry.song.artist.isNotBlank()) Text(entry.song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1154,9 +1243,18 @@ private fun LibraryActionRow(
     onClick: () -> Unit,
     destructive: Boolean = false,
 ) {
+    val rowInteraction = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).testTag(tag)
+            .flarePressScale(enabled = enabled, pressedScale = 0.98f, interactionSource = rowInteraction)
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .testTag(tag)
             .padding(vertical = FlareTokens.SpaceMd),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceBase),

@@ -9,6 +9,9 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
@@ -119,6 +122,8 @@ import kotlinx.coroutines.launch
 
 private enum class HomeSubpage { NONE, ALL_SONGS, ALL_ALBUMS }
 
+private enum class PendingDrawerTarget { SETTINGS, STATS, HISTORY, SLEEP_TIMER }
+
 internal val LocalSecondaryPageActive = staticCompositionLocalOf { true }
 
 private fun secondaryPageDepth(route: String?): Int = when {
@@ -131,10 +136,10 @@ private fun secondaryPageDepth(route: String?): Int = when {
 internal fun secondaryPageTransition(forward: Boolean, offsetPx: Int): ContentTransform {
     val enterOffset = if (forward) offsetPx else -offsetPx / 3
     val exitOffset = if (forward) -offsetPx / 3 else offsetPx
-    val enter = slideInHorizontally(tween(270, easing = FastOutSlowInEasing)) { enterOffset } +
-        fadeIn(tween(200, easing = FastOutSlowInEasing))
-    val exit = slideOutHorizontally(tween(230, easing = FastOutSlowInEasing)) { exitOffset } +
-        fadeOut(tween(200, easing = FastOutSlowInEasing))
+    val enter = slideInHorizontally(FlareMotion.pageEnterOffsetTween()) { enterOffset } +
+        fadeIn(tween(durationMillis = FlareMotion.Standard, easing = FlareMotion.StandardDecelerate))
+    val exit = slideOutHorizontally(FlareMotion.pageExitOffsetTween()) { exitOffset } +
+        fadeOut(tween(durationMillis = FlareMotion.Fast, easing = FlareMotion.StandardDecelerate))
     return (enter togetherWith exit).apply { targetContentZIndex = if (forward) 1f else -1f }
 }
 
@@ -176,7 +181,7 @@ internal fun ListeningShell(
     var historyOpen by rememberSaveable { mutableStateOf(false) }
     var historyTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    var settingsRequested by remember { mutableStateOf(false) }
+    var pendingDrawerTarget by remember { mutableStateOf<PendingDrawerTarget?>(null) }
     var downloadsOpen by rememberSaveable { mutableStateOf(false) }
     var returnToStorage by rememberSaveable { mutableStateOf(false) }
     var statsOpen by rememberSaveable { mutableStateOf(false) }
@@ -194,6 +199,7 @@ internal fun ListeningShell(
 
     val openStats: () -> Unit = remember(actions) {
         {
+            pendingDrawerTarget = null
             drawerOpen = false
             downloadsOpen = false
             returnToStorage = false
@@ -221,7 +227,10 @@ internal fun ListeningShell(
     val dockMultiSelectHost = remember { DockMultiSelectHost() }
 
     CompositionLocalProvider(
-        LocalOpenAccountDrawer provides { drawerOpen = true },
+        LocalOpenAccountDrawer provides {
+            pendingDrawerTarget = null
+            drawerOpen = true
+        },
         LocalAccountImageLoader provides imageLoader,
         LocalListeningInteractions provides updatedInteractions,
         LocalDockMultiSelectHost provides dockMultiSelectHost,
@@ -245,13 +254,18 @@ internal fun ListeningShell(
         val drawerScope = rememberCoroutineScope()
         val drawerProgressAnim = remember { Animatable(0f) }
         var drawerDragging by remember { mutableStateOf(false) }
+        var skipNextDrawerEffect by remember { mutableStateOf(false) }
         LaunchedEffect(drawerOpen) {
+            if (skipNextDrawerEffect) {
+                skipNextDrawerEffect = false
+                return@LaunchedEffect
+            }
             if (!drawerDragging) {
                 drawerProgressAnim.animateTo(
                     targetValue = if (drawerOpen) 1f else 0f,
                     animationSpec = tween(
                         durationMillis = if (drawerOpen) 250 else 210,
-                        easing = FastOutSlowInEasing,
+                        easing = FlareMotion.StandardDecelerate,
                     ),
                 )
             }
@@ -259,17 +273,56 @@ internal fun ListeningShell(
         val drawerVisible by remember {
             derivedStateOf { drawerOpen || drawerProgressAnim.value > 0.001f }
         }
-        LaunchedEffect(drawerVisible, settingsRequested) {
-            if (!drawerVisible && settingsRequested) {
-                settingsRequested = false
-                downloadsOpen = false
-                historyOpen = false
-                statsOpen = false
-                returnToStorage = false
-                settingsOpen = true
+        LaunchedEffect(drawerVisible, pendingDrawerTarget) {
+            val target = pendingDrawerTarget
+            if (!drawerVisible && target != null) {
+                pendingDrawerTarget = null
+                when (target) {
+                    PendingDrawerTarget.SETTINGS -> {
+                        downloadsOpen = false
+                        historyOpen = false
+                        statsOpen = false
+                        returnToStorage = false
+                        settingsOpen = true
+                    }
+                    PendingDrawerTarget.STATS -> {
+                        openStats()
+                    }
+                    PendingDrawerTarget.HISTORY -> {
+                        downloadsOpen = false
+                        returnToStorage = false
+                        settingsOpen = false
+                        statsOpen = false
+                        historyTabIndex = 0
+                        historyOpen = true
+                    }
+                    PendingDrawerTarget.SLEEP_TIMER -> {
+                        sleepSheetOpen = true
+                    }
+                }
             }
         }
-        val drawerShellShape = remember { RoundedCornerShape(18.dp) }
+        val drawerShellShape = remember(drawerProgressAnim) {
+            object : androidx.compose.ui.graphics.Shape {
+                override fun createOutline(
+                    size: androidx.compose.ui.geometry.Size,
+                    layoutDirection: LayoutDirection,
+                    density: androidx.compose.ui.unit.Density,
+                ): androidx.compose.ui.graphics.Outline {
+                    val p = drawerProgressAnim.value.coerceIn(0f, 1f)
+                    val cornerPx = with(density) { (18.dp * p).toPx() }
+                    return androidx.compose.ui.graphics.Outline.Rounded(
+                        androidx.compose.ui.geometry.RoundRect(
+                            left = 0f,
+                            top = 0f,
+                            right = size.width,
+                            bottom = size.height,
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),
+                        ),
+                    )
+                }
+            }
+        }
         val closeDrawer: () -> Unit = {
             drawerDragging = false
             drawerOpen = false
@@ -284,12 +337,20 @@ internal fun ListeningShell(
         val onDrawerDragStopped: suspend kotlinx.coroutines.CoroutineScope.(Float) -> Unit = { velocity ->
             val current = drawerProgressAnim.value
             val shouldStayOpen = if (velocity < -600f) false else if (velocity > 600f) true else current >= 0.65f
+            val progressVelocity = if (pushDistancePx > 1f) velocity / pushDistancePx else 0f
+            if (shouldStayOpen) {
+                pendingDrawerTarget = null
+            }
             drawerDragging = false
-            drawerOpen = shouldStayOpen
+            if (drawerOpen != shouldStayOpen) {
+                skipNextDrawerEffect = true
+                drawerOpen = shouldStayOpen
+            }
             drawerScope.launch {
                 drawerProgressAnim.animateTo(
                     targetValue = if (shouldStayOpen) 1f else 0f,
-                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                    animationSpec = FlareMotion.SnappyFloatSpring,
+                    initialVelocity = progressVelocity,
                 )
             }
         }
@@ -329,7 +390,7 @@ internal fun ListeningShell(
             homeSubpage = HomeSubpage.NONE
             historyOpen = false
             settingsOpen = false
-            settingsRequested = false
+            pendingDrawerTarget = null
             downloadsOpen = false
             returnToStorage = false
             statsOpen = false
@@ -368,8 +429,8 @@ internal fun ListeningShell(
         BackHandler(enabled = statsOpen && !detailOpen && !settingsOpen && !historyOpen && !drawerOpen) {
             statsOpen = false
         }
-        BackHandler(enabled = drawerOpen || settingsRequested) {
-            settingsRequested = false
+        BackHandler(enabled = drawerOpen || pendingDrawerTarget != null) {
+            pendingDrawerTarget = null
             closeDrawer()
         }
         BackHandler(enabled = downloadsOpen && !drawerOpen && !detailOpen) { downloadsOpen = false }
@@ -389,9 +450,16 @@ internal fun ListeningShell(
         }
         val hasOverlay = overlayRouteKey != null
         val overlayTransition = updateTransition(overlayRouteKey, label = "shell_overlay_route")
+        val overlayBackdropProgress = overlayTransition.animateFloat(
+            transitionSpec = {
+                if (targetState != null) FlareMotion.pageEnterTween() else FlareMotion.pageExitTween()
+            },
+            label = "shell_overlay_backdrop",
+        ) { route -> if (route != null) 1f else 0f }
         val layoutDirection = LocalLayoutDirection.current
         val forwardSign = if (layoutDirection == LayoutDirection.Ltr) 1 else -1
         val overlayOffsetPx = with(density) { (if (wideLayout) 72.dp else 52.dp).roundToPx() } * forwardSign
+        val backdropParallaxPx = with(density) { FlareMotion.SecondaryParallaxOffset.toPx() } * forwardSign
         val dockOffsetPx = with(density) { 20.dp.roundToPx() }
         val expectedMultiSelectOwner = when {
             overlayRouteKey == "history" -> "history"
@@ -440,6 +508,22 @@ internal fun ListeningShell(
             Modifier.fillMaxSize()
                 .then(if (drawerOpen) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        val p = overlayBackdropProgress.value.coerceIn(0f, 1f)
+                        if (p > 0.001f) {
+                            translationX = -backdropParallaxPx * p
+                        }
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        val p = overlayBackdropProgress.value.coerceIn(0f, 1f)
+                        if (p > 0.001f) {
+                            drawRect(Color.Black, alpha = FlareMotion.SecondaryBackdropDimAlpha * p)
+                        }
+                    },
+            ) {
             MainDestination.entries.forEach { tab ->
                 if (tab == state.destination || visitedTabs[tab] == true) {
                     key(tab) {
@@ -461,19 +545,23 @@ internal fun ListeningShell(
                                 tab.ordinal < state.destination.ordinal -> -0.024f
                                 else -> 0.024f
                             }
+                            if (!isCurrentTab && tabAlphaAnim.value <= 0.001f) {
+                                tabOffsetAnim.snapTo(targetOffset)
+                                return@LaunchedEffect
+                            }
                             launch {
                                 tabAlphaAnim.animateTo(
                                     targetValue = if (isCurrentTab) 1f else 0f,
                                     animationSpec = tween(
-                                        durationMillis = if (isCurrentTab) 190 else 150,
-                                        easing = FastOutSlowInEasing,
+                                        durationMillis = if (isCurrentTab) 190 else FlareMotion.Fast,
+                                        easing = FlareMotion.StandardDecelerate,
                                     ),
                                 )
                             }
                             launch {
                                 tabOffsetAnim.animateTo(
                                     targetValue = targetOffset,
-                                    animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                    animationSpec = tween(durationMillis = 200, easing = FlareMotion.StandardDecelerate),
                                 )
                             }
                         }
@@ -552,6 +640,7 @@ internal fun ListeningShell(
                         }
                     }
                 }
+            }
             }
 
             val overlayTopScrim = remember(pageBackground) {
@@ -705,12 +794,18 @@ internal fun ListeningShell(
                 ) {
                     val wideDockTotalWidth = ((shellMaxWidth - 40.dp) * 0.86f).coerceIn(760.dp, 1020.dp)
                     val wideDockGap = 12.dp
-                    val wideNavWidth = if (state.playback.current != null) {
-                        ((wideDockTotalWidth - wideDockGap) * 0.58f).coerceIn(440.dp, 580.dp)
+                    val wideNavWithMiniWidth = ((wideDockTotalWidth - wideDockGap) * 0.58f).coerceIn(440.dp, 580.dp)
+                    val wideNavTargetWidth = if (state.playback.current != null) {
+                        wideNavWithMiniWidth
                     } else {
                         ((shellMaxWidth - 40.dp) * 0.52f).coerceIn(440.dp, 580.dp)
                     }
-                    val wideMiniWidth = (wideDockTotalWidth - wideDockGap - wideNavWidth).coerceIn(308.dp, 428.dp)
+                    val wideNavWidth by animateDpAsState(
+                        targetValue = wideNavTargetWidth,
+                        animationSpec = FlareMotion.standardTween(),
+                        label = "wide_nav_width",
+                    )
+                    val wideMiniWidth = (wideDockTotalWidth - wideDockGap - wideNavWithMiniWidth).coerceIn(308.dp, 428.dp)
                     Row(
                         Modifier
                             .graphicsLayer {
@@ -719,7 +814,6 @@ internal fun ListeningShell(
                                     alpha = 1f - 0.35f * p
                                 }
                             }
-                            .animateContentSize(spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow))
                             .then(if (wideDock) Modifier.testTag("dock_wide") else Modifier.testTag("dock_compact")),
                         horizontalArrangement = Arrangement.spacedBy(wideDockGap, Alignment.CenterHorizontally),
                         verticalAlignment = Alignment.CenterVertically,
@@ -735,8 +829,10 @@ internal fun ListeningShell(
                         )
                         AnimatedVisibility(
                             visible = state.playback.current != null,
-                            enter = fadeIn(tween(260)) + expandHorizontally(tween(320), expandFrom = Alignment.Start) + slideInVertically(tween(300)) { it / 2 },
-                            exit = fadeOut(tween(200)) + shrinkHorizontally(tween(240), shrinkTowards = Alignment.Start) + slideOutVertically(tween(220)) { it / 2 },
+                            enter = fadeIn(FlareMotion.standardTween()) +
+                                expandHorizontally(FlareMotion.standardTween(), expandFrom = Alignment.Start),
+                            exit = fadeOut(FlareMotion.fastTween()) +
+                                shrinkHorizontally(FlareMotion.standardTween(), shrinkTowards = Alignment.Start),
                         ) {
                             ShellMiniPlayer(
                                 state.playback, state.lyricState, state.translationEnabled, actions, imageLoader, openPlayer,
@@ -765,35 +861,40 @@ internal fun ListeningShell(
                         .testTag("dock_compact"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    if (state.playback.current != null) {
-                        Box(
-                            Modifier.fillMaxWidth()
-                                .height(0.6.dp)
-                                .graphicsLayer {
-                                    alpha = 1f - (playerExpandProgress() / 0.24f).coerceIn(0f, 1f)
-                                }
-                                .background(dividerColor),
-                        )
-                    }
                     AnimatedVisibility(
                         visible = state.playback.current != null,
-                        enter = fadeIn(tween(220)) + expandVertically(tween(240), expandFrom = Alignment.Bottom),
-                        exit = fadeOut(tween(180)) + shrinkVertically(tween(200), shrinkTowards = Alignment.Bottom),
+                        enter = fadeIn(FlareMotion.standardTween()) + expandVertically(FlareMotion.standardTween(), expandFrom = Alignment.Bottom),
+                        exit = fadeOut(FlareMotion.fastTween()) + shrinkVertically(FlareMotion.standardTween(), shrinkTowards = Alignment.Bottom),
                     ) {
-                        ShellMiniPlayer(
-                            state.playback, state.lyricState, state.translationEnabled, actions, imageLoader, openPlayer,
-                            dockHeight = FlareTokens.CompactMiniPlayerHeight + compactMiniExtraHeight,
-                            wideStyle = false,
-                            miniPlayerActive = miniPlayerActive,
-                            playerTransitionRegistry = playerTransitionRegistry,
-                            playerExpandProgress = playerExpandProgress,
-                            playerSheetMounted = playerSheetMounted,
-                            onExpandDragStart = onExpandDragStart,
-                            onExpandDragDelta = onExpandDragDelta,
-                            onExpandDragEnd = onExpandDragEnd,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        Column(Modifier.fillMaxWidth()) {
+                            Box(
+                                Modifier.fillMaxWidth()
+                                    .height(0.6.dp)
+                                    .graphicsLayer {
+                                        alpha = 1f - (playerExpandProgress() / 0.24f).coerceIn(0f, 1f)
+                                    }
+                                    .background(dividerColor),
+                            )
+                            ShellMiniPlayer(
+                                state.playback, state.lyricState, state.translationEnabled, actions, imageLoader, openPlayer,
+                                dockHeight = FlareTokens.CompactMiniPlayerHeight + compactMiniExtraHeight,
+                                wideStyle = false,
+                                miniPlayerActive = miniPlayerActive,
+                                playerTransitionRegistry = playerTransitionRegistry,
+                                playerExpandProgress = playerExpandProgress,
+                                playerSheetMounted = playerSheetMounted,
+                                onExpandDragStart = onExpandDragStart,
+                                onExpandDragDelta = onExpandDragDelta,
+                                onExpandDragEnd = onExpandDragEnd,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
+                    val navDividerAlpha by animateFloatAsState(
+                        targetValue = if (state.playback.current != null) 0.22f else 0.35f,
+                        animationSpec = FlareMotion.fastTween(),
+                        label = "compact_nav_divider_alpha",
+                    )
                     Column(
                         Modifier.fillMaxWidth()
                             .graphicsLayer {
@@ -805,7 +906,7 @@ internal fun ListeningShell(
                         Box(
                             Modifier.fillMaxWidth()
                                 .height(0.6.dp)
-                                .background(dividerColor.copy(alpha = if (state.playback.current != null) 0.22f else 0.35f)),
+                                .drawBehind { drawRect(dividerColor.copy(alpha = navDividerAlpha)) },
                         )
                         ShellNavigationOrMultiSelectDock(
                             dockMultiSelectHost = dockMultiSelectHost,
@@ -861,18 +962,17 @@ internal fun ListeningShell(
                     topInset = safeTopInset,
                     bottomInset = bottomSystemInset,
                     onClose = closeDrawer,
-                    onOpenStats = openStats,
-                    onOpenHistory = {
-                        downloadsOpen = false
-                        returnToStorage = false
-                        settingsOpen = false
-                        statsOpen = false
-                        historyTabIndex = 0
-                        historyOpen = true
+                    onOpenStats = {
+                        pendingDrawerTarget = PendingDrawerTarget.STATS
                     },
-                    onOpenSleepTimer = { sleepSheetOpen = true },
+                    onOpenHistory = {
+                        pendingDrawerTarget = PendingDrawerTarget.HISTORY
+                    },
+                    onOpenSleepTimer = {
+                        pendingDrawerTarget = PendingDrawerTarget.SLEEP_TIMER
+                    },
                     onOpenSettings = {
-                        settingsRequested = true
+                        pendingDrawerTarget = PendingDrawerTarget.SETTINGS
                     },
                     modifier = Modifier
                         .width(drawerWidth)

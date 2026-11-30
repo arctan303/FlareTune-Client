@@ -20,7 +20,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
@@ -94,44 +96,116 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Spring press-scale micro-interaction applied exclusively on [graphicsLayer] so touch feedback
- * never triggers layout or recomposition, and springs back cleanly if an ancestor claims a drag.
+ * Restrained press-scale micro-interaction applied exclusively on [graphicsLayer] so touch feedback
+ * never triggers layout or recomposition.
+ *
+ * When [interactionSource] is supplied (paired with `clickable` / `combinedClickable`), press states
+ * automatically respect scrollable-container tap delay and child button consumption, eliminating
+ * scroll-start flicker and accidental parent shrinking.
  */
 @Composable
 internal fun Modifier.flarePressScale(
     enabled: Boolean = true,
-    pressedScale: Float = 0.97f,
+    pressedScale: Float = 0.98f,
     hapticOnTap: Boolean = false,
+    interactionSource: InteractionSource? = null,
 ): Modifier {
-    if (!enabled) return this
     val scale = remember { Animatable(1f) }
-    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestPressedScale by rememberUpdatedState(pressedScale)
+    val latestHapticOnTap by rememberUpdatedState(hapticOnTap)
+    if (interactionSource != null) {
+        LaunchedEffect(enabled) {
+            if (!enabled && scale.value != 1f) {
+                scale.animateTo(1f, FlareMotion.PressReleaseSpring)
+            }
+        }
+        LaunchedEffect(interactionSource) {
+            try {
+                interactionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> {
+                            if (latestEnabled) {
+                                launch {
+                                    scale.animateTo(
+                                        targetValue = latestPressedScale,
+                                        animationSpec = tween(durationMillis = 90, easing = FlareMotion.StandardDecelerate),
+                                    )
+                                }
+                            }
+                        }
+                        is PressInteraction.Release -> {
+                            if (latestEnabled && latestHapticOnTap) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            launch {
+                                scale.animateTo(1f, FlareMotion.PressReleaseSpring)
+                            }
+                        }
+                        is PressInteraction.Cancel -> {
+                            launch {
+                                scale.animateTo(1f, FlareMotion.PressReleaseSpring)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (scale.value != 1f) {
+                    scale.snapTo(1f)
+                }
+            }
+        }
+        return this.graphicsLayer {
+            val s = scale.value
+            scaleX = s
+            scaleY = s
+        }
+    }
+    if (!enabled) return this
+    val scope = rememberCoroutineScope()
     return this
         .graphicsLayer {
             val s = scale.value
             scaleX = s
             scaleY = s
         }
-        .pointerInput(enabled, pressedScale, hapticOnTap) {
+        .pointerInput(Unit) {
+            val slop = viewConfiguration.touchSlop
             awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
+                val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Main)
+                if (!latestEnabled) return@awaitEachGesture
+                val startPos = down.position
                 val pressJob = scope.launch {
+                    delay(60L)
                     scale.animateTo(
-                        pressedScale,
-                        spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+                        targetValue = latestPressedScale,
+                        animationSpec = tween(durationMillis = 90, easing = FlareMotion.StandardDecelerate),
                     )
                 }
-                val up = waitForUpOrCancellation()
-                pressJob.cancel()
-                if (up != null && hapticOnTap) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-                scope.launch {
-                    scale.animateTo(
-                        1f,
-                        spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
-                    )
+                var completedTap = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            completedTap = !change.isConsumed
+                            break
+                        }
+                        if (change.isConsumed || (change.position - startPos).getDistance() > slop) {
+                            break
+                        }
+                    }
+                } finally {
+                    pressJob.cancel()
+                    if (completedTap && latestEnabled && latestHapticOnTap) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    if (scale.value != 1f || scale.isRunning) {
+                        scope.launch {
+                            scale.animateTo(1f, FlareMotion.PressReleaseSpring)
+                        }
+                    }
                 }
             }
         }
@@ -156,6 +230,34 @@ internal fun rememberAbsorbBottomOverscroll(): NestedScrollConnection = remember
  * Unified ModalBottomSheet shell across Queue, Action Menus, Song Pickers, and Ordering lists.
  */
 internal val LocalFlareSheetDismiss = compositionLocalOf<((() -> Unit) -> Unit)?> { null }
+
+@Stable
+internal class ModalOverlayHost {
+    var activeCount by mutableIntStateOf(0)
+        private set
+
+    fun register(): () -> Unit {
+        activeCount++
+        var released = false
+        return {
+            if (!released) {
+                released = true
+                activeCount = (activeCount - 1).coerceAtLeast(0)
+            }
+        }
+    }
+}
+
+internal val LocalModalOverlayHost = staticCompositionLocalOf<ModalOverlayHost?> { null }
+
+@Composable
+internal fun RegisterModalOverlay() {
+    val modalHost = LocalModalOverlayHost.current
+    DisposableEffect(modalHost) {
+        val release = modalHost?.register()
+        onDispose { release?.invoke() }
+    }
+}
 
 class FlareSheetDismissHandle {
     internal var dismissWithAction: ((() -> Unit) -> Unit)? = null
@@ -204,6 +306,11 @@ internal fun FlareModalSheet(
     }
     SideEffect {
         dismissHandle?.dismissWithAction = animatedDismiss
+    }
+    val modalHost = LocalModalOverlayHost.current
+    DisposableEffect(modalHost) {
+        val release = modalHost?.register()
+        onDispose { release?.invoke() }
     }
     DisposableEffect(dismissHandle) {
         onDispose {
@@ -810,45 +917,57 @@ internal fun CollectionDetailScaffold(
             }
         }
 
+        val retainedTopBarOverride = remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
+        if (topBarOverride != null) {
+            retainedTopBarOverride.value = topBarOverride
+        }
         Column(Modifier.fillMaxSize()) {
             // Sticky Top Bar
-            if (topBarOverride != null) {
-                Box(
-                    Modifier.fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .padding(top = topInset),
-                ) {
-                    topBarOverride()
-                }
-            } else {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .background(if (splitPane) Color.Transparent else bgColor.copy(alpha = topBarAlpha))
-                        .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ActionIcon(
-                        ClientIcons.ChevronLeft,
-                        stringResource(R.string.ft_back),
-                        onBack,
-                        modifier = Modifier.testTag(backTag),
-                    )
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = !splitPane && scrolledPastHero,
-                            enter = fadeIn(tween(180)),
-                            exit = fadeOut(tween(150)),
-                        ) {
-                            Text(
-                                title,
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 6.dp),
-                            )
-                        }
+            AnimatedContent(
+                targetState = topBarOverride != null,
+                transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                label = "collection_detail_topbar",
+            ) { hasOverride ->
+                val activeOverride = topBarOverride ?: retainedTopBarOverride.value
+                if (hasOverride && activeOverride != null) {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(top = topInset),
+                    ) {
+                        activeOverride()
                     }
-                    headerExtraActions()
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .background(if (splitPane) Color.Transparent else bgColor.copy(alpha = topBarAlpha))
+                            .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp)
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ActionIcon(
+                            ClientIcons.ChevronLeft,
+                            stringResource(R.string.ft_back),
+                            onBack,
+                            modifier = Modifier.testTag(backTag),
+                        )
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = !splitPane && scrolledPastHero,
+                                enter = fadeIn(FlareMotion.fastTween()),
+                                exit = fadeOut(FlareMotion.fastTween()),
+                            ) {
+                                Text(
+                                    title,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                )
+                            }
+                        }
+                        headerExtraActions()
+                    }
                 }
             }
 
@@ -1147,72 +1266,79 @@ internal fun PlayHistoryPage(
 
     Column(Modifier.fillMaxSize().testTag("history_panel")) {
         // Sticky Top Header
-        if (multiSelect.active && selectedTab == PlayHistoryTab.SONGS) {
-            Box(
-                Modifier.fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .padding(top = topInset),
-            ) {
-                MultiSelectTopBar(
-                    selectedCount = multiSelect.selectedIds.size,
-                    allSelected = multiSelect.allSelected(historyItems.map { it.id }),
-                    tagPrefix = "history",
-                    onSelectAllToggle = { multiSelect.toggleSelectAll(historyItems.map { it.id }) },
-                    onExit = multiSelect::exit,
-                )
-            }
-        } else {
-            Row(
-                Modifier.fillMaxWidth()
-                    .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ActionIcon(
-                    ClientIcons.ChevronLeft,
-                    stringResource(R.string.ft_back),
-                    onBack,
-                    modifier = Modifier.testTag("history_back"),
-                )
-                Text(
-                    stringResource(R.string.ft_play_history),
-                    Modifier.weight(1f).padding(horizontal = 6.dp),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                when (selectedTab) {
-                    PlayHistoryTab.SONGS -> if (historyItems.isNotEmpty() && listeningInteractions != null) {
-                        ActionIcon(
-                            ClientIcons.Trash,
-                            stringResource(R.string.ft_listening_clear_history),
-                            listeningInteractions.clearHistory,
-                            modifier = Modifier.testTag("history_clear"),
-                        )
-                    }
-                    PlayHistoryTab.ARTISTS -> if (state.visitedArtists.isNotEmpty()) {
-                        ActionIcon(
-                            ClientIcons.Trash,
-                            stringResource(R.string.ft_history_clear_tab),
-                            { pendingClearTab = PlayHistoryTab.ARTISTS },
-                            modifier = Modifier.testTag("history_clear_artists"),
-                        )
-                    }
-                    PlayHistoryTab.COLLECTIONS -> if (state.playedCollections.isNotEmpty()) {
-                        ActionIcon(
-                            ClientIcons.Trash,
-                            stringResource(R.string.ft_history_clear_tab),
-                            { pendingClearTab = PlayHistoryTab.COLLECTIONS },
-                            modifier = Modifier.testTag("history_clear_collections"),
-                        )
-                    }
-                    PlayHistoryTab.QUEUES -> if (state.queueSnapshots.isNotEmpty()) {
-                        ActionIcon(
-                            ClientIcons.Trash,
-                            stringResource(R.string.ft_history_clear_tab),
-                            { pendingClearTab = PlayHistoryTab.QUEUES },
-                            modifier = Modifier.testTag("history_clear_queues"),
-                        )
+        AnimatedContent(
+            targetState = multiSelect.active && selectedTab == PlayHistoryTab.SONGS,
+            transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+            label = "history_topbar",
+        ) { inMultiSelect ->
+            if (inMultiSelect) {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .padding(top = topInset),
+                ) {
+                    MultiSelectTopBar(
+                        selectedCount = multiSelect.selectedIds.size,
+                        allSelected = multiSelect.allSelected(historyItems.map { it.id }),
+                        tagPrefix = "history",
+                        onSelectAllToggle = { multiSelect.toggleSelectAll(historyItems.map { it.id }) },
+                        onExit = multiSelect::exit,
+                    )
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp)
+                        .heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ActionIcon(
+                        ClientIcons.ChevronLeft,
+                        stringResource(R.string.ft_back),
+                        onBack,
+                        modifier = Modifier.testTag("history_back"),
+                    )
+                    Text(
+                        stringResource(R.string.ft_play_history),
+                        Modifier.weight(1f).padding(horizontal = 6.dp),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    when (selectedTab) {
+                        PlayHistoryTab.SONGS -> if (historyItems.isNotEmpty() && listeningInteractions != null) {
+                            ActionIcon(
+                                ClientIcons.Trash,
+                                stringResource(R.string.ft_listening_clear_history),
+                                listeningInteractions.clearHistory,
+                                modifier = Modifier.testTag("history_clear"),
+                            )
+                        }
+                        PlayHistoryTab.ARTISTS -> if (state.visitedArtists.isNotEmpty()) {
+                            ActionIcon(
+                                ClientIcons.Trash,
+                                stringResource(R.string.ft_history_clear_tab),
+                                { pendingClearTab = PlayHistoryTab.ARTISTS },
+                                modifier = Modifier.testTag("history_clear_artists"),
+                            )
+                        }
+                        PlayHistoryTab.COLLECTIONS -> if (state.playedCollections.isNotEmpty()) {
+                            ActionIcon(
+                                ClientIcons.Trash,
+                                stringResource(R.string.ft_history_clear_tab),
+                                { pendingClearTab = PlayHistoryTab.COLLECTIONS },
+                                modifier = Modifier.testTag("history_clear_collections"),
+                            )
+                        }
+                        PlayHistoryTab.QUEUES -> if (state.queueSnapshots.isNotEmpty()) {
+                            ActionIcon(
+                                ClientIcons.Trash,
+                                stringResource(R.string.ft_history_clear_tab),
+                                { pendingClearTab = PlayHistoryTab.QUEUES },
+                                modifier = Modifier.testTag("history_clear_queues"),
+                            )
+                        }
                     }
                 }
             }
@@ -1257,7 +1383,13 @@ internal fun PlayHistoryPage(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            if (!multiSelect.active) historyMultiSelectButton()
+                                            AnimatedVisibility(
+                                                visible = !multiSelect.active,
+                                                enter = fadeIn(FlareMotion.fastTween()),
+                                                exit = fadeOut(FlareMotion.fastTween()),
+                                            ) {
+                                                historyMultiSelectButton()
+                                            }
                                             playAllHistoryButton()
                                         }
                                     }
@@ -1300,7 +1432,7 @@ internal fun PlayHistoryPage(
                                     selectionActive = multiSelect.active,
                                     selected = song.id in multiSelect.selectedIds,
                                     onLongClick = { multiSelect.enter(song.id) },
-                                    modifier = Modifier.fillMaxWidth().testTag("history_song_" + song.id),
+                                    modifier = Modifier.fillMaxWidth().animateItem().testTag("history_song_" + song.id),
                                     menuSource = SongMenuSource.History,
                                 ) {
                                     if (multiSelect.active) multiSelect.toggle(song.id)
@@ -1333,6 +1465,7 @@ internal fun PlayHistoryPage(
                                 val visitedAt = listeningTime(artist.visitedAtMs, appLocale())
                                 Row(
                                     Modifier.fillMaxWidth()
+                                        .animateItem()
                                         .clickable { actions.openArtist(artist.toArtist()) }
                                         .testTag("history_artist_" + artist.key)
                                         .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1418,6 +1551,7 @@ internal fun PlayHistoryPage(
                                 }
                                 Row(
                                     Modifier.fillMaxWidth()
+                                        .animateItem()
                                         .clickable { actions.openPlayedCollection(collection) }
                                         .testTag("history_collection_" + collection.key)
                                         .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1547,7 +1681,7 @@ internal fun PlayHistoryPage(
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                    modifier = Modifier.fillMaxWidth().testTag("history_queue_" + snapshot.id),
+                                    modifier = Modifier.fillMaxWidth().animateItem().testTag("history_queue_" + snapshot.id),
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(14.dp)) {
                                         Row(
@@ -1649,14 +1783,21 @@ internal fun PlayHistoryPage(
                         ) {
                             tabItems.forEach { (tab, labelRes, tag) ->
                                 val active = selectedTab == tab
+                                val rowBg by animateColorAsState(
+                                    targetValue = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                                    animationSpec = FlareMotion.fastTween(),
+                                    label = "history_split_tab_bg",
+                                )
+                                val rowFg by animateColorAsState(
+                                    targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    animationSpec = FlareMotion.fastTween(),
+                                    label = "history_split_tab_fg",
+                                )
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .heightIn(min = 50.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                            else Color.Transparent,
-                                        )
+                                        .background(rowBg)
                                         .clickable { setSelectedTab(tab) }
                                         .padding(horizontal = 14.dp, vertical = 12.dp)
                                         .testTag(tag)
@@ -1667,7 +1808,7 @@ internal fun PlayHistoryPage(
                                         stringResource(labelRes),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        color = rowFg,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1727,11 +1868,21 @@ internal fun PlayHistoryPage(
                     val tabsContent: @Composable () -> Unit = {
                         tabItems.forEach { (tab, labelRes, tag) ->
                             val active = selectedTab == tab
+                            val chipBg by animateColorAsState(
+                                targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                animationSpec = FlareMotion.fastTween(),
+                                label = "history_chip_bg",
+                            )
+                            val chipFg by animateColorAsState(
+                                targetValue = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                animationSpec = FlareMotion.fastTween(),
+                                label = "history_chip_fg",
+                            )
                             Surface(
                                 onClick = { setSelectedTab(tab) },
                                 shape = CircleShape,
-                                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                color = chipBg,
+                                contentColor = chipFg,
                                 modifier = Modifier.heightIn(min = 48.dp)
                                     .testTag(tag)
                                     .semantics { selected = active },
@@ -1780,11 +1931,17 @@ internal fun PlayHistoryPage(
                         Modifier.fillMaxSize()
                     }
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                        HistoryTabBody(
-                            tab = selectedTab,
-                            contentModifier = compactContentModifier,
-                            showInlineSongsHeader = true,
-                        )
+                        AnimatedContent(
+                            targetState = selectedTab,
+                            transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                            label = "history_compact_tab",
+                        ) { activeTab ->
+                            HistoryTabBody(
+                                tab = activeTab,
+                                contentModifier = compactContentModifier,
+                                showInlineSongsHeader = true,
+                            )
+                        }
                     }
                 }
             }

@@ -1,13 +1,19 @@
 package com.arcinks.flaretune.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -667,33 +673,39 @@ internal fun HomeAllSongsScreen(
         val splitPane = maxWidth >= 840.dp
         val mediumWide = maxWidth >= 600.dp
         Column(Modifier.fillMaxSize()) {
-            if (multiSelect.active) {
-                MultiSelectTopBar(
-                    selectedCount = multiSelect.selectedIds.size,
-                    allSelected = multiSelect.allSelected(state.songs.map { it.id }),
-                    tagPrefix = "all_songs",
-                    onSelectAllToggle = { multiSelect.toggleSelectAll(state.songs.map { it.id }) },
-                    onExit = multiSelect::exit,
-                )
-            } else {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ActionIcon(ClientIcons.ChevronLeft, stringResource(R.string.ft_back), onBack)
-                    Text(stringResource(R.string.ft_all_songs), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (!splitPane && state.songs.isNotEmpty()) {
-                        TextButton(
-                            onClick = { multiSelect.enter() },
-                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("all_songs_multiselect"),
-                        ) {
-                            Text(stringResource(R.string.ft_multiselect))
-                        }
-                        TextButton(
-                            onClick = { actions.playSongs(state.songs, 0) },
-                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("all_songs_play_all"),
-                        ) {
-                            Text(stringResource(R.string.ft_play_all))
+            AnimatedContent(
+                targetState = multiSelect.active,
+                transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                label = "all_songs_topbar",
+            ) { inMultiSelect ->
+                if (inMultiSelect) {
+                    MultiSelectTopBar(
+                        selectedCount = multiSelect.selectedIds.size,
+                        allSelected = multiSelect.allSelected(state.songs.map { it.id }),
+                        tagPrefix = "all_songs",
+                        onSelectAllToggle = { multiSelect.toggleSelectAll(state.songs.map { it.id }) },
+                        onExit = multiSelect::exit,
+                    )
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 58.dp).padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ActionIcon(ClientIcons.ChevronLeft, stringResource(R.string.ft_back), onBack)
+                        Text(stringResource(R.string.ft_all_songs), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!splitPane && state.songs.isNotEmpty()) {
+                            TextButton(
+                                onClick = { multiSelect.enter() },
+                                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("all_songs_multiselect"),
+                            ) {
+                                Text(stringResource(R.string.ft_multiselect))
+                            }
+                            TextButton(
+                                onClick = { actions.playSongs(state.songs, 0) },
+                                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("all_songs_play_all"),
+                            ) {
+                                Text(stringResource(R.string.ft_play_all))
+                            }
                         }
                     }
                 }
@@ -844,12 +856,17 @@ private fun CompactCategoryPill(
     val labelStyle = remember(baseLabelStyle) {
         baseLabelStyle.copy(fontWeight = FontWeight.SemiBold)
     }
+    val pillInteraction = remember { MutableInteractionSource() }
     Box(
         modifier
             .heightIn(min = 48.dp)
-            .flarePressScale(pressedScale = 0.95f, hapticOnTap = true)
+            .flarePressScale(pressedScale = 0.95f, hapticOnTap = true, interactionSource = pillInteraction)
             .semantics { semanticSelected = selected }
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = pillInteraction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -964,15 +981,20 @@ private fun FeaturedHeroCard(
     val innerPad = if (largeCard) 16.dp else 14.dp
     val actionBtnSize = if (largeCard) 48.dp else 44.dp
     val shape = RoundedCornerShape(cornerSize)
+    val cardInteraction = remember { MutableInteractionSource() }
     Box(
         modifier
             .width(width)
             .height(height)
-            .flarePressScale(pressedScale = 0.97f)
+            .flarePressScale(pressedScale = 0.97f, interactionSource = cardInteraction)
             .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.20f), spotColor = Color.Black.copy(alpha = 0.20f))
             .clip(shape)
             .background(Color(0xFF0B1016))
-            .clickable(onClick = spec.onClick),
+            .clickable(
+                interactionSource = cardInteraction,
+                indication = LocalIndication.current,
+                onClick = spec.onClick,
+            ),
     ) {
         // Layer A: Deep editorial base + subtle upper-right radial accent glow
         Box(
@@ -1724,13 +1746,18 @@ internal fun ContinueListeningGridTile(
 ) {
     val metrics = remember(size) { resolveContinueListeningTileMetrics(size) }
     val shape = RoundedCornerShape(metrics.cornerRadius)
+    val tileInteraction = remember { MutableInteractionSource() }
     Box(
         modifier
             .size(size)
-            .flarePressScale(pressedScale = 0.97f)
+            .flarePressScale(pressedScale = 0.97f, interactionSource = tileInteraction)
             .clip(shape)
             .border(0.6.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), shape)
-            .clickable(onClick = onClick),
+            .clickable(
+                interactionSource = tileInteraction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
     ) {
         artwork()
         Box(
@@ -1852,7 +1879,17 @@ private fun ShelfHeading(
 
 @Composable
 internal fun AlbumCard(album: Album, loader: ImageLoader?, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Column(modifier.clickable(onClick = onClick)) {
+    val cardInteraction = remember { MutableInteractionSource() }
+    Column(
+        modifier
+            .flarePressScale(pressedScale = 0.97f, interactionSource = cardInteraction)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = cardInteraction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            ),
+    ) {
         AlbumArtwork(album, loader, Modifier.fillMaxWidth().aspectRatio(1f))
         Spacer(Modifier.height(8.dp))
         Text(

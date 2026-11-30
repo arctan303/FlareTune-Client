@@ -1,24 +1,35 @@
 package com.arcinks.flaretune.ui
 
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import android.view.Gravity
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -82,6 +93,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import coil.compose.AsyncImage
@@ -442,11 +456,23 @@ private fun ClientAppContent(
             }
         }
     }
+    val queueDismissHandle = remember { FlareSheetDismissHandle() }
+    val modalOverlayHost = remember { ModalOverlayHost() }
+    CompositionLocalProvider(LocalModalOverlayHost provides modalOverlayHost) {
     ListeningInteractionHost(
         state = state,
         actions = actions,
         imageLoader = imageLoader,
-        onNavigateToContent = { panel = PlayerPanel.NONE },
+        onNavigateToContent = {
+            if (panel == PlayerPanel.QUEUE) {
+                queueDismissHandle.dismiss {
+                    panel = PlayerPanel.NONE
+                    queueReturnPanel = PlayerPanel.NONE
+                }
+            } else {
+                panel = PlayerPanel.NONE
+            }
+        },
         onFeedback = showFeedback,
     ) {
     if (state.screen == ClientScreen.LIBRARY) DownloadConfirmation(state, actions)
@@ -484,48 +510,72 @@ private fun ClientAppContent(
                         }
                     },
             ) {
-                when (state.screen) {
+                AnimatedContent(
+                    targetState = state.screen,
+                    transitionSpec = {
+                        val instantForSplashOrLogin =
+                            (initialState == ClientScreen.RESTORING && targetState == ClientScreen.LIBRARY) ||
+                                (initialState == ClientScreen.CONNECT && targetState == ClientScreen.LIBRARY) ||
+                                splashVisible
+                        if (instantForSplashOrLogin) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            fadeIn(FlareMotion.standardTween()) togetherWith fadeOut(FlareMotion.fastTween())
+                        }
+                    },
+                    label = "root_screen_transition",
+                ) { screen ->
+                when (screen) {
                     ClientScreen.RESTORING -> RestoringScreen(suppressedBySplash = splashVisible)
                     ClientScreen.CONNECT -> ConnectionScreen(state, actions)
                     ClientScreen.CHANGE_PASSWORD -> PasswordScreen(state, actions)
-                    ClientScreen.LIBRARY -> Box(
-                        Modifier.fillMaxSize()
-                            .focusProperties { canFocus = panel == PlayerPanel.NONE && !splashVisible }
-                            .then(
-                                if (panel != PlayerPanel.NONE) Modifier.clearAndSetSemantics {} else Modifier,
-                            ),
-                    ) {
-                        val miniPlayerActive by remember(panel, playerDragging) {
-                            derivedStateOf {
-                                panel == PlayerPanel.NONE && !playerDragging && playerExpandProgress.value <= 0.001f
-                            }
+                    ClientScreen.LIBRARY -> {
+                        val lastLibraryState = remember { mutableStateOf(state, referentialEqualityPolicy()) }
+                        val libraryState = if (state.screen == ClientScreen.LIBRARY) state else lastLibraryState.value
+                        if (state.screen == ClientScreen.LIBRARY) {
+                            SideEffect { lastLibraryState.value = state }
                         }
-                        BackHandler(enabled = panel == PlayerPanel.NONE && state.selectedArtist == null && state.selectedAlbum == null && state.selectedPlaylist == null && state.destination != MainDestination.HOME) { actions.navigate(MainDestination.HOME) }
-                        BackHandler(enabled = panel == PlayerPanel.NONE && state.selectedPlaylist != null) { actions.closePlaylist() }
-                        BackHandler(enabled = panel == PlayerPanel.NONE && state.selectedAlbum != null) { actions.closeAlbum() }
-                        BackHandler(enabled = panel == PlayerPanel.NONE && state.selectedArtist != null) { actions.closeArtist() }
-                        key(state.navigationIdentity) { ListeningShell(
-                            state = state,
-                            actions = actions,
-                            imageLoader = imageLoader,
-                            openPlayer = { panel = PlayerPanel.PLAYER },
-                            openQueue = {
-                                queueReturnPanel = PlayerPanel.NONE
-                                panel = PlayerPanel.QUEUE
-                            },
-                            miniPlayerActive = miniPlayerActive,
-                            playerTransitionRegistry = playerRegistry,
-                            playerExpandProgress = expandProgressLambda,
-                            playerSheetMounted = {
-                                state.screen == ClientScreen.LIBRARY &&
-                                    state.playback.current != null &&
-                                    (playerOverlayVisible || playerDragging || playerExpandProgress.value > 0.001f)
-                            },
-                            onExpandDragStart = onExpandDragStart,
-                            onExpandDragDelta = onExpandDragDelta,
-                            onExpandDragEnd = onExpandDragEnd,
-                        ) }
+                        val libraryActive = state.screen == ClientScreen.LIBRARY
+                        Box(
+                            Modifier.fillMaxSize()
+                                .focusProperties { canFocus = libraryActive && panel == PlayerPanel.NONE && !splashVisible }
+                                .then(
+                                    if (!libraryActive || panel != PlayerPanel.NONE) Modifier.clearAndSetSemantics {} else Modifier,
+                                ),
+                        ) {
+                            val miniPlayerActive by remember(libraryActive, panel, playerDragging) {
+                                derivedStateOf {
+                                    libraryActive && panel == PlayerPanel.NONE && !playerDragging && playerExpandProgress.value <= 0.001f
+                                }
+                            }
+                            BackHandler(enabled = libraryActive && panel == PlayerPanel.NONE && libraryState.selectedArtist == null && libraryState.selectedAlbum == null && libraryState.selectedPlaylist == null && libraryState.destination != MainDestination.HOME) { actions.navigate(MainDestination.HOME) }
+                            BackHandler(enabled = libraryActive && panel == PlayerPanel.NONE && libraryState.selectedPlaylist != null) { actions.closePlaylist() }
+                            BackHandler(enabled = libraryActive && panel == PlayerPanel.NONE && libraryState.selectedAlbum != null) { actions.closeAlbum() }
+                            BackHandler(enabled = libraryActive && panel == PlayerPanel.NONE && libraryState.selectedArtist != null) { actions.closeArtist() }
+                            key(libraryState.navigationIdentity) { ListeningShell(
+                                state = libraryState,
+                                actions = actions,
+                                imageLoader = imageLoader,
+                                openPlayer = { panel = PlayerPanel.PLAYER },
+                                openQueue = {
+                                    queueReturnPanel = PlayerPanel.NONE
+                                    panel = PlayerPanel.QUEUE
+                                },
+                                miniPlayerActive = miniPlayerActive,
+                                playerTransitionRegistry = playerRegistry,
+                                playerExpandProgress = expandProgressLambda,
+                                playerSheetMounted = {
+                                    state.screen == ClientScreen.LIBRARY &&
+                                        state.playback.current != null &&
+                                        (playerOverlayVisible || playerDragging || playerExpandProgress.value > 0.001f)
+                                },
+                                onExpandDragStart = onExpandDragStart,
+                                onExpandDragDelta = onExpandDragDelta,
+                                onExpandDragEnd = onExpandDragEnd,
+                            ) }
+                        }
                     }
+                }
                 }
             }
             val activeSong = state.playback.current
@@ -644,6 +694,7 @@ private fun ClientAppContent(
                 FlareModalSheet(
                     onDismissRequest = { if (!queueReorderOwned) panel = queueReturnPanel },
                     sheetGesturesEnabled = !queueReorderOwned,
+                    dismissHandle = queueDismissHandle,
                 ) {
                     val closeQueue: () -> Unit = { panel = queueReturnPanel }
                     QueuePanel(
@@ -661,34 +712,93 @@ private fun ClientAppContent(
                     }
                 }
             }
-            AnimatedVisibility(
-                visible = feedbackMessage != null,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 12.dp, start = 24.dp, end = 24.dp)
-                    .zIndex(20f),
-                enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { -it / 2 },
-                exit = fadeOut(tween(220)) + slideOutVertically(tween(200)) { -it / 2 },
-            ) {
-                feedbackMessage?.let { text ->
-                    Surface(
-                        shape = if (feedbackMultiline) RoundedCornerShape(20.dp) else CircleShape,
-                        color = MaterialTheme.colorScheme.inverseSurface,
-                        contentColor = MaterialTheme.colorScheme.inverseOnSurface,
-                        shadowElevation = 8.dp,
-                        modifier = Modifier
-                            .semantics { liveRegion = LiveRegionMode.Polite }
-                            .testTag("action_feedback_toast"),
-                    ) {
-                        Text(
-                            text = text,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = if (feedbackMultiline) Int.MAX_VALUE else 1,
-                            overflow = if (feedbackMultiline) TextOverflow.Clip else TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        )
+            var retainedFeedbackText by remember { mutableStateOf<String?>(null) }
+            var retainedFeedbackMultiline by remember { mutableStateOf(false) }
+            val toastVisibleState = remember { MutableTransitionState(false) }
+            var toastUsesModalDialog by remember { mutableStateOf(false) }
+            val toastCurrentlyMounted = toastVisibleState.currentState || toastVisibleState.targetState
+            if (feedbackMessage != null) {
+                if (!toastCurrentlyMounted) {
+                    toastUsesModalDialog = modalOverlayHost.activeCount > 0
+                }
+                retainedFeedbackText = feedbackMessage
+                retainedFeedbackMultiline = feedbackMultiline
+            }
+            toastVisibleState.targetState = feedbackMessage != null
+            val mountToast = feedbackMessage != null || toastVisibleState.currentState || toastVisibleState.targetState
+            if (!mountToast && toastUsesModalDialog) {
+                toastUsesModalDialog = false
+            }
+            val renderToastBody: @Composable (Modifier) -> Unit = { toastModifier ->
+                AnimatedVisibility(
+                    visibleState = toastVisibleState,
+                    modifier = toastModifier
+                        .statusBarsPadding()
+                        .padding(top = 12.dp, start = 24.dp, end = 24.dp),
+                    enter = fadeIn(FlareMotion.fastTween()) +
+                        slideInVertically(tween(200, easing = FlareMotion.StandardDecelerate)) { -it / 2 },
+                    exit = fadeOut(FlareMotion.standardTween()) +
+                        slideOutVertically(tween(200, easing = FlareMotion.StandardDecelerate)) { -it / 2 },
+                ) {
+                    val toastPayload = (retainedFeedbackText ?: "") to retainedFeedbackMultiline
+                    AnimatedContent(
+                        targetState = toastPayload,
+                        transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                        label = "feedback_toast_content",
+                    ) { (text, multiline) ->
+                        Surface(
+                            shape = if (multiline) RoundedCornerShape(20.dp) else CircleShape,
+                            color = MaterialTheme.colorScheme.inverseSurface,
+                            contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                            shadowElevation = 8.dp,
+                            modifier = Modifier
+                                .semantics { liveRegion = LiveRegionMode.Polite }
+                                .testTag("action_feedback_toast"),
+                        ) {
+                            Text(
+                                text = text,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = if (multiline) Int.MAX_VALUE else 1,
+                                overflow = if (multiline) TextOverflow.Clip else TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
                     }
+                }
+            }
+            if (mountToast && retainedFeedbackText != null) {
+                if (toastUsesModalDialog) {
+                    Dialog(
+                        onDismissRequest = {},
+                        properties = DialogProperties(
+                            dismissOnBackPress = false,
+                            dismissOnClickOutside = false,
+                            usePlatformDefaultWidth = false,
+                            decorFitsSystemWindows = false,
+                        ),
+                    ) {
+                        val dialogView = LocalView.current
+                        SideEffect {
+                            (dialogView.parent as? DialogWindowProvider)?.window?.apply {
+                                addFlags(
+                                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                                )
+                                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                                setDimAmount(0f)
+                                setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                                setGravity(Gravity.TOP or Gravity.CENTER_HORIZONTAL)
+                                setLayout(
+                                    WindowManager.LayoutParams.WRAP_CONTENT,
+                                    WindowManager.LayoutParams.WRAP_CONTENT,
+                                )
+                            }
+                        }
+                        renderToastBody(Modifier)
+                    }
+                } else {
+                    renderToastBody(Modifier.align(Alignment.TopCenter).zIndex(20f))
                 }
             }
             if (splashVisible) {
@@ -707,6 +817,7 @@ private fun ClientAppContent(
                 }
             }
         }
+    }
     }
     }
 }
@@ -735,12 +846,12 @@ internal fun SongRow(
     val interaction = LocalListeningInteractions.current
     val status = stringResource(if (buffering) R.string.ft_buffering else if (playing) R.string.ft_playing else R.string.ft_paused)
     val contentAlpha = if (!clickEnabled && !selectionActive) 0.56f else 1f
-    val longPressOnlyInteraction = remember { MutableInteractionSource() }
+    val rowInteraction = remember { MutableInteractionSource() }
     val rowClickable = if (onLongClick != null) {
         if (!clickEnabled && !selectionActive) {
             Modifier
                 .combinedClickable(
-                    interactionSource = longPressOnlyInteraction,
+                    interactionSource = rowInteraction,
                     indication = null,
                     enabled = true,
                     onClick = {},
@@ -749,24 +860,47 @@ internal fun SongRow(
                 .semantics { disabled() }
         } else {
             Modifier.combinedClickable(
+                interactionSource = rowInteraction,
+                indication = LocalIndication.current,
                 enabled = clickEnabled || selectionActive,
                 onClick = onClick,
                 onLongClick = if (!selectionActive) onLongClick else null,
             )
         }
     } else {
-        Modifier.clickable(enabled = clickEnabled || selectionActive, onClick = onClick)
+        Modifier.clickable(
+            interactionSource = rowInteraction,
+            indication = LocalIndication.current,
+            enabled = clickEnabled || selectionActive,
+            onClick = onClick,
+        )
     }
+    val targetRowBg = when {
+        selectionActive && selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+        current -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+    val rowBg by animateColorAsState(
+        targetValue = targetRowBg,
+        animationSpec = FlareMotion.fastTween(),
+        label = "song_row_bg",
+    )
+    val titleColor by animateColorAsState(
+        targetValue = (if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            .copy(alpha = contentAlpha),
+        animationSpec = FlareMotion.fastTween(),
+        label = "song_row_title_color",
+    )
     Row(
         modifier.fillMaxWidth().heightIn(min = 78.dp)
-            .flarePressScale(enabled = clickEnabled || selectionActive, pressedScale = 0.985f)
-            .then(
-                when {
-                    selectionActive && selected -> Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
-                    current -> Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
-                    else -> Modifier
-                },
+            .flarePressScale(
+                enabled = clickEnabled || selectionActive,
+                pressedScale = 0.985f,
+                interactionSource = rowInteraction,
             )
+            .drawBehind {
+                if (rowBg.alpha > 0.001f) drawRect(rowBg)
+            }
             .then(rowClickable)
             .semantics {
                 if (current) stateDescription = status
@@ -776,13 +910,18 @@ internal fun SongRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        if (selectionActive) {
+        AnimatedVisibility(
+            visible = selectionActive,
+            enter = expandHorizontally(FlareMotion.fastTween()) + fadeIn(FlareMotion.fastTween()),
+            exit = shrinkHorizontally(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+        ) {
             Checkbox(
                 checked = selected,
                 onCheckedChange = { onClick() },
                 modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("song_check_" + song.id),
             )
-        } else if (leadingRank != null) {
+        }
+        if (!selectionActive && leadingRank != null) {
             Text(
                 text = leadingRank.toString(),
                 style = MaterialTheme.typography.titleSmall.copy(
@@ -810,8 +949,7 @@ internal fun SongRow(
                     lineHeight = 20.sp,
                     fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
                 ),
-                color = (if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                    .copy(alpha = contentAlpha),
+                color = titleColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -833,8 +971,20 @@ internal fun SongRow(
                 maxLines = 1,
             )
         }
-        if (showMenu && !selectionActive && interaction != null) ActionIcon(ClientIcons.More, stringResource(R.string.ft_listening_song_actions),
-            { interaction.songInContext(song, menuSource) }, modifier = Modifier.testTag("song_more_" + song.id))
+        AnimatedVisibility(
+            visible = showMenu && !selectionActive && interaction != null,
+            enter = fadeIn(FlareMotion.fastTween()) + expandHorizontally(FlareMotion.fastTween()),
+            exit = fadeOut(FlareMotion.fastTween()) + shrinkHorizontally(FlareMotion.fastTween()),
+        ) {
+            if (interaction != null) {
+                ActionIcon(
+                    ClientIcons.More,
+                    stringResource(R.string.ft_listening_song_actions),
+                    { interaction.songInContext(song, menuSource) },
+                    modifier = Modifier.testTag("song_more_" + song.id),
+                )
+            }
+        }
     }
 }
 
@@ -1130,7 +1280,13 @@ internal fun QueuePanel(
                     .semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
-        if (entries.isEmpty()) {
+        AnimatedContent(
+            targetState = entries.isEmpty(),
+            transitionSpec = { fadeIn(FlareMotion.standardTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+            modifier = Modifier.fillMaxWidth().weight(1f, fill = entries.isNotEmpty()),
+            label = "queue_empty_transition",
+        ) { isQueueEmpty ->
+        if (isQueueEmpty) {
             Box(Modifier.fillMaxWidth().heightIn(min = 160.dp).padding(24.dp), contentAlignment = Alignment.Center) {
                 Text(
                     stringResource(R.string.ft_queue_empty),
@@ -1140,11 +1296,12 @@ internal fun QueuePanel(
                 )
             }
         } else {
+            val listReady = didInitialCenterScroll || state.currentIndex !in entries.indices
             LazyColumn(
                 state = listState,
                 userScrollEnabled = draggedKey == null,
-                modifier = Modifier.fillMaxWidth()
-                    .weight(1f)
+                modifier = Modifier.fillMaxSize()
+                    .graphicsLayer { alpha = if (listReady) 1f else 0f }
                     .nestedScroll(absorbBottomOverscroll)
                     .reorderListInput(reorder, enabled = onMoveIfUnchanged != null || onMove != null)
                     .onGloballyPositioned { coords -> listHeightPx = coords.size.height.toFloat() }
@@ -1153,16 +1310,21 @@ internal fun QueuePanel(
             ) {
                 itemsIndexed(entries, key = { _, item -> item.key }) { index, entry ->
                     val isDragging = draggedKey == entry.key
+                    val dragScale by animateFloatAsState(
+                        targetValue = if (isDragging) 1.015f else 1f,
+                        animationSpec = FlareMotion.SnappyFloatSpring,
+                        label = "queue_drag_scale",
+                    )
                     val itemModifier = Modifier
                         .animateItem(
-                            fadeInSpec = null,
-                            fadeOutSpec = null,
-                            placementSpec = if (isDragging) null else spring(stiffness = Spring.StiffnessMediumLow),
+                            fadeInSpec = FlareMotion.fastTween(),
+                            fadeOutSpec = FlareMotion.fastTween(),
+                            placementSpec = if (isDragging) null else FlareMotion.snappySpring(),
                         )
                         .reorderItem(reorder, entry.key)
                         .graphicsLayer {
-                            scaleX = if (isDragging) 1.015f else 1f
-                            scaleY = if (isDragging) 1.015f else 1f
+                            scaleX = dragScale
+                            scaleY = dragScale
                         }
 
                     val activeCurrentKey = pinnedCurrentKey ?: entries.getOrNull(state.currentIndex)?.key
@@ -1219,6 +1381,7 @@ internal fun QueuePanel(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -1411,17 +1574,46 @@ private fun QueueTrackRow(
 ) {
     val status = stringResource(if (buffering) R.string.ft_buffering else if (playing) R.string.ft_playing else R.string.ft_paused)
     val highlightSurface = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f).compositeOver(MaterialTheme.colorScheme.surface)
-    val rowBg = when {
+    val targetRowBg = when {
         dragging -> MaterialTheme.colorScheme.surfaceContainerHighest
         current -> highlightSurface
         else -> MaterialTheme.colorScheme.surface
     }
+    val rowBg by animateColorAsState(
+        targetValue = targetRowBg,
+        animationSpec = FlareMotion.fastTween(),
+        label = "queue_row_bg",
+    )
+    val dragElevation by animateDpAsState(
+        targetValue = if (dragging) 8.dp else 0.dp,
+        animationSpec = FlareMotion.fastTween(),
+        label = "queue_row_elevation",
+    )
+    val dragCorner by animateDpAsState(
+        targetValue = if (dragging) 12.dp else 0.dp,
+        animationSpec = FlareMotion.fastTween(),
+        label = "queue_row_corner",
+    )
+    val handleTint by animateColorAsState(
+        targetValue = if (dragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = FlareMotion.fastTween(),
+        label = "queue_handle_tint",
+    )
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowShape = RoundedCornerShape(dragCorner)
     Row(
         modifier.fillMaxWidth()
             .heightIn(min = 72.dp)
-            .then(if (dragging) Modifier.shadow(10.dp, RoundedCornerShape(12.dp)).clip(RoundedCornerShape(12.dp)) else Modifier)
+            .flarePressScale(enabled = !dragging, pressedScale = 0.985f, interactionSource = rowInteraction)
+            .then(if (dragElevation > 0.dp) Modifier.shadow(dragElevation, rowShape) else Modifier)
+            .clip(rowShape)
             .background(rowBg)
-            .clickable(enabled = !dragging, onClick = onClick)
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = LocalIndication.current,
+                enabled = !dragging,
+                onClick = onClick,
+            )
             .then(if (current) Modifier.semantics { stateDescription = status } else Modifier)
             .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1471,7 +1663,7 @@ private fun QueueTrackRow(
             Icon(
                 ClientIcons.DragHandle,
                 contentDescription = stringResource(R.string.ft_reorder),
-                tint = if (dragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = handleTint,
                 modifier = Modifier.size(26.dp),
             )
         }

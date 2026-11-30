@@ -4,14 +4,20 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -188,8 +194,17 @@ internal fun ListeningAlbumTile(album: Album, loader: ImageLoader?, onClick: () 
 
 @Composable
 private fun ListeningAlbumCard(album: Album, loader: ImageLoader?, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
-        modifier.flarePressScale(pressedScale = 0.97f).clickable(onClick = onClick).testTag("browse_album_" + album.id),
+        modifier
+            .flarePressScale(pressedScale = 0.97f, interactionSource = cardInteraction)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = cardInteraction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
+            .testTag("browse_album_" + album.id),
     ) {
         Artwork(
             Song("album:" + album.id, album.title, album.artist, audioUrl = "", coverUrl = album.coverUrl),
@@ -233,8 +248,16 @@ private fun ListeningArtistTile(artist: Artist, loader: ImageLoader?, onClick: (
 
 @Composable
 internal fun ListeningArtistCard(artist: Artist, loader: ImageLoader?, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
-        modifier.flarePressScale(pressedScale = 0.96f).clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)
+        modifier
+            .flarePressScale(pressedScale = 0.96f, interactionSource = cardInteraction)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(
+                interactionSource = cardInteraction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
             .padding(horizontal = 6.dp, vertical = 8.dp).testTag("browse_artist_" + artist.name),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -351,12 +374,12 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
     BackHandler(enabled = LocalSecondaryPageActive.current && subview != "overview") { subview = "overview" }
     val interaction = LocalListeningInteractions.current
     val listState = rememberLazyListState()
-    val scrolledPastHero by remember(subview) {
-        derivedStateOf { subview != "overview" || listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 260 }
+    val scrolledPastHero by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 260 }
     }
     val topBarAlphaState = animateFloatAsState(
         targetValue = if (scrolledPastHero) 0.94f else 0f,
-        animationSpec = tween(180),
+        animationSpec = FlareMotion.fastTween(),
         label = "artist_bar_alpha",
     )
     val bgColor = MaterialTheme.colorScheme.background
@@ -365,14 +388,19 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
         ?: state.artistSongs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
         ?: state.artistAlbums.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
 
+    val density = LocalDensity.current
+    val forwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
+    val subviewOffsetPx = with(density) { 52.dp.roundToPx() } * forwardSign
+
     Box(Modifier.fillMaxSize().background(bgColor).testTag("artist_detail")) {
         Column(Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = subview,
                 transitionSpec = {
-                    val forward = targetState != "overview"
-                    (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { if (forward) it / 8 else -it / 8 })
-                        .togetherWith(fadeOut(tween(120)))
+                    secondaryPageTransition(
+                        forward = targetState != "overview",
+                        offsetPx = subviewOffsetPx,
+                    )
                 },
                 modifier = Modifier.fillMaxSize(),
                 label = "artist_subview",
@@ -711,8 +739,16 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                             .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val iconSurface = if (scrolledPastHero) Color.Transparent else Color.Black.copy(alpha = 0.36f)
-                        val iconTint = if (scrolledPastHero) MaterialTheme.colorScheme.onSurface else Color.White
+                        val iconSurface by animateColorAsState(
+                            targetValue = if (scrolledPastHero) Color.Transparent else Color.Black.copy(alpha = 0.36f),
+                            animationSpec = FlareMotion.fastTween(),
+                            label = "artist_back_bg",
+                        )
+                        val iconTint by animateColorAsState(
+                            targetValue = if (scrolledPastHero) MaterialTheme.colorScheme.onSurface else Color.White,
+                            animationSpec = FlareMotion.fastTween(),
+                            label = "artist_back_tint",
+                        )
                         Surface(
                             color = iconSurface,
                             shape = CircleShape,
@@ -756,6 +792,8 @@ internal fun ListeningStatsPage(
     onBack: () -> Unit,
 ) {
     var artistsTab by remember { mutableStateOf(false) }
+    val songsListState = rememberLazyListState()
+    val artistsListState = rememberLazyListState()
     val ranked = state.playStats?.songs.orEmpty()
     val artists = remember(ranked) {
         ranked.flatMap { rankedSong -> listeningArtistNames(rankedSong.song.artist).map { it to rankedSong.playCount } }
@@ -794,12 +832,13 @@ internal fun ListeningStatsPage(
         if (state.statsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
 
         @Composable
-        fun StatsListBody(contentModifier: Modifier, showCompactPlayAll: Boolean) {
+        fun StatsListBody(showArtists: Boolean, contentModifier: Modifier, showCompactPlayAll: Boolean) {
             LazyColumn(
+                state = if (showArtists) artistsListState else songsListState,
                 modifier = contentModifier,
                 contentPadding = PaddingValues(bottom = bottomInset + 24.dp),
             ) {
-                if (showCompactPlayAll && !artistsTab && ranked.isNotEmpty()) {
+                if (showCompactPlayAll && !showArtists && ranked.isNotEmpty()) {
                     item(key = "stats-compact-header") {
                         Row(
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
@@ -824,7 +863,7 @@ internal fun ListeningStatsPage(
                         }
                     }
                 }
-                val empty = if (artistsTab) artists.isEmpty() else ranked.isEmpty()
+                val empty = if (showArtists) artists.isEmpty() else ranked.isEmpty()
                 if (!state.statsLoading && empty) {
                     item {
                         Text(
@@ -834,7 +873,7 @@ internal fun ListeningStatsPage(
                         )
                     }
                 }
-                if (artistsTab) {
+                if (showArtists) {
                     itemsIndexed(artists, key = { _, artist -> artist.key }) { index, artist ->
                         val rank = index + 1
                         Row(
@@ -938,14 +977,21 @@ internal fun ListeningStatsPage(
                                 Triple(true, R.string.ft_listening_artists, "stats_tab_artists"),
                             ).forEach { (isArtists, labelRes, tag) ->
                                 val active = artistsTab == isArtists
+                                val tabBg by animateColorAsState(
+                                    targetValue = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                                    animationSpec = FlareMotion.fastTween(),
+                                    label = "stats_tab_bg",
+                                )
+                                val tabFg by animateColorAsState(
+                                    targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    animationSpec = FlareMotion.fastTween(),
+                                    label = "stats_tab_fg",
+                                )
                                 Row(
                                     Modifier.fillMaxWidth()
                                         .heightIn(min = 50.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                            else Color.Transparent,
-                                        )
+                                        .background(tabBg)
                                         .clickable { artistsTab = isArtists }
                                         .padding(horizontal = 14.dp, vertical = 12.dp)
                                         .testTag(tag)
@@ -956,7 +1002,7 @@ internal fun ListeningStatsPage(
                                         stringResource(labelRes),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        color = tabFg,
                                         maxLines = 1,
                                     )
                                 }
@@ -981,10 +1027,17 @@ internal fun ListeningStatsPage(
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                         )
                         Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
-                            StatsListBody(
-                                contentModifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
-                                showCompactPlayAll = false,
-                            )
+                            AnimatedContent(
+                                targetState = artistsTab,
+                                transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                                label = "stats_split_tab",
+                            ) { showArtists ->
+                                StatsListBody(
+                                    showArtists = showArtists,
+                                    contentModifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+                                    showCompactPlayAll = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -1014,10 +1067,17 @@ internal fun ListeningStatsPage(
                         Modifier.fillMaxSize()
                     }
                     Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                        StatsListBody(
-                            contentModifier = listModifier,
-                            showCompactPlayAll = true,
-                        )
+                        AnimatedContent(
+                            targetState = artistsTab,
+                            transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                            label = "stats_compact_tab",
+                        ) { showArtists ->
+                            StatsListBody(
+                                showArtists = showArtists,
+                                contentModifier = listModifier,
+                                showCompactPlayAll = true,
+                            )
+                        }
                     }
                 }
             }
@@ -1142,27 +1202,38 @@ internal fun ListeningSearchPage(
         topInset = topInset,
         modifier = Modifier.fillMaxSize().testTag("search_page"),
         headerContent = {
-            if (multiSelect.active) {
-                MultiSelectTopBar(
-                    selectedCount = multiSelect.selectedIds.size,
-                    allSelected = multiSelect.allSelected(state.songs.map { it.id }),
-                    tagPrefix = "search",
-                    onSelectAllToggle = { multiSelect.toggleSelectAll(state.songs.map { it.id }) },
-                    onExit = multiSelect::exit,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                AccountAvatar(state, actions)
-                Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.weight(1f)
-                    .height(48.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { searchFocusRequester.requestFocus() },
-            ) {
+            AnimatedContent(
+                targetState = multiSelect.active,
+                transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                modifier = Modifier.weight(1f),
+                label = "search_topbar",
+            ) { inMultiSelect ->
+                if (inMultiSelect) {
+                    MultiSelectTopBar(
+                        selectedCount = multiSelect.selectedIds.size,
+                        allSelected = multiSelect.allSelected(state.songs.map { it.id }),
+                        tagPrefix = "search",
+                        onSelectAllToggle = { multiSelect.toggleSelectAll(state.songs.map { it.id }) },
+                        onExit = multiSelect::exit,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        AccountAvatar(state, actions)
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier.weight(1f)
+                                .height(48.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { searchFocusRequester.requestFocus() },
+                        ) {
                 Row(
                     Modifier.fillMaxSize().padding(start = 2.dp, end = if (query.isEmpty()) 14.dp else 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1206,7 +1277,11 @@ internal fun ListeningSearchPage(
                             modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester).testTag("search_field"),
                         )
                     }
-                    if (query.isNotEmpty()) {
+                    AnimatedVisibility(
+                        visible = query.isNotEmpty(),
+                        enter = fadeIn(FlareMotion.fastTween()) + scaleIn(FlareMotion.fastTween(), initialScale = 0.8f),
+                        exit = fadeOut(FlareMotion.fastTween()) + scaleOut(FlareMotion.fastTween(), targetScale = 0.8f),
+                    ) {
                         IconButton(
                             onClick = {
                                 query = ""
@@ -1226,6 +1301,8 @@ internal fun ListeningSearchPage(
                     }
                 }
             }
+                    }
+                }
             }
         },
     ) { topClearance ->
@@ -1234,9 +1311,17 @@ internal fun ListeningSearchPage(
         } else {
             state.loading && songNotice == null
         }
+        val searchDensity = LocalDensity.current
+        val searchForwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
+        val searchOffsetPx = with(searchDensity) { 52.dp.roundToPx() } * searchForwardSign
         Box(Modifier.fillMaxSize()) {
             if (waitingForQuery) return@Box
-            if (!activeSearching) {
+            AnimatedContent(
+                targetState = activeSearching,
+                transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                label = "search_mode_transition",
+            ) { isSearching ->
+            if (!isSearching) {
                 // PRE-SEARCH: Single "Recent searches" section cleanly split by whitespace into
                 // 1) Text search history pills (removable individually) and
                 // 2) Direct picks (opened songs / artists / albums / playlists, no nested card backgrounds).
@@ -1336,9 +1421,10 @@ internal fun ListeningSearchPage(
                 AnimatedContent(
                     targetState = sectionDetail,
                     transitionSpec = {
-                        val forward = targetState != "overview"
-                        (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { if (forward) it / 8 else -it / 8 })
-                            .togetherWith(fadeOut(tween(120)))
+                        secondaryPageTransition(
+                            forward = targetState != "overview",
+                            offsetPx = searchOffsetPx,
+                        )
                     },
                     modifier = Modifier.fillMaxSize(),
                     label = "search_section_detail",
@@ -1738,6 +1824,7 @@ internal fun ListeningSearchPage(
                 }
                 }
             }
+            }
             if (anyLoading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = topClearance))
             }
@@ -1955,20 +2042,25 @@ internal fun ListeningSongSortRow(
     modifier: Modifier = Modifier,
     wrap: Boolean = false,
 ) {
-    if (state.songLanguage == "all" || state.query.isNotBlank()) return
-    val chips: @Composable () -> Unit = {
-        FilterChip(state.songSort == "desc", { actions.selectSongSort("desc") }, label = { Text(stringResource(R.string.ft_listening_sort_newest)) }, modifier = Modifier.testTag("song_sort_desc"))
-        FilterChip(state.songSort == "asc", { actions.selectSongSort("asc") }, label = { Text(stringResource(R.string.ft_listening_sort_oldest)) }, modifier = Modifier.testTag("song_sort_asc"))
-    }
-    if (wrap) {
-        FlowRow(
-            modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) { chips() }
-    } else {
-        Row(modifier.fillMaxWidth().padding(horizontal = 16.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            chips()
+    AnimatedVisibility(
+        visible = state.songLanguage != "all" && state.query.isBlank(),
+        enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+        exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+    ) {
+        val chips: @Composable () -> Unit = {
+            FilterChip(state.songSort == "desc", { actions.selectSongSort("desc") }, label = { Text(stringResource(R.string.ft_listening_sort_newest)) }, modifier = Modifier.testTag("song_sort_desc"))
+            FilterChip(state.songSort == "asc", { actions.selectSongSort("asc") }, label = { Text(stringResource(R.string.ft_listening_sort_oldest)) }, modifier = Modifier.testTag("song_sort_asc"))
+        }
+        if (wrap) {
+            FlowRow(
+                modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) { chips() }
+        } else {
+            Row(modifier.fillMaxWidth().padding(horizontal = 16.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                chips()
+            }
         }
     }
 }
@@ -2564,12 +2656,16 @@ private fun PlaylistGridCard(
     item: LibraryRowModel,
     loader: ImageLoader?,
 ) {
+    val cardInteraction = remember { MutableInteractionSource() }
     Column(
-        Modifier.fillMaxWidth().flarePressScale(pressedScale = 0.97f).clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
-            onClick = item.onOpen,
-        ).testTag(item.cardTag),
+        Modifier.fillMaxWidth()
+            .flarePressScale(pressedScale = 0.97f, interactionSource = cardInteraction)
+            .clickable(
+                interactionSource = cardInteraction,
+                indication = null,
+                onClick = item.onOpen,
+            )
+            .testTag(item.cardTag),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {

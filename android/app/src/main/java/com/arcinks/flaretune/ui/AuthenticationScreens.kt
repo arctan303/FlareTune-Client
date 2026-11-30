@@ -2,9 +2,12 @@ package com.arcinks.flaretune.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -224,12 +227,18 @@ internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
                             )
                         }
                     }
-                    Text(
-                        stringResource(subtitleRes),
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 12.dp, bottom = 20.dp),
-                    )
+                    AnimatedContent(
+                        targetState = subtitleRes,
+                        transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                        label = "connect_compact_subtitle",
+                    ) { res ->
+                        Text(
+                            stringResource(res),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 12.dp, bottom = 20.dp),
+                        )
+                    }
                     ConnectionFormCard(
                         url = url,
                         onUrlChange = { url = it },
@@ -331,12 +340,18 @@ private fun ConnectionBrandHeroPane(
                 style = MaterialTheme.typography.headlineLarge,
             )
             Spacer(Modifier.height(10.dp))
-            Text(
-                stringResource(subtitleRes),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.widthIn(max = 380.dp),
-            )
+            AnimatedContent(
+                targetState = subtitleRes,
+                transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                label = "connect_wide_subtitle",
+            ) { res ->
+                Text(
+                    stringResource(res),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.widthIn(max = 380.dp),
+                )
+            }
         }
     }
 }
@@ -367,14 +382,16 @@ private fun ConnectionFormCard(
         tonalElevation = 1.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
+        val forwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
         AnimatedContent(
             targetState = state.connectStep,
             transitionSpec = {
                 val forward = targetState == ConnectStep.CREDENTIALS
-                (fadeIn(tween(220)) + slideInHorizontally(tween(260)) { full ->
-                    if (forward) full / 4 else -full / 4
-                }) togetherWith (fadeOut(tween(180)) + slideOutHorizontally(tween(220)) { full ->
-                    if (forward) -full / 4 else full / 4
+                val dir = if (forward) forwardSign else -forwardSign
+                (fadeIn(FlareMotion.standardTween()) + slideInHorizontally(FlareMotion.pageEnterOffsetTween()) { full ->
+                    dir * (full / 4)
+                }) togetherWith (fadeOut(FlareMotion.fastTween()) + slideOutHorizontally(FlareMotion.pageExitOffsetTween()) { full ->
+                    -dir * (full / 4)
                 })
             },
             label = "connection_step_transition",
@@ -393,7 +410,13 @@ private fun ConnectionFormCard(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().testTag("connect_url"),
                     )
-                    state.notice?.let { Notice(it, Modifier.padding(top = 14.dp)) }
+                    AnimatedVisibility(
+                        visible = state.notice != null,
+                        enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+                        exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+                    ) {
+                        state.notice?.let { Notice(it, Modifier.padding(top = 14.dp)) }
+                    }
                     Spacer(Modifier.height(20.dp))
                     Button(
                         onClick = onCheckInstance,
@@ -401,9 +424,15 @@ private fun ConnectionFormCard(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("connect_check"),
                     ) {
-                        if (state.busy) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Spacer(Modifier.width(12.dp))
+                        AnimatedVisibility(
+                            visible = state.busy,
+                            enter = fadeIn(FlareMotion.fastTween()),
+                            exit = fadeOut(FlareMotion.fastTween()),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                Spacer(Modifier.width(12.dp))
+                            }
                         }
                         Text(stringResource(if (state.busy) R.string.ft_checking_instance else R.string.ft_check_and_continue))
                     }
@@ -540,7 +569,13 @@ private fun ConnectionFormCard(
                         imeAction = ImeAction.Go,
                         keyboardActions = KeyboardActions(onGo = { onSubmitLogin() }),
                     )
-                    state.notice?.let { Notice(it, Modifier.padding(top = 14.dp)) }
+                    AnimatedVisibility(
+                        visible = state.notice != null,
+                        enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+                        exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+                    ) {
+                        state.notice?.let { Notice(it, Modifier.padding(top = 14.dp)) }
+                    }
                     Spacer(Modifier.height(20.dp))
                     Button(
                         onClick = onSubmitLogin,
@@ -548,9 +583,15 @@ private fun ConnectionFormCard(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("connect_submit"),
                     ) {
-                        if (state.busy) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
-                            Spacer(Modifier.width(12.dp))
+                        AnimatedVisibility(
+                            visible = state.busy,
+                            enter = fadeIn(FlareMotion.fastTween()),
+                            exit = fadeOut(FlareMotion.fastTween()),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                Spacer(Modifier.width(12.dp))
+                            }
                         }
                         Text(stringResource(if (state.busy) R.string.ft_connecting else R.string.ft_sign_in_action))
                     }

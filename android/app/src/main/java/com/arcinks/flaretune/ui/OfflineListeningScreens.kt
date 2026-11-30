@@ -3,6 +3,7 @@ package com.arcinks.flaretune.ui
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -138,9 +139,13 @@ internal fun DownloadConfirmation(state: ClientUiState, actions: ClientActions) 
                 }
 
                 Column(
-                    Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    Modifier.fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .animateContentSize(FlareMotion.standardTween()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    RegisterModalOverlay()
                     when {
                         request.failed -> {
                             Surface(
@@ -584,7 +589,9 @@ private fun DownloadQueueRow(entry: OfflineDownload, loader: ImageLoader?, actio
             .testTag("download_queue_${entry.song.id}"),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+            Modifier.fillMaxWidth()
+                .animateContentSize(FlareMotion.standardTween())
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(

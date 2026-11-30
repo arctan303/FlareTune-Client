@@ -1,6 +1,9 @@
 package com.arcinks.flaretune.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -143,7 +146,8 @@ internal fun MultiSelectTopBar(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .heightIn(min = 58.dp)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -334,17 +338,30 @@ internal fun DockMultiSelectBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             config.actions.forEach { action ->
-                val tint = when {
+                val targetTint = when {
                     !action.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                     action.destructive -> MaterialTheme.colorScheme.error
                     else -> MaterialTheme.colorScheme.onSurface
                 }
+                val tint by animateColorAsState(
+                    targetValue = targetTint,
+                    animationSpec = FlareMotion.fastTween(),
+                    label = "dock_multiselect_tint",
+                )
+                val itemInteraction = remember(action.tag) { MutableInteractionSource() }
                 Column(
                     Modifier.weight(1f)
                         .fillMaxHeight()
                         .heightIn(min = FlareTokens.TouchTargetMin)
+                        .flarePressScale(
+                            enabled = action.enabled,
+                            pressedScale = 0.96f,
+                            interactionSource = itemInteraction,
+                        )
                         .then(if (wideStyle) Modifier.clip(RoundedCornerShape(16.dp)) else Modifier)
                         .clickable(
+                            interactionSource = itemInteraction,
+                            indication = LocalIndication.current,
                             enabled = action.enabled,
                             role = Role.Button,
                             onClick = { onAction(action.tag) },
