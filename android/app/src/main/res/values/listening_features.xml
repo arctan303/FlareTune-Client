@@ -25,6 +25,10 @@
         <item quantity="one">%1$d track</item>
         <item quantity="other">%1$d tracks</item>
     </plurals>
+    <plurals name="ft_listening_playlists_count">
+        <item quantity="one">%1$d playlist</item>
+        <item quantity="other">%1$d playlists</item>
+    </plurals>
     <string name="ft_listening_enqueue">Play later</string>
     <string name="ft_listening_add_to_playlist">Add to playlist</string>
     <string name="ft_listening_statistics">Listening statistics</string>

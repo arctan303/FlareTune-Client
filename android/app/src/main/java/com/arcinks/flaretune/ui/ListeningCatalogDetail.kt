@@ -56,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
@@ -207,18 +209,11 @@ internal fun CatalogScreen(
                     actions::closePlaylist,
                     modifier = Modifier.testTag("library_playlist_back"),
                 )
-                inFavoritesDetail -> ActionIcon(
-                    ClientIcons.ChevronLeft,
-                    stringResource(R.string.ft_back),
-                    { actions.selectTab(LibraryTab.CATALOG) },
-                    modifier = Modifier.testTag("library_tab_catalog"),
-                )
                 else -> AccountAvatar(state, actions)
             }
             val headerTitle = when {
                 searchPage -> stringResource(R.string.ft_search_page)
                 inPlaylistDetail -> selectedPlaylist.displayName()
-                inFavoritesDetail -> stringResource(R.string.ft_liked_songs)
                 else -> stringResource(R.string.ft_library_page)
             }
             Text(
@@ -292,42 +287,6 @@ internal fun CatalogScreen(
                     }
                 }
             }
-        } else if (inFavoritesDetail) {
-            state.favoritesNotice.browseNotice()?.let { InlineNotice(it, actions::refreshFavorites, "list_retry") }
-            when {
-                state.favoritesLoading && state.favoriteSongs.isEmpty() -> {
-                    Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
-                }
-                state.favoriteSongs.isNotEmpty() -> {
-                    LazyColumn(
-                        Modifier.fillMaxWidth().weight(1f),
-                        contentPadding = PaddingValues(bottom = bottomInset),
-                    ) {
-                        itemsIndexed(state.favoriteSongs, key = { index, song -> "$index:${song.id}" }) { _, song ->
-                            SongRow(
-                                song = song,
-                                imageLoader = loader,
-                                current = song.id == state.playback.current?.id,
-                                playing = state.playback.playing,
-                                buffering = state.playback.buffering,
-                            ) { actions.playSong(song) }
-                        }
-                    }
-                }
-                else -> {
-                    key(state.destination, state.tab) {
-                        SongFeed(
-                            state = state,
-                            actions = actions,
-                            loader = loader,
-                            bottomInset = bottomInset,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
         } else {
             // 资料库: personal account playlists page (Favorites first, then user-created playlists).
             val favoritePlaylist = state.playlists.firstOrNull { it.kind == "favorite" }
@@ -371,7 +330,7 @@ internal fun CatalogScreen(
                             Box(
                                 Modifier.size(64.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .border(0.7.dp, Color(0x14000000), RoundedCornerShape(10.dp)),
+                                    .border(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 FavoriteHeartCover(Modifier.fillMaxSize())
@@ -602,6 +561,7 @@ private fun PlaylistDetailHeader(
 private fun SearchField(state: ClientUiState, actions: ClientActions) {
     var query by rememberSaveable(state.query, state.destination) { mutableStateOf(state.query) }
     val focusManager = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val submit = { focusManager.clearFocus(); keyboard?.hide(); actions.search(query.trim()) }
     OutlinedTextField(
@@ -609,7 +569,16 @@ private fun SearchField(state: ClientUiState, actions: ClientActions) {
         onValueChange = { query = it },
         placeholder = { Text(stringResource(R.string.ft_search_hint)) },
         singleLine = true,
-        leadingIcon = { Icon(ClientIcons.Search, null, Modifier.size(22.dp)) },
+        leadingIcon = {
+            ActionIcon(
+                icon = ClientIcons.Search,
+                description = stringResource(R.string.ft_search_action),
+                onClick = {
+                    focusRequester.requestFocus()
+                    keyboard?.show()
+                },
+            )
+        },
         trailingIcon = {
             ActionIcon(
                 ClientIcons.Search,
@@ -627,7 +596,11 @@ private fun SearchField(state: ClientUiState, actions: ClientActions) {
             focusedBorderColor = MaterialTheme.colorScheme.outline,
             unfocusedBorderColor = Color.Transparent,
         ),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).testTag("search_field"),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .focusRequester(focusRequester)
+            .testTag("search_field"),
     )
 }
 
@@ -664,9 +637,8 @@ internal fun SongFeed(
                 modifier = Modifier.weight(1f).testTag("catalog_empty"),
             )
         }
-        else -> Column(modifier) {
-            if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        else -> Box(modifier) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 val listModifier = if (listMaxWidth.isSpecified) {
                     Modifier.widthIn(max = listMaxWidth).fillMaxSize()
                 } else {
@@ -700,6 +672,9 @@ internal fun SongFeed(
                     }
                 }
             }
+            if (state.loading) {
+                LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
+            }
         }
     }
 }
@@ -721,8 +696,7 @@ internal fun AlbumGrid(
                 if (state.albumsNotice.browseNotice() != null) actions::refresh else null,
                 Modifier.fillMaxSize().testTag("albums_empty"),
             )
-            else -> {
-                if (state.albumsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else -> Box(Modifier.fillMaxSize()) {
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(148.dp),
                     modifier = Modifier.fillMaxSize().testTag("album_grid"),
@@ -736,6 +710,9 @@ internal fun AlbumGrid(
                     if (state.albumsHasMore) item(span = { GridItemSpan(maxLineSpan) }) {
                         LoadMore(state.albumsLoadingMore, !state.albumsLoading, actions::loadMoreAlbums, "albums_load_more")
                     }
+                }
+                if (state.albumsLoading) {
+                    LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
                 }
             }
         }
@@ -943,12 +920,12 @@ private fun LoadingContent(modifier: Modifier) {
 }
 
 @Composable
-private fun LoadMore(loading: Boolean, enabled: Boolean, load: () -> Unit, tag: String) {
+internal fun LoadMore(loading: Boolean, enabled: Boolean, load: () -> Unit, tag: String? = null) {
     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
         TextButton(
             onClick = load,
             enabled = enabled && !loading,
-            modifier = Modifier.heightIn(min = 48.dp).testTag(tag),
+            modifier = Modifier.heightIn(min = 48.dp).then(if (tag != null) Modifier.testTag(tag) else Modifier),
         ) {
             if (loading) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)

@@ -109,7 +109,10 @@ internal fun LyricTimelineDialog(
                         delta > 0 -> stringResource(R.string.ft_timeline_late_amount, delta)
                         else -> stringResource(R.string.ft_timeline_no_shift)
                     }
-                    Text(label, style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                    )
                     Slider(
                         value = delta.toFloat(),
                         onValueChange = { value ->
@@ -147,7 +150,11 @@ internal fun LyricTimelineDialog(
                     enter = expandVertically(FlareMotion.fastTween()) + fadeIn(FlareMotion.fastTween()),
                     exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
                 ) {
-                    TextButton(onClick = { request++ }, enabled = !saving) { Text(stringResource(R.string.ft_retry)) }
+                    TextButton(
+                        onClick = { request++ },
+                        enabled = !saving,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text(stringResource(R.string.ft_retry)) }
                 }
             }
         },
@@ -177,13 +184,17 @@ internal fun LyricTimelineDialog(
                         }
                     }
                 },
-                modifier = Modifier.testTag("lyric_timeline_save"),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("lyric_timeline_save"),
             ) {
                 Text(stringResource(if (saving) R.string.ft_timeline_saving else R.string.ft_timeline_save))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !saving) { Text(stringResource(R.string.ft_cancel)) }
+            TextButton(
+                onClick = onDismiss,
+                enabled = !saving,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) { Text(stringResource(R.string.ft_cancel)) }
         },
     )
 }
@@ -198,7 +209,7 @@ private fun TimelinePreview(preview: LyricTimeline, positionMs: Long, deltaMs: I
         val line = timed[index]
         val current = index == active
         val tone = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-        val time = (requireNotNull(line.timeSeconds) * 1000 + deltaMs).roundToInt()
+        val safeTime = (requireNotNull(line.timeSeconds) * 1000 + deltaMs).roundToInt().coerceAtLeast(0)
         val lyric = if (current) {
             val activeWord = line.words.indexOfLast { it.startTimeSeconds <= position }
             androidx.compose.ui.text.buildAnnotatedString {
@@ -212,7 +223,11 @@ private fun TimelinePreview(preview: LyricTimeline, positionMs: Long, deltaMs: I
             }
         } else androidx.compose.ui.text.AnnotatedString(line.text)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("${formatTime(time.toLong())}.${(time % 1000).toString().padStart(3, '0')}", color = tone)
+            Text(
+                "${formatTime(safeTime.toLong())}.${(safeTime % 1000).toString().padStart(3, '0')}",
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                color = tone,
+            )
             Text(lyric, color = tone, modifier = Modifier.weight(1f))
         }
     }

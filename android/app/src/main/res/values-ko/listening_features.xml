@@ -24,6 +24,9 @@
     <plurals name="ft_listening_tracks_count">
         <item quantity="other">%1$d곡</item>
     </plurals>
+    <plurals name="ft_listening_playlists_count">
+        <item quantity="other">재생목록 %1$d개</item>
+    </plurals>
     <string name="ft_listening_enqueue">대기열에 추가</string>
     <string name="ft_listening_add_to_playlist">재생목록에 추가</string>
     <string name="ft_listening_statistics">청취 통계</string>

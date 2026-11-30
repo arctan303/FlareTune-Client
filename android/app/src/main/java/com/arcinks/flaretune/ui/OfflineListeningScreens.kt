@@ -704,7 +704,7 @@ private fun DownloadQueueRow(entry: OfflineDownload, loader: ImageLoader?, actio
                     onClick = { actions.retryDownload(entry.song.id, true) },
                     shape = CircleShape,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.heightIn(min = 40.dp).testTag("download_retry_mobile"),
+                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("download_retry_mobile"),
                 ) {
                     Text(stringResource(R.string.ft_offline_mobile_once), style = MaterialTheme.typography.labelMedium)
                 }

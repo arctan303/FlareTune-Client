@@ -358,7 +358,7 @@ internal fun DockMultiSelectBar(
                             pressedScale = 0.96f,
                             interactionSource = itemInteraction,
                         )
-                        .then(if (wideStyle) Modifier.clip(RoundedCornerShape(16.dp)) else Modifier)
+                        .clip(RoundedCornerShape(if (wideStyle) 16.dp else 12.dp))
                         .clickable(
                             interactionSource = itemInteraction,
                             indication = LocalIndication.current,

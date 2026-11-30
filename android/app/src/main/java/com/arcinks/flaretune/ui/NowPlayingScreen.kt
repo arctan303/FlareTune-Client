@@ -257,7 +257,7 @@ private fun resolveClassicPlayerMetrics(
         val rawLyricScale = (1.15f + (rawSpaceFactor - 1f) * 0.55f).coerceIn(1.12f, 1.48f)
         val lyricScale = 1f + (rawLyricScale - 1f) * fontHeadroom
         val controlScale = (1f + (rawLyricScale - 1f) * 0.36f).coerceIn(1f, 1.22f)
-        val controlsAllowance = (204.dp * controlScale) * safeFontScale
+        val controlsAllowance = (140.dp * controlScale) + (64.dp * controlScale * safeFontScale)
         val wideArtSize = minOf(
             screenMaxWidth * 0.34f,
             (bodyHeight - controlsAllowance).coerceAtLeast(160.dp),
@@ -946,8 +946,8 @@ private fun ClassicMobileSongStage(
             Modifier.weight(1f).fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            val minArt = minOf(maxWidth, 136.dp)
-            val artSize = minOf(maxWidth, maxHeight.coerceAtLeast(minArt))
+            val minArt = minOf(maxWidth, maxHeight, 136.dp)
+            val artSize = minOf(maxWidth, maxHeight).coerceAtLeast(minArt)
             ClassicArtworkCarousel(
                 state = state,
                 actions = actions,
@@ -1031,9 +1031,9 @@ private fun ClassicDragHandleHeader(
             },
         contentAlignment = Alignment.Center,
     ) {
-        // Compact 48dp x 36dp collapse target with crisp 36dp x 4dp capsule pill (modeled after Musiver).
+        // Full 48dp x 48dp invisible collapse target with crisp 36dp x 4dp capsule pill inside 36dp visual header.
         Box(
-            Modifier.size(width = 48.dp, height = ClassicDragHeaderHeight)
+            Modifier.requiredSize(48.dp)
                 .clip(CircleShape)
                 .then(if (closeClickable) Modifier.clickable(onClick = onClose) else Modifier)
                 .testTag("player_close")
@@ -1520,6 +1520,7 @@ private fun ClassicLyricsTopRow(
                 )
             }
         }
+        Spacer(Modifier.width(4.dp * controlScale))
         Box(revealModifier) {
             PlayerMoreMenu(song = song, controlScale = controlScale, interactionEnabled = interactionEnabled)
         }
@@ -1677,12 +1678,6 @@ private fun ClassicLyricsViewport(
                 }
             }
         } else {
-            var hadMobileNotice by remember { mutableStateOf(false) }
-            if (translationNotice != null) {
-                hadMobileNotice = true
-            } else if (!showBottomStrip) {
-                hadMobileNotice = false
-            }
             AnimatedVisibility(
                 visible = showBottomStrip,
                 enter = fadeIn(tween(180)) + expandVertically(tween(200, easing = FlareMotion.StandardDecelerate)),
@@ -1708,14 +1703,19 @@ private fun ClassicLyricsViewport(
                                 controlScale = controlScale,
                             )
                         }
-                        if (translationNotice != null || hadMobileNotice) {
+                        AnimatedVisibility(
+                            visible = translationNotice != null,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(150)),
+                            modifier = Modifier.weight(1f),
+                            label = "mobile_translate_notice_visibility",
+                        ) {
                             Text(
                                 text = stringResource(R.string.ft_notice_storage_failed),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = FlareTokens.ClassicVibrantSecondary,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
@@ -2945,7 +2945,7 @@ private fun InterludeDotsRow(
             }
             .then(if (interactive) Modifier.testTag("player_interlude_dots") else Modifier)
             .semantics { if (interactive) contentDescription = containerLabel },
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(26.dp * lyricScale),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(3) { index ->
@@ -3140,19 +3140,23 @@ private fun ClassicTranslationButton(
             exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.7f),
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 7.dp, end = 7.dp),
+                .padding(top = 7.dp * controlScale, end = 7.dp * controlScale),
             label = "translate_failed_badge_visibility",
         ) {
             TranslationFailedExclamationBadge(
-                Modifier.testTag("player_translate_failed_badge"),
+                badgeSize = 10.dp * controlScale,
+                modifier = Modifier.testTag("player_translate_failed_badge"),
             )
         }
     }
 }
 
 @Composable
-private fun TranslationFailedExclamationBadge(modifier: Modifier = Modifier) {
-    Canvas(modifier.size(10.dp)) {
+private fun TranslationFailedExclamationBadge(
+    badgeSize: Dp = 10.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.size(badgeSize)) {
         val radius = size.minDimension * 0.5f
         val cx = size.width * 0.5f
         drawCircle(

@@ -34,6 +34,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,9 +51,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -166,6 +169,7 @@ internal fun AccountAvatarBadge(
     } else {
         MaterialTheme.colorScheme.primary
     }
+    var imageLoaded by remember(avatarUrl, loader) { mutableStateOf(false) }
     Box(
         modifier
             .size(size)
@@ -173,12 +177,14 @@ internal fun AccountAvatarBadge(
             .background(bgColor),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = initial,
-            style = textStyle,
-            fontWeight = FontWeight.Bold,
-            color = fgColor,
-        )
+        if (!imageLoaded) {
+            Text(
+                text = initial,
+                style = textStyle,
+                fontWeight = FontWeight.Bold,
+                color = fgColor,
+            )
+        }
         val avatarRequest = rememberCoverImageRequest(avatarUrl, loader, size)
         if (loader != null && avatarRequest != null) {
             AsyncImage(
@@ -187,6 +193,8 @@ internal fun AccountAvatarBadge(
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+                onSuccess = { imageLoaded = true },
+                onError = { imageLoaded = false },
             )
         }
     }
@@ -264,8 +272,8 @@ internal fun SpotifyAccountDrawer(
     modifier: Modifier = Modifier,
 ) {
     val dark = isFlareDarkTheme()
-    val containerColor = if (dark) Color(0xFF1F1F1F) else MaterialTheme.colorScheme.surfaceContainer
-    val dividerColor = if (dark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val containerColor = MaterialTheme.colorScheme.surfaceContainer
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     val drawerShape = if (tabletMode) RoundedCornerShape(18.dp) else RoundedCornerShape(0.dp)
 
     val accountName = state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
@@ -367,11 +375,13 @@ internal fun SpotifyAccountDrawer(
                 }
             }
 
+            val addAccountEnabled = !state.busy
+            val addAccountAlpha = if (addAccountEnabled) 1f else 0.42f
             Row(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)
-                    .clickable(enabled = !state.busy, role = Role.Button) {
+                    .clickable(enabled = addAccountEnabled, role = Role.Button) {
                         onClose()
                         actions.beginAddAccount()
                     }
@@ -382,14 +392,14 @@ internal fun SpotifyAccountDrawer(
                 Box(
                     Modifier
                         .size(32.dp)
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape),
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f * addAccountAlpha), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         ClientIcons.Plus,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = addAccountAlpha),
                     )
                 }
                 Spacer(Modifier.width(14.dp))
@@ -397,6 +407,7 @@ internal fun SpotifyAccountDrawer(
                     stringResource(R.string.ft_add_account),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = addAccountAlpha),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -491,6 +502,7 @@ private fun DrawerSavedAccountRow(
         val host = formatAccountOriginHost(account.origin)
         if (host.isNotBlank()) "@${account.username} · $host" else "@${account.username}"
     }
+    val rowAlpha = if (enabled) 1f else 0.42f
     Row(
         Modifier
             .fillMaxWidth()
@@ -506,6 +518,7 @@ private fun DrawerSavedAccountRow(
             size = 32.dp,
             filled = false,
             textStyle = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.graphicsLayer { alpha = rowAlpha },
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -513,13 +526,14 @@ private fun DrawerSavedAccountRow(
                 label,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 meta,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = rowAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -529,7 +543,7 @@ private fun DrawerSavedAccountRow(
             Text(
                 stringResource(R.string.ft_account_reauth_required),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error,
+                color = MaterialTheme.colorScheme.error.copy(alpha = rowAlpha),
                 maxLines = 1,
             )
         }
@@ -545,6 +559,7 @@ private fun DrawerMenuItem(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val rowAlpha = if (enabled) 1f else 0.42f
     Row(
         Modifier
             .fillMaxWidth()
@@ -558,7 +573,7 @@ private fun DrawerMenuItem(
             icon,
             contentDescription = null,
             modifier = Modifier.size(22.dp),
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
         )
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
@@ -566,7 +581,7 @@ private fun DrawerMenuItem(
                 label,
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                 fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -575,7 +590,7 @@ private fun DrawerMenuItem(
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = rowAlpha),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1196,18 +1211,23 @@ private fun EditNicknameDialog(
                     singleLine = true,
                     label = { Text(stringResource(R.string.ft_profile_nickname_label)) },
                     supportingText = { Text(stringResource(R.string.ft_profile_nickname_hint)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { onSave(draft.trim()) }),
                     modifier = Modifier.fillMaxWidth().testTag("edit_nickname_input"),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    TextButton(onClick = onDismiss) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text(stringResource(R.string.ft_cancel))
                     }
                     TextButton(
                         onClick = { onSave(draft.trim()) },
-                        modifier = Modifier.testTag("edit_nickname_confirm"),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("edit_nickname_confirm"),
                     ) {
                         Text(stringResource(R.string.ft_library_save))
                     }
@@ -1564,7 +1584,12 @@ private fun AvatarViewerDialog(
                 .fillMaxSize()
                 .graphicsLayer { alpha = enterAnim.value }
                 .background(Color.Black.copy(alpha = 0.92f))
-                .clickable(onClick = dismissAnimated)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = dismissAnimated,
+                )
+                .statusBarsPadding()
                 .padding(24.dp)
                 .testTag("avatar_viewer_dialog"),
         ) {
@@ -1857,7 +1882,8 @@ private fun SettingsDetailPane(
                     Modifier
                         .fillMaxWidth()
                         .clickable(enabled = !state.busy && !state.profileBusy, onClick = onShowAvatarViewer)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("settings_profile_avatar"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AccountAvatarBadge(
@@ -1867,9 +1893,6 @@ private fun SettingsDetailPane(
                         filled = true,
                         textStyle = MaterialTheme.typography.headlineSmall,
                         contentDescription = stringResource(R.string.ft_profile_view_avatar),
-                        modifier = Modifier
-                            .clickable(enabled = !state.busy && !state.profileBusy, onClick = onShowAvatarViewer)
-                            .testTag("settings_profile_avatar"),
                     )
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
@@ -2328,19 +2351,20 @@ internal fun <T> SettingsDropdownRow(
                 Box(
                     Modifier
                         .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = enabled, role = Role.DropdownList) { expanded = true }
                         .testTag(triggerTag),
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f * rowAlpha),
                         modifier = Modifier
                             .heightIn(min = 38.dp)
                             .widthIn(max = if (stackVertically) availableWidth else 176.dp)
                             .border(
                                 width = 0.8.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f * rowAlpha),
                                 shape = RoundedCornerShape(10.dp),
                             ),
                     ) {
@@ -2354,14 +2378,14 @@ internal fun <T> SettingsDropdownRow(
                                     optionIcon,
                                     contentDescription = null,
                                     modifier = Modifier.size(15.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = rowAlpha),
                                 )
                             }
                             Text(
                                 selectedOption.label,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
@@ -2370,7 +2394,7 @@ internal fun <T> SettingsDropdownRow(
                                 ClientIcons.ChevronDown,
                                 contentDescription = null,
                                 modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = rowAlpha),
                             )
                         }
                     }
@@ -2571,8 +2595,13 @@ internal fun SettingsSwitchRow(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
@@ -2595,8 +2624,7 @@ internal fun SettingsSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(tag),
+            onCheckedChange = null,
         )
     }
 }

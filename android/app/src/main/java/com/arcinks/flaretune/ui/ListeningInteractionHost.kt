@@ -9,17 +9,21 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -682,9 +686,19 @@ internal fun ListeningInteractionHost(
                     })
                     state.libraryMutationNotice?.let { Notice(it) }
                 }
-            }, dismissButton = { TextButton(onClick = { confirm = null; onBatchRemoveSuccess = null }, enabled = !state.libraryMutationBusy) { Text(stringResource(R.string.ft_library_cancel)) } },
+            }, dismissButton = {
+                TextButton(
+                    onClick = { confirm = null; onBatchRemoveSuccess = null },
+                    enabled = !state.libraryMutationBusy,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(stringResource(R.string.ft_library_cancel)) }
+            },
             confirmButton = {
-                TextButton(enabled = !state.libraryMutationBusy, modifier = Modifier.testTag("listening_confirm"), onClick = {
+                TextButton(
+                    enabled = !state.libraryMutationBusy,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("listening_confirm"),
+                    onClick = {
                     when (operation) {
                         ListeningConfirmation.DELETE_PLAYLIST -> confirmingPlaylist?.let { target -> submit { actions.deletePlaylist(target) } }
                         ListeningConfirmation.REMOVE_SONG -> confirmingSong?.let { target ->
@@ -764,33 +778,82 @@ private fun PlaylistSongPickerSheet(
                 value = state.pickerQuery,
                 onValueChange = actions::searchPlaylistSongs,
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
                 label = { Text(stringResource(R.string.ft_search_hint)) },
+                trailingIcon = if (state.pickerQuery.isNotEmpty()) {
+                    {
+                        ActionIcon(
+                            icon = ClientIcons.Close,
+                            description = stringResource(R.string.ft_clear_search),
+                            onClick = { actions.searchPlaylistSongs("") },
+                            modifier = Modifier.testTag("playlist_song_picker_clear"),
+                        )
+                    }
+                } else {
+                    null
+                },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("playlist_song_picker_query"),
             )
             Column(Modifier.padding(horizontal = 16.dp)) {
                 state.pickerNotice?.let { Notice(it) }
                 state.libraryMutationNotice?.let { Notice(it) }
             }
-            if (state.pickerLoading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-            ) {
-                if (!state.pickerLoading && state.pickerSongs.isEmpty()) item { Text(stringResource(R.string.ft_empty_search), Modifier.padding(16.dp)) }
-                items(state.pickerSongs, key = { it.id }) { candidate ->
-                    val checked = candidate.id in selected
-                    val toggle = { if (checked) selected = selected - candidate.id else if (selected.size < 100) selected = selected + candidate.id }
-                    Row(Modifier.fillMaxWidth().animateItem().clickable(enabled = !state.libraryMutationBusy, onClick = toggle).padding(vertical = 8.dp).testTag("picker_song_" + candidate.id), verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked, onCheckedChange = { toggle() }, enabled = !state.libraryMutationBusy && (checked || selected.size < 100))
-                        Artwork(candidate, loader, Modifier.size(44.dp), decodeSize = 44.dp)
-                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                            Text(candidate.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            Text(candidate.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    if (!state.pickerLoading && state.pickerSongs.isEmpty()) {
+                        item {
+                            EmptyContent(
+                                message = stringResource(R.string.ft_empty_search),
+                                retry = null,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                            )
                         }
                     }
+                    items(state.pickerSongs, key = { it.id }) { candidate ->
+                        val checked = candidate.id in selected
+                        val toggleEnabled = !state.libraryMutationBusy && (checked || selected.size < 100)
+                        val toggle = { if (checked) selected = selected - candidate.id else if (selected.size < 100) selected = selected + candidate.id }
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .animateItem()
+                                .clip(RoundedCornerShape(10.dp))
+                                .toggleable(
+                                    value = checked,
+                                    enabled = toggleEnabled,
+                                    role = Role.Checkbox,
+                                    onValueChange = { toggle() },
+                                )
+                                .padding(vertical = 8.dp)
+                                .testTag("picker_song_" + candidate.id),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = null,
+                                enabled = toggleEnabled,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                            Artwork(candidate, loader, Modifier.size(44.dp), radius = 10.dp, decodeSize = 44.dp)
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(candidate.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(candidate.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    if (state.pickerHasMore) item {
+                        LoadMore(
+                            loading = state.pickerLoadingMore,
+                            enabled = !state.pickerLoading,
+                            load = actions::loadMorePlaylistSongs,
+                            tag = "playlist_picker_more",
+                        )
+                    }
                 }
-                if (state.pickerHasMore) item {
-                    TextButton(onClick = actions::loadMorePlaylistSongs, enabled = !state.pickerLoadingMore, modifier = Modifier.fillMaxWidth().testTag("playlist_picker_more")) { Text(stringResource(R.string.ft_load_more)) }
+                if (state.pickerLoading) {
+                    LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
                 }
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
@@ -798,9 +861,13 @@ private fun PlaylistSongPickerSheet(
                 TextButton(
                     onClick = { sheetDismiss?.invoke(onDismiss) ?: onDismiss() },
                     enabled = !state.libraryMutationBusy,
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text(stringResource(R.string.ft_library_cancel)) }
-                Button(onClick = { onSubmit(selected.toList()) }, enabled = selected.isNotEmpty() && !state.libraryMutationBusy && !state.libraryMutationConflict,
-                    modifier = Modifier.testTag("playlist_picker_submit")) { Text(stringResource(R.string.ft_listening_add_songs)) }
+                Button(
+                    onClick = { onSubmit(selected.toList()) },
+                    enabled = selected.isNotEmpty() && !state.libraryMutationBusy && !state.libraryMutationConflict,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("playlist_picker_submit"),
+                ) { Text(stringResource(R.string.ft_listening_add_songs)) }
             }
         }
     }

@@ -32,6 +32,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -50,6 +52,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.compositeOver
@@ -79,6 +84,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -822,6 +828,56 @@ private fun ClientAppContent(
     }
 }
 
+/**
+ * Minimal static playback state indicator for current track rows (MP-D03):
+ * playing = 3 static vertical bars, paused = pause glyph, buffering = 3 soft horizontal dots.
+ */
+@Composable
+internal fun TrackPlayingStateIndicator(
+    playing: Boolean,
+    buffering: Boolean,
+    color: Color = MaterialTheme.colorScheme.primary,
+    modifier: Modifier = Modifier,
+) {
+    when {
+        buffering -> {
+            Canvas(modifier.size(14.dp)) {
+                val r = (size.height * 0.11f).coerceAtLeast(1.2.dp.toPx())
+                val cy = size.height * 0.5f
+                drawCircle(color = color.copy(alpha = 0.45f), radius = r, center = Offset(size.width * 0.18f, cy))
+                drawCircle(color = color.copy(alpha = 0.72f), radius = r, center = Offset(size.width * 0.50f, cy))
+                drawCircle(color = color, radius = r, center = Offset(size.width * 0.82f, cy))
+            }
+        }
+        playing -> {
+            Canvas(modifier.size(14.dp)) {
+                val barW = (size.width * 0.21f).coerceAtLeast(1.8.dp.toPx())
+                val corner = CornerRadius(barW * 0.5f, barW * 0.5f)
+                val gap = (size.width - barW * 3f) / 2f
+                val heights = floatArrayOf(0.56f, 0.94f, 0.72f)
+                heights.forEachIndexed { idx, frac ->
+                    val h = size.height * frac
+                    val x = idx * (barW + gap)
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(x, size.height - h),
+                        size = Size(barW, h),
+                        cornerRadius = corner,
+                    )
+                }
+            }
+        }
+        else -> {
+            Icon(
+                imageVector = ClientIcons.Pause,
+                contentDescription = null,
+                tint = color.copy(alpha = 0.86f),
+                modifier = modifier.size(14.dp),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SongRow(
@@ -847,31 +903,39 @@ internal fun SongRow(
     val status = stringResource(if (buffering) R.string.ft_buffering else if (playing) R.string.ft_playing else R.string.ft_paused)
     val contentAlpha = if (!clickEnabled && !selectionActive) 0.56f else 1f
     val rowInteraction = remember { MutableInteractionSource() }
-    val rowClickable = if (onLongClick != null) {
-        if (!clickEnabled && !selectionActive) {
-            Modifier
-                .combinedClickable(
-                    interactionSource = rowInteraction,
-                    indication = null,
-                    enabled = true,
-                    onClick = {},
-                    onLongClick = onLongClick,
-                )
-                .semantics { disabled() }
-        } else {
-            Modifier.combinedClickable(
-                interactionSource = rowInteraction,
-                indication = LocalIndication.current,
-                enabled = clickEnabled || selectionActive,
-                onClick = onClick,
-                onLongClick = if (!selectionActive) onLongClick else null,
-            )
-        }
-    } else {
-        Modifier.clickable(
+    val rowClickable = when {
+        selectionActive -> Modifier.toggleable(
+            value = selected,
             interactionSource = rowInteraction,
             indication = LocalIndication.current,
-            enabled = clickEnabled || selectionActive,
+            role = Role.Checkbox,
+            onValueChange = { onClick() },
+        )
+        onLongClick != null -> {
+            if (!clickEnabled) {
+                Modifier
+                    .combinedClickable(
+                        interactionSource = rowInteraction,
+                        indication = null,
+                        enabled = true,
+                        onClick = {},
+                        onLongClick = onLongClick,
+                    )
+                    .semantics { disabled() }
+            } else {
+                Modifier.combinedClickable(
+                    interactionSource = rowInteraction,
+                    indication = LocalIndication.current,
+                    enabled = true,
+                    onClick = onClick,
+                    onLongClick = onLongClick,
+                )
+            }
+        }
+        else -> Modifier.clickable(
+            interactionSource = rowInteraction,
+            indication = LocalIndication.current,
+            enabled = clickEnabled,
             onClick = onClick,
         )
     }
@@ -917,7 +981,7 @@ internal fun SongRow(
         ) {
             Checkbox(
                 checked = selected,
-                onCheckedChange = { onClick() },
+                onCheckedChange = null,
                 modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("song_check_" + song.id),
             )
         }
@@ -928,7 +992,11 @@ internal fun SongRow(
                     fontFeatureSettings = "tnum",
                     fontWeight = if (leadingRank <= 3) FontWeight.Bold else FontWeight.Medium,
                 ),
-                color = if (current || leadingRank <= 3) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = when {
+                    current -> MaterialTheme.colorScheme.primary
+                    leadingRank <= 3 -> MaterialTheme.colorScheme.onSurface
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 modifier = Modifier.widthIn(min = 24.dp),
@@ -943,16 +1011,29 @@ internal fun SongRow(
             decodeSize = 56.dp,
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                song.title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    lineHeight = 20.sp,
-                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                color = titleColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (current) {
+                    TrackPlayingStateIndicator(
+                        playing = playing,
+                        buffering = buffering,
+                        color = titleColor,
+                    )
+                }
+                Text(
+                    song.title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        lineHeight = 20.sp,
+                        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             Text(
                 subtitleOverride ?: song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) },
                 style = MaterialTheme.typography.bodyMedium,
@@ -1368,7 +1449,7 @@ internal fun QueuePanel(
                             dragging = isDragging,
                             dragTag = "queue_drag_" + index,
                             modifier = Modifier.testTag("queue_item_" + index),
-                            onClick = { if (draggedKey == null) select(index) },
+                            onClick = { if (draggedKey == null && optimisticState == null) select(index) },
                             onMore = listeningInteractions?.let { interaction ->
                                 {
                                     if (draggedKey == null && optimisticState == null && state.queue.getOrNull(index) == entry.song) {
@@ -1437,7 +1518,8 @@ private fun SwipeToRemoveQueueRow(
     }
 
     val baseBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f)
-    val dangerRed = Color(0xFFDC2626)
+    val dangerRed = MaterialTheme.colorScheme.error
+    val dangerOnError = MaterialTheme.colorScheme.onError
     val armedBoost by animateFloatAsState(
         targetValue = if (armed) 1f else 0f,
         animationSpec = tween(90),
@@ -1474,7 +1556,7 @@ private fun SwipeToRemoveQueueRow(
                     tintProvider = {
                         val p = (abs(offsetX.value) / latestThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
                         val alpha = lerp(0.72f + 0.28f * p, 1f, armedBoost)
-                        Color.White.copy(alpha = alpha)
+                        dangerOnError.copy(alpha = alpha)
                     },
                     modifier = Modifier.graphicsLayer {
                         val p = (abs(offsetX.value) / latestThresholdPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
@@ -1619,17 +1701,30 @@ private fun QueueTrackRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Artwork(song, loader, Modifier.size(48.dp), decodeSize = 48.dp)
+        Artwork(song, loader, Modifier.size(48.dp), radius = 10.dp, decodeSize = 48.dp)
         Column(Modifier.weight(1f)) {
-            Text(
-                song.title,
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
-                ),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (current) {
+                    TrackPlayingStateIndicator(
+                        playing = playing,
+                        buffering = buffering,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Text(
+                    song.title,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             val meta = buildString {
                 append(song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) })
                 if (song.durationSeconds > 0) {
@@ -1656,8 +1751,7 @@ private fun QueueTrackRow(
         Box(
             Modifier.width(56.dp).height(52.dp)
                 .testTag(dragTag)
-                .reorderHandle(reorderState, entryKey)
-                .semantics { contentDescription = "" },
+                .reorderHandle(reorderState, entryKey),
             contentAlignment = Alignment.Center,
         ) {
             Icon(

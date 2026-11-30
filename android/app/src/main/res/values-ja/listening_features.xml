@@ -24,6 +24,9 @@
     <plurals name="ft_listening_tracks_count">
         <item quantity="other">%1$d曲</item>
     </plurals>
+    <plurals name="ft_listening_playlists_count">
+        <item quantity="other">%1$d件のプレイリスト</item>
+    </plurals>
     <string name="ft_listening_enqueue">キューに追加</string>
     <string name="ft_listening_add_to_playlist">プレイリストに追加</string>
     <string name="ft_listening_statistics">再生統計</string>

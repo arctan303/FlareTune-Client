@@ -24,6 +24,9 @@
     <plurals name="ft_listening_tracks_count">
         <item quantity="other">%1$d 首歌曲</item>
     </plurals>
+    <plurals name="ft_listening_playlists_count">
+        <item quantity="other">%1$d 个歌单</item>
+    </plurals>
     <string name="ft_listening_enqueue">加入队尾</string>
     <string name="ft_listening_add_to_playlist">加入歌单</string>
     <string name="ft_listening_statistics">收听统计</string>

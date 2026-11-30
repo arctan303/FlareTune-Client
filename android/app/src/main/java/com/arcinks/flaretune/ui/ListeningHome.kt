@@ -2,8 +2,14 @@ package com.arcinks.flaretune.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -34,6 +40,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -63,6 +70,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -389,24 +397,30 @@ internal fun HomeScreen(
                         playAll = if (homeSongs.isNotEmpty()) {{ actions.playSongs(homeSongs, 0) }} else null,
                         playAllTag = "home_library_play_all",
                     )
-                    when {
-                        homeLoading && homeSongs.isEmpty() -> ShelfLoading(cardWidth)
-                        homeSongs.isEmpty() -> EmptyContent(
-                            message = stringResource(R.string.ft_empty_catalog),
-                            retry = null,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                        )
-                        else -> UnifiedSongSectionList(
-                            songs = homeSongs,
-                            currentSongId = state.playback.current?.id,
-                            playing = state.playback.playing,
-                            buffering = state.playback.buffering,
-                            loader = loader,
-                            limit = 16,
-                            tagPrefix = "home_song_",
-                            availableWidth = shelfAvailableWidth,
-                        ) { song, _ ->
-                            actions.playSingleAsNext(song)
+                    Crossfade(
+                        targetState = homeLoading && homeSongs.isEmpty(),
+                        animationSpec = FlareMotion.standardTween(),
+                        label = "home_songs_skeleton_crossfade",
+                    ) { loadingEmpty ->
+                        when {
+                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.SONG_ROWS)
+                            homeSongs.isEmpty() -> EmptyContent(
+                                message = stringResource(R.string.ft_empty_catalog),
+                                retry = null,
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                            )
+                            else -> UnifiedSongSectionList(
+                                songs = homeSongs,
+                                currentSongId = state.playback.current?.id,
+                                playing = state.playback.playing,
+                                buffering = state.playback.buffering,
+                                loader = loader,
+                                limit = 16,
+                                tagPrefix = "home_song_",
+                                availableWidth = shelfAvailableWidth,
+                            ) { song, _ ->
+                                actions.playSingleAsNext(song)
+                            }
                         }
                     }
                 }
@@ -491,15 +505,21 @@ internal fun DiscoverScreen(
                     )
                 }
                 item(key = "discover-artists-shelf") {
-                    when {
-                        state.artistsLoading && state.artists.isEmpty() -> ShelfLoading(cardWidth)
-                        state.artists.isNotEmpty() -> LazyRow(
-                            Modifier.fillMaxWidth().testTag("discover_artist_shelf"),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            items(state.artists.take(12), key = { it.id ?: ("local:" + it.name) }) { artist ->
-                                ListeningArtistCard(artist, loader, Modifier.width(128.dp)) { actions.openArtist(artist) }
+                    Crossfade(
+                        targetState = state.artistsLoading && state.artists.isEmpty(),
+                        animationSpec = FlareMotion.standardTween(),
+                        label = "discover_artists_skeleton_crossfade",
+                    ) { loadingEmpty ->
+                        when {
+                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.ARTIST_CIRCLES)
+                            state.artists.isNotEmpty() -> LazyRow(
+                                Modifier.fillMaxWidth().testTag("discover_artist_shelf"),
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                items(state.artists.take(12), key = { it.id ?: ("local:" + it.name) }) { artist ->
+                                    ListeningArtistCard(artist, loader, Modifier.width(128.dp)) { actions.openArtist(artist) }
+                                }
                             }
                         }
                     }
@@ -514,15 +534,21 @@ internal fun DiscoverScreen(
                     )
                 }
                 item(key = "discover-albums-shelf") {
-                    when {
-                        state.albumsLoading && state.albums.isEmpty() -> ShelfLoading(cardWidth)
-                        state.albums.isNotEmpty() -> LazyRow(
-                            Modifier.fillMaxWidth().testTag("discover_album_shelf"),
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            items(state.albums.take(12), key = { it.id }) { album ->
-                                AlbumCard(album, loader, Modifier.width(cardWidth).testTag("album_" + album.id)) { actions.openAlbum(album) }
+                    Crossfade(
+                        targetState = state.albumsLoading && state.albums.isEmpty(),
+                        animationSpec = FlareMotion.standardTween(),
+                        label = "discover_albums_skeleton_crossfade",
+                    ) { loadingEmpty ->
+                        when {
+                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.SQUARE_CARDS)
+                            state.albums.isNotEmpty() -> LazyRow(
+                                Modifier.fillMaxWidth().testTag("discover_album_shelf"),
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                items(state.albums.take(12), key = { it.id }) { album ->
+                                    AlbumCard(album, loader, Modifier.width(cardWidth).testTag("album_" + album.id)) { actions.openAlbum(album) }
+                                }
                             }
                         }
                     }
@@ -537,18 +563,24 @@ internal fun DiscoverScreen(
                     )
                 }
                 item(key = "discover-songs-shelf") {
-                    when {
-                        state.loading && state.songs.isEmpty() -> ShelfLoading(cardWidth)
-                        state.songs.isNotEmpty() -> UnifiedSongSectionList(
-                            songs = state.songs,
-                            currentSongId = state.playback.current?.id,
-                            playing = state.playback.playing,
-                            buffering = state.playback.buffering,
-                            loader = loader,
-                            limit = 16,
-                            tagPrefix = "discover_song_",
-                            availableWidth = discoverAvailableWidth,
-                        ) { _, index -> actions.playSongs(state.songs, index) }
+                    Crossfade(
+                        targetState = state.loading && state.songs.isEmpty(),
+                        animationSpec = FlareMotion.standardTween(),
+                        label = "discover_songs_skeleton_crossfade",
+                    ) { loadingEmpty ->
+                        when {
+                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.SONG_ROWS)
+                            state.songs.isNotEmpty() -> UnifiedSongSectionList(
+                                songs = state.songs,
+                                currentSongId = state.playback.current?.id,
+                                playing = state.playback.playing,
+                                buffering = state.playback.buffering,
+                                loader = loader,
+                                limit = 16,
+                                tagPrefix = "discover_song_",
+                                availableWidth = discoverAvailableWidth,
+                            ) { _, index -> actions.playSongs(state.songs, index) }
+                        }
                     }
                 }
             }
@@ -820,7 +852,13 @@ internal fun HomeAllAlbumsScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             ActionIcon(ClientIcons.ChevronLeft, stringResource(R.string.ft_back), onBack)
-            Text(stringResource(R.string.ft_your_albums), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium)
+            Text(
+                stringResource(R.string.ft_your_albums),
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.headlineMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         LanguageFilterRow(
             selected = state.albumLanguage,
@@ -861,6 +899,7 @@ private fun CompactCategoryPill(
         modifier
             .heightIn(min = 48.dp)
             .flarePressScale(pressedScale = 0.95f, hapticOnTap = true, interactionSource = pillInteraction)
+            .clip(CircleShape)
             .semantics { semanticSelected = selected }
             .clickable(
                 interactionSource = pillInteraction,
@@ -926,7 +965,7 @@ private fun PagerIndicatorDots(
     onSelectPage: (Int) -> Unit,
     containerTag: String,
     dotTagPrefix: String,
-    topPadding: Dp = 10.dp,
+    topPadding: Dp = 0.dp,
 ) {
     Row(
         modifier = Modifier
@@ -952,14 +991,21 @@ private fun PagerIndicatorDots(
             )
             Box(
                 modifier = Modifier
-                    .padding(horizontal = 3.dp)
-                    .height(6.dp)
-                    .width(dotWidth)
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = if (pageCount <= 6) 48.dp else 32.dp)
                     .clip(CircleShape)
-                    .background(dotColor)
                     .clickable { onSelectPage(index) }
                     .testTag("$dotTagPrefix$index"),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .height(6.dp)
+                        .width(dotWidth)
+                        .clip(CircleShape)
+                        .background(dotColor),
+                )
+            }
         }
     }
 }
@@ -979,7 +1025,7 @@ private fun FeaturedHeroCard(
 ) {
     val largeCard = width >= 272.dp
     val innerPad = if (largeCard) 16.dp else 14.dp
-    val actionBtnSize = if (largeCard) 48.dp else 44.dp
+    val actionBtnSize = 48.dp
     val shape = RoundedCornerShape(cornerSize)
     val cardInteraction = remember { MutableInteractionSource() }
     Box(
@@ -1786,7 +1832,7 @@ internal fun ContinueListeningGridTile(
                     lineHeight = metrics.lineHeight,
                     fontWeight = FontWeight.SemiBold,
                 ),
-                color = if (highlighted) MaterialTheme.colorScheme.primary else Color.White,
+                color = if (highlighted) Color(0xFF4ADE80) else Color.White,
                 maxLines = metrics.maxLines,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1929,16 +1975,78 @@ private fun AlbumArtwork(album: Album, loader: ImageLoader?, modifier: Modifier,
     }
 }
 
+private enum class ShelfSkeletonKind { ARTIST_CIRCLES, SQUARE_CARDS, SONG_ROWS }
+
 @Composable
-private fun ShelfLoading(width: Dp) {
-    Row(Modifier.fillMaxWidth().padding(16.dp).testTag("home_loading"), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        repeat(2) {
-            Box(
-                Modifier.width(width).aspectRatio(1f).clip(RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
+private fun rememberSkeletonPulseAlphaState(): State<Float> {
+    val transition = rememberInfiniteTransition(label = "skeleton_pulse")
+    return transition.animateFloat(
+        initialValue = 0.42f,
+        targetValue = 0.78f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1100, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "skeleton_alpha",
+    )
+}
+
+@Composable
+private fun ShelfLoading(width: Dp, kind: ShelfSkeletonKind = ShelfSkeletonKind.SQUARE_CARDS) {
+    val pulseAlphaState = rememberSkeletonPulseAlphaState()
+    val baseTone = MaterialTheme.colorScheme.surfaceVariant
+    val subTone = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
+    val pulseLayer = Modifier.graphicsLayer { alpha = pulseAlphaState.value }
+    when (kind) {
+        ShelfSkeletonKind.ARTIST_CIRCLES -> {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).then(pulseLayer).testTag("home_loading"),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                repeat(3) {
+                    Column(
+                        Modifier.width(104.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(Modifier.size(96.dp).clip(CircleShape).background(baseTone))
+                        Box(Modifier.width(72.dp).height(12.dp).clip(CircleShape).background(subTone))
+                    }
+                }
+            }
+        }
+        ShelfSkeletonKind.SONG_ROWS -> {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).then(pulseLayer).testTag("home_loading"),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                repeat(4) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(baseTone))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(Modifier.fillMaxWidth(0.62f).height(14.dp).clip(CircleShape).background(baseTone))
+                            Box(Modifier.fillMaxWidth(0.38f).height(11.dp).clip(CircleShape).background(subTone))
+                        }
+                    }
+                }
+            }
+        }
+        ShelfSkeletonKind.SQUARE_CARDS -> {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).then(pulseLayer).testTag("home_loading"),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                repeat(2) {
+                    Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(baseTone))
+                        Box(Modifier.fillMaxWidth(0.76f).height(14.dp).clip(CircleShape).background(baseTone))
+                        Box(Modifier.fillMaxWidth(0.48f).height(11.dp).clip(CircleShape).background(subTone))
+                    }
+                }
             }
         }
     }

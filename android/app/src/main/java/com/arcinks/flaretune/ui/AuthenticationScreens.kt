@@ -486,8 +486,9 @@ private fun ConnectionFormCard(
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
+                                            val host = formatAccountOriginHost(acc.origin)
                                             Text(
-                                                "${acc.username} · ${formatAccountOriginHost(acc.origin)}",
+                                                if (host.isNotBlank()) "@${acc.username} · $host" else "@${acc.username}",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
@@ -773,6 +774,7 @@ internal fun PasswordScreen(state: ClientUiState, actions: ClientActions) {
         Button(
             onClick = submit,
             enabled = !state.busy && current.isNotEmpty() && replacement.isNotEmpty() && confirmation.isNotEmpty(),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("change_submit"),
         ) {
             if (state.busy) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary); Spacer(Modifier.width(12.dp)) }

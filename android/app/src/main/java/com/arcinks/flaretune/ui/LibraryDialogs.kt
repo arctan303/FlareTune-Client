@@ -159,7 +159,7 @@ fun SongActionsSheet(
                 modifier = Modifier.testTag("song_actions_close"),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         notice?.let { Notice(it) }
         Row(
             Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceXs),
@@ -241,23 +241,31 @@ fun SongActionsSheet(
                     R.string.ft_offline_status_in_queue,
                     stringResource(downloadStatusLabel(downloadStatus)),
                 )
+                val rowInteraction = remember { MutableInteractionSource() }
+                val rowEnabled = !busy && onRetryDownload != null
                 Row(
                     Modifier.fillMaxWidth()
                         .heightIn(min = FlareTokens.TouchTargetMin)
+                        .flarePressScale(enabled = rowEnabled, pressedScale = 0.98f, interactionSource = rowInteraction)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable(enabled = !busy && onRetryDownload != null, role = Role.Button) {
+                        .clickable(
+                            interactionSource = rowInteraction,
+                            indication = LocalIndication.current,
+                            enabled = rowEnabled,
+                            role = Role.Button,
+                        ) {
                             onRetryDownload?.invoke()
                         }
-                        .padding(horizontal = 4.dp, vertical = 10.dp)
+                        .padding(vertical = FlareTokens.SpaceMd)
                         .testTag("song_action_download"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceBase),
                 ) {
-                    val rowAlpha = if (!busy && onRetryDownload != null) 1f else 0.55f
+                    val rowAlpha = if (rowEnabled) 1f else 0.55f
                     Icon(
                         ClientIcons.Download,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(24.dp),
                         tint = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
                     )
                     Text(
@@ -284,7 +292,7 @@ fun SongActionsSheet(
         if (artistAvailable) LibraryActionRow(R.string.ft_library_view_artist, ClientIcons.Artist, !busy && online, "song_action_artist", onArtist)
         if (albumAvailable) LibraryActionRow(R.string.ft_library_view_album, ClientIcons.Disc, !busy && online, "song_action_album", onAlbum)
         if (removeLabel != null && onRemoveFromPlaylist != null) {
-            LibraryActionRow(removeLabel, ClientIcons.Trash, !busy, "song_action_remove", onRemoveFromPlaylist)
+            LibraryActionRow(removeLabel, ClientIcons.Trash, !busy, "song_action_remove", onRemoveFromPlaylist, destructive = true)
         }
         val context = LocalContext.current
         LibraryActionRow(
@@ -660,7 +668,11 @@ private fun PlaylistOrderListContent(
             Text(stringResource(R.string.ft_library_invalid_membership), color = MaterialTheme.colorScheme.error)
         }
         if (draft.isEmpty()) item(key = "order-empty") {
-            Text(stringResource(R.string.ft_library_empty_playlist))
+            EmptyContent(
+                message = stringResource(R.string.ft_library_empty_playlist),
+                retry = null,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+            )
         }
         itemsIndexed(draft, key = { _, entry -> entry.song.id }) { index, entry ->
             val id = entry.song.id
@@ -712,7 +724,13 @@ private fun PlaylistOrderListContent(
                         .background(rowBg),
                 ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(entry.song.title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Text(
+                            entry.song.title,
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                         val dragLabel = stringResource(R.string.ft_library_drag_song, entry.song.title)
                         Box(
                             Modifier.size(FlareTokens.TouchTargetMin).testTag("playlist_order_drag_" + id)
@@ -862,7 +880,7 @@ internal fun PlaylistActionsSheet(
                 modifier = Modifier.testTag("playlist_actions_close"),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         val trackCount = detailTracks?.size ?: playlist.songCount
         val canManageTracks = !busy && !detailLoading
         if (detailTracks != null) {
@@ -904,7 +922,7 @@ internal fun PlaylistActionsSheet(
                     modifier = Modifier.weight(1f),
                 )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
             LibraryActionRow(R.string.ft_listening_add_songs, ClientIcons.Plus, !busy, "playlist_menu_add", onAddSongs)
         }
         onDownload?.let {
@@ -913,7 +931,7 @@ internal fun PlaylistActionsSheet(
         LibraryActionRow(R.string.ft_multiselect_manage, ClientIcons.Check, canManageTracks && trackCount > 0, "playlist_menu_multiselect", onMultiSelect)
         LibraryActionRow(R.string.ft_listening_edit_order, ClientIcons.DragHandle, canManageTracks && trackCount > 1, "playlist_menu_order", onEditOrder)
         if (!isFav) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
             onEditInfo?.let {
                 LibraryActionRow(R.string.ft_listening_edit_playlist, ClientIcons.Edit, !busy, "playlist_menu_edit", it)
             }
@@ -924,7 +942,7 @@ internal fun PlaylistActionsSheet(
                 LibraryActionRow(R.string.ft_listening_reset_cover, ClientIcons.Refresh, !busy, "playlist_menu_reset_cover", it)
             }
             onDelete?.let {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                 LibraryActionRow(R.string.ft_listening_delete_playlist, ClientIcons.Trash, !busy, "playlist_menu_delete", it, destructive = true)
             }
         }
@@ -1010,7 +1028,7 @@ internal fun AlbumActionsSheet(
                 modifier = Modifier.testTag("album_actions_close"),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         if (savedToLibrary != null) {
             val label = if (savedToLibrary) R.string.ft_personal_library_remove else R.string.ft_personal_library_add
             LibraryActionRow(
@@ -1103,7 +1121,7 @@ internal fun FavoritesActionsSheet(
                 modifier = Modifier.testTag("favorites_actions_close"),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         LibraryActionRow(R.string.ft_offline_download, ClientIcons.Download, online && hasTracks, "favorites_download", onDownload)
         LibraryActionRow(R.string.ft_listening_enqueue, ClientIcons.Queue, hasTracks, "favorites_enqueue", onEnqueue)
     }
@@ -1172,8 +1190,9 @@ internal fun PlaylistOrderSheet(
     ) {
         val sheetDismiss = LocalFlareSheetDismiss.current
         val absorbBottom = rememberAbsorbBottomOverscroll()
+        val maxSheetHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.84f).coerceIn(360.dp, 680.dp)
         Column(
-            Modifier.fillMaxWidth().heightIn(max = 680.dp).navigationBarsPadding().nestedScroll(absorbBottom),
+            Modifier.fillMaxWidth().heightIn(max = maxSheetHeight).navigationBarsPadding().nestedScroll(absorbBottom),
         ) {
             FlareSheetHeader(
                 title = stringResource(R.string.ft_library_order_title, playlist.displayName()),
@@ -1226,8 +1245,9 @@ private fun LibrarySheet(
         modifier = Modifier.testTag(tag),
     ) {
         val absorbBottom = rememberAbsorbBottomOverscroll()
+        val maxSheetHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.86f).coerceIn(360.dp, 720.dp)
         Column(
-            Modifier.fillMaxWidth().heightIn(max = 680.dp).nestedScroll(absorbBottom).verticalScroll(rememberScrollState())
+            Modifier.fillMaxWidth().heightIn(max = maxSheetHeight).nestedScroll(absorbBottom).verticalScroll(rememberScrollState())
                 .navigationBarsPadding().padding(horizontal = FlareTokens.SpaceXl, vertical = FlareTokens.SpaceMd),
             verticalArrangement = Arrangement.spacedBy(FlareTokens.SpaceSm), content = content,
         )
