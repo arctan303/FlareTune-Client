@@ -536,7 +536,11 @@ class PlayerLyricsMotionTest {
             staggerEnabled = true,
         )
         assertEquals(600f * 0.35f, solved[3].y + solved[3].height / 2f, 0.01f)
+        assertEquals("Lines at or above anchor must have zero stagger delay", 0f, solved[0].delaySeconds, 1e-4f)
+        assertEquals("Lines at or above anchor must have zero stagger delay", 0f, solved[2].delaySeconds, 1e-4f)
+        assertEquals("Active anchor line must move with zero stagger delay", 0f, solved[3].delaySeconds, 1e-4f)
         assertTrue("Lines with y >= 0 stagger smoothly and decay past anchor", solved[4].delaySeconds > solved[3].delaySeconds)
+        assertTrue("Downstream stagger must stay capped at 360ms", solved.last().delaySeconds <= 0.3601f)
         val limits = computeLyricsScrollLimits(solverItems, containerHeight = 600f, alignOffset = 3, lineSpacing = 20f)
         assertTrue("Can scroll up to first line (min <= 0) and down to last line (max >= 0)", limits.min < 0f && limits.max > 0f)
     }
@@ -714,14 +718,26 @@ class PlayerLyricsMotionTest {
         assertEquals(1f, midLeft, 0.001f)
         assertEquals(1f, midRight, 0.001f)
 
-        val (gapLeft, gapRight) = computeMarqueeEdgeFadeStrengths(
+        val gapRight = computeMarqueeEdgeFadeStrengths(
             scrollOffsetPx = 450f,
             textWidthPx = 420f,
             leftFadePx = 16f,
             rightFadePx = 32f,
         )
-        assertEquals(0f, gapLeft, 0.001f)
-        assertEquals(1f, gapRight, 0.001f)
+        assertEquals(0f, gapRight.first, 0.001f)
+        assertEquals(1f, gapRight.second, 0.001f)
+    }
+    @Test fun wideMiniPlayerToneSamplesRightEdgeInLtrAndLeftEdgeInRtl() {
+        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        // Left half bright red, right half bright blue so LTR and RTL edge sampling diverge clearly.
+        canvas.drawRect(0f, 0f, 32f, 64f, android.graphics.Paint().apply { color = 0xFFD93838.toInt() })
+        canvas.drawRect(32f, 0f, 64f, 64f, android.graphics.Paint().apply { color = 0xFF2E6BD9.toInt() })
+
+        val ltrTone = sampleWideMiniPlayerTone(bmp, isRtl = false)!!
+        val rtlTone = sampleWideMiniPlayerTone(bmp, isRtl = true)!!
+        assertTrue("LTR tone must favor right blue edge ($ltrTone)", ltrTone.blue > ltrTone.red)
+        assertTrue("RTL tone must favor left red edge ($rtlTone)", rtlTone.red > rtlTone.blue)
     }
     private fun screenshot(name: String) {
         settle(800)

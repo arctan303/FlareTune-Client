@@ -6,6 +6,7 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.snap
@@ -281,6 +282,7 @@ internal class TrackCarouselController<T>(
     private var fallbackSwipeResetJob: Job? = null
     private var committedSwipeDirection: Int? = null
     private var committedSwipeTimeMs: Long = 0L
+    private var committedSwipeVelocityX: Float = 0f
 
     val spanPx: Float
         get() = (viewportWidthPx + slideGapPx).coerceAtLeast(1f)
@@ -328,9 +330,17 @@ internal class TrackCarouselController<T>(
         animatorsEnabled: Boolean,
     ) {
         val slide = buildPendingSlideIfNeeded(newSongId, direction)
+        val swipeVelocityX = if (committedSwipeDirection != null &&
+            SystemClock.uptimeMillis() - committedSwipeTimeMs <= TRACK_HINT_WINDOW_MS
+        ) {
+            committedSwipeVelocityX
+        } else {
+            0f
+        }
         committedSongId = newSongId
         lastActiveSlot = newSlot
         committedSwipeDirection = null
+        committedSwipeVelocityX = 0f
         fallbackSwipeResetJob?.cancel()
         fallbackSwipeResetJob = null
         if (slide == null) return
@@ -345,18 +355,28 @@ internal class TrackCarouselController<T>(
             activeSlide = null
             return
         }
+        val remainingPx = abs(-slide.direction * spanPx - slide.fromOffsetPx).coerceAtLeast(spanPx * 0.15f)
+        val progressVelocity = (-slide.direction * swipeVelocityX / remainingPx).coerceIn(0f, 8f)
         if (!pausedSwitchMotion) {
-            val travelFraction = (1f - abs(slide.fromOffsetPx) / spanPx).coerceIn(0.32f, 1f)
-            val durationMs = if (abs(slide.fromOffsetPx) > 1f) {
-                (280f * travelFraction).roundToInt().coerceIn(135, 280)
-            } else {
-                300
-            }
             slideProgress.snapTo(0f)
-            slideProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
-            )
+            if (abs(slide.fromOffsetPx) > 1f && progressVelocity > 0.35f) {
+                slideProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.96f, stiffness = 360f),
+                    initialVelocity = progressVelocity,
+                )
+            } else {
+                val travelFraction = (1f - abs(slide.fromOffsetPx) / spanPx).coerceIn(0.32f, 1f)
+                val durationMs = if (abs(slide.fromOffsetPx) > 1f) {
+                    (280f * travelFraction).roundToInt().coerceIn(135, 280)
+                } else {
+                    300
+                }
+                slideProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
+                )
+            }
             if (committedSongId == newSongId) {
                 activeSlide = null
             }
@@ -390,18 +410,26 @@ internal class TrackCarouselController<T>(
                 coverPauseHold.snapTo(1f)
             }
 
-            val glideEasing = if (timing.isGestureHandoff) {
-                CoverSwipeFinishEasing
+            if (timing.isGestureHandoff && progressVelocity > 0.35f) {
+                slideProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.96f, stiffness = 320f),
+                    initialVelocity = progressVelocity,
+                )
             } else {
-                CoverGracefulGlideEasing
+                val glideEasing = if (timing.isGestureHandoff) {
+                    CoverSwipeFinishEasing
+                } else {
+                    CoverGracefulGlideEasing
+                }
+                slideProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = timing.glideDurationMs,
+                        easing = glideEasing,
+                    ),
+                )
             }
-            slideProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = timing.glideDurationMs,
-                    easing = glideEasing,
-                ),
-            )
             shrinkJob?.join()
             if (committedSongId == newSongId) {
                 coverPauseHold.snapTo(1f)
@@ -493,6 +521,7 @@ internal class TrackCarouselController<T>(
             onCommitHaptic()
             committedSwipeDirection = 1
             committedSwipeTimeMs = SystemClock.uptimeMillis()
+            committedSwipeVelocityX = velocityX
             directionTracker.notifyDirection(1)
             if (pausedSwitchMotion) {
                 coverHoldJob?.cancel()
@@ -508,11 +537,12 @@ internal class TrackCarouselController<T>(
             onCommitHaptic()
             if (isPreviousRestartOnly) {
                 onPrevious()
-                snapBack()
+                snapBack(velocityX)
                 return
             }
             committedSwipeDirection = -1
             committedSwipeTimeMs = SystemClock.uptimeMillis()
+            committedSwipeVelocityX = velocityX
             directionTracker.notifyDirection(-1)
             if (pausedSwitchMotion) {
                 coverHoldJob?.cancel()
@@ -524,11 +554,12 @@ internal class TrackCarouselController<T>(
             scheduleFallbackReset(expectedSongId = committedSongId)
             return
         }
-        snapBack()
+        snapBack(velocityX)
     }
 
     fun cancelHorizontalDrag() {
         isDragging = false
+        committedSwipeVelocityX = 0f
         snapBack()
     }
 
@@ -546,12 +577,13 @@ internal class TrackCarouselController<T>(
         dragShrinkThresholdPx = dragShrinkThresholdPx,
     )
 
-    private fun snapBack() {
+    private fun snapBack(initialVelocityX: Float = 0f) {
         settleJob?.cancel()
         settleJob = scope.launch {
             dragOffset.animateTo(
                 targetValue = 0f,
                 animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
+                initialVelocity = initialVelocityX,
             )
         }
         if (pausedSwitchMotion) {
@@ -573,8 +605,10 @@ internal class TrackCarouselController<T>(
     private fun scheduleFallbackReset(expectedSongId: String) {
         fallbackSwipeResetJob?.cancel()
         fallbackSwipeResetJob = scope.launch {
-            delay(180L)
+            delay(420L)
             if (committedSongId == expectedSongId && !isDragging && abs(dragOffset.value) > 0.5f) {
+                committedSwipeDirection = null
+                committedSwipeVelocityX = 0f
                 dragOffset.animateTo(
                     targetValue = 0f,
                     animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
@@ -829,12 +863,20 @@ internal fun Modifier.horizontalTrackSwipe(
                                 lockedHorizontal = true
                                 change.consume()
                                 controller.startHorizontalDrag()
-                                controller.dragHorizontalBy(
-                                    dx = totalDx,
-                                    canGoPrevious = latestCanGoPrev(),
-                                    canGoNext = latestCanGoNext(),
-                                    edgeResistanceLimitPx = edgeLimitPx,
-                                )
+                                // Deduct touchSlop so horizontal drag starts smoothly from 0px instead of jumping ~8dp.
+                                val initialDx = if (totalDx > 0f) {
+                                    (totalDx - touchSlop).coerceAtLeast(0f)
+                                } else {
+                                    (totalDx + touchSlop).coerceAtMost(0f)
+                                }
+                                if (initialDx != 0f) {
+                                    controller.dragHorizontalBy(
+                                        dx = initialDx,
+                                        canGoPrevious = latestCanGoPrev(),
+                                        canGoNext = latestCanGoNext(),
+                                        edgeResistanceLimitPx = edgeLimitPx,
+                                    )
+                                }
                             } else {
                                 // Yield vertical gesture immediately to sheet dismiss or parent scroll.
                                 break
@@ -869,6 +911,13 @@ internal fun AnimatedTrackMetadata(
     direction: Int,
     modifier: Modifier = Modifier,
     slideFraction: Float = 0.28f,
+    enterDurationMillis: Int = 340,
+    enterFadeDurationMillis: Int = 280,
+    enterDelayMillis: Int = 30,
+    exitDurationMillis: Int = 240,
+    exitFadeDurationMillis: Int = 190,
+    enterEasing: Easing = CoverGracefulGlideEasing,
+    exitEasing: Easing = CoverShrinkEasing,
     content: @Composable (Song) -> Unit,
 ) {
     val context = LocalContext.current
@@ -883,13 +932,17 @@ internal fun AnimatedTrackMetadata(
                 fadeIn(snap()) togetherWith fadeOut(snap())
             } else {
                 val enter = slideInHorizontally(
-                    animationSpec = tween(durationMillis = 340, delayMillis = 30, easing = CoverGracefulGlideEasing),
+                    animationSpec = tween(
+                        durationMillis = enterDurationMillis,
+                        delayMillis = enterDelayMillis,
+                        easing = enterEasing,
+                    ),
                 ) { width -> dir * (width * slideFraction).roundToInt() } +
-                    fadeIn(tween(durationMillis = 280, delayMillis = 30))
+                    fadeIn(tween(durationMillis = enterFadeDurationMillis, delayMillis = enterDelayMillis, easing = enterEasing))
                 val exit = slideOutHorizontally(
-                    animationSpec = tween(durationMillis = 240, easing = CoverShrinkEasing),
+                    animationSpec = tween(durationMillis = exitDurationMillis, easing = exitEasing),
                 ) { width -> -dir * (width * slideFraction).roundToInt() } +
-                    fadeOut(tween(durationMillis = 190))
+                    fadeOut(tween(durationMillis = exitFadeDurationMillis))
                 (enter togetherWith exit).using(SizeTransform(clip = true))
             }
         },

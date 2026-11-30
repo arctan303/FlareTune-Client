@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -62,6 +63,8 @@ internal fun WideMiniPlayerArtwork(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
     val reportTone by rememberUpdatedState(onCoverTone)
     val toneKnown by rememberUpdatedState(cachedTone != null)
     val targetPx = quantizeArtworkDecodePx(with(LocalDensity.current) { artworkSize.roundToPx() })
@@ -91,8 +94,11 @@ internal fun WideMiniPlayerArtwork(
         Icon(ClientIcons.Music, contentDescription = null, modifier = Modifier.size(26.dp), tint = Color.White.copy(alpha = 0.72f))
         if (loader != null && !coverUrl.isNullOrBlank()) {
             val allowHardwareForLoad = remember(coverUrl) { cachedTone != null }
-            val request = remember(context, coverUrl, targetPx, loader, allowHardwareForLoad) {
+            val request = remember(context, coverUrl, targetPx, loader, allowHardwareForLoad, animatorsEnabled) {
                 buildCoverImageRequest(context, coverUrl, targetPx, loader, allowHardware = allowHardwareForLoad)
+                    .newBuilder()
+                    .apply { if (animatorsEnabled) crossfade(220) }
+                    .build()
             }
             AsyncImage(
                 model = request,
@@ -104,7 +110,9 @@ internal fun WideMiniPlayerArtwork(
                     if (!toneKnown) {
                         val bitmap = (result.result.drawable as? BitmapDrawable)?.bitmap
                         scope.launch {
-                            val tone = withContext(Dispatchers.Default) { bitmap?.let(::sampleWideMiniPlayerTone) }
+                            val tone = withContext(Dispatchers.Default) {
+                                bitmap?.let { sampleWideMiniPlayerTone(it, isRtl = isRtl) }
+                            }
                             reportTone(coverUrl, tone)
                         }
                     }
@@ -115,7 +123,7 @@ internal fun WideMiniPlayerArtwork(
     }
 }
 
-internal fun sampleWideMiniPlayerTone(bitmap: Bitmap): Color? {
+internal fun sampleWideMiniPlayerTone(bitmap: Bitmap, isRtl: Boolean = false): Color? {
     if (bitmap.isRecycled || (Build.VERSION.SDK_INT >= 26 && bitmap.config == Bitmap.Config.HARDWARE)) return null
     val side = minOf(bitmap.width, bitmap.height)
     val left = (bitmap.width - side) / 2
@@ -127,10 +135,15 @@ internal fun sampleWideMiniPlayerTone(bitmap: Bitmap): Color? {
     var blueSum = 0f
     var weightSum = 0f
     for (row in 0 until rows) {
-        val y = top + (side * (row + 0.5f) / rows).toInt()
+        val y = top + (side * (row + 0.5f) / rows).toInt().coerceIn(0, side - 1)
         for (column in 0 until columns) {
-            // Sample the visible square, focusing on the part that meets the player background.
-            val x = left + (side * (0.24f + 0.76f * (column + 0.5f) / columns)).toInt()
+            // Sample the visible square, focusing on the edge that meets the player background (right in LTR, left in RTL).
+            val xFraction = if (isRtl) {
+                0.76f * (column + 0.5f) / columns
+            } else {
+                0.24f + 0.76f * (column + 0.5f) / columns
+            }
+            val x = left + (side * xFraction).toInt().coerceIn(0, side - 1)
             val pixel = bitmap.getPixel(x, y)
             if (pixel ushr 24 < 128) continue
             val red = pixel ushr 16 and 255
