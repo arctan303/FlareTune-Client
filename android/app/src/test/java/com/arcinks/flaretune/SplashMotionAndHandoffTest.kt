@@ -10,7 +10,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.core.content.ContextCompat
 import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.Song
@@ -22,7 +24,6 @@ import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.MainDestination
 import com.arcinks.flaretune.ui.SplashApertureMath
 import com.arcinks.flaretune.ui.SplashHandoffMetrics
-import com.arcinks.flaretune.ui.isSplashDestinationReady
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -86,7 +87,6 @@ class SplashMotionAndHandoffTest {
         val frame = SplashApertureMath.evaluate(
             beatProgress = 0f,
             openProgress = 0f,
-            breatheScale = 1f,
             unitScale = unitScale,
             maxApertureRadiusPx = 600f,
             useApertureCutout = true,
@@ -104,40 +104,38 @@ class SplashMotionAndHandoffTest {
     }
 
     @Test
-    fun splashApertureMath_beat2SpinsClockwise80DegAndPerksNote() {
+    fun splashApertureMath_spinUpCarriesMomentumAndPerksNote() {
         val mid = SplashApertureMath.evaluate(
             beatProgress = 0.5f,
             openProgress = 0f,
-            breatheScale = 1f,
             unitScale = 2f,
             maxApertureRadiusPx = 600f,
             useApertureCutout = true,
         )
-        assertEquals(40f, mid.ringRotationDeg, 0.1f)
+        assertEquals(27f, mid.ringRotationDeg, 0.1f)
         assertEquals(1f, mid.noteBounce, 0.01f)
-        assertTrue(mid.noteLiftPx > 6f)
+        assertTrue(mid.noteLiftPx > 5f)
         assertTrue(mid.noteHeadScale > 1.07f)
         assertEquals(0f, mid.apertureHoleRadiusPx, 0.001f)
 
         val end = SplashApertureMath.evaluate(
             beatProgress = 1f,
             openProgress = 0f,
-            breatheScale = 1f,
             unitScale = 2f,
             maxApertureRadiusPx = 600f,
             useApertureCutout = true,
+            extraSpinDeg = 45f,
         )
-        assertEquals(80f, end.ringRotationDeg, 0.1f)
+        assertEquals(117f, end.ringRotationDeg, 0.1f)
         assertEquals(0f, end.noteBounce, 0.01f)
     }
 
     @Test
-    fun splashApertureMath_beat3BloomsApertureSmoothlyWithoutPopClosesGapAndDissolvesNote() {
+    fun splashApertureMath_apertureBloomsSmoothlyWithoutPopClosesGapAndDissolvesNote() {
         val baseRingR = 25.5f * 2f
         val at01 = SplashApertureMath.evaluate(
             beatProgress = 1f,
             openProgress = 0.01f,
-            breatheScale = 1f,
             unitScale = 2f,
             maxApertureRadiusPx = 600f,
             useApertureCutout = true,
@@ -149,7 +147,6 @@ class SplashMotionAndHandoffTest {
         val at36 = SplashApertureMath.evaluate(
             beatProgress = 1f,
             openProgress = 0.36f,
-            breatheScale = 1f,
             unitScale = 2f,
             maxApertureRadiusPx = 600f,
             useApertureCutout = true,
@@ -162,7 +159,6 @@ class SplashMotionAndHandoffTest {
         val at50 = SplashApertureMath.evaluate(
             beatProgress = 1f,
             openProgress = 0.50f,
-            breatheScale = 1f,
             unitScale = 2f,
             maxApertureRadiusPx = 600f,
             useApertureCutout = true,
@@ -172,7 +168,6 @@ class SplashMotionAndHandoffTest {
         val end = SplashApertureMath.evaluate(
             beatProgress = 1f,
             openProgress = 1f,
-            breatheScale = 1f,
             unitScale = 2f,
             maxApertureRadiusPx = 600f,
             useApertureCutout = true,
@@ -180,7 +175,7 @@ class SplashMotionAndHandoffTest {
         assertEquals(600f, end.ringRadiusPx, 0.5f)
         assertEquals(0f, end.scrimAlpha, 0.001f)
         assertEquals(0f, end.ringAlpha, 0.001f)
-        assertEquals(144f, end.ringRotationDeg, 0.1f)
+        assertEquals(128f, end.ringRotationDeg, 0.1f)
     }
 
     @Test
@@ -188,7 +183,6 @@ class SplashMotionAndHandoffTest {
         val midFallback = SplashApertureMath.evaluate(
             beatProgress = 1f,
             openProgress = 0.5f,
-            breatheScale = 1f,
             unitScale = 2f,
             maxApertureRadiusPx = 600f,
             useApertureCutout = false,
@@ -202,7 +196,6 @@ class SplashMotionAndHandoffTest {
         val midAccelerated = SplashApertureMath.evaluate(
             beatProgress = 1f,
             openProgress = 0.35f,
-            breatheScale = 1f,
             unitScale = 2f,
             maxApertureRadiusPx = 600f,
             useApertureCutout = true,
@@ -226,40 +219,64 @@ class SplashMotionAndHandoffTest {
     }
 
     @Test
-    fun isSplashDestinationReady_gatesLoadingAndUnreadyPlaybackUntilCacheOrSettled() {
-        assertFalse(isSplashDestinationReady(ClientUiState(screen = ClientScreen.RESTORING)))
-        assertTrue(isSplashDestinationReady(ClientUiState(screen = ClientScreen.CONNECT)))
-        assertFalse(
-            isSplashDestinationReady(
-                ClientUiState(screen = ClientScreen.LIBRARY, loading = true),
-            ),
+    fun coldOpenSplash_neverDisplaysRestoringTextEvenWhenRestoreTakesLongerThanSpinUp() {
+        var state by mutableStateOf(ClientUiState(screen = ClientScreen.RESTORING))
+        val restoringText = rule.activity.getString(R.string.ft_restoring)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            FlareTuneTheme {
+                ClientApp(
+                    state = state,
+                    actions = NoopSplashActions(),
+                    playColdOpenSplash = true,
+                )
+            }
+        }
+
+        // Advance well past spin-up while still in RESTORING: splash stays visible with zero text.
+        rule.mainClock.advanceTimeBy(650)
+        rule.waitForIdle()
+        rule.onNodeWithTag("cold_open_splash").assertExists()
+        assertTrue(rule.onAllNodesWithText(restoringText, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+
+        // Once destination arrives, splash opens smoothly into the UI without lingering.
+        rule.runOnIdle {
+            state = ClientUiState(
+                screen = ClientScreen.LIBRARY,
+                destination = MainDestination.HOME,
+            )
+        }
+        rule.mainClock.advanceTimeBy(600)
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodesWithTag("cold_open_splash").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun launcherSplashAndNotificationDrawables_parseAndRenderNonEmptyPixels() {
+        val drawables = listOf(
+            R.drawable.ic_launcher,
+            R.drawable.ic_splash_brand,
+            R.drawable.ic_notification,
         )
-        assertFalse(
-            isSplashDestinationReady(
-                ClientUiState(screen = ClientScreen.LIBRARY, homeLibraryLoading = true),
-            ),
-        )
-        assertFalse(
-            isSplashDestinationReady(
-                ClientUiState(screen = ClientScreen.LIBRARY, playbackReady = false),
-            ),
-        )
-        val sampleSong = Song("s1", "Track", "Artist", "Album", 180.0, "https://example.invalid/s1.mp3", null)
-        assertTrue(
-            isSplashDestinationReady(
-                ClientUiState(
-                    screen = ClientScreen.LIBRARY,
-                    loading = true,
-                    playbackReady = false,
-                    continueListeningSongs = listOf(sampleSong),
-                ),
-            ),
-        )
-        assertTrue(
-            isSplashDestinationReady(
-                ClientUiState(screen = ClientScreen.LIBRARY, loading = false, playbackReady = true),
-            ),
-        )
+        for (resId in drawables) {
+            val drawable = ContextCompat.getDrawable(rule.activity, resId)
+            assertTrue("Expected drawable 0x${Integer.toHexString(resId)} to load", drawable != null)
+            val bmp = Bitmap.createBitmap(108, 108, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            drawable!!.setBounds(0, 0, 108, 108)
+            drawable.draw(canvas)
+            var brightPixels = 0
+            for (y in 20 until 88) {
+                for (x in 20 until 88) {
+                    val px = bmp.getPixel(x, y)
+                    if (AndroidColor.alpha(px) > 128 && AndroidColor.red(px) > 200) {
+                        brightPixels++
+                    }
+                }
+            }
+            bmp.recycle()
+            assertTrue("Expected non-empty bright emblem pixels for 0x${Integer.toHexString(resId)}", brightPixels > 100)
+        }
     }
 
     @Test

@@ -15,7 +15,7 @@ import androidx.compose.ui.unit.dp
 internal object FlareMotion {
     val StandardDecelerate = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
     val EmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)
-    val SplashSmoothSCurve = CubicBezierEasing(0.36f, 0f, 0.14f, 1f)
+    val SplashSmoothSCurve = CubicBezierEasing(0.22f, 0f, 0.12f, 1f)
 
     const val Fast = 150
     const val Standard = 220

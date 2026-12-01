@@ -19,7 +19,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -29,6 +28,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -64,12 +64,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
@@ -77,13 +74,11 @@ import androidx.core.content.ContextCompat
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.sin
@@ -96,12 +91,15 @@ internal val FlareBrandGradientColors = listOf(FlareBrandTeal, FlareBrandBlue, F
 internal val SplashBrandWhite = Color(0xFFFAFAFA)
 internal val SplashBrandCharcoal = Color(0xFF18181B)
 
-internal const val SPLASH_HOLD_MS = 160
 internal const val SPLASH_THEME_BRIDGE_MS = 160
-internal const val SPLASH_SYSTEM_REMOVAL_TIMEOUT_MS = 450L
-internal const val SPLASH_HOME_READY_TIMEOUT_MS = 220L
-internal const val SPLASH_BEAT_MS = 320
-internal const val SPLASH_OPEN_MS = 480
+internal const val SPLASH_SYSTEM_REMOVAL_TIMEOUT_MS = 180L
+internal const val SPLASH_BEAT_MS = 280
+internal const val SPLASH_OPEN_MS = 420
+private const val SPLASH_BEAT_SPIN_DEG = 72f
+private const val SPLASH_OPEN_SPIN_DEG = 56f
+// Matches beatSpinEase'(1.0) * SPLASH_BEAT_SPIN_DEG / (SPLASH_BEAT_MS / 1000f) = 257.1 deg/s
+// so any slow-restore glide stays C1 velocity-continuous into Beat 2 aperture open.
+private const val SPLASH_GLIDE_DEG_PER_SEC = SPLASH_BEAT_SPIN_DEG / (SPLASH_BEAT_MS / 1000f)
 private const val SPLASH_REDUCED_MOTION_OPEN_MS = 150
 private const val SPLASH_ACCELERATED_FADE_MS = 180
 private const val SPLASH_SLOW_FRAME_THRESHOLD_NS = 50_000_000L
@@ -181,9 +179,17 @@ internal object SplashApertureMath {
         return c * c * (3f - 2f * c)
     }
 
-    private fun easeInOutSine(t: Float): Float {
+    // Smooth start from rest (f'(0) = 0) with live exit velocity (f'(1) = 1.0) so the spin
+    // flows directly into aperture bloom without stopping dead mid-animation.
+    private fun beatSpinEase(t: Float): Float {
         val c = t.coerceIn(0f, 1f)
-        return (-(cos(PI * c) - 1.0) / 2.0).toFloat()
+        return c * c * (2f - c)
+    }
+
+    // Decelerates smoothly from matching entry velocity (g'(0) = 2.0) to rest (g'(1) = 0).
+    private fun openSpinEase(t: Float): Float {
+        val inv = 1f - t.coerceIn(0f, 1f)
+        return 1f - inv * inv
     }
 
     fun computeMaxApertureRadiusPx(
@@ -201,10 +207,10 @@ internal object SplashApertureMath {
     fun evaluate(
         beatProgress: Float,
         openProgress: Float,
-        breatheScale: Float,
         unitScale: Float,
         maxApertureRadiusPx: Float,
         useApertureCutout: Boolean,
+        extraSpinDeg: Float = 0f,
         acceleratedScrimFade: Float = 0f,
     ): SplashApertureFrame {
         val bt = beatProgress.coerceIn(0f, 1f)
@@ -214,10 +220,10 @@ internal object SplashApertureMath {
         val targetMaxR = max(maxApertureRadiusPx, baseRingRadiusPx + 1f)
 
         val easedOpen = FlareMotion.SplashSmoothSCurve.transform(ot)
-        val ringRadiusPx = lerp(baseRingRadiusPx, targetMaxR, easedOpen) * breatheScale
-        // Smoothly bloom the center aperture hole from 0 -> inner ring edge over the first 22%
-        // of Beat 3 so the center never pops open in a single frame.
-        val holeReveal = smoothstep(ot / 0.22f)
+        val ringRadiusPx = lerp(baseRingRadiusPx, targetMaxR, easedOpen)
+        // Smoothly bloom the center aperture hole from 0 -> inner ring edge over the first 18%
+        // of open so the center never pops in a single frame yet responds immediately.
+        val holeReveal = smoothstep(ot / 0.18f)
         val apertureHoleRadiusPx = if (useApertureCutout && ot > 0f) {
             ((ringRadiusPx - 2f * safeUnit).coerceAtLeast(0f) * holeReveal)
         } else {
@@ -230,28 +236,28 @@ internal object SplashApertureMath {
             1f - smoothstep((ot - 0.08f) / 0.78f)
         }
 
-        // Beat 2: +80 deg smooth clockwise spin; Beat 3: +64 deg continuous follow-through.
-        val beatSpinDeg = easeInOutSine(bt) * 80f
-        val openSpinDeg = easedOpen * 64f
-        val ringRotationDeg = beatSpinDeg + openSpinDeg
+        // Continuous angular velocity across spin-up -> optional restore glide -> aperture bloom.
+        val beatSpinDeg = beatSpinEase(bt) * SPLASH_BEAT_SPIN_DEG
+        val openSpinDeg = openSpinEase(ot) * SPLASH_OPEN_SPIN_DEG
+        val ringRotationDeg = beatSpinDeg + extraSpinDeg + openSpinDeg
 
-        // Micro-gap closes smoothly into a full aperture ring over the first ~42% of Beat 3.
-        val ringGapDeg = lerp(DISC_RING_GAP_REST_DEG, 0f, (ot * 2.4f).coerceIn(0f, 1f))
+        // Micro-gap closes smoothly into a full aperture ring over the first ~38% of open.
+        val ringGapDeg = lerp(DISC_RING_GAP_REST_DEG, 0f, (ot * 2.6f).coerceIn(0f, 1f))
         val ringStrokeWidthPx = lerp(DISC_RING_STROKE, DISC_RING_END_STROKE, easedOpen) * safeUnit
         val ringAlpha = 1f - smoothstep((ot - 0.25f) / 0.68f)
 
         val grooveShimmer = if (ot <= 0f) {
             0.36f + sin(bt * PI).toFloat() * 0.14f
         } else {
-            0.36f * (1f - (ot / 0.40f).coerceIn(0f, 1f))
+            0.36f * (1f - (ot / 0.36f).coerceIn(0f, 1f))
         }
         val innerGrooveAlpha = (ringAlpha * grooveShimmer).coerceIn(0f, 1f)
 
         val noteBounce = if (ot <= 0f) sin(bt * PI).toFloat() else 0f
-        val noteOpenProgress = (ot / 0.36f).coerceIn(0f, 1f)
+        val noteOpenProgress = (ot / 0.32f).coerceIn(0f, 1f)
         val noteOpenEased = FlareMotion.StandardDecelerate.transform(noteOpenProgress)
-        val noteLiftPx = (noteBounce * 3.5f + noteOpenEased * 8.0f) * safeUnit
-        val noteScale = NOTE_BASE_SCALE * lerp(1f, 1.38f, noteOpenEased) * breatheScale
+        val noteLiftPx = (noteBounce * 3.0f + noteOpenEased * 7.5f) * safeUnit
+        val noteScale = NOTE_BASE_SCALE * lerp(1f, 1.36f, noteOpenEased)
         val noteHeadScale = 1f + noteBounce * 0.08f
         val noteAlpha = 1f - smoothstep(noteOpenProgress)
 
@@ -272,31 +278,6 @@ internal object SplashApertureMath {
             useApertureCutout = useApertureCutout,
         )
     }
-}
-
-/**
- * Determines whether the cold-open destination has its initial snapshot ready behind the splash
- * so the aperture reveal never exposes a transient blank home screen.
- */
-internal fun isSplashDestinationReady(state: ClientUiState): Boolean {
-    if (state.screen == ClientScreen.RESTORING) return false
-    if (state.screen != ClientScreen.LIBRARY) return true
-    val hasContent = state.homeLibrarySongs.isNotEmpty() ||
-        state.continueListeningSongs.isNotEmpty() ||
-        state.discoverySongs.isNotEmpty() ||
-        state.songs.isNotEmpty() ||
-        state.playlists.isNotEmpty() ||
-        state.albums.isNotEmpty() ||
-        state.playHistory.isNotEmpty() ||
-        state.favoriteSongs.isNotEmpty()
-    val initialLoadSettled = state.playbackReady &&
-        !state.loading &&
-        !state.homeLibraryLoading &&
-        !state.discoveryLoading &&
-        !state.playlistsLoading &&
-        !state.albumsLoading &&
-        !state.busy
-    return hasContent || initialLoadSettled
 }
 
 private fun buildSingleNoteWingPath(): Path = Path().apply {
@@ -497,42 +478,17 @@ internal fun LoginAvatarBadge(
     }
 }
 
-@Composable
-private fun RestoringSplashLabel(
-    colorProvider: () -> Color,
-    alphaProvider: () -> Float,
-    translationProvider: (Size) -> Offset,
-    modifier: Modifier = Modifier,
-) {
-    Text(
-        text = stringResource(R.string.ft_restoring),
-        style = MaterialTheme.typography.bodySmall,
-        color = colorProvider(),
-        textAlign = TextAlign.Center,
-        modifier = modifier
-            .padding(horizontal = 24.dp)
-            .graphicsLayer {
-                alpha = alphaProvider()
-                val offset = translationProvider(size)
-                translationX = offset.x
-                translationY = offset.y
-            },
-    )
-}
-
 /**
  * Pure-GPU single-pass one-shot cold-open & account-switch splash overlay (MP-D04 Option 4):
  * 1) Pixel-locked handoff from Android 12+ system splash with zero-race first-frame draw callback
  *    and system-removal synchronized 160ms system-theme -> App-theme color bridge (no flash).
- * 2) Bounded (<= 220ms) local home cache readiness wait during Beat 1 poise (or soft breathing +
- *    delayed status label while `ClientScreen.RESTORING` is active).
- * 3) Beat 2 (~320ms): outer vinyl ring smoothly rotates +80 deg clockwise while the center eighth
- *    note subtly perks; frame deltas are sampled here so slow GPUs select non-clipped fallback
- *    before Beat 3 opens.
- * 4) Beat 3 (~480ms): ring micro-gap closes and center aperture blooms smoothly from 0 to full
- *    viewport via single-pass `PathFillType.EvenOdd` (zero Offscreen / BlendMode.Clear / blur),
- *    revealing static Home behind; mid-flight jank smoothly accelerates border fade without ever
- *    re-covering the revealed center.
+ * 2) Immediate spin-up (~280ms): outer vinyl ring smoothly accelerates clockwise (+72 deg) while
+ *    the center eighth note perks, overlapping session restore & Home composition behind the opaque
+ *    scrim (zero text, zero static hold, zero scale-breathing). If restoration is still running at
+ *    the end of spin-up, the ring glides seamlessly at matching angular velocity until mounted.
+ * 3) Aperture bloom (~420ms): carrying continuous angular momentum, the micro-gap closes and the
+ *    center aperture blooms smoothly from 0 to full viewport via single-pass `PathFillType.EvenOdd`
+ *    (zero Offscreen / BlendMode.Clear / blur), revealing static Home behind.
  */
 @Composable
 internal fun ColdOpenSplashOverlay(
@@ -581,8 +537,7 @@ internal fun ColdOpenSplashOverlay(
     val beatAnim = remember { Animatable(0f) }
     val openAnim = remember { Animatable(0f) }
     val acceleratedFadeAnim = remember { Animatable(0f) }
-    val breatheAnim = remember { Animatable(1f) }
-    val restoringLabelAlpha = remember { Animatable(0f) }
+    var extraSpinDeg by remember { mutableFloatStateOf(0f) }
     var useApertureCutout by remember { mutableStateOf(animatorsEnabled) }
 
     val latestState by rememberUpdatedState(state)
@@ -596,7 +551,6 @@ internal fun ColdOpenSplashOverlay(
         hostView.getLocationInWindow(loc)
         mutableStateOf(Offset(loc[0].toFloat(), loc[1].toFloat()))
     }
-    var rootSize by remember { mutableStateOf(IntSize.Zero) }
 
     val notifiedDraws = remember { BooleanArray(2) }
     val scrimPath = remember { Path().apply { fillType = PathFillType.EvenOdd } }
@@ -629,7 +583,7 @@ internal fun ColdOpenSplashOverlay(
             // Frame 0 draws pixel-locked system splash geometry & colors before any clock advances.
             withFrameNanos { }
 
-            // Wait for Android 12+ SplashScreenView removal before starting color bridge & Beat 1
+            // Wait for Android 12+ SplashScreenView removal before starting color bridge & motion
             // so the system splash never lifts onto an already-shifted color or rotated ring.
             if (isColdOpen && !latestSystemSplashRemoved) {
                 withTimeoutOrNull(SPLASH_SYSTEM_REMOVAL_TIMEOUT_MS) {
@@ -638,52 +592,11 @@ internal fun ColdOpenSplashOverlay(
             }
             handoffGateReleased = true
 
-            val enteredViaRestoring = latestState.screen == ClientScreen.RESTORING
-            if (enteredViaRestoring) {
-                coroutineScope {
-                    val breatheJob = if (animatorsEnabled) {
-                        launch {
-                            while (true) {
-                                breatheAnim.animateTo(1.045f, tween(650, easing = FastOutSlowInEasing))
-                                breatheAnim.animateTo(1.0f, tween(650, easing = FastOutSlowInEasing))
-                            }
-                        }
-                    } else {
-                        null
-                    }
-                    val labelJob = launch {
-                        delay(240)
-                        restoringLabelAlpha.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
-                    }
-                    snapshotFlow { latestState.screen }.first { it != ClientScreen.RESTORING }
-                    breatheJob?.cancel()
-                    labelJob.cancel()
-                }
-                coroutineScope {
-                    launch { breatheAnim.animateTo(1f, tween(80, easing = FastOutSlowInEasing)) }
-                    launch { restoringLabelAlpha.animateTo(0f, tween(80, easing = FastOutSlowInEasing)) }
-                    launch {
-                        withTimeoutOrNull(SPLASH_HOME_READY_TIMEOUT_MS) {
-                            snapshotFlow { isSplashDestinationReady(latestState) }.first { it }
-                        }
-                    }
-                }
-                // Let newly mounted destination compose, measure, and upload RenderNodes behind scrim.
-                repeat(3) { withFrameNanos { } }
-            } else {
-                // Beat 1: calm poise while waiting for bounded local home cache readiness (<= 220ms).
-                coroutineScope {
-                    launch { delay(SPLASH_HOLD_MS.toLong()) }
-                    launch {
-                        withTimeoutOrNull(SPLASH_HOME_READY_TIMEOUT_MS) {
-                            snapshotFlow { isSplashDestinationReady(latestState) }.first { it }
-                        }
-                    }
-                }
-                repeat(2) { withFrameNanos { } }
-            }
-
             if (!animatorsEnabled) {
+                if (latestState.screen == ClientScreen.RESTORING) {
+                    snapshotFlow { latestState.screen }.first { it != ClientScreen.RESTORING }
+                    withFrameNanos { }
+                }
                 useApertureCutout = false
                 openAnim.animateTo(
                     targetValue = 1f,
@@ -693,9 +606,9 @@ internal fun ColdOpenSplashOverlay(
                     ),
                 )
             } else {
-                // Beat 2: outer vinyl ring clockwise spin (+80 deg) + subtle single-note perk.
-                // Sample frame deltas here so heavily burdened GPUs select non-clipped fallback
-                // before Beat 3 ever opens an aperture hole.
+                // Phase 1: Immediate spin-up (+72 deg) + subtle single-note perk, running in
+                // parallel with local session restoration & Home composition behind the scrim.
+                // Frame deltas are sampled here so slow GPUs choose non-clipped fade before open.
                 var lastBeatWallNanos = 0L
                 var beatSlowStreak = 0
                 beatAnim.animateTo(
@@ -721,9 +634,32 @@ internal fun ColdOpenSplashOverlay(
                     }
                 }
 
-                // Beat 3: micro-gap closes into full ring and opens via EvenOdd aperture.
-                // If jank occurs after the aperture is already open, smoothly accelerate the
-                // remaining border fade instead of closing the opened center back up.
+                // If session restore is still running after spin-up, glide smoothly at matching
+                // angular velocity (zero text, zero breathing pause) until destination mounts.
+                if (latestState.screen == ClientScreen.RESTORING) {
+                    var lastGlideFrameNanos = 0L
+                    while (latestState.screen == ClientScreen.RESTORING) {
+                        withFrameNanos { frameNanos ->
+                            if (lastGlideFrameNanos != 0L) {
+                                val dtSec = (frameNanos - lastGlideFrameNanos)
+                                    .coerceIn(0L, 50_000_000L) / 1_000_000_000f
+                                extraSpinDeg = (extraSpinDeg + dtSec * SPLASH_GLIDE_DEG_PER_SEC) % 360f
+                            }
+                            lastGlideFrameNanos = frameNanos
+                        }
+                    }
+                    // Give the newly mounted destination one frame to measure behind the scrim.
+                    withFrameNanos { frameNanos ->
+                        if (lastGlideFrameNanos != 0L) {
+                            val dtSec = (frameNanos - lastGlideFrameNanos)
+                                .coerceIn(0L, 50_000_000L) / 1_000_000_000f
+                            extraSpinDeg = (extraSpinDeg + dtSec * SPLASH_GLIDE_DEG_PER_SEC) % 360f
+                        }
+                    }
+                }
+
+                // Phase 2: Micro-gap closes into a full ring and blooms directly into the UI via
+                // single-pass EvenOdd aperture with continuous angular momentum.
                 coroutineScope {
                     var lastOpenWallNanos = 0L
                     var openSlowStreak = 0
@@ -772,11 +708,7 @@ internal fun ColdOpenSplashOverlay(
 
     val fallbackEmblemBasePx = with(density) { 288.dp.toPx() }
     val apertureExtraPadPx = with(density) { 28.dp.toPx() }
-    val labelGapBelowRingPx = with(density) { 28.dp.toPx() }
     val blockUnderlyingInput by remember { derivedStateOf { openAnim.value < 0.05f } }
-    val showRestoringLabel by remember {
-        derivedStateOf { latestState.screen == ClientScreen.RESTORING || restoringLabelAlpha.value > 0.005f }
-    }
 
     Box(
         modifier = Modifier
@@ -796,7 +728,6 @@ internal fun ColdOpenSplashOverlay(
             )
             .onGloballyPositioned { coords ->
                 rootWindowOrigin = coords.positionInWindow()
-                rootSize = coords.size
             }
             .drawWithContent {
                 drawContent()
@@ -836,10 +767,10 @@ internal fun ColdOpenSplashOverlay(
             val frame = SplashApertureMath.evaluate(
                 beatProgress = beatAnim.value,
                 openProgress = openAnim.value,
-                breatheScale = breatheAnim.value,
                 unitScale = unitScale,
                 maxApertureRadiusPx = maxApertureR,
                 useApertureCutout = useApertureCutout,
+                extraSpinDeg = extraSpinDeg,
                 acceleratedScrimFade = acceleratedFadeAnim.value,
             )
 
@@ -943,38 +874,6 @@ internal fun ColdOpenSplashOverlay(
                     }
                 }
             }
-        }
-
-        if (showRestoringLabel) {
-            RestoringSplashLabel(
-                colorProvider = {
-                    val bridgeT = themeBridgeAnim.value.coerceIn(0f, 1f)
-                    lerpColor(bridgeFromEmblem, bridgeToEmblem, bridgeT).copy(alpha = 0.68f)
-                },
-                alphaProvider = {
-                    val t = openAnim.value.coerceIn(0f, 1f)
-                    val labelFadeOut = 1f - (t / 0.35f).coerceIn(0f, 1f)
-                    restoringLabelAlpha.value.coerceIn(0f, 1f) * labelFadeOut
-                },
-                translationProvider = { labelSize ->
-                    val rootW = rootSize.width.toFloat()
-                    val rootH = rootSize.height.toFloat()
-                    val fallbackEmblemPx = if (rootW > 0f && rootH > 0f) {
-                        minOf(fallbackEmblemBasePx, minOf(rootW, rootH) * 0.80f).coerceAtLeast(1f)
-                    } else {
-                        fallbackEmblemBasePx
-                    }
-                    val emblemHeightPx = handoff?.iconHeightPx?.takeIf { it > 0 }?.toFloat() ?: fallbackEmblemPx
-                    val emblemCenterX = handoff?.let { it.centerXInWindow - rootWindowOrigin.x } ?: (rootW / 2f)
-                    val emblemCenterY = handoff?.let { it.centerYInWindow - rootWindowOrigin.y } ?: (rootH / 2f)
-                    val ringBottomOffsetPx = emblemHeightPx * (DISC_RING_RADIUS / SPLASH_VIEWPORT) + labelGapBelowRingPx
-                    Offset(
-                        x = (emblemCenterX - labelSize.width / 2f).coerceIn(0f, (rootW - labelSize.width).coerceAtLeast(0f)),
-                        y = emblemCenterY + ringBottomOffsetPx,
-                    )
-                },
-                modifier = Modifier.align(Alignment.TopStart),
-            )
         }
     }
 }

@@ -60,6 +60,13 @@ class MainActivity : ComponentActivity() {
         val needsHandoffFrame = splashHandoff != null
         if (pendingSystemSplashRemoval != null && (!needsHandoffFrame || handoffApplied)) {
             scheduleSystemSplashRemoval()
+        } else if (!systemSplashRemoved && pendingSystemSplashRemoval == null) {
+            // Compose already drew frame 0; if the launcher/am-start skipped OnExitAnimationListener,
+            // release the handoff gate after a brief grace window instead of stalling cold open.
+            systemSplashFallbackRunnable?.let { window.decorView.removeCallbacks(it) }
+            val fallback = Runnable { removePendingSystemSplash() }
+            systemSplashFallbackRunnable = fallback
+            window.decorView.postDelayed(fallback, 120L)
         }
     }
 
@@ -100,7 +107,7 @@ class MainActivity : ComponentActivity() {
                     systemSplashFallbackRunnable?.let { window.decorView.removeCallbacks(it) }
                     val fallback = Runnable { removePendingSystemSplash() }
                     systemSplashFallbackRunnable = fallback
-                    window.decorView.postDelayed(fallback, 400L)
+                    window.decorView.postDelayed(fallback, 200L)
                 }
             }
         }
@@ -109,7 +116,7 @@ class MainActivity : ComponentActivity() {
             // Secondary safety net in case an OEM launcher or warm start skips OnExitAnimationListener.
             val fallback = Runnable { removePendingSystemSplash() }
             systemSplashFallbackRunnable = fallback
-            window.decorView.postDelayed(fallback, 450L)
+            window.decorView.postDelayed(fallback, 200L)
         }
         enableEdgeToEdge()
         val app = application as ClientApplication
