@@ -157,6 +157,8 @@ fun ClientApp(
     sleepTimerFlow: StateFlow<SleepTimerState>? = null,
     playColdOpenSplash: Boolean = false,
     splashHandoff: SplashHandoffMetrics? = null,
+    systemSplashRemoved: Boolean = true,
+    onSplashFirstFrameDrawn: (Boolean) -> Unit = {},
 ) {
     CompositionLocalProvider(
         LocalPlaybackPositionMs provides positionMsFlow,
@@ -168,6 +170,8 @@ fun ClientApp(
             imageLoader = imageLoader,
             playColdOpenSplash = playColdOpenSplash,
             splashHandoff = splashHandoff,
+            systemSplashRemoved = systemSplashRemoved,
+            onSplashFirstFrameDrawn = onSplashFirstFrameDrawn,
         )
     }
 }
@@ -179,6 +183,8 @@ private fun ClientAppContent(
     imageLoader: ImageLoader?,
     playColdOpenSplash: Boolean,
     splashHandoff: SplashHandoffMetrics?,
+    systemSplashRemoved: Boolean,
+    onSplashFirstFrameDrawn: (Boolean) -> Unit,
 ) {
     val playerRegistry = rememberPlayerTransitionRegistry()
     val coroutineScope = rememberCoroutineScope()
@@ -186,9 +192,6 @@ private fun ClientAppContent(
     var splashNonceShown by rememberSaveable { mutableIntStateOf(state.splashNonce) }
     var splashDone by rememberSaveable { mutableStateOf(!playColdOpenSplash) }
     val splashVisible = !splashDone || state.splashNonce != splashNonceShown
-    val splashRevealProgress = remember(state.splashNonce) {
-        mutableFloatStateOf(if (!splashDone || state.splashNonce != splashNonceShown) 0f else 1f)
-    }
     var lastObservedScreen by remember { mutableStateOf(state.screen) }
     val loginRevealAnim = remember { Animatable(1f) }
     val focusManager = LocalFocusManager.current
@@ -207,7 +210,6 @@ private fun ClientAppContent(
     LaunchedEffect(state.splashNonce) {
         if (state.splashNonce != splashNonceShown) {
             splashDone = false
-            splashRevealProgress.floatValue = 0f
         }
     }
     LaunchedEffect(state.screen) {
@@ -497,22 +499,15 @@ private fun ClientAppContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val revealingFromSplash = splashVisible && state.screen != ClientScreen.RESTORING
+                        // Home stays completely static behind the expanding cold-open aperture (MP-5);
+                        // only interactive login -> library handoff applies the subtle scale-in reveal.
                         val revealingFromLogin = !splashVisible && loginRevealAnim.value < 0.999f
-                        when {
-                            revealingFromSplash -> {
-                                val p = splashRevealProgress.floatValue.coerceIn(0f, 1f)
-                                val s = 0.95f + 0.05f * p
-                                scaleX = s
-                                scaleY = s
-                            }
-                            revealingFromLogin -> {
-                                val t = loginRevealAnim.value.coerceIn(0f, 1f)
-                                val s = 0.96f + 0.04f * t
-                                scaleX = s
-                                scaleY = s
-                                alpha = t
-                            }
+                        if (revealingFromLogin) {
+                            val t = loginRevealAnim.value.coerceIn(0f, 1f)
+                            val s = 0.96f + 0.04f * t
+                            scaleX = s
+                            scaleY = s
+                            alpha = t
                         }
                     },
             ) {
@@ -813,7 +808,8 @@ private fun ClientAppContent(
                         ColdOpenSplashOverlay(
                             state = state,
                             handoff = if (state.splashNonce == 0) splashHandoff else null,
-                            revealProgress = splashRevealProgress,
+                            systemSplashRemoved = if (state.splashNonce == 0) systemSplashRemoved else true,
+                            onFirstFrameDrawn = if (state.splashNonce == 0) onSplashFirstFrameDrawn else { _ -> },
                             onFinished = {
                                 splashNonceShown = state.splashNonce
                                 splashDone = true

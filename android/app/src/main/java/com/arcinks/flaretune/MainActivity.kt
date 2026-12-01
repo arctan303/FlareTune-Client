@@ -31,32 +31,86 @@ class MainActivity : ComponentActivity() {
     // Baseline of the last applied language change, so recreation does not loop on configuration change.
     private var appliedLanguageToken = -1L
     private var splashHandoff by mutableStateOf<SplashHandoffMetrics?>(null)
+    private var systemSplashRemoved by mutableStateOf(true)
+    private var expectingColdOpenSplash = false
+    private var composeSplashDrawn = false
+    private var composeSplashHandoffDrawn = false
+    private var pendingSystemSplashRemoval: (() -> Unit)? = null
+    private var systemSplashFallbackRunnable: Runnable? = null
+
+    private fun removePendingSystemSplash() {
+        systemSplashFallbackRunnable?.let { window.decorView.removeCallbacks(it) }
+        systemSplashFallbackRunnable = null
+        val removal = pendingSystemSplashRemoval
+        pendingSystemSplashRemoval = null
+        removal?.invoke()
+        systemSplashRemoved = true
+    }
+
+    private fun scheduleSystemSplashRemoval() {
+        if (pendingSystemSplashRemoval == null) return
+        window.decorView.postOnAnimation { removePendingSystemSplash() }
+    }
+
+    private fun onComposeSplashFirstFrameDrawn(handoffApplied: Boolean) {
+        composeSplashDrawn = true
+        if (handoffApplied) {
+            composeSplashHandoffDrawn = true
+        }
+        val needsHandoffFrame = splashHandoff != null
+        if (pendingSystemSplashRemoval != null && (!needsHandoffFrame || handoffApplied)) {
+            scheduleSystemSplashRemoval()
+        }
+    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocale.wrap(newBase))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val playColdOpenSplash = savedInstanceState == null
+        expectingColdOpenSplash = playColdOpenSplash
+        val waitsForAndroid12Splash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && playColdOpenSplash
+        systemSplashRemoved = !waitsForAndroid12Splash
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             splashScreen.setOnExitAnimationListener { splashView ->
                 val iconView = splashView.iconView
-                if (iconView != null && iconView.width > 0 && iconView.height > 0) {
+                val metrics = if (iconView != null && iconView.width > 0 && iconView.height > 0) {
                     val iconLoc = IntArray(2)
                     iconView.getLocationInWindow(iconLoc)
-                    splashHandoff = SplashHandoffMetrics(
+                    SplashHandoffMetrics(
                         iconWidthPx = iconView.width,
                         iconHeightPx = iconView.height,
                         centerXInWindow = iconLoc[0] + iconView.width / 2f,
                         centerYInWindow = iconLoc[1] + iconView.height / 2f,
                     )
+                } else {
+                    null
                 }
-                window.decorView.postOnAnimation {
-                    runCatching { splashView.remove() }
+                splashHandoff = metrics
+                pendingSystemSplashRemoval = { runCatching { splashView.remove() } }
+                if (!expectingColdOpenSplash) {
+                    scheduleSystemSplashRemoval()
+                } else if (metrics == null && composeSplashDrawn) {
+                    scheduleSystemSplashRemoval()
+                } else if (metrics != null && composeSplashHandoffDrawn) {
+                    scheduleSystemSplashRemoval()
+                } else {
+                    // Bounded safety net so the system splash view can never linger if Compose skips drawing.
+                    systemSplashFallbackRunnable?.let { window.decorView.removeCallbacks(it) }
+                    val fallback = Runnable { removePendingSystemSplash() }
+                    systemSplashFallbackRunnable = fallback
+                    window.decorView.postDelayed(fallback, 400L)
                 }
             }
         }
-        val playColdOpenSplash = savedInstanceState == null
         super.onCreate(savedInstanceState)
+        if (waitsForAndroid12Splash) {
+            // Secondary safety net in case an OEM launcher or warm start skips OnExitAnimationListener.
+            val fallback = Runnable { removePendingSystemSplash() }
+            systemSplashFallbackRunnable = fallback
+            window.decorView.postDelayed(fallback, 450L)
+        }
         enableEdgeToEdge()
         val app = application as ClientApplication
         val factory = object : ViewModelProvider.Factory {
@@ -111,6 +165,8 @@ class MainActivity : ComponentActivity() {
                     sleepTimerFlow = model.sleepTimerFlow,
                     playColdOpenSplash = playColdOpenSplash,
                     splashHandoff = splashHandoff,
+                    systemSplashRemoved = systemSplashRemoved,
+                    onSplashFirstFrameDrawn = ::onComposeSplashFirstFrameDrawn,
                 )
             }
         }
@@ -136,6 +192,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() { super.onStart(); model.setUiVisible(true) }
     override fun onStop() { model.setUiVisible(false); super.onStop() }
+    override fun onDestroy() {
+        removePendingSystemSplash()
+        super.onDestroy()
+    }
 
     private fun handleIncomingIntent(incoming: Intent?) {
         val data = incoming?.data ?: return
