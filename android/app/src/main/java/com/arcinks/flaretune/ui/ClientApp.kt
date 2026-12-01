@@ -306,7 +306,7 @@ private fun ClientAppContent(
         state.playback.current != null &&
         (panel == PlayerPanel.PLAYER || (panel == PlayerPanel.QUEUE && queueReturnPanel == PlayerPanel.PLAYER))
     val prewarmContext = LocalContext.current
-    val prewarmCoverUrl = if (state.screen == ClientScreen.LIBRARY) state.playback.current?.coverUrl else null
+    val prewarmCoverUrl = if (state.screen == ClientScreen.LIBRARY && !splashVisible) state.playback.current?.coverUrl else null
     LaunchedEffect(prewarmCoverUrl, imageLoader) {
         prewarmClassicPlayerBackdrop(prewarmContext, prewarmCoverUrl, imageLoader)
     }
@@ -580,7 +580,7 @@ private fun ClientAppContent(
                 }
             }
             val activeSong = state.playback.current
-            val sheetPrewarmed = state.screen == ClientScreen.LIBRARY && activeSong != null
+            val sheetPrewarmed = state.screen == ClientScreen.LIBRARY && activeSong != null && !splashVisible
             val sheetActive by remember(state.screen, activeSong != null, playerOverlayVisible, playerDragging) {
                 derivedStateOf {
                     state.screen == ClientScreen.LIBRARY &&

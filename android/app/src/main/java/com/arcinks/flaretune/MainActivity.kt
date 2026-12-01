@@ -25,6 +25,7 @@ import com.arcinks.flaretune.playback.AndroidPlaybackGateway
 import com.arcinks.flaretune.ui.ClientApp
 import com.arcinks.flaretune.ui.SplashHandoffMetrics
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private lateinit var model: ClientViewModel
@@ -85,11 +86,17 @@ class MainActivity : ComponentActivity() {
                 val metrics = if (iconView != null && iconView.width > 0 && iconView.height > 0) {
                     val iconLoc = IntArray(2)
                     iconView.getLocationInWindow(iconLoc)
+                    val innerW = (iconView.width - iconView.paddingLeft - iconView.paddingRight)
+                        .coerceAtLeast(1)
+                    val innerH = (iconView.height - iconView.paddingTop - iconView.paddingBottom)
+                        .coerceAtLeast(1)
+                    val visualW = (innerW * iconView.scaleX).coerceAtLeast(1f)
+                    val visualH = (innerH * iconView.scaleY).coerceAtLeast(1f)
                     SplashHandoffMetrics(
-                        iconWidthPx = iconView.width,
-                        iconHeightPx = iconView.height,
-                        centerXInWindow = iconLoc[0] + iconView.width / 2f,
-                        centerYInWindow = iconLoc[1] + iconView.height / 2f,
+                        iconWidthPx = visualW.roundToInt(),
+                        iconHeightPx = visualH.roundToInt(),
+                        centerXInWindow = iconLoc[0] + (iconView.width * iconView.scaleX) / 2f,
+                        centerYInWindow = iconLoc[1] + (iconView.height * iconView.scaleY) / 2f,
                     )
                 } else {
                     null

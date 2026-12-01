@@ -22,11 +22,10 @@ import com.arcinks.flaretune.ui.ClientScreen
 import com.arcinks.flaretune.ui.ClientUiState
 import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.MainDestination
-import com.arcinks.flaretune.ui.SplashApertureMath
+import com.arcinks.flaretune.ui.SplashExitMath
 import com.arcinks.flaretune.ui.SplashHandoffMetrics
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -82,140 +81,41 @@ class SplashMotionAndHandoffTest {
     }
 
     @Test
-    fun splashApertureMath_frame0MatchesRestIconGeometry() {
-        val unitScale = 288f / 108f
-        val frame = SplashApertureMath.evaluate(
-            beatProgress = 0f,
-            openProgress = 0f,
-            unitScale = unitScale,
-            maxApertureRadiusPx = 600f,
-            useApertureCutout = true,
-        )
-        assertEquals(25.5f * unitScale, frame.ringRadiusPx, 0.01f)
-        assertEquals(0f, frame.apertureHoleRadiusPx, 0.001f)
-        assertEquals(1f, frame.scrimAlpha, 0.001f)
-        assertEquals(0f, frame.ringRotationDeg, 0.001f)
-        assertEquals(28f, frame.ringGapDeg, 0.001f)
-        assertEquals(5.4f * unitScale, frame.ringStrokeWidthPx, 0.01f)
-        assertEquals(1f, frame.ringAlpha, 0.001f)
-        assertEquals(1f, frame.noteAlpha, 0.001f)
-        assertEquals(0f, frame.noteBounce, 0.001f)
-        assertEquals(0f, frame.noteLiftPx, 0.001f)
-    }
+    fun splashExitMath_startsAtExactRestGeometryAndNeverShrinks() {
+        val start = SplashExitMath.evaluate(progress = 0f, reducedMotion = false)
+        assertEquals(1f, start.scrimAlpha, 0.001f)
+        assertEquals(1f, start.emblemAlpha, 0.001f)
+        assertEquals(1f, start.emblemScale, 0.001f)
+        assertEquals(0f, start.emblemRotationDeg, 0.001f)
 
-    @Test
-    fun splashApertureMath_spinUpCarriesMomentumAndPerksNote() {
-        val mid = SplashApertureMath.evaluate(
-            beatProgress = 0.5f,
-            openProgress = 0f,
-            unitScale = 2f,
-            maxApertureRadiusPx = 600f,
-            useApertureCutout = true,
-        )
-        assertEquals(27f, mid.ringRotationDeg, 0.1f)
-        assertEquals(1f, mid.noteBounce, 0.01f)
-        assertTrue(mid.noteLiftPx > 5f)
-        assertTrue(mid.noteHeadScale > 1.07f)
-        assertEquals(0f, mid.apertureHoleRadiusPx, 0.001f)
+        var prevScale = start.emblemScale
+        var prevRot = start.emblemRotationDeg
+        for (step in 1..20) {
+            val frame = SplashExitMath.evaluate(progress = step / 20f, reducedMotion = false)
+            assertTrue("Emblem scale must never shrink below 1f, got ${frame.emblemScale}", frame.emblemScale >= prevScale)
+            assertTrue("Emblem rotation must advance monotonically, got ${frame.emblemRotationDeg}", frame.emblemRotationDeg >= prevRot)
+            prevScale = frame.emblemScale
+            prevRot = frame.emblemRotationDeg
+        }
 
-        val end = SplashApertureMath.evaluate(
-            beatProgress = 1f,
-            openProgress = 0f,
-            unitScale = 2f,
-            maxApertureRadiusPx = 600f,
-            useApertureCutout = true,
-            extraSpinDeg = 45f,
-        )
-        assertEquals(117f, end.ringRotationDeg, 0.1f)
-        assertEquals(0f, end.noteBounce, 0.01f)
-    }
-
-    @Test
-    fun splashApertureMath_apertureBloomsSmoothlyWithoutPopClosesGapAndDissolvesNote() {
-        val baseRingR = 25.5f * 2f
-        val at01 = SplashApertureMath.evaluate(
-            beatProgress = 1f,
-            openProgress = 0.01f,
-            unitScale = 2f,
-            maxApertureRadiusPx = 600f,
-            useApertureCutout = true,
-        )
-        // Aperture hole blooms smoothly from 0 instead of popping to full inner ring radius on frame 1.
-        assertTrue(at01.apertureHoleRadiusPx > 0f)
-        assertTrue(at01.apertureHoleRadiusPx < baseRingR * 0.1f)
-
-        val at36 = SplashApertureMath.evaluate(
-            beatProgress = 1f,
-            openProgress = 0.36f,
-            unitScale = 2f,
-            maxApertureRadiusPx = 600f,
-            useApertureCutout = true,
-        )
-        assertEquals(0f, at36.noteAlpha, 0.001f)
-        assertTrue(at36.ringGapDeg < 5f)
-        assertTrue(at36.apertureHoleRadiusPx > baseRingR)
-        assertEquals(1f, at36.scrimAlpha, 0.001f)
-
-        val at50 = SplashApertureMath.evaluate(
-            beatProgress = 1f,
-            openProgress = 0.50f,
-            unitScale = 2f,
-            maxApertureRadiusPx = 600f,
-            useApertureCutout = true,
-        )
-        assertEquals(0f, at50.ringGapDeg, 0.001f)
-
-        val end = SplashApertureMath.evaluate(
-            beatProgress = 1f,
-            openProgress = 1f,
-            unitScale = 2f,
-            maxApertureRadiusPx = 600f,
-            useApertureCutout = true,
-        )
-        assertEquals(600f, end.ringRadiusPx, 0.5f)
+        val end = SplashExitMath.evaluate(progress = 1f, reducedMotion = false)
         assertEquals(0f, end.scrimAlpha, 0.001f)
-        assertEquals(0f, end.ringAlpha, 0.001f)
-        assertEquals(128f, end.ringRotationDeg, 0.1f)
+        assertEquals(0f, end.emblemAlpha, 0.001f)
+        assertEquals(1.32f, end.emblemScale, 0.001f)
+        assertEquals(36f, end.emblemRotationDeg, 0.01f)
     }
 
     @Test
-    fun splashApertureMath_fallbackAndMidFlightAcceleratedFadeNeverReCoverCenter() {
-        val midFallback = SplashApertureMath.evaluate(
-            beatProgress = 1f,
-            openProgress = 0.5f,
-            unitScale = 2f,
-            maxApertureRadiusPx = 600f,
-            useApertureCutout = false,
-        )
-        assertFalse(midFallback.useApertureCutout)
-        assertEquals(0f, midFallback.apertureHoleRadiusPx, 0.001f)
-        assertTrue(midFallback.scrimAlpha in 0.05f..0.95f)
-        assertTrue(midFallback.ringRadiusPx > 200f)
+    fun splashExitMath_reducedMotionFadesCleanlyWithoutScaleOrRotation() {
+        val mid = SplashExitMath.evaluate(progress = 0.5f, reducedMotion = true)
+        assertEquals(1f, mid.emblemScale, 0.001f)
+        assertEquals(0f, mid.emblemRotationDeg, 0.001f)
+        assertTrue(mid.scrimAlpha in 0.05f..0.95f)
+        assertTrue(mid.emblemAlpha in 0.05f..0.95f)
 
-        // Mid-flight jank after aperture has opened keeps the center hole open while fading the border.
-        val midAccelerated = SplashApertureMath.evaluate(
-            beatProgress = 1f,
-            openProgress = 0.35f,
-            unitScale = 2f,
-            maxApertureRadiusPx = 600f,
-            useApertureCutout = true,
-            acceleratedScrimFade = 0.5f,
-        )
-        assertTrue(midAccelerated.apertureHoleRadiusPx > 50f)
-        assertEquals(0.5f, midAccelerated.scrimAlpha, 0.05f)
-    }
-
-    @Test
-    fun splashApertureMath_offCenterFreeformMaxRadiusCoversFarthestCorner() {
-        val r = SplashApertureMath.computeMaxApertureRadiusPx(
-            widthPx = 1000f,
-            heightPx = 600f,
-            centerX = 200f,
-            centerY = 100f,
-            extraPaddingPx = 28f,
-        )
-        // Farthest corner is (1000, 600) at distance hypot(800, 500) = 943.40
-        assertTrue(r >= 971f)
+        val end = SplashExitMath.evaluate(progress = 1f, reducedMotion = true)
+        assertEquals(0f, end.scrimAlpha, 0.001f)
+        assertEquals(0f, end.emblemAlpha, 0.001f)
     }
 
     @Test
@@ -246,9 +146,12 @@ class SplashMotionAndHandoffTest {
                 destination = MainDestination.HOME,
             )
         }
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
         rule.mainClock.advanceTimeBy(600)
         rule.waitForIdle()
-        assertTrue(rule.onAllNodesWithTag("cold_open_splash").fetchSemanticsNodes().isEmpty())
+        val remaining = rule.onAllNodesWithTag("cold_open_splash").fetchSemanticsNodes()
+        assertTrue("Expected splash dismissed, remaining=${remaining.size} clock=${rule.mainClock.currentTime}", remaining.isEmpty())
     }
 
     @Test

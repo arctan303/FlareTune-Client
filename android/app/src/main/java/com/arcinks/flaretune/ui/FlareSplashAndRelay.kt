@@ -18,6 +18,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -28,7 +29,6 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -38,21 +38,19 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asComposePath
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -73,15 +71,9 @@ import androidx.compose.ui.util.lerp
 import androidx.core.content.ContextCompat
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.hypot
-import kotlin.math.max
-import kotlin.math.sin
 
 internal val FlareBrandTeal = Color(0xFF079B84)
 internal val FlareBrandBlue = Color(0xFF2287B4)
@@ -93,23 +85,18 @@ internal val SplashBrandCharcoal = Color(0xFF18181B)
 
 internal const val SPLASH_THEME_BRIDGE_MS = 160
 internal const val SPLASH_SYSTEM_REMOVAL_TIMEOUT_MS = 180L
-internal const val SPLASH_BEAT_MS = 280
-internal const val SPLASH_OPEN_MS = 420
-private const val SPLASH_BEAT_SPIN_DEG = 72f
-private const val SPLASH_OPEN_SPIN_DEG = 56f
-// Matches beatSpinEase'(1.0) * SPLASH_BEAT_SPIN_DEG / (SPLASH_BEAT_MS / 1000f) = 257.1 deg/s
-// so any slow-restore glide stays C1 velocity-continuous into Beat 2 aperture open.
-private const val SPLASH_GLIDE_DEG_PER_SEC = SPLASH_BEAT_SPIN_DEG / (SPLASH_BEAT_MS / 1000f)
-private const val SPLASH_REDUCED_MOTION_OPEN_MS = 150
-private const val SPLASH_ACCELERATED_FADE_MS = 180
-private const val SPLASH_SLOW_FRAME_THRESHOLD_NS = 50_000_000L
-private const val SPLASH_SLOW_FRAME_STREAK_LIMIT = 2
+internal const val SPLASH_EXIT_MS = 360
+private const val SPLASH_REDUCED_MOTION_EXIT_MS = 150
+private const val SPLASH_SETTLE_FRAME_MAX_NS = 45_000_000L
+private const val SPLASH_SETTLE_BUDGET_NS = 320_000_000L
+private const val SPLASH_SETTLE_MAX_FRAMES = 24
+private const val SPLASH_EXIT_TARGET_SCALE = 1.32f
+private const val SPLASH_EXIT_ROTATION_DEG = 36f
 
 // Canonical 108x108 viewport constants shared pixel-for-pixel with ic_splash_brand.xml
 private const val SPLASH_VIEWPORT = 108f
 private const val DISC_RING_RADIUS = 25.5f
 private const val DISC_RING_STROKE = 5.4f
-private const val DISC_RING_END_STROKE = 2.2f
 private const val DISC_RING_GAP_CENTER_DEG = -35f
 private const val DISC_RING_GAP_REST_DEG = 28f
 private const val DISC_GROOVE_RATIO = 20.5f / 25.5f
@@ -152,130 +139,39 @@ data class SplashHandoffMetrics(
 )
 
 /**
- * Immutable frame snapshot for the MP-D04 Option 4 (White Disc + Single Eighth Note)
- * three-beat one-shot splash aperture animation.
+ * Immutable GPU-layer transform snapshot for the cold-open & account-switch splash exit.
+ * Drives pure `graphicsLayer` scale, rotation, and alpha with zero per-frame Path tessellation
+ * or EvenOdd cutout overdraw, keeping high-refresh-rate tablets locked at 120fps.
  */
 @Immutable
-internal data class SplashApertureFrame(
-    val ringRadiusPx: Float,
-    val apertureHoleRadiusPx: Float,
+internal data class SplashExitFrame(
     val scrimAlpha: Float,
-    val ringRotationDeg: Float,
-    val ringGapDeg: Float,
-    val ringStrokeWidthPx: Float,
-    val ringAlpha: Float,
-    val innerGrooveAlpha: Float,
-    val noteBounce: Float,
-    val noteLiftPx: Float,
-    val noteScale: Float,
-    val noteHeadScale: Float,
-    val noteAlpha: Float,
-    val useApertureCutout: Boolean,
+    val emblemAlpha: Float,
+    val emblemScale: Float,
+    val emblemRotationDeg: Float,
 )
 
-internal object SplashApertureMath {
+internal object SplashExitMath {
     private fun smoothstep(t: Float): Float {
         val c = t.coerceIn(0f, 1f)
         return c * c * (3f - 2f * c)
     }
 
-    // Smooth start from rest (f'(0) = 0) with live exit velocity (f'(1) = 1.0) so the spin
-    // flows directly into aperture bloom without stopping dead mid-animation.
-    private fun beatSpinEase(t: Float): Float {
-        val c = t.coerceIn(0f, 1f)
-        return c * c * (2f - c)
-    }
-
-    // Decelerates smoothly from matching entry velocity (g'(0) = 2.0) to rest (g'(1) = 0).
-    private fun openSpinEase(t: Float): Float {
-        val inv = 1f - t.coerceIn(0f, 1f)
-        return 1f - inv * inv
-    }
-
-    fun computeMaxApertureRadiusPx(
-        widthPx: Float,
-        heightPx: Float,
-        centerX: Float,
-        centerY: Float,
-        extraPaddingPx: Float,
-    ): Float {
-        val maxDx = max(centerX, widthPx - centerX).coerceAtLeast(0f)
-        val maxDy = max(centerY, heightPx - centerY).coerceAtLeast(0f)
-        return hypot(maxDx, maxDy) + extraPaddingPx
-    }
-
     fun evaluate(
-        beatProgress: Float,
-        openProgress: Float,
-        unitScale: Float,
-        maxApertureRadiusPx: Float,
-        useApertureCutout: Boolean,
-        extraSpinDeg: Float = 0f,
-        acceleratedScrimFade: Float = 0f,
-    ): SplashApertureFrame {
-        val bt = beatProgress.coerceIn(0f, 1f)
-        val ot = openProgress.coerceIn(0f, 1f)
-        val safeUnit = unitScale.coerceAtLeast(0.01f)
-        val baseRingRadiusPx = DISC_RING_RADIUS * safeUnit
-        val targetMaxR = max(maxApertureRadiusPx, baseRingRadiusPx + 1f)
-
-        val easedOpen = FlareMotion.SplashSmoothSCurve.transform(ot)
-        val ringRadiusPx = lerp(baseRingRadiusPx, targetMaxR, easedOpen)
-        // Smoothly bloom the center aperture hole from 0 -> inner ring edge over the first 18%
-        // of open so the center never pops in a single frame yet responds immediately.
-        val holeReveal = smoothstep(ot / 0.18f)
-        val apertureHoleRadiusPx = if (useApertureCutout && ot > 0f) {
-            ((ringRadiusPx - 2f * safeUnit).coerceAtLeast(0f) * holeReveal)
-        } else {
-            0f
-        }
-        val scrimAlpha = if (useApertureCutout) {
-            val baseAlpha = if (ot < 0.995f) 1f else 0f
-            baseAlpha * (1f - smoothstep(acceleratedScrimFade))
-        } else {
-            1f - smoothstep((ot - 0.08f) / 0.78f)
-        }
-
-        // Continuous angular velocity across spin-up -> optional restore glide -> aperture bloom.
-        val beatSpinDeg = beatSpinEase(bt) * SPLASH_BEAT_SPIN_DEG
-        val openSpinDeg = openSpinEase(ot) * SPLASH_OPEN_SPIN_DEG
-        val ringRotationDeg = beatSpinDeg + extraSpinDeg + openSpinDeg
-
-        // Micro-gap closes smoothly into a full aperture ring over the first ~38% of open.
-        val ringGapDeg = lerp(DISC_RING_GAP_REST_DEG, 0f, (ot * 2.6f).coerceIn(0f, 1f))
-        val ringStrokeWidthPx = lerp(DISC_RING_STROKE, DISC_RING_END_STROKE, easedOpen) * safeUnit
-        val ringAlpha = 1f - smoothstep((ot - 0.25f) / 0.68f)
-
-        val grooveShimmer = if (ot <= 0f) {
-            0.36f + sin(bt * PI).toFloat() * 0.14f
-        } else {
-            0.36f * (1f - (ot / 0.36f).coerceIn(0f, 1f))
-        }
-        val innerGrooveAlpha = (ringAlpha * grooveShimmer).coerceIn(0f, 1f)
-
-        val noteBounce = if (ot <= 0f) sin(bt * PI).toFloat() else 0f
-        val noteOpenProgress = (ot / 0.32f).coerceIn(0f, 1f)
-        val noteOpenEased = FlareMotion.StandardDecelerate.transform(noteOpenProgress)
-        val noteLiftPx = (noteBounce * 3.0f + noteOpenEased * 7.5f) * safeUnit
-        val noteScale = NOTE_BASE_SCALE * lerp(1f, 1.36f, noteOpenEased)
-        val noteHeadScale = 1f + noteBounce * 0.08f
-        val noteAlpha = 1f - smoothstep(noteOpenProgress)
-
-        return SplashApertureFrame(
-            ringRadiusPx = ringRadiusPx,
-            apertureHoleRadiusPx = apertureHoleRadiusPx,
+        progress: Float,
+        reducedMotion: Boolean = false,
+    ): SplashExitFrame {
+        val t = progress.coerceIn(0f, 1f)
+        val eased = FlareMotion.EmphasizedDecelerate.transform(t)
+        val scrimAlpha = 1f - smoothstep((t - 0.04f) / 0.88f)
+        val emblemAlpha = 1f - smoothstep((t - 0.04f) / 0.72f)
+        val emblemScale = if (reducedMotion) 1f else lerp(1f, SPLASH_EXIT_TARGET_SCALE, eased)
+        val emblemRotationDeg = if (reducedMotion) 0f else lerp(0f, SPLASH_EXIT_ROTATION_DEG, eased)
+        return SplashExitFrame(
             scrimAlpha = scrimAlpha,
-            ringRotationDeg = ringRotationDeg,
-            ringGapDeg = ringGapDeg,
-            ringStrokeWidthPx = ringStrokeWidthPx,
-            ringAlpha = ringAlpha,
-            innerGrooveAlpha = innerGrooveAlpha,
-            noteBounce = noteBounce,
-            noteLiftPx = noteLiftPx,
-            noteScale = noteScale,
-            noteHeadScale = noteHeadScale,
-            noteAlpha = noteAlpha,
-            useApertureCutout = useApertureCutout,
+            emblemAlpha = emblemAlpha,
+            emblemScale = emblemScale,
+            emblemRotationDeg = emblemRotationDeg,
         )
     }
 }
@@ -317,40 +213,6 @@ private fun buildUnifiedSingleNotePath(): Path {
     val head = headAndroid.asComposePath()
     val stemAndWing = Path.combine(PathOperation.Union, stem, wing)
     return Path.combine(PathOperation.Union, stemAndWing, head)
-}
-
-private fun DrawScope.drawArticulatedSingleNote(
-    color: Color,
-    wingPath: Path,
-    headScale: Float,
-    tailLift: Float,
-) {
-    // Rounded stem
-    drawRoundRect(
-        color = color,
-        topLeft = Offset(-1.5f, -24f),
-        size = Size(7.6f, 36f),
-        cornerRadius = CornerRadius(3.8f, 3.8f),
-    )
-    // Flowing tail wing with slight upward perk on beat
-    withTransform({
-        translate(2.5f, -22f)
-        rotate(tailLift * -8f, Offset.Zero)
-    }) {
-        drawPath(path = wingPath, color = color)
-    }
-    // Plump tilted elliptical notehead
-    withTransform({
-        translate(-6.5f, 13.5f)
-        scale(headScale, headScale, Offset.Zero)
-        rotate(-14.9f, Offset.Zero)
-    }) {
-        drawOval(
-            color = color,
-            topLeft = Offset(-12.6f, -10.2f),
-            size = Size(25.2f, 20.4f),
-        )
-    }
 }
 
 /**
@@ -479,16 +341,16 @@ internal fun LoginAvatarBadge(
 }
 
 /**
- * Pure-GPU single-pass one-shot cold-open & account-switch splash overlay (MP-D04 Option 4):
+ * Hardware-composited one-shot cold-open & account-switch splash overlay (MP-D04 Option 4):
  * 1) Pixel-locked handoff from Android 12+ system splash with zero-race first-frame draw callback
- *    and system-removal synchronized 160ms system-theme -> App-theme color bridge (no flash).
- * 2) Immediate spin-up (~280ms): outer vinyl ring smoothly accelerates clockwise (+72 deg) while
- *    the center eighth note perks, overlapping session restore & Home composition behind the opaque
- *    scrim (zero text, zero static hold, zero scale-breathing). If restoration is still running at
- *    the end of spin-up, the ring glides seamlessly at matching angular velocity until mounted.
- * 3) Aperture bloom (~420ms): carrying continuous angular momentum, the micro-gap closes and the
- *    center aperture blooms smoothly from 0 to full viewport via single-pass `PathFillType.EvenOdd`
- *    (zero Offscreen / BlendMode.Clear / blur), revealing static Home behind.
+ *    and system-removal synchronized 160ms system-theme -> App-theme color bridge (no flash, no
+ *    pre-handoff size jump/shrink).
+ * 2) Stays calm behind the opaque scrim while session restoration and Home's first layout pass
+ *    finish, waiting briefly for 2 settled frames (<= 320ms cap) so the exit animation never
+ *    collides with cold-start first-composition spikes.
+ * 3) Plays a pure-`graphicsLayer` exit (~360ms): subtle clockwise vinyl turn (+36 deg), gentle
+ *    monotone scale-up (1.0x -> 1.32x, never shrinking), and smooth alpha dissolve of emblem &
+ *    scrim with zero per-frame Path tessellation or EvenOdd cutout overdraw.
  */
 @Composable
 internal fun ColdOpenSplashOverlay(
@@ -534,11 +396,7 @@ internal fun ColdOpenSplashOverlay(
     val themeBridgeAnim = remember { Animatable(1f) }
     var handoffGateReleased by remember { mutableStateOf(!isColdOpen || systemSplashRemoved) }
 
-    val beatAnim = remember { Animatable(0f) }
-    val openAnim = remember { Animatable(0f) }
-    val acceleratedFadeAnim = remember { Animatable(0f) }
-    var extraSpinDeg by remember { mutableFloatStateOf(0f) }
-    var useApertureCutout by remember { mutableStateOf(animatorsEnabled) }
+    val exitAnim = remember { Animatable(0f) }
 
     val latestState by rememberUpdatedState(state)
     val latestSystemSplashRemoved by rememberUpdatedState(systemSplashRemoved)
@@ -553,8 +411,6 @@ internal fun ColdOpenSplashOverlay(
     }
 
     val notifiedDraws = remember { BooleanArray(2) }
-    val scrimPath = remember { Path().apply { fillType = PathFillType.EvenOdd } }
-    val noteWingPath = remember { buildSingleNoteWingPath() }
     val unifiedNotePath = remember { buildUnifiedSingleNotePath() }
 
     // Reactive cross-theme color bridge: stays locked to exact system splash colors until the
@@ -583,8 +439,8 @@ internal fun ColdOpenSplashOverlay(
             // Frame 0 draws pixel-locked system splash geometry & colors before any clock advances.
             withFrameNanos { }
 
-            // Wait for Android 12+ SplashScreenView removal before starting color bridge & motion
-            // so the system splash never lifts onto an already-shifted color or rotated ring.
+            // Wait for Android 12+ SplashScreenView removal before starting color bridge & exit
+            // so the system splash never lifts onto an already-shifted color or moving emblem.
             if (isColdOpen && !latestSystemSplashRemoved) {
                 withTimeoutOrNull(SPLASH_SYSTEM_REMOVAL_TIMEOUT_MS) {
                     snapshotFlow { latestSystemSplashRemoved }.first { it }
@@ -592,125 +448,59 @@ internal fun ColdOpenSplashOverlay(
             }
             handoffGateReleased = true
 
-            if (!animatorsEnabled) {
-                if (latestState.screen == ClientScreen.RESTORING) {
-                    snapshotFlow { latestState.screen }.first { it != ClientScreen.RESTORING }
-                    withFrameNanos { }
-                }
-                useApertureCutout = false
-                openAnim.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(
-                        durationMillis = SPLASH_REDUCED_MOTION_OPEN_MS,
-                        easing = FlareMotion.StandardDecelerate,
-                    ),
-                )
-            } else {
-                // Phase 1: Immediate spin-up (+72 deg) + subtle single-note perk, running in
-                // parallel with local session restoration & Home composition behind the scrim.
-                // Frame deltas are sampled here so slow GPUs choose non-clipped fade before open.
-                var lastBeatWallNanos = 0L
-                var beatSlowStreak = 0
-                beatAnim.animateTo(
-                    targetValue = 1f,
-                    animationSpec = tween(
-                        durationMillis = SPLASH_BEAT_MS,
-                        easing = LinearEasing,
-                    ),
-                ) {
-                    if (useApertureCutout) {
-                        val nowNanos = System.nanoTime()
-                        if (lastBeatWallNanos != 0L) {
-                            if (nowNanos - lastBeatWallNanos > SPLASH_SLOW_FRAME_THRESHOLD_NS) {
-                                beatSlowStreak++
-                                if (beatSlowStreak >= SPLASH_SLOW_FRAME_STREAK_LIMIT) {
-                                    useApertureCutout = false
-                                }
-                            } else {
-                                beatSlowStreak = 0
-                            }
-                        }
-                        lastBeatWallNanos = nowNanos
-                    }
-                }
+            // Keep splash calm behind the opaque scrim while session restore finishes, then let
+            // the newly mounted destination complete its heavy first layout pass before animating.
+            val waitedForRestore = latestState.screen == ClientScreen.RESTORING
+            if (waitedForRestore) {
+                snapshotFlow { latestState.screen }.first { it != ClientScreen.RESTORING }
+            }
 
-                // If session restore is still running after spin-up, glide smoothly at matching
-                // angular velocity (zero text, zero breathing pause) until destination mounts.
-                if (latestState.screen == ClientScreen.RESTORING) {
-                    var lastGlideFrameNanos = 0L
-                    while (latestState.screen == ClientScreen.RESTORING) {
-                        withFrameNanos { frameNanos ->
-                            if (lastGlideFrameNanos != 0L) {
-                                val dtSec = (frameNanos - lastGlideFrameNanos)
-                                    .coerceIn(0L, 50_000_000L) / 1_000_000_000f
-                                extraSpinDeg = (extraSpinDeg + dtSec * SPLASH_GLIDE_DEG_PER_SEC) % 360f
-                            }
-                            lastGlideFrameNanos = frameNanos
+            // Bounded settle barrier: wait for 2 consecutive clean frames (<= 45ms) so first-frame
+            // composition/layout spikes never collide with the visible GPU exit animation.
+            var settleStartNanos = 0L
+            var prevFrameNanos = 0L
+            var cleanFrames = 0
+            var totalFrames = 0
+            while (cleanFrames < 2 && totalFrames < SPLASH_SETTLE_MAX_FRAMES) {
+                withFrameNanos { frameNanos ->
+                    if (settleStartNanos == 0L) {
+                        settleStartNanos = frameNanos
+                    } else {
+                        val dt = frameNanos - prevFrameNanos
+                        if (dt in 1L..SPLASH_SETTLE_FRAME_MAX_NS) {
+                            cleanFrames++
+                        } else {
+                            cleanFrames = 0
                         }
                     }
-                    // Give the newly mounted destination one frame to measure behind the scrim.
-                    withFrameNanos { frameNanos ->
-                        if (lastGlideFrameNanos != 0L) {
-                            val dtSec = (frameNanos - lastGlideFrameNanos)
-                                .coerceIn(0L, 50_000_000L) / 1_000_000_000f
-                            extraSpinDeg = (extraSpinDeg + dtSec * SPLASH_GLIDE_DEG_PER_SEC) % 360f
-                        }
-                    }
+                    prevFrameNanos = frameNanos
+                    totalFrames++
                 }
-
-                // Phase 2: Micro-gap closes into a full ring and blooms directly into the UI via
-                // single-pass EvenOdd aperture with continuous angular momentum.
-                coroutineScope {
-                    var lastOpenWallNanos = 0L
-                    var openSlowStreak = 0
-                    var acceleratedFadeStarted = false
-                    openAnim.animateTo(
-                        targetValue = 1f,
-                        animationSpec = tween(
-                            durationMillis = SPLASH_OPEN_MS,
-                            easing = LinearEasing,
-                        ),
-                    ) {
-                        if (useApertureCutout && !acceleratedFadeStarted) {
-                            val nowNanos = System.nanoTime()
-                            if (lastOpenWallNanos != 0L) {
-                                if (nowNanos - lastOpenWallNanos > SPLASH_SLOW_FRAME_THRESHOLD_NS) {
-                                    openSlowStreak++
-                                    if (openSlowStreak >= SPLASH_SLOW_FRAME_STREAK_LIMIT) {
-                                        if (value <= 0.02f) {
-                                            useApertureCutout = false
-                                        } else {
-                                            acceleratedFadeStarted = true
-                                            launch {
-                                                acceleratedFadeAnim.animateTo(
-                                                    targetValue = 1f,
-                                                    animationSpec = tween(
-                                                        durationMillis = SPLASH_ACCELERATED_FADE_MS,
-                                                        easing = FlareMotion.StandardDecelerate,
-                                                    ),
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    openSlowStreak = 0
-                                }
-                            }
-                            lastOpenWallNanos = nowNanos
-                        }
-                    }
+                if (settleStartNanos != 0L && prevFrameNanos - settleStartNanos >= SPLASH_SETTLE_BUDGET_NS) {
+                    break
                 }
             }
+
+            exitAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = if (animatorsEnabled) SPLASH_EXIT_MS else SPLASH_REDUCED_MOTION_EXIT_MS,
+                    easing = LinearEasing,
+                ),
+            )
         } finally {
             latestOnFinished()
         }
     }
 
-    val fallbackEmblemBasePx = with(density) { 288.dp.toPx() }
-    val apertureExtraPadPx = with(density) { 28.dp.toPx() }
-    val blockUnderlyingInput by remember { derivedStateOf { openAnim.value < 0.05f } }
+    // Matches AOSP's 240dp non-adaptive splash icon box (no background circle) so fallback
+    // handoff never oversizes and then shrinks when real SplashScreenView metrics arrive.
+    val fallbackEmblemBasePx = with(density) { 240.dp.toPx() }
+    val blockUnderlyingInput by remember { derivedStateOf { exitAnim.value < 0.08f } }
+    val reducedMotion = !animatorsEnabled
+    val showEmblem = !isColdOpen || handoff != null || handoffGateReleased
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .then(
@@ -743,135 +533,92 @@ internal fun ColdOpenSplashOverlay(
             .testTag("cold_open_splash")
             .clearAndSetSemantics { },
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val rootW = size.width
-            val rootH = size.height
-            if (rootW <= 0f || rootH <= 0f) return@Canvas
+        // 1) Pure RenderNode scrim layer: zero Path allocation or EvenOdd cutout overdraw.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = SplashExitMath.evaluate(exitAnim.value, reducedMotion).scrimAlpha
+                }
+                .drawBehind {
+                    val bridgeT = themeBridgeAnim.value.coerceIn(0f, 1f)
+                    drawRect(color = lerpColor(bridgeFromScrim, bridgeToScrim, bridgeT))
+                },
+        )
 
+        // 2) Fixed-size pixel-locked brand emblem transformed purely via GPU graphicsLayer.
+        if (showEmblem) {
+            val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
             val fallbackEmblemPx = minOf(fallbackEmblemBasePx, minOf(rootW, rootH) * 0.80f)
                 .coerceAtLeast(1f)
             val emblemWidthPx = handoff?.iconWidthPx?.takeIf { it > 0 }?.toFloat() ?: fallbackEmblemPx
             val emblemHeightPx = handoff?.iconHeightPx?.takeIf { it > 0 }?.toFloat() ?: fallbackEmblemPx
             val emblemCenterX = handoff?.let { it.centerXInWindow - rootWindowOrigin.x } ?: (rootW / 2f)
             val emblemCenterY = handoff?.let { it.centerYInWindow - rootWindowOrigin.y } ?: (rootH / 2f)
-            val unitScale = minOf(emblemWidthPx, emblemHeightPx) / SPLASH_VIEWPORT
+            val emblemWidthDp = with(density) { emblemWidthPx.toDp() }
+            val emblemHeightDp = with(density) { emblemHeightPx.toDp() }
 
-            val maxApertureR = SplashApertureMath.computeMaxApertureRadiusPx(
-                widthPx = rootW,
-                heightPx = rootH,
-                centerX = emblemCenterX,
-                centerY = emblemCenterY,
-                extraPaddingPx = apertureExtraPadPx,
-            )
+            Canvas(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .size(width = emblemWidthDp, height = emblemHeightDp)
+                    .graphicsLayer {
+                        val frame = SplashExitMath.evaluate(exitAnim.value, reducedMotion)
+                        translationX = emblemCenterX - emblemWidthPx / 2f
+                        translationY = emblemCenterY - emblemHeightPx / 2f
+                        scaleX = frame.emblemScale
+                        scaleY = frame.emblemScale
+                        rotationZ = frame.emblemRotationDeg
+                        alpha = frame.emblemAlpha
+                    },
+            ) {
+                val unitScale = minOf(size.width, size.height) / SPLASH_VIEWPORT
+                if (unitScale <= 0f) return@Canvas
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val bridgeT = themeBridgeAnim.value.coerceIn(0f, 1f)
+                val emblemColor = lerpColor(bridgeFromEmblem, bridgeToEmblem, bridgeT)
 
-            val frame = SplashApertureMath.evaluate(
-                beatProgress = beatAnim.value,
-                openProgress = openAnim.value,
-                unitScale = unitScale,
-                maxApertureRadiusPx = maxApertureR,
-                useApertureCutout = useApertureCutout,
-                extraSpinDeg = extraSpinDeg,
-                acceleratedScrimFade = acceleratedFadeAnim.value,
-            )
-
-            val bridgeT = themeBridgeAnim.value.coerceIn(0f, 1f)
-            val scrimColor = lerpColor(bridgeFromScrim, bridgeToScrim, bridgeT)
-            val emblemColor = lerpColor(bridgeFromEmblem, bridgeToEmblem, bridgeT)
-
-            // 1) Pure-GPU single-pass EvenOdd aperture scrim (or fallback non-clipped fade)
-            if (frame.scrimAlpha > 0.005f) {
-                if (frame.useApertureCutout && frame.apertureHoleRadiusPx > 0.5f) {
-                    scrimPath.rewind()
-                    scrimPath.fillType = PathFillType.EvenOdd
-                    scrimPath.addRect(Rect(0f, 0f, rootW, rootH))
-                    scrimPath.addOval(
-                        Rect(
-                            left = emblemCenterX - frame.apertureHoleRadiusPx,
-                            top = emblemCenterY - frame.apertureHoleRadiusPx,
-                            right = emblemCenterX + frame.apertureHoleRadiusPx,
-                            bottom = emblemCenterY + frame.apertureHoleRadiusPx,
-                        ),
-                    )
-                    drawPath(path = scrimPath, color = scrimColor, alpha = frame.scrimAlpha)
-                } else {
-                    drawRect(color = scrimColor, alpha = frame.scrimAlpha)
-                }
-            }
-
-            // 2) Outer vinyl ring + inner fine groove arc
-            if (frame.ringAlpha > 0.005f) {
-                withTransform({
-                    translate(emblemCenterX, emblemCenterY)
-                    rotate(frame.ringRotationDeg, Offset.Zero)
-                }) {
-                    val ringStroke = Stroke(
-                        width = frame.ringStrokeWidthPx,
+                // Outer vinyl ring + subtle inner groove arc (exact parity with ic_splash_brand.xml)
+                val r = DISC_RING_RADIUS * unitScale
+                drawArc(
+                    color = emblemColor,
+                    startAngle = DISC_RING_GAP_CENTER_DEG + DISC_RING_GAP_REST_DEG / 2f,
+                    sweepAngle = 360f - DISC_RING_GAP_REST_DEG,
+                    useCenter = false,
+                    topLeft = Offset(cx - r, cy - r),
+                    size = Size(r * 2f, r * 2f),
+                    style = Stroke(
+                        width = DISC_RING_STROKE * unitScale,
                         cap = StrokeCap.Round,
-                    )
-                    if (frame.ringGapDeg <= 0.1f) {
-                        drawCircle(
-                            color = emblemColor,
-                            radius = frame.ringRadiusPx,
-                            center = Offset.Zero,
-                            alpha = frame.ringAlpha,
-                            style = ringStroke,
-                        )
-                    } else {
-                        val r = frame.ringRadiusPx
-                        drawArc(
-                            color = emblemColor,
-                            startAngle = DISC_RING_GAP_CENTER_DEG + frame.ringGapDeg / 2f,
-                            sweepAngle = 360f - frame.ringGapDeg,
-                            useCenter = false,
-                            topLeft = Offset(-r, -r),
-                            size = Size(r * 2f, r * 2f),
-                            alpha = frame.ringAlpha,
-                            style = ringStroke,
-                        )
-                    }
+                    ),
+                )
+                val grooveR = r * DISC_GROOVE_RATIO
+                drawArc(
+                    color = emblemColor,
+                    startAngle = DISC_GROOVE_START_DEG,
+                    sweepAngle = DISC_GROOVE_SWEEP_DEG,
+                    useCenter = false,
+                    topLeft = Offset(cx - grooveR, cy - grooveR),
+                    size = Size(grooveR * 2f, grooveR * 2f),
+                    alpha = 0.36f,
+                    style = Stroke(
+                        width = DISC_GROOVE_STROKE * unitScale,
+                        cap = StrokeCap.Round,
+                    ),
+                )
 
-                    if (frame.innerGrooveAlpha > 0.005f) {
-                        val grooveR = frame.ringRadiusPx * DISC_GROOVE_RATIO
-                        drawArc(
-                            color = emblemColor,
-                            startAngle = DISC_GROOVE_START_DEG,
-                            sweepAngle = DISC_GROOVE_SWEEP_DEG,
-                            useCenter = false,
-                            topLeft = Offset(-grooveR, -grooveR),
-                            size = Size(grooveR * 2f, grooveR * 2f),
-                            alpha = frame.innerGrooveAlpha,
-                            style = Stroke(
-                                width = DISC_GROOVE_STROKE * unitScale,
-                                cap = StrokeCap.Round,
-                            ),
-                        )
-                    }
-                }
-            }
-
-            // 3) Centered sculpted single eighth note
-            if (frame.noteAlpha > 0.005f) {
-                val noteCenterX = emblemCenterX + NOTE_OFFSET_X * unitScale
-                val noteCenterY = emblemCenterY + NOTE_OFFSET_Y * unitScale - frame.noteLiftPx
-                val totalNoteScale = frame.noteScale * unitScale
+                // Centered sculpted single eighth note (pre-unioned path = zero alpha seam)
+                val noteScale = NOTE_BASE_SCALE * unitScale
                 withTransform({
-                    translate(noteCenterX, noteCenterY)
-                    scale(totalNoteScale, totalNoteScale, Offset.Zero)
+                    translate(cx + NOTE_OFFSET_X * unitScale, cy + NOTE_OFFSET_Y * unitScale)
+                    scale(noteScale, noteScale, Offset.Zero)
                 }) {
-                    if (frame.noteBounce > 0.001f) {
-                        drawArticulatedSingleNote(
-                            color = emblemColor.copy(alpha = frame.noteAlpha),
-                            wingPath = noteWingPath,
-                            headScale = frame.noteHeadScale,
-                            tailLift = frame.noteBounce,
-                        )
-                    } else {
-                        drawPath(
-                            path = unifiedNotePath,
-                            color = emblemColor,
-                            alpha = frame.noteAlpha,
-                        )
-                    }
+                    drawPath(
+                        path = unifiedNotePath,
+                        color = emblemColor,
+                    )
                 }
             }
         }
