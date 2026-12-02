@@ -158,11 +158,16 @@ internal fun Bundle.toSingleNextSong(): Song? {
         artists = links.artists,
         artistId = links.artistId,
         albumId = links.albumId,
-        audioVersion = getString("audio_version"),
+        mediaType = getString("media_type") ?: "audio",
+        recordingVersion = getString("recording_version"),
+        capabilities = readCapabilities(),
+        availability = readAvailability(),
         audioSizeBytes = getLong("audio_size_bytes").takeIf { it > 0 },
         audioSha256 = getString("audio_sha256"),
         trackGainDb = finiteDouble("track_gain_db"),
         trackPeak = finiteDouble("track_peak"),
+        trackNumber = getInt("track_number", -1).takeIf { it >= 0 },
+        discNumber = getInt("disc_number", -1).takeIf { it >= 0 },
     )
 }
 

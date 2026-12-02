@@ -23,23 +23,16 @@ class MultiAccountSessionStoreTest {
     private fun account(origin: String, id: String) = SavedAccount(
         SavedAccount.key(origin, id), origin, id, "user-$id", "Listener $id", cookie, 123L)
 
-    @Test fun legacyCiphertextMigratesAtomicallyAndCanStillResumeAfterReconstruction() {
+    @Test fun legacyEncryptedSessionKeyIsNotMigratedAndEmptyStoreStartsClean() {
         val old = JSONObject().put("origin", "https://music.example/").put("cookie", cookie).toString().toByteArray()
         val encrypted = Base64.encodeToString(cipher.encrypt(old), Base64.NO_WRAP)
         prefs.edit().putString("encrypted_session", encrypted).putString("last_origin", "https://music.example").commit()
         val store = AndroidSessionStore(context, cipher)
         val snapshot = store.readAccounts()
-        assertEquals(1, snapshot.accounts.size)
-        assertEquals("https://music.example", snapshot.accounts.single().origin)
-        assertEquals(cookie, snapshot.accounts.single().cookie)
-        assertEquals(snapshot.accounts.single().accountKey, snapshot.activeAccountKey)
-        assertFalse(prefs.contains("encrypted_session"))
-        assertTrue(prefs.contains("encrypted_accounts_v2"))
-        val recreated = AndroidSessionStore(context, cipher)
-        assertEquals(snapshot, recreated.readAccounts())
-        assertEquals(SavedConnection("https://music.example", cookie), recreated.read())
-        assertEquals("https://music.example", recreated.lastOrigin)
-        assertFalse(prefs.all.values.any { it.toString().contains(cookie) })
+        assertTrue(snapshot.accounts.isEmpty())
+        assertNull(snapshot.activeAccountKey)
+        assertFalse(prefs.contains("encrypted_accounts_v2"))
+        assertEquals("https://music.example", store.lastOrigin)
     }
 
     @Test fun allAccountMetadataAndCookiesAreEncryptedAndRoundTripAcrossInstances() {
@@ -57,36 +50,21 @@ class MultiAccountSessionStoreTest {
         assertEquals(3, json.getJSONArray("accounts").length())
         assertFalse(json.toString().contains("password"))
         assertEquals(expected, AndroidSessionStore(context, cipher).readAccounts())
-        assertEquals(SavedConnection(second.origin, cookie), AndroidSessionStore(context, cipher).read())
+        assertEquals(second.cookie, AndroidSessionStore(context, cipher).readAccounts().accounts
+            .single { it.accountKey == second.accountKey }.cookie)
         AndroidSessionStore(context, cipher).writeAccounts(expected.copy(accounts = listOf(first, third), activeAccountKey = first.accountKey))
         assertEquals(listOf(first, third), AndroidSessionStore(context, cipher).readAccounts().accounts)
     }
 
-    @Test fun failedMigrationDoesNotDeleteTheOnlyExistingResumeCookie() {
-        val encrypted = Base64.encodeToString(cipher.encrypt(JSONObject().put("origin", "https://music.example")
-            .put("cookie", cookie).toString().toByteArray()), Base64.NO_WRAP)
-        prefs.edit().putString("encrypted_session", encrypted).commit()
-        val failedPrefs = object : SharedPreferences by prefs {
-            override fun edit(): SharedPreferences.Editor {
-                val editor = prefs.edit()
-                return object : SharedPreferences.Editor by editor {
-                    override fun putString(key: String?, value: String?): SharedPreferences.Editor {
-                        editor.putString(key, value)
-                        return this
-                    }
-                    override fun remove(key: String?): SharedPreferences.Editor {
-                        editor.remove(key)
-                        return this
-                    }
-                    override fun commit() = false
-                }
-            }
+    @Test fun blankAccountIdIsRejectedWithoutWeakeningExistingAccounts() {
+        val first = account("https://music.example", "one")
+        val store = AndroidSessionStore(context, cipher)
+        store.writeAccounts(SavedAccountsSnapshot(listOf(first), first.accountKey))
+        assertThrows(ApiFailure::class.java) {
+            val invalid = SavedAccount(SavedAccount.key(first.origin, ""), first.origin, "", "user", "User", cookie, 1L)
+            store.writeAccounts(SavedAccountsSnapshot(listOf(invalid), invalid.accountKey))
         }
-        val failing = AndroidSessionStore(failedPrefs, cipher)
-        assertThrows(ApiFailure::class.java) { failing.readAccounts() }
-        assertEquals(encrypted, prefs.getString("encrypted_session", null))
-        assertFalse(prefs.contains("encrypted_accounts_v2"))
-        assertEquals(cookie, AndroidSessionStore(context, cipher).read()!!.cookie)
+        assertEquals(listOf(first), store.readAccounts().accounts)
     }
 
     @Test fun ciphertextTamperingAndWrongKeyFailClosedWithoutErasingTheOriginal() {
@@ -99,7 +77,7 @@ class MultiAccountSessionStoreTest {
         val changed = Base64.decode(encoded, Base64.NO_WRAP).apply { this[lastIndex] = (this[lastIndex].toInt() xor 1).toByte() }
         prefs.edit().putString("encrypted_accounts_v2", Base64.encodeToString(changed, Base64.NO_WRAP)).commit()
         assertThrows(ApiFailure::class.java) { AndroidSessionStore(context, cipher).readAccounts() }
-        assertNull(AndroidSessionStore(context, cipher).runCatching { read() }.getOrNull())
+        assertNull(AndroidSessionStore(context, cipher).runCatching { readAccounts() }.getOrNull())
     }
 
     @Test fun inconsistentAccountKeyIsRejectedBeforeReplacingExistingAccounts() {

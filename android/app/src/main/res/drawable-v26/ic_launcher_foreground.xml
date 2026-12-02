@@ -4,25 +4,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer vinyl ring with refined upper-right acoustic break -->
-    <path
-        android:pathData="M77.81,44.86 A25.5,25.5 0 1,1 70.73,34.76"
-        android:strokeColor="#FFFAFAFA"
-        android:strokeLineCap="round"
-        android:strokeWidth="5.4" />
-    <!-- Subtle inner vinyl groove arc -->
-    <path
-        android:pathData="M71.75,64.25 A20.5,20.5 0 1,1 42.24,37.21"
-        android:strokeAlpha="0.36"
-        android:strokeColor="#FFFAFAFA"
-        android:strokeLineCap="round"
-        android:strokeWidth="1.4" />
     <!-- Centered sculpted single eighth note -->
     <group
-        android:scaleX="0.62"
-        android:scaleY="0.62"
-        android:translateX="55.5"
-        android:translateY="55.0">
+        android:scaleX="0.86"
+        android:scaleY="0.86"
+        android:translateX="53.6"
+        android:translateY="53.6">
         <path
             android:fillColor="#FFFAFAFA"
             android:pathData="M-1.5,-20.2 A3.8,3.8 0 0,1 6.1,-20.2 L6.1,8.2 A3.8,3.8 0 0,1 -1.5,8.2 Z" />

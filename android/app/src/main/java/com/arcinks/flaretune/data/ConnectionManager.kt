@@ -151,7 +151,7 @@ class ConnectionManager(
         restored: SavedAccount? = null): ActiveConnection = synchronized(lock) {
         if (ticket != generation || !network.isActive) { network.retire(); throw ApiFailure(Failure.RETIRED) }
         // A valid cookie for a different server account is still an identity failure.
-        if (restored != null && restored.accountId.isNotEmpty() && restored.accountId != auth.account.id)
+        if (restored != null && restored.accountId != auth.account.id)
             throw ApiFailure(Failure.SESSION_EXPIRED)
         val cookie = network.jar.serialized() ?: throw ApiFailure(Failure.SESSION_EXPIRED)
         val account = auth.account
@@ -164,8 +164,7 @@ class ConnectionManager(
             cookie, maxOf(System.currentTimeMillis(), (old.accounts.maxOfOrNull { it.lastUsedAt } ?: 0L) + 1L), false, resolvedAvatar,
             existing?.offlineDeviceToken, auth.mustChangePassword)
         store.writeAccounts(SavedAccountsSnapshot(old.accounts.filterNot {
-            it.accountKey == key || (it.origin == network.address.origin && it.accountId.isEmpty()) ||
-                (restored != null && it.accountKey == restored.accountKey)
+            it.accountKey == key || (restored != null && it.accountKey == restored.accountKey)
         } + saved, key))
         select(key)
         quarantined.remove(key)
@@ -323,7 +322,7 @@ class ConnectionManager(
                     val key = (if (selectionSet) selectedKey else accounts.activeAccountKey) ?: return@withContext null
                     val pending = prepareRestore(key, accounts)
                     val (saved, _) = pending
-                    if (saved.accountId.isBlank() || saved.mustChangePassword) return@synchronized pending
+                    if (saved.mustChangePassword) return@synchronized pending
                     if (saved.needsReauth || saved.cookie == null) return@withContext null
                     val network = newNetwork(InstanceAddress.parse(saved.origin), saved.cookie)
                     network.setOnlineVerified(false)
@@ -332,7 +331,7 @@ class ConnectionManager(
                     localRecovery += network
                     return@withContext ActiveConnection(network, FlareTuneApi(network), auth).also { current = it }
                 }
-                // A legacy record has no verified owner. A restricted account must also go online.
+                // A restricted account must go online to complete verification.
                 restoreCaptured(captured)
             }
         }
@@ -369,7 +368,7 @@ class ConnectionManager(
                 result.copy(accountState = "reauthenticate")
             } else result
         } catch (error: ApiFailure) {
-            if (error.httpStatus == 409 && error.code == "account_changed")
+            if (error.httpStatus == 409 && error.code in setOf("ACCOUNT_MISMATCH", "account_changed"))
                 SessionObservation(null, null, "reauthenticate") else null
         }
         currentCoroutineContext().ensureActive()
@@ -425,7 +424,7 @@ class ConnectionManager(
             val api = FlareTuneApi(network)
             api.checkReady()
             val proof = saved.offlineDeviceToken
-            val auth = if (proof == null || saved.accountId.isBlank()) api.restore() else {
+            val auth = if (proof == null) api.restore() else {
                 val observation = api.observeSession(saved.accountId, proof)
                 if (observation.accountState in setOf("disabled", "deleted")) synchronized(lock) {
                     checkTicket(ticket)

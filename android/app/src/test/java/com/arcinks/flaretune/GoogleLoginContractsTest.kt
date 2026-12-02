@@ -51,7 +51,7 @@ class GoogleLoginContractsTest {
     private lateinit var server: MockWebServer
     private lateinit var base: OkHttpClient
     private val token = "G".repeat(43)
-    private val sessionBody = """{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-google","user":{"accountId":"google-acc","username":"guser","displayName":"Google User"}}"""
+    private val sessionBody = """{"ok":true,"data":{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-google","user":{"accountId":"google-acc","username":"guser","displayName":"Google User"}}}"""
 
     @Before
     fun setup() {
@@ -113,8 +113,8 @@ class GoogleLoginContractsTest {
 
     @Test
     fun connectionManagerCheckInstanceAndGoogleExchangeSendExpectedProtocolAndSession() = runBlocking<Unit> {
-        server.enqueue(response("""{"state":"ready"}"""))
-        server.enqueue(response("""{"enabled":true,"nativeEnabled":true}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"enabled":true,"nativeEnabled":true}}"""))
         val store = MemorySessions()
         val manager = ConnectionManager(store, base)
         val ready = manager.checkInstance(server.url("/").toString())
@@ -130,7 +130,7 @@ class GoogleLoginContractsTest {
         val expectedClient = if (BuildConfig.DEBUG) "android-debug" else "android"
         assertEquals("/api/auth/google/status?client=$expectedClient", googleReq.path)
 
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         server.enqueue(
             response(sessionBody).setHeader(
                 "Set-Cookie",
@@ -152,24 +152,24 @@ class GoogleLoginContractsTest {
 
     @Test
     fun optionalGoogleProbeFallsBackOn404And401AndRejects401Exchange() = runBlocking<Unit> {
-        server.enqueue(response("""{"error":"not_found"}""", code = 404))
+        server.enqueue(response("""{"ok":false,"error":"NOT_FOUND","message":"not found"}""", code = 404))
         val manager = ConnectionManager(MemorySessions(), base)
         val probe404 = manager.probeGoogleStatus(server.url("/").toString())
         assertFalse(probe404.googleEnabled)
         assertFalse(probe404.googleNativeEnabled)
 
-        server.enqueue(response("""{"error":"authentication_required"}""", code = 401))
+        server.enqueue(response("""{"ok":false,"error":"UNAUTHORIZED","message":"auth required"}""", code = 401))
         val probe401 = manager.probeGoogleStatus(server.url("/").toString())
         assertFalse(probe401.googleEnabled)
         assertFalse(probe401.googleNativeEnabled)
 
-        server.enqueue(response("""{"enabled":true}"""))
+        server.enqueue(response("""{"ok":true,"data":{"enabled":true}}"""))
         val legacyHost = manager.probeGoogleStatus(server.url("/").toString())
         assertTrue(legacyHost.googleEnabled)
         assertFalse(legacyHost.googleNativeEnabled)
 
-        server.enqueue(response("""{"state":"ready"}"""))
-        server.enqueue(response("""{"error":"google_failed"}""", code = 401))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(response("""{"ok":false,"error":"GOOGLE_FAILED","message":"google failed"}""", code = 401))
         val failure = try {
             manager.loginWithGoogle(server.url("/").toString(), "C".repeat(43), "V".repeat(43))
             null
@@ -184,14 +184,14 @@ class GoogleLoginContractsTest {
     fun optionalGoogleFailureDoesNotChangeReadinessAndPasswordStillAuthenticates() = runBlocking<Unit> {
         val manager = ConnectionManager(MemorySessions(), base)
         val address = server.url("/").toString()
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         manager.checkInstance(address)
         assertEquals(1, server.requestCount)
-        server.enqueue(response("""{"error":"service_unavailable"}""", 503))
+        server.enqueue(response("""{"ok":false,"error":"service_unavailable","message":"unavailable"}""", 503))
         assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) {
             runBlocking { manager.probeGoogleStatus(address) }
         }.failure)
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         server.enqueue(response(sessionBody).setHeader(
             "Set-Cookie", "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure; Max-Age=3600",
         ))
@@ -206,18 +206,18 @@ class GoogleLoginContractsTest {
         try {
             val api = FlareTuneApi(network)
             for (state in listOf("setup_required", "maintenance", "recovery_required")) {
-                server.enqueue(response("""{"state":"$state"}"""))
+                server.enqueue(response("""{"ok":true,"data":{"state":"$state"}}"""))
                 assertEquals(Failure.NOT_READY, assertThrows(ApiFailure::class.java) { api.checkReady() }.failure)
-                server.enqueue(response("""{"error":"$state"}""", 503))
+                server.enqueue(response("""{"ok":false,"error":"$state","message":"not ready"}""", 503))
                 assertEquals(Failure.NOT_READY, assertThrows(ApiFailure::class.java) { api.songs("query", 0) }.failure)
             }
-            server.enqueue(response("""{"state":"recovery_required"}""", 503))
+            server.enqueue(response("""{"ok":false,"error":"recovery_required","message":"recovery"}""", 503))
             assertEquals(Failure.NOT_READY, assertThrows(ApiFailure::class.java) { api.checkReady() }.failure)
-            for (body in listOf("{}", """{"state":"unexpected"}""", """{"state":null}""")) {
+            for (body in listOf("{}", """{"ok":true,"data":{}}""", """{"ok":true,"data":{"state":"unexpected"}}""", """{"ok":true,"data":{"state":null}}""")) {
                 server.enqueue(response(body))
                 assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.checkReady() }.failure)
             }
-            for (body in listOf("{}", """{"error":"service_unavailable"}""", """{"error":"untrusted_state"}""")) {
+            for (body in listOf("{}", """{"ok":false,"error":"service_unavailable"}""", """{"ok":false,"error":"untrusted_state"}""")) {
                 server.enqueue(response(body, 503))
                 assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.songs("query", 0) }.failure)
             }

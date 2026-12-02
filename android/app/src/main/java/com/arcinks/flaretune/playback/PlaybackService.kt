@@ -202,7 +202,7 @@ class PlaybackService : MediaSessionService() {
         val historyTracker = PlayedTrackTracker { song ->
             if (isCurrent()) {
                 runtime.history?.record(song)
-                localSources?.rememberSong(song, player.currentMediaItem?.localConfiguration?.customCacheKey)
+                localSources?.rememberSong(song)
             }
         }
         qualifiedListening = QualifiedListeningTracker { song ->
@@ -241,15 +241,6 @@ class PlaybackService : MediaSessionService() {
             }
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.size() == 1 && events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) return
-                if (events.contains(Player.EVENT_TIMELINE_CHANGED)) {
-                    localSources?.retainPlaybackOccurrences {
-                        buildSet {
-                            for (index in 0 until player.mediaItemCount) {
-                                player.getMediaItemAt(index).localConfiguration?.customCacheKey?.let(::add)
-                            }
-                        }
-                    }
-                }
                 historyTracker.observe(player.currentMediaItem?.song(), player.isPlaying)
                 saveQueue(player)
                 observeListening(player)

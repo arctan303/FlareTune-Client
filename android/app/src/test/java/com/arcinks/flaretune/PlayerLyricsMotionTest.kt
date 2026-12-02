@@ -327,6 +327,39 @@ class PlayerLyricsMotionTest {
         assertEquals("Single-line marquee must keep play button top fixed", shortPlayTop, longPlayTop, 1f)
         assertEquals("Single-line marquee must keep seek bar top fixed", shortSeekTop, longSeekTop, 1f)
     }
+    @Test fun explicitInterludeReusesDotsDuringTheExactRangeOnly() {
+        val sung = listOf(LyricLine("Opening verse", timeSeconds = 2.0, endTimeSeconds = 5.0),
+            LyricLine("After interlude", timeSeconds = 23.0, endTimeSeconds = 26.0))
+        val interludes = listOf(LyricInterlude(9.0, 12.0))
+        assertTrue(computeInterludeUiState(7.0, sung, 0, 0, false, "line").isInterlude)
+        assertFalse(computeInterludeUiState(7.0, sung, 0, 0, false, "line", interludes).isInterlude)
+        val exact = computeInterludeUiState(9.0, sung, 0, 0, false, "line", interludes)
+        assertTrue(exact.isInterlude)
+        assertEquals(9.0, exact.window.startSeconds!!, 0.0)
+        assertEquals(12.0, exact.window.endSeconds!!, 0.0)
+        assertFalse(computeInterludeUiState(12.0, sung, 0, 0, false, "line", interludes).isInterlude)
+
+        lyrics = LyricState(songId = song.id, status = LyricStatus.READY, lines = sung,
+            activeLyricIndex = 0, syncMode = "line", interludes = interludes)
+        var positionMs by mutableStateOf(7000L)
+        rule.mainClock.autoAdvance = false
+        rule.setContent { FlareTuneTheme {
+            NowPlayingScreen(
+                state = PlaybackSnapshot(current, listOf(current), 0, false, positionMs = positionMs, durationMs = 180000),
+                lyricState = lyrics, translationEnabled = false, actions = actions,
+                imageLoader = null, onClose = {}, onQueue = {},
+            )
+        } }
+        settle()
+        rule.onNodeWithTag("player_interlude_dots").assertDoesNotExist()
+        rule.runOnIdle { positionMs = 9900L }
+        settle()
+        rule.onNodeWithTag("player_interlude_dots").assertIsDisplayed()
+        rule.runOnIdle { positionMs = 12000L }
+        settle()
+        rule.onNodeWithTag("player_interlude_dots").assertDoesNotExist()
+    }
+
     @Test fun interludeDotsFollowWebTimingContractAndSeekToStageOnTap() {
         val gapLines = listOf(
             LyricLine(

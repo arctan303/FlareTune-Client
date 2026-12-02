@@ -21,7 +21,7 @@ class SessionContractsTest {
     private lateinit var base: OkHttpClient
     private lateinit var tlsServer: HandshakeCertificates
     private val token = "A".repeat(43)
-    private val sessionBody = """{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-fixture","user":{"accountId":"account-one","username":"listener","displayName":"Listener"}}"""
+    private val sessionBody = """{"ok":true,"data":{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-fixture","user":{"accountId":"account-one","username":"listener","displayName":"Listener"}}}"""
 
     @Before fun setup() {
         val certificate = HeldCertificate.Builder().commonName("localhost").addSubjectAlternativeName("localhost").addSubjectAlternativeName("127.0.0.1").addSubjectAlternativeName("::1").build()
@@ -33,7 +33,7 @@ class SessionContractsTest {
     @After fun teardown() { server.shutdown(); base.dispatcher.executorService.shutdownNow(); base.connectionPool.evictAll() }
     private fun response(body: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(body)
     private fun loginResponses() {
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         server.enqueue(response(sessionBody).setHeader("Set-Cookie",
             "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure; Max-Age=3600; SameSite=Strict"))
     }
@@ -56,7 +56,7 @@ class SessionContractsTest {
         assertEquals(Failure.NETWORK, blocked.failure)
         assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
 
-        server.enqueue(response("""{"authenticated":false}""").setResponseCode(401))
+        server.enqueue(response("""{"ok":true,"data":{"authenticated":false}}""").setResponseCode(401))
         assertEquals(OfflineSessionVerification.UNREACHABLE, restored.verifyRestored(connection))
         assertSame(connection, restored.current)
         assertFalse(store.readAccounts().accounts.single().needsReauth)
@@ -66,7 +66,7 @@ class SessionContractsTest {
         assertEquals("1", probe.getHeader("X-FlareTune-Offline-Device"))
 
         val proof = "a".repeat(64)
-        server.enqueue(response(JSONObject(sessionBody).put("offlineDeviceToken", proof).toString()))
+        server.enqueue(response(JSONObject(sessionBody).apply { getJSONObject("data").put("offlineDeviceToken", proof) }.toString()))
         assertEquals(OfflineSessionVerification.VERIFIED, restored.verifyRestored(connection))
         assertTrue(connection.network.onlineVerified.value)
         assertEquals(proof, store.readAccounts().accounts.single().offlineDeviceToken)
@@ -89,10 +89,10 @@ class SessionContractsTest {
         store.writeAccounts(SavedAccountsSnapshot(listOf(first, second), first.accountKey))
         val restored = ConnectionManager(store, base, onOfflineAccountRevoked = { revocations += it })
         val connection = requireNotNull(restored.restoreLocal())
-        server.enqueue(response("""{"authenticated":false,"offlineAccountState":{"accountId":"account-two","state":"disabled"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"authenticated":false,"offlineAccountState":{"accountId":"account-two","state":"disabled"}}}"""))
         assertEquals(OfflineSessionVerification.UNREACHABLE, restored.verifyRestored(connection))
         assertTrue(revocations.isEmpty())
-        server.enqueue(response("""{"authenticated":false,"offlineAccountState":{"accountId":"account-one","state":"deleted"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"authenticated":false,"offlineAccountState":{"accountId":"account-one","state":"deleted"}}}"""))
         assertEquals(OfflineSessionVerification.REVOKED, restored.verifyRestored(connection))
         assertEquals(listOf(HistoryIdentity(origin, "account-one")), revocations)
         assertFalse(connection.network.isActive)
@@ -109,7 +109,7 @@ class SessionContractsTest {
         store.writeAccounts(SavedAccountsSnapshot(listOf(saved), saved.accountKey))
         val restored = ConnectionManager(store, base, onOfflineAccountRevoked = { error("Unexpected media revocation") })
         val connection = requireNotNull(restored.restoreLocal())
-        server.enqueue(response("""{"authenticated":false,"offlineAccountState":{"accountId":"account-one","state":"reauthenticate"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"authenticated":false,"offlineAccountState":{"accountId":"account-one","state":"reauthenticate"}}}"""))
         assertEquals(OfflineSessionVerification.REAUTHENTICATE, restored.verifyRestored(connection))
         assertNull(restored.restoreLocal())
         assertTrue(store.readAccounts().accounts.single().needsReauth)
@@ -123,18 +123,18 @@ class SessionContractsTest {
         fun start(record: SavedAccount) = manager(store.also { it.writeAccounts(SavedAccountsSnapshot(listOf(record), key)) })
         val stillUsable = start(usable)
         val active = requireNotNull(stillUsable.restoreLocal())
-        server.enqueue(response("""{"authenticated":false}"""))
+        server.enqueue(response("""{"ok":true,"data":{"authenticated":false}}"""))
         assertEquals(OfflineSessionVerification.UNREACHABLE, stillUsable.verifyRestored(active))
         assertSame(active, stillUsable.current)
 
         val expired = start(usable.copy(cookie = "$SESSION_COOKIE_NAME=$token; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure"))
         val local = requireNotNull(expired.restoreLocal())
-        server.enqueue(response("""{"authenticated":false}"""))
-        server.enqueue(response("""{"state":"maintenance"}""").setResponseCode(503))
+        server.enqueue(response("""{"ok":true,"data":{"authenticated":false}}"""))
+        server.enqueue(response("""{"ok":false,"error":"maintenance","details":{"state":"maintenance"}}""").setResponseCode(503))
         assertEquals(OfflineSessionVerification.UNREACHABLE, expired.verifyRestored(local))
         assertSame(local, expired.current)
-        server.enqueue(response("""{"authenticated":false}"""))
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"authenticated":false}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         assertEquals(OfflineSessionVerification.REAUTHENTICATE, expired.verifyRestored(local))
         assertNull(expired.current)
         assertTrue(store.readAccounts().accounts.single().needsReauth)
@@ -164,11 +164,11 @@ class SessionContractsTest {
     }
 
     @Test fun fixtureHttpsAndSharedClientCanReadPublicStatus() {
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         val network = SessionNetwork(InstanceAddress.parse(server.url("/").toString()), baseClient = base)
         network.apiClient.newCall(Request.Builder().url(server.url("/api/instance/status")).build()).execute().use {
             assertEquals(200, it.code)
-            assertEquals("ready", JSONObject(it.body!!.string()).getString("state"))
+            assertEquals("ready", JSONObject(it.body!!.string()).getJSONObject("data").getString("state"))
         }
     }
     @Test fun rootAddressRequiresHttpsAndNoEmbeddedCredentials() {
@@ -191,8 +191,8 @@ class SessionContractsTest {
         assertEquals(connection.network.address.origin, login.getHeader("Origin"))
         assertEquals("FlareTune", login.getHeader("X-Requested-With"))
         assertEquals("only-in-request", JSONObject(login.body.readUtf8()).getString("password"))
-        assertNotNull(store.saved)
-        assertFalse(store.saved.toString().contains("only-in-request"))
+        assertNotNull(store.activeAccount())
+        assertFalse(store.readAccounts().toString().contains("only-in-request"))
 
         server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 0-3/4").setBody("wave"))
         connection.network.mediaClient.newCall(Request.Builder().url(server.url("/media/song"))
@@ -223,7 +223,7 @@ class SessionContractsTest {
     @Test fun apiRedirectCannotForwardLoginPassword() = runBlocking<Unit> {
         val other = MockWebServer().apply { useHttps(tlsServer.sslSocketFactory(), false); start() }
         try {
-            server.enqueue(response("""{"state":"ready"}"""))
+            server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
             server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", other.url("/steal")))
             val store = MemorySessions()
             val error = assertThrows(ApiFailure::class.java) {
@@ -231,7 +231,7 @@ class SessionContractsTest {
             }
             assertEquals(Failure.REQUEST, error.failure)
             assertEquals(0, other.requestCount)
-            assertNull(store.saved)
+            assertNull(store.activeAccount())
         } finally { other.shutdown() }
     }
 
@@ -252,20 +252,23 @@ class SessionContractsTest {
         loginResponses()
         val connection = manager().login(server.url("/").toString(), "listener", "temporary")
         repeat(2) { server.takeRequest(5, TimeUnit.SECONDS) }
-        server.enqueue(response("""{"code":200,"data":{"songs":[{"id":"one","title":"Song","artist":"Artist","duration":12,"audio_url":"song.mp3","cover_url":null},{"id":"invalid","audio_url":null}],"hasMore":true}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"tracks":[{"id":"one","title":"Song","artist":"Artist","duration":12,"mediaUrl":"song.mp3","coverUrl":null},{"id":"unavailable","title":"Unavailable","mediaUrl":null}],"hasMore":true}}"""))
         val page = connection.api.songs("", 50)
-        assertEquals(1, page.songs.size)
-        assertEquals(server.url("/media/song.mp3").toString(), page.songs.single().audioUrl)
-        assertNull(page.songs.single().coverUrl)
+        assertEquals(2, page.songs.size)
+        assertEquals(server.url("/media/song.mp3").toString(), page.songs.first().audioUrl)
+        assertNull(page.songs.first().coverUrl)
+        assertFalse(page.songs.last().canPlay)
         assertEquals(100, page.nextOffset)
         assertTrue(page.hasMore)
         val collection = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/api/tracks", collection.requestUrl!!.encodedPath)
         assertEquals("2", collection.requestUrl!!.queryParameter("page"))
         assertEquals("50", collection.requestUrl!!.queryParameter("limit"))
         assertEquals("account-one", collection.getHeader("X-FlareTune-Expected-Account"))
-        server.enqueue(response("""{"code":200,"data":{"songs":[],"hasMore":false}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"tracks":[],"hasMore":false}}"""))
         connection.api.songs("a & 中文", 100)
         val search = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/api/tracks/search", search.requestUrl!!.encodedPath)
         assertEquals("a & 中文", search.requestUrl!!.queryParameter("q"))
         assertEquals("100", search.requestUrl!!.queryParameter("offset"))
     }
@@ -274,16 +277,17 @@ class SessionContractsTest {
         val store = MemorySessions()
         loginResponses()
         manager(store).login(server.url("/").toString(), "listener", "temporary")
-        val saved = store.saved
+        val saved = store.readAccounts()
         server.enqueue(MockResponse().setResponseCode(503).setBody("{}"))
         val offline = manager(store)
         assertThrows(ApiFailure::class.java) { runBlocking { offline.restore() } }
         assertNull(offline.current)
-        assertEquals(saved, store.saved)
-        server.enqueue(response("""{"state":"ready"}"""))
-        server.enqueue(response("""{"authenticated":false}"""))
+        assertEquals(saved, store.readAccounts())
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"authenticated":false}}"""))
         assertNull(manager(store).restore())
-        assertNull(store.saved)
+        assertTrue(store.readAccounts().accounts.single().needsReauth)
+        assertNull(store.activeCookie())
     }
 
     @Test fun logoutRetiresOldNetworkAndRevokesWithCsrf() = runBlocking<Unit> {
@@ -295,7 +299,7 @@ class SessionContractsTest {
         server.enqueue(response("""{"ok":true}"""))
         manager.logout()
         assertNull(manager.current)
-        assertNull(store.saved)
+        assertTrue(store.readAccounts().accounts.isEmpty())
         assertFalse(old.network.isActive)
         val logout = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/auth/logout", logout.path)
@@ -306,7 +310,7 @@ class SessionContractsTest {
 
     @Test fun lateLoginCannotCommitAfterLogout() = runBlocking<Unit> {
         supervisorScope {
-            server.enqueue(response("""{"state":"ready"}"""))
+            server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
             server.enqueue(response(sessionBody).setHeader("Set-Cookie",
                 "$SESSION_COOKIE_NAME=$token; Path=/; Secure; HttpOnly; Max-Age=3600").setBodyDelay(350, TimeUnit.MILLISECONDS))
             val store = MemorySessions()
@@ -317,7 +321,7 @@ class SessionContractsTest {
             manager.logout()
             try { pending.await(); fail("Retired login was accepted") } catch (error: ApiFailure) { assertEquals(Failure.RETIRED, error.failure) }
             assertNull(manager.current)
-            assertNull(store.saved)
+            assertTrue(store.readAccounts().accounts.isEmpty())
         }
     }
 
@@ -329,7 +333,7 @@ class SessionContractsTest {
             manager(store).login(server.url("/").toString(), "listener", "temporary")
             repeat(2) { server.takeRequest(5, TimeUnit.SECONDS) }
             val restoring = manager(store)
-            server.enqueue(response("""{"state":"ready"}"""))
+            server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
             server.enqueue(response(sessionBody).setBodyDelay(350, TimeUnit.MILLISECONDS))
             val pending = async(Dispatchers.IO) { restoring.restore() }
             assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
@@ -338,7 +342,7 @@ class SessionContractsTest {
             try { pending.await(); fail("Restore revived a logged-out session") }
             catch (error: ApiFailure) { assertEquals(Failure.RETIRED, error.failure) }
             assertNull(restoring.current)
-            assertNull(store.saved)
+            assertTrue(store.readAccounts().accounts.isEmpty())
         }
     }
 
@@ -374,7 +378,7 @@ class SessionContractsTest {
             val pending = async(Dispatchers.IO) { manager.changePassword("temporary", "replacement") }
             try {
                 assertTrue(completedResponse.await(5, TimeUnit.SECONDS))
-                server.enqueue(response("""{"state":"ready"}"""))
+                server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
                 server.enqueue(response(sessionBody.replace("account-one", "account-two").replace("listener", "second"))
                     .setHeader("Set-Cookie", "$SESSION_COOKIE_NAME=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB; Path=/; HttpOnly; Secure; Max-Age=3600"))
                 val newer = manager.login(server.url("/").toString(), "second", "another-password")
@@ -385,7 +389,7 @@ class SessionContractsTest {
                 assertEquals("account-two", newer.auth.account.id)
                 assertTrue(newer.network.isActive)
                 assertFalse(old.network.isActive)
-                assertTrue(store.saved!!.cookie.contains("B".repeat(43)))
+                assertTrue(store.activeCookie()!!.contains("B".repeat(43)))
             } finally { releaseOldResponse.countDown() }
         }
     }
@@ -406,16 +410,16 @@ class SessionContractsTest {
         val newer = manager.login(server.url("/").toString(), "listener", "temporary")
         pending.await()
         assertSame(newer, manager.current)
-        assertNotNull(store.saved)
+        assertNotNull(store.activeAccount())
     }
 
     private fun secondLoginResponses() {
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         server.enqueue(response(sessionBody.replace("account-one", "account-two").replace("listener", "second"))
             .setHeader("Set-Cookie", "$SESSION_COOKIE_NAME=${"B".repeat(43)}; Path=/; HttpOnly; Secure; Max-Age=3600"))
     }
     private fun restoreResponses(body: String = sessionBody) {
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         server.enqueue(response(body))
     }
 
@@ -453,7 +457,7 @@ class SessionContractsTest {
         val firstKey = manager.activeAccountKey!!
         secondLoginResponses(); manager.login(server.url("/").toString(), "second", "another-password")
         val secondKey = manager.activeAccountKey!!
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         server.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
         assertNull(manager.switchAccount(firstKey))
         assertNull(manager.current)
@@ -486,7 +490,7 @@ class SessionContractsTest {
             secondLoginResponses(); manager.login(server.url("/").toString(), "second", "another-password")
             val secondKey = manager.activeAccountKey!!
             repeat(4) { server.takeRequest(5, TimeUnit.SECONDS) }
-            server.enqueue(response("""{"state":"ready"}"""))
+            server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
             server.enqueue(response(sessionBody).setBodyDelay(350, TimeUnit.MILLISECONDS))
             val older = async(Dispatchers.IO) { manager.switchAccount(firstKey) }
             assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
@@ -525,7 +529,7 @@ class SessionContractsTest {
             val manager = manager(store)
             loginResponses(); manager.login(server.url("/").toString(), "listener", "temporary")
             val firstKey = manager.activeAccountKey!!
-            other.enqueue(response("""{"state":"ready"}"""))
+            other.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
             other.enqueue(response(sessionBody).setHeader("Set-Cookie",
                 "$SESSION_COOKIE_NAME=${"B".repeat(43)}; Path=/; HttpOnly; Secure; Max-Age=3600"))
             manager.login(other.url("/").toString(), "listener", "temporary")
@@ -582,24 +586,6 @@ class SessionContractsTest {
         assertNull(memory.readAccounts().accounts.single().cookie)
     }
 
-    @Test fun migratedLegacyAccountGetsCanonicalIdentityAndExpiredReauthLeavesNoPlaceholder() = runBlocking<Unit> {
-        val store = MemorySessions()
-        store.saved = SavedConnection(InstanceAddress.parse(server.url("/").toString()).origin,
-            "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure; Max-Age=3600")
-        val manager = manager(store)
-        val legacyKey = store.readAccounts().activeAccountKey!!
-        server.enqueue(response("""{"state":"ready"}"""))
-        server.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
-        assertNull(manager.restore())
-        assertTrue(manager.savedAccounts.single().needsReauth)
-        loginResponses()
-        val active = manager.login(server.url("/").toString(), "listener", "temporary")
-        assertEquals("account-one", active.auth.account.id)
-        assertEquals(1, manager.savedAccounts.size)
-        assertNotEquals(legacyKey, manager.activeAccountKey)
-        assertEquals("account-one", store.readAccounts().accounts.single().accountId)
-    }
-
     @Test fun removingSavedAccountDuringUnfinishedLoginCannotRecreateItsCredential() = runBlocking<Unit> {
         supervisorScope {
             val store = MemorySessions()
@@ -608,7 +594,7 @@ class SessionContractsTest {
             val firstKey = manager.activeAccountKey!!
             repeat(2) { server.takeRequest(5, TimeUnit.SECONDS) }
             manager.beginAddAccount()
-            server.enqueue(response("""{"state":"ready"}"""))
+            server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
             server.enqueue(response(sessionBody).setHeader("Set-Cookie",
                 "$SESSION_COOKIE_NAME=$token; Path=/; Secure; HttpOnly; Max-Age=3600").setBodyDelay(350, TimeUnit.MILLISECONDS))
             val pending = async(Dispatchers.IO) { manager.login(server.url("/").toString(), "listener", "temporary") }
@@ -822,17 +808,11 @@ class SessionContractsTest {
 
 class MemorySessions : SessionStore {
     private var snapshot = SavedAccountsSnapshot()
-    var saved: SavedConnection?
-        @Synchronized get() = read()
-        @Synchronized set(value) {
-            snapshot = value?.let { SavedAccount.legacy(it) }?.let { SavedAccountsSnapshot(listOf(it), it.accountKey) }
-                ?: SavedAccountsSnapshot()
-        }
     override var lastOrigin: String = ""
-    @Synchronized override fun read(): SavedConnection? = snapshot.accounts.find {
+    @Synchronized fun activeAccount(): SavedAccount? = snapshot.accounts.find {
         it.accountKey == snapshot.activeAccountKey && !it.needsReauth
-    }?.let { row -> row.cookie?.let { SavedConnection(row.origin, it) } }
-    override fun write(connection: SavedConnection) { saved = connection }
+    }
+    @Synchronized fun activeCookie(): String? = activeAccount()?.cookie
     @Synchronized override fun clear() { snapshot = SavedAccountsSnapshot() }
     @Synchronized override fun readAccounts() = snapshot
     @Synchronized override fun writeAccounts(snapshot: SavedAccountsSnapshot) { this.snapshot = snapshot }

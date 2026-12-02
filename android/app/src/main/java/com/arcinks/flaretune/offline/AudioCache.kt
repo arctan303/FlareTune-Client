@@ -20,10 +20,21 @@ import java.io.File
 import java.io.IOException
 import java.util.TreeSet
 
-internal fun String.strongAudioTag(): String? = takeIf {
-    length in 3..258 && first() == '"' && last() == '"' &&
-        substring(1, lastIndex).all { ch -> ch.code == 0x21 || ch.code in 0x23..0x7e }
+internal fun String.validRecordingVersion(): String? = trim().takeIf {
+    it.length in 1..256 && it.none { ch -> ch.code < 0x20 || ch.code == 0x7f }
 }
+
+internal fun normalizeEtagValue(raw: String): String = raw.trim().let {
+    if (it.length >= 2 && it.first() == '"' && it.last() == '"') it.substring(1, it.lastIndex) else it
+}
+
+internal fun etagMatches(etagHeader: String?, expectedVersion: String): Boolean {
+    val actual = etagHeader?.trim()?.takeIf { it.isNotEmpty() && !it.startsWith("W/") } ?: return false
+    return actual == expectedVersion || normalizeEtagValue(actual) == normalizeEtagValue(expectedVersion)
+}
+
+internal fun ifMatchHeader(version: String): String =
+    if (version.length >= 2 && version.first() == '"' && version.last() == '"') version else "\"$version\""
 
 /** A restored queue entry without a resolved online or local media source. */
 internal fun Uri.pendingPlaybackSongId(): String? {
@@ -184,9 +195,9 @@ internal fun versionedUpstream(
     object : DataSource by upstream {
         override fun open(dataSpec: DataSpec): Long {
             if (!originMatches(dataSpec.uri)) throw IOException("Unsupported media origin")
-            val size = upstream.open(dataSpec.withAdditionalHeaders(mapOf("If-Match" to version, "Accept-Encoding" to "identity")))
+            val size = upstream.open(dataSpec.withAdditionalHeaders(mapOf("If-Match" to ifMatchHeader(version), "Accept-Encoding" to "identity")))
             val etag = upstream.responseHeaders.entries.firstOrNull { it.key.equals("ETag", true) }?.value?.singleOrNull()
-            if (upstream.uri?.let(originMatches) != true || etag != version) {
+            if (upstream.uri?.let(originMatches) != true || !etagMatches(etag, version)) {
                 upstream.close()
                 throw IOException("Media version changed")
             }

@@ -70,7 +70,7 @@ class SessionNetwork(
             val sameOrigin = address.sameOrigin(response.request.url)
             val markedMediaConflict = response.request.url.encodedPath.startsWith("/media/") &&
                 (expectedAccount != null || request.header("X-FlareTune-Expected-Account") != null) &&
-                response.header("X-FlareTune-Session-State") == "account_changed"
+                response.header("X-FlareTune-Session-State") in setOf("account_changed", "ACCOUNT_MISMATCH")
             val identityChanged = sameOrigin && response.code == 409 &&
                 (markedMediaConflict || isAccountChanged(response))
             val invalidSession = !verification && sameOrigin &&
@@ -121,5 +121,6 @@ private object PlaybackRequest
 
 private fun isAccountChanged(response: okhttp3.Response): Boolean = try {
     val body = JSONObject(response.peekBody(4096).string())
-    body.opt("error") == "account_changed" || body.opt("code") == "account_changed"
+    body.opt("error") in setOf("ACCOUNT_MISMATCH", "account_changed") ||
+        body.opt("code") in setOf("ACCOUNT_MISMATCH", "account_changed")
 } catch (_: Exception) { false }

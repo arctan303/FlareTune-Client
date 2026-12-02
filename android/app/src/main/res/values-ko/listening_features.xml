@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ft_artist_photo_credit">사진 제공 %1$s</string>
+    <string name="ft_artist_photo_original">위키미디어 공용 원본</string>
+    <string name="ft_artist_photo_license">%1$s 라이선스</string>
     <string name="ft_listening_play_playlist">재생목록 재생</string>
     <string name="ft_listening_shuffle_playlist">재생목록 셔플</string>
     <string name="ft_listening_add_songs">곡 추가</string>
@@ -56,6 +59,7 @@
     <string name="ft_listening_unfavorite">즐겨찾기 해제</string>
     <string name="ft_listening_playlist_limit">재생목록은 최대 50개까지 만들 수 있습니다. 사용하지 않는 재생목록을 삭제하거나 기존 재생목록을 선택하세요.</string>
     <string name="ft_listening_playlist_song_limit">재생목록에는 최대 500곡을 저장할 수 있습니다. 곡을 일부 제거한 후 추가하세요.</string>
+    <string name="ft_listening_external_track_batch_limit">아직 저장하지 않은 외부 소스 곡은 한 번에 최대 6곡까지 추가할 수 있습니다.</string>
     <string name="ft_listening_image_upload_limit">커버 업로드 횟수가 너무 많습니다. 잠시 후 다시 시도하세요.</string>
     <string name="ft_listening_image_too_large">이미지가 너무 큽니다. 더 작은 이미지를 선택하세요.</string>
     <string name="ft_sort_label">정렬</string>
@@ -106,4 +110,8 @@
     <string name="ft_quick_shuffle">셔플</string>
     <string name="ft_quick_enqueue">대기열에 추가</string>
     <string name="ft_random_change_batch">추천 곡 새로 고침</string>
+    <string name="ft_availability_source_disabled">소스가 비활성화됨</string>
+    <string name="ft_availability_auth_expired">소스 인증이 만료됨</string>
+    <string name="ft_availability_temporarily_unavailable">일시적으로 사용할 수 없음</string>
+    <string name="ft_availability_deleted">소스에서 삭제됨</string>
 </resources>

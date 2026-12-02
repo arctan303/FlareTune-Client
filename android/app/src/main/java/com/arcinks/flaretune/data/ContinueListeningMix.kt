@@ -2,12 +2,11 @@ package com.arcinks.flaretune.data
 
 import com.arcinks.flaretune.model.RankedSong
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.model.isYouTube
 import kotlin.math.ln
 import kotlin.random.Random
 
-/** Display names are not identities: separate recordings/editions keep their stable IDs. */
-private fun Song.mixIdentity() = (if (isYouTube) "youtube" else source?.takeIf { it.isNotBlank() } ?: "local") to id
+/** Opaque server track IDs uniquely identify each source recording. */
+private fun Song.mixIdentity() = id
 
 /** Weighted sampling without replacement; count growth is dampened so older hits cannot monopolize. */
 private fun <T> weightedOrder(values: List<T>, random: Random, weight: (T, Int) -> Double): List<T> =
@@ -42,7 +41,7 @@ internal fun buildContinueListeningMix(
     repeat(limit - quotas.sum()) { quotas[remainders[it]]++ }
     val positions = IntArray(pools.size)
     val picked = mutableListOf<Song>()
-    val seen = mutableSetOf<Pair<String, String>>()
+    val seen = mutableSetOf<String>()
     fun takeNext(bucket: Int): Boolean {
         while (positions[bucket] < pools[bucket].size) {
             val song = pools[bucket][positions[bucket]++]

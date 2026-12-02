@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">FT 音楽</string>
     <string name="ft_restoring">セッションを復元中…</string>
     <string name="ft_connect_title">あなたの音楽とつながる。</string>
     <string name="ft_connect_subtitle">お使いの FlareTune インスタンスにログインして、音楽を聴き始めましょう。</string>

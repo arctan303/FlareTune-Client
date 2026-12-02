@@ -14,12 +14,10 @@ internal fun JSONObject.readSongRelations(songId: String): SongRelations {
         else -> throw IllegalArgumentException("Invalid relation value")
     }
     val source = text(this, "source")
-    val external = source == "youtube" || songId.startsWith("yt:")
     fun artistId(value: String?): String? {
         if (value == null) return null
-        val normalized = if (external && value.startsWith("UC")) "yt:artist:" + value else value
-        require(external && validYouTubeArtistReference(normalized)) { "Invalid artist reference" }
-        return normalized
+        require(validOpaqueEntityId(value)) { "Invalid artist reference" }
+        return value
     }
     val rows = when (val value = opt("artists")) {
         null, JSONObject.NULL -> null
@@ -30,8 +28,7 @@ internal fun JSONObject.readSongRelations(songId: String): SongRelations {
     val artists = if (rows == null) emptyList() else (0 until rows.length()).map { index ->
         val row = rows.opt(index) as? JSONObject ?: throw IllegalArgumentException("Invalid artist reference")
         val name = text(row, "name") ?: throw IllegalArgumentException("Missing artist name")
-        // Local artist routes are names, while external routes use the actual opaque ID.
-        SongArtist(if (external) artistId(text(row, "id")) else null, name)
+        SongArtist(artistId(text(row, "id")), name)
     }.distinctBy { it.id to it.name }
     val result = SongRelations(source, artists, artistId(text(this, "artistId")), text(this, "albumId"))
     require(validSongRelations(songId, result)) { "Invalid relation metadata" }
@@ -40,12 +37,12 @@ internal fun JSONObject.readSongRelations(songId: String): SongRelations {
 
 internal fun validSongRelations(songId: String, relations: SongRelations): Boolean {
     fun validName(name: String) = name.isNotBlank() && name.length <= 300 && name.none { it.code < 32 || it.code == 127 }
+    if (songId.isBlank()) return false
     if (relations.source != null && !relations.source.matches(Regex("[A-Za-z0-9_-]{1,64}"))) return false
-    val external = relations.source == "youtube" || songId.startsWith("yt:")
     if (relations.artists.size > 50 || relations.artists.any { !validName(it.name) ||
-            (it.id != null && (!external || !validYouTubeArtistReference(it.id))) }) return false
-    if (relations.artistId != null && (!external || !validYouTubeArtistReference(relations.artistId))) return false
-    return relations.albumId == null || if (external) validYouTubeAlbumReference(relations.albumId) else validLocalAlbumReference(relations.albumId)
+            (it.id != null && !validOpaqueEntityId(it.id)) }) return false
+    if (relations.artistId != null && !validOpaqueEntityId(relations.artistId)) return false
+    return relations.albumId == null || validOpaqueEntityId(relations.albumId)
 }
 
 internal fun JSONObject.putSongRelations(songId: String, relations: SongRelations): JSONObject = apply {

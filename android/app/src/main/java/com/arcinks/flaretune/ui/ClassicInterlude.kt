@@ -1,5 +1,6 @@
 package com.arcinks.flaretune.ui
 
+import com.arcinks.flaretune.model.LyricInterlude
 import com.arcinks.flaretune.model.LyricLine
 import kotlin.math.max
 
@@ -149,8 +150,9 @@ internal fun resolveInterludeWindow(
     activeIndex: Int,
     lineIndex: Int,
     syncMode: String,
+    interludes: List<LyricInterlude> = emptyList(),
 ): InterludeWindow {
-    if (lines.isEmpty()) return InterludeWindow()
+    if (lineIndex !in lines.indices) return InterludeWindow()
     val normalizedSync = if (syncMode in setOf("word", "line", "none")) syncMode else "line"
     if (normalizedSync == "none") return InterludeWindow()
 
@@ -159,14 +161,29 @@ internal fun resolveInterludeWindow(
     val hasValidTime = currentTimeSeconds.isFinite() && currentTimeSeconds >= 0.0
     val isBeforeFirstVocal = (activeIndex < 0 || (lineIndex == 0 && activeIndex == 0)) &&
         hasValidTime && introBoundary != null && currentTimeSeconds < introBoundary
-    if (isBeforeFirstVocal && lineIndex == 0) {
-        return resolveIntroWindow(firstLine, normalizedSync)
+    if (isBeforeFirstVocal && lineIndex != 0 || !isBeforeFirstVocal && lineIndex != activeIndex) {
+        return InterludeWindow()
     }
 
-    if (lineIndex == activeIndex && lineIndex in 0 until lines.lastIndex) {
-        return resolveBetweenLinesWindow(lines[lineIndex], lines[lineIndex + 1], normalizedSync)
+    val currentLine = lines[lineIndex]
+    val nextLine = lines.getOrNull(lineIndex + 1)
+    if (interludes.isNotEmpty()) {
+        val explicit = interludes.firstOrNull { currentTimeSeconds >= it.timeSeconds && currentTimeSeconds < it.endTimeSeconds }
+        if (explicit != null) return InterludeWindow(
+            kind = if (isBeforeFirstVocal) InterludeKind.INTRO else InterludeKind.BETWEEN_LINES,
+            startSeconds = explicit.timeSeconds,
+            endSeconds = explicit.endTimeSeconds,
+            durationSeconds = explicit.endTimeSeconds - explicit.timeSeconds,
+        )
+
+        val gapStart = if (isBeforeFirstVocal) 0.0 else firstVocalStart(currentLine)
+        val gapEnd = if (isBeforeFirstVocal) introBoundary else nextLine?.let(::firstVocalStart)
+        if (gapStart != null && gapEnd != null && interludes.any { it.endTimeSeconds > gapStart && it.timeSeconds < gapEnd }) {
+            return InterludeWindow()
+        }
     }
-    return InterludeWindow()
+    return if (isBeforeFirstVocal) resolveIntroWindow(firstLine, normalizedSync)
+    else nextLine?.let { resolveBetweenLinesWindow(currentLine, it, normalizedSync) } ?: InterludeWindow()
 }
 
 private fun stageTimesSeconds(window: InterludeWindow): List<Double>? {
@@ -222,7 +239,7 @@ internal fun interludeUiFromWindow(
             else -> InterludeDotFillState.PENDING
         }
     }
-    val seekTargets = ends.map { it + 0.05 }
+    val seekTargets = ends.map { minOf(it + 0.05, it + (end - it) / 2) }
     return InterludeUiState(
         isInterlude = true,
         stage = stage,
@@ -241,9 +258,10 @@ internal fun computeInterludeUiState(
     lineIndex: Int,
     userScrolling: Boolean,
     syncMode: String,
+    interludes: List<LyricInterlude> = emptyList(),
 ): InterludeUiState {
     if (userScrolling) return InterludeUiState()
     val validTime = if (currentTimeSeconds.isFinite() && currentTimeSeconds >= 0.0) currentTimeSeconds else 0.0
-    val window = resolveInterludeWindow(validTime, lines, activeIndex, lineIndex, syncMode)
+    val window = resolveInterludeWindow(validTime, lines, activeIndex, lineIndex, syncMode, interludes)
     return interludeUiFromWindow(validTime, window)
 }

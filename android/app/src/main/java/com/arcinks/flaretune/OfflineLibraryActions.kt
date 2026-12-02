@@ -98,7 +98,7 @@ internal fun resolveDownloadTarget(
     connected: Boolean,
 ): List<Song> = when (target) {
     is DownloadTarget.Track -> listOf(
-        if (connected && OfflineMediaRepository.isSelfHosted(target.song)) owner.api.song(target.song.id) else target.song,
+        if (connected && OfflineMediaRepository.supportsOffline(target.song)) owner.api.song(target.song.id) else target.song,
     )
     is DownloadTarget.Album -> if (connected) owner.api.album(target.album.id).songs else ui.offline.playableSongs.filter { song ->
         if (song.albumId != null) song.albumId == target.album.id else song.album == target.album.title && song.artist == target.album.artist

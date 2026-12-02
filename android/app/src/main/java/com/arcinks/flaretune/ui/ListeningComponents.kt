@@ -88,6 +88,7 @@ import coil.ImageLoader
 import coil.compose.AsyncImage
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.PlayedCollectionType
+import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
@@ -782,16 +783,19 @@ private fun UnifiedSongSectionListContent(
                 columnSongs.forEachIndexed { rowIdx, song ->
                     val flatIndex = colIdx * safeRows + rowIdx
                     val current = song.id == currentSongId
+                    val unplayableSub = if (song.availability.isAvailable) null else song.unavailableSubtitle()
                     SongRow(
                         song = song,
                         imageLoader = loader,
                         current = current,
                         playing = playing,
                         buffering = current && buffering,
+                        clickEnabled = song.canPlay || song.availability.isAvailable,
                         horizontalPadding = 6.dp,
                         selectionActive = selectionActive,
                         selected = song.id in selectedIds,
                         onLongClick = onLongSelect?.let { { it(song) } },
+                        subtitleOverride = unplayableSub,
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .testTag(tagPrefix + song.id),
@@ -2269,4 +2273,19 @@ private class MarqueeFadeBrushCache {
             1f to Color.Black.copy(alpha = 1f - rightStrength),
         ).also { cached = it }
     }
+}
+
+internal fun Song.availabilityStatusRes(defaultRes: Int = R.string.ft_listening_unplayable): Int =
+    when (availability.status) {
+        AvailabilityStatus.SOURCE_DISABLED -> R.string.ft_availability_source_disabled
+        AvailabilityStatus.AUTH_EXPIRED -> R.string.ft_availability_auth_expired
+        AvailabilityStatus.TEMPORARILY_UNAVAILABLE -> R.string.ft_availability_temporarily_unavailable
+        AvailabilityStatus.DELETED -> R.string.ft_availability_deleted
+        AvailabilityStatus.AVAILABLE -> defaultRes
+    }
+
+@Composable
+internal fun Song.unavailableSubtitle(defaultRes: Int = R.string.ft_listening_unplayable): String {
+    val label = stringResource(availabilityStatusRes(defaultRes))
+    return listOfNotNull(artist.takeIf { it.isNotBlank() }, label).joinToString(" · ")
 }

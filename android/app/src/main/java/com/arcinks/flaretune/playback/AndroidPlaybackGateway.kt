@@ -17,8 +17,11 @@ import coil.ImageLoader
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.LyricsCoordinator
+import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SongRelations
+import com.arcinks.flaretune.model.TrackAvailability
+import com.arcinks.flaretune.model.TrackCapabilities
 import com.arcinks.flaretune.model.relations
 import com.arcinks.flaretune.offline.OfflineMediaRepository
 import com.arcinks.flaretune.data.readSongRelations
@@ -235,7 +238,7 @@ internal const val EXTRA_ORIGINAL_ARTIST = "original_artist"
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 internal fun Song.item(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(audioUrl)
-    .setCustomCacheKey(OfflineMediaRepository.mediaKey(this) ?: OfflineMediaRepository.legacyPlaybackOccurrence(this))
+    .setCustomCacheKey(OfflineMediaRepository.playbackMediaKey(this))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
         .setArtworkUri(coverUrl?.let(Uri::parse))
         .setExtras(Bundle().apply {
@@ -263,25 +266,59 @@ internal fun MediaItem.song(): Song {
     } else {
         mediaMetadata.artist?.toString() ?: ""
     }
-    return Song(mediaId, rawTitle,
-        rawArtist, mediaMetadata.albumTitle?.toString() ?: "",
-        extras?.getDouble("duration_seconds") ?: 0.0,
-        extras?.getString("audio_url") ?: "", mediaMetadata.artworkUri?.toString(),
-        extras?.getString("language"), links.source, links.artists, links.artistId, links.albumId,
-        audioVersion = extras?.getString("audio_version"),
+    return Song(
+        id = mediaId,
+        title = rawTitle,
+        artist = rawArtist,
+        album = mediaMetadata.albumTitle?.toString() ?: "",
+        durationSeconds = extras?.getDouble("duration_seconds") ?: 0.0,
+        audioUrl = extras?.getString("audio_url") ?: "",
+        coverUrl = mediaMetadata.artworkUri?.toString(),
+        language = extras?.getString("language"),
+        source = links.source,
+        artists = links.artists,
+        artistId = links.artistId,
+        albumId = links.albumId,
+        mediaType = extras?.getString("media_type") ?: "audio",
+        recordingVersion = extras?.getString("recording_version"),
+        capabilities = extras?.readCapabilities() ?: TrackCapabilities(),
+        availability = extras?.readAvailability() ?: TrackAvailability(),
         audioSizeBytes = extras?.getLong("audio_size_bytes")?.takeIf { it > 0 },
         audioSha256 = extras?.getString("audio_sha256"),
         trackGainDb = extras?.finiteDouble("track_gain_db"),
         trackPeak = extras?.finiteDouble("track_peak"),
+        trackNumber = extras?.getInt("track_number", -1)?.takeIf { it >= 0 },
+        discNumber = extras?.getInt("disc_number", -1)?.takeIf { it >= 0 },
     )
 }
 
 internal fun Bundle.putAudioFields(song: Song) {
-    putString("audio_version", song.audioVersion)
+    putString("media_type", song.mediaType)
+    putString("recording_version", song.recordingVersion)
+    putBoolean("cap_stream", song.capabilities.stream)
+    putBoolean("cap_seek", song.capabilities.seek)
+    putBoolean("cap_cacheable", song.capabilities.cacheable)
+    putBoolean("cap_offline", song.capabilities.offline)
+    putString("availability_status", song.availability.status.wire)
+    putString("availability_reason", song.availability.reason)
     song.audioSizeBytes?.let { putLong("audio_size_bytes", it) }
     putString("audio_sha256", song.audioSha256)
     song.trackGainDb?.let { putDouble("track_gain_db", it) }
     song.trackPeak?.let { putDouble("track_peak", it) }
+    song.trackNumber?.let { putInt("track_number", it) }
+    song.discNumber?.let { putInt("disc_number", it) }
 }
+
+internal fun Bundle.readCapabilities(): TrackCapabilities = TrackCapabilities(
+    stream = getBoolean("cap_stream", true),
+    seek = getBoolean("cap_seek", true),
+    cacheable = getBoolean("cap_cacheable", true),
+    offline = getBoolean("cap_offline", true),
+)
+
+internal fun Bundle.readAvailability(): TrackAvailability = TrackAvailability(
+    status = AvailabilityStatus.fromWire(getString("availability_status")),
+    reason = getString("availability_reason"),
+)
 
 internal fun Bundle.finiteDouble(key: String): Double? = getDouble(key, Double.NaN).takeIf(Double::isFinite)

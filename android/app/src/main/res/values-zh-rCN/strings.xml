@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">FT 音乐</string>
     <string name="ft_restoring">正在恢复登录状态…</string>
     <string name="ft_connect_title">连接你的音乐</string>
     <string name="ft_connect_subtitle">登录自己的 FlareTune 实例，开始听歌。</string>

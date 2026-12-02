@@ -27,12 +27,14 @@ import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.AlbumDetail
 import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.ArtistDetail
+import com.arcinks.flaretune.model.ArtistPhotoAttribution
 import com.arcinks.flaretune.model.AuthSession
 import com.arcinks.flaretune.model.LibraryItem
 import com.arcinks.flaretune.model.LibraryItemKind
 import com.arcinks.flaretune.model.LibraryItemRef
-import com.arcinks.flaretune.model.LibraryItemSource
+import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.LyricDocument
+import com.arcinks.flaretune.model.LyricInterlude
 import com.arcinks.flaretune.model.LyricLine
 import com.arcinks.flaretune.model.LyricTranslationStatus
 import com.arcinks.flaretune.model.PersonalLibrary
@@ -43,6 +45,8 @@ import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.ShelfItem
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SongPage
+import com.arcinks.flaretune.model.TrackAvailability
+import com.arcinks.flaretune.model.TrackCapabilities
 import com.arcinks.flaretune.model.libraryRef
 import com.arcinks.flaretune.playback.item
 import kotlinx.coroutines.CompletableDeferred
@@ -99,7 +103,8 @@ class OfflineMediaTest {
     private val origin = "https://music.example"
 
     private fun song(id: String, version: String = "first", size: Long = 4) = Song(
-        id = id, title = "Title $id", audioUrl = "$origin/media/music/$id.mp3", audioVersion = "\"$version\"", audioSizeBytes = size,
+        id = id, title = "Title $id", audioUrl = "$origin/media/tracks/$id", recordingVersion = "\"$version\"", audioSizeBytes = size,
+        capabilities = TrackCapabilities(stream = true, seek = true, cacheable = true, offline = true),
     )
 
     private fun connection(id: String, api: AccountApi = TestApi(), address: String = origin) = ActiveConnection(
@@ -114,20 +119,26 @@ class OfflineMediaTest {
         val track = song("saved-song").copy(title = "Evening Sky", artist = "North Coast", audioUrl = anonymous, coverUrl = cover)
         val external = Song("yt:video", "Night Walk", "City", audioUrl = anonymous, source = "youtube",
             coverUrl = "$origin/api/images/remote?signature=image-private-grant")
-        fun proxy(host: InstanceAddress, target: String) = host.endpoint("/media/youtube/image").newBuilder()
-            .addQueryParameter("url", target).addQueryParameter("size", "1200").build().toString()
-        val ytImage = proxy(owner.network.address, "https://lh3.googleusercontent.com/cover=w120-h120")
-        val signedYtImage = proxy(owner.network.address, "https://i.ytimg.com/vi/public/hqdefault.jpg?signature=embedded-private-grant")
-        val foreignProxy = proxy(InstanceAddress.parse("https://foreign.example"), "https://lh3.googleusercontent.com/cover=w120-h120")
+        fun proxy(host: InstanceAddress, target: String, query: String? = null) = host.endpoint(target).newBuilder()
+            .apply {
+                if (query == null) addQueryParameter("v", "1")
+                else addQueryParameter("signature", query)
+            }.build().toString()
+        val ytImage = proxy(owner.network.address, "/media/covers/public.jpg")
+        val signedYtImage = proxy(owner.network.address, "/media/covers/signed.jpg", "embedded-private-grant")
+        val foreignProxy = proxy(InstanceAddress.parse("https://foreign.example"), "/media/covers/public.jpg")
         val discovery = listOf(external, external.copy(id = "yt:covered", title = "Public art", coverUrl = ytImage),
             external.copy(id = "yt:signed", title = "Signed art", coverUrl = signedYtImage),
             external.copy(id = "yt:foreign", title = "Foreign art", coverUrl = foreignProxy))
         val playlist = PlaylistSummary("legacy", "Evening Mix", "regular", songCount = 2, revision = 3, previewCovers = listOf(ytImage))
         val album = Album("album", "Evening Album", "City", knownTrackCount = null)
-        val artist = Artist("Evening Artist", knownSongCount = null, knownAlbumCount = null)
+        val photoAttribution = ArtistPhotoAttribution("Photo Author", "CC BY 4.0",
+            "https://creativecommons.org/licenses/by/4.0/", "https://commons.wikimedia.org/wiki/File:Portrait.jpg")
+        val artist = Artist("Evening Artist", knownSongCount = null, knownAlbumCount = null, coverUrl = cover,
+            photoAttribution = photoAttribution)
         val personal = PersonalLibrary(5, listOf(
             LibraryItem(artist.libraryRef(), artist.name, null, null, 2),
-            LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, playlist.id), playlist.name, null, null, 1),
+            LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, playlist.id), playlist.name, null, null, 1),
             LibraryItem(album.libraryRef(), album.title, album.artist, null, 3),
         ))
         val shelf = PlaylistShelf(4, items = listOf(ShelfItem(playlist.id)))
@@ -162,6 +173,7 @@ class OfflineMediaTest {
                 assertEquals(listOf(playlist), saved.search("evening").playlists)
                 assertEquals(listOf(album), saved.search("evening").albums)
                 assertEquals(listOf(artist), saved.search("evening").artists)
+                assertEquals(photoAttribution, saved.artistDetails.getValue(artist.libraryRef().key).artist.photoAttribution)
                 assertEquals(OfflineBrowsingSearch(), saved.search("unrelated previous query"))
                 assertEquals(listOf(external.id), saved.search("night").songs.map { it.id })
                 assertTrue(saved.search("night").songs.none { it.canPlay })
@@ -187,7 +199,7 @@ class OfflineMediaTest {
         val artist = Artist("Saved artist")
         val albumItem = LibraryItem(album.libraryRef(), album.title, album.artist, null, 1)
         val artistItem = LibraryItem(artist.libraryRef(), artist.name, null, null, 2)
-        val playlistItem = LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, playlist.id), playlist.name, null, null, 3)
+        val playlistItem = LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, playlist.id), playlist.name, null, null, 3)
         api.summaries = { listOf(playlist) }
         api.personal = PersonalLibrary(1, listOf(albumItem, playlistItem, artistItem))
         api.loadPlaylist = { PlaylistDetail(playlist, listOf(PlaylistSong(second, 0, 2), PlaylistSong(first, 1, 1))) }
@@ -243,7 +255,7 @@ class OfflineMediaTest {
         val shelf = PlaylistShelf(4, items = listOf(ShelfItem(removed.id), ShelfItem("shelf-only"), ShelfItem(kept.id)))
         val album = Album(removed.id, "Saved album", "Artist")
         val albumItem = LibraryItem(album.libraryRef(), album.title, album.artist, null, 1)
-        fun playlistItem(id: String) = LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, id), id, null, null, 2)
+        fun playlistItem(id: String) = LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, id), id, null, null, 2)
         val library = PersonalLibrary(9, listOf(playlistItem(removed.id), albumItem, playlistItem("mixed-only"), playlistItem(kept.id)))
         try {
             repo.attach(owner)
@@ -476,7 +488,7 @@ class OfflineMediaTest {
         val keptDetail = PlaylistDetail(kept, emptyList())
         val oldShelf = PlaylistShelf(7, items = listOf(ShelfItem(deleted.id), ShelfItem(kept.id)))
         val confirmedShelf = PlaylistShelf(8, items = listOf(ShelfItem(kept.id)))
-        val playlistItem = LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, deleted.id), deleted.name, null, null, 1)
+        val playlistItem = LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, deleted.id), deleted.name, null, null, 1)
         val albumItem = LibraryItem(Album(deleted.id, "Same ID album", "Artist").libraryRef(), "Same ID album", null, null, 2)
         val oldLibrary = PersonalLibrary(5, listOf(playlistItem, albumItem))
         try {
@@ -524,8 +536,10 @@ class OfflineMediaTest {
         val nextOwner = connection("different-owner")
         val store = OfflineStore(context.noBackupFilesDir.resolve("offline_media_v1")
             .resolve(OfflineMediaRepository.identityKey(HistoryIdentity(origin, owner.auth.account.id))))
-        val original = LyricDocument(lines = listOf(LyricLine("Line", timeSeconds = 2.0)))
-        val adjusted = original.copy(lines = listOf(LyricLine("Line", timeSeconds = 2.2)), resultRef = "network-only")
+        val original = LyricDocument(lines = listOf(LyricLine("Line", timeSeconds = 2.0)),
+            interludes = listOf(LyricInterlude(0.7, 1.9)))
+        val adjusted = original.copy(lines = listOf(LyricLine("Line", timeSeconds = 2.2)),
+            resultRef = "network-only", interludes = listOf(LyricInterlude(0.9, 2.1)))
         store.write(OfflineIndex(downloads = mapOf(track.id to DownloadRecord(track,
             OfflineDownloadStatus.COMPLETE, OfflineLyricsStatus.COMPLETE, "old-reference", original,
             completedBytes = 4, previousSong = previous, previousLyrics = original))))
@@ -536,10 +550,12 @@ class OfflineMediaTest {
             repo.saveCalibratedLyrics(owner, track, adjusted)
             assertEquals(adjusted.lines, repo.savedLyrics(owner, track)?.lines)
             assertEquals(original.lines, repo.savedLyrics(owner, previous)?.lines)
+            assertEquals(original.interludes, repo.savedLyrics(owner, previous)?.interludes)
             val stored = store.read().downloads.getValue(track.id)
             assertEquals(4L, stored.completedBytes)
             assertNull(stored.lyricsReference)
             assertNull(stored.lyrics?.resultRef)
+            assertEquals(adjusted.interludes, stored.lyrics?.interludes)
 
             repo.attach(nextOwner)
             repo.saveCalibratedLyrics(owner, track, original)
@@ -591,7 +607,7 @@ class OfflineMediaTest {
         val store = OfflineStore(folder.newFolder())
         val original = song("first")
         val newer = song("first", "replacement", 6)
-        val unsupported = song("yt:other").copy(source = "youtube")
+        val unsupported = song("yt:other").copy(source = "youtube", capabilities = TrackCapabilities(offline = false, cacheable = false))
         val detail = PlaylistDetail(PlaylistSummary("p", "Ordered", "normal"), listOf(
             PlaylistSong(unsupported, 0), PlaylistSong(original, 10),
         ))
@@ -607,7 +623,7 @@ class OfflineMediaTest {
         assertEquals(OfflineLyricsStatus.PENDING, saved.lyricsStatus)
         assertEquals("pending-ref", saved.lyricsReference)
         assertEquals("Translation", saved.lyrics!!.lines.single().translation)
-        assertEquals(original.audioVersion, saved.previousSong?.audioVersion)
+        assertEquals(original.recordingVersion, saved.previousSong?.recordingVersion)
         assertFalse(saved.mobileOnce)
         assertNull(OfflineMediaRepository.localMediaUri(unsupported))
         assertNotEquals(OfflineMediaRepository.localMediaUri(newer), OfflineMediaRepository.localMediaUri(original))
@@ -616,8 +632,11 @@ class OfflineMediaTest {
     @Test fun unresolvedQueueAddressNeverOpensUpstreamOrReadsFromTheLocalPartition() {
         val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
         val connection = connection("pending-owner")
-        val video = song("yt:abcdefghijk").copy(source = "youtube",
-            audioUrl = "$origin/media/youtube/audio/abcdefghijk")
+        val video = song("yt:abcdefghijk").copy(
+            source = "youtube",
+            audioUrl = "$origin/media/tracks/yt:abcdefghijk",
+            capabilities = TrackCapabilities(stream = true, seek = true, cacheable = false, offline = false),
+        )
         val pending = Uri.Builder().scheme("flaretune").authority("pending").appendPath(video.id).build()
         val upstream = DataSource.Factory { error("Unexpected upstream request") }
         try {
@@ -660,7 +679,7 @@ class OfflineMediaTest {
         val replacement = song("cache", "replacement")
         val key = requireNotNull(OfflineMediaRepository.mediaKey(original))
         var networkOpens = 0
-        var serverVersion = requireNotNull(original.audioVersion)
+        var serverVersion = requireNotNull(original.recordingVersion)
         var serverBytes = byteArrayOf(1, 2, 3, 4)
         val upstream = DataSource.Factory {
             val data = ByteArrayDataSource(serverBytes)
@@ -693,7 +712,7 @@ class OfflineMediaTest {
         assertEquals(1, networkOpens)
         assertArrayEquals(serverBytes, read(key, key))
         assertEquals(1, networkOpens)
-        serverVersion = requireNotNull(replacement.audioVersion)
+        serverVersion = requireNotNull(replacement.recordingVersion)
         serverBytes = byteArrayOf(5, 6, 7, 8)
         assertArrayEquals(serverBytes, read(replacement.audioUrl, requireNotNull(OfflineMediaRepository.mediaKey(replacement))))
         assertEquals(2, networkOpens)
@@ -701,120 +720,53 @@ class OfflineMediaTest {
         assertEquals(2, networkOpens)
     }
 
-    @Test fun versionlessPlaybackCachesStrongEtagAndReplaysWithoutMediaBody() = runBlocking<Unit> {
+    @Test fun capabilitiesOfflineAndAvailabilityControlEligibilityInsteadOfSourceName() {
+        val externalOffline = song("ext-offline").copy(
+            source = "youtube",
+            recordingVersion = "v1:ext",
+            capabilities = TrackCapabilities(stream = true, seek = true, cacheable = true, offline = true),
+        )
+        assertTrue(OfflineMediaRepository.supportsOffline(externalOffline))
+        assertNotNull(OfflineMediaRepository.mediaKey(externalOffline))
+
+        val localNoOffline = song("local-no-offline").copy(
+            source = "local",
+            recordingVersion = "v1:loc",
+            capabilities = TrackCapabilities(stream = true, seek = true, cacheable = true, offline = false),
+        )
+        assertFalse(OfflineMediaRepository.supportsOffline(localNoOffline))
+        assertTrue(OfflineMediaRepository.supportsCache(localNoOffline))
+        assertNotNull(OfflineMediaRepository.mediaKey(localNoOffline))
+
+        val disabled = externalOffline.copy(
+            availability = TrackAvailability(AvailabilityStatus.SOURCE_DISABLED, "SOURCE_DISABLED"),
+        )
+        assertFalse(OfflineMediaRepository.supportsOffline(disabled))
+        assertFalse(OfflineMediaRepository.supportsCache(disabled))
+        assertNotNull(OfflineMediaRepository.mediaKey(disabled))
+    }
+
+    @Test fun unquotedRecordingVersionMatchesServerEtagWithoutHeadProbing() = runBlocking<Unit> {
         withMediaHost { host, owner ->
             val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
-            val tracks = listOf("old", "unversioned").associateWith { id ->
-                song(id).copy(audioUrl = host.url("/media/$id.mp3").toString(), audioVersion = null, audioSizeBytes = null)
-            }
-            val legacy = tracks.getValue("old")
-            val weak = tracks.getValue("unversioned")
+            val track = song("unquoted").copy(
+                audioUrl = host.url("/media/tracks/unquoted").toString(),
+                recordingVersion = "v1:abc123",
+                audioSizeBytes = 4,
+            )
             try {
                 repo.attach(owner)
                 val factory = repo.playbackDataSource(owner, OkHttpDataSource.Factory(owner.network.mediaClient)) { true }
-                val spec = playbackSpec(legacy)
-                host.enqueue(MockResponse().setHeader("ETag", "\"a\"").setHeader("Content-Length", "4"))
-                host.enqueue(MockResponse().setBody("ABCD").setHeader("ETag", "\"a\""))
+                val spec = playbackSpec(track)
+                host.enqueue(MockResponse().setBody("ABCD").setHeader("ETag", "\"v1:abc123\""))
                 assertArrayEquals("ABCD".toByteArray(), readSource(factory, spec))
-                factory.rememberSong(legacy, spec.key)
-                val cached = withTimeout(5_000) { repo.state.first { it.playableSongs.any { it.id == legacy.id } } }
-                assertEquals("\"a\"", cached.playableSongs.single().audioVersion)
-                assertEquals("HEAD", host.nextRequest().method)
-                assertEquals("\"a\"", host.nextRequest().getHeader("If-Match"))
+                assertEquals(1, host.requestCount)
+                val req = host.nextRequest()
+                assertEquals("GET", req.method)
+                assertEquals("\"v1:abc123\"", req.getHeader("If-Match"))
                 assertArrayEquals("ABCD".toByteArray(), readSource(factory, spec))
-
-                // A new queue occurrence checks current metadata but needs zero new body bytes for the same version.
-                host.enqueue(MockResponse().setHeader("ETag", "\"a\"").setHeader("Content-Length", "4"))
-                assertArrayEquals("ABCD".toByteArray(), readSource(factory, playbackSpec(legacy)))
-                assertEquals("HEAD", host.nextRequest().method)
-                assertEquals(3, host.requestCount)
-
-                host.enqueue(MockResponse().setHeader("ETag", "\"b\"").setHeader("Content-Length", "4"))
-                host.enqueue(MockResponse().setBody("WXYZ").setHeader("ETag", "\"b\""))
-                assertArrayEquals("WXYZ".toByteArray(), readSource(factory, playbackSpec(legacy)))
-                assertEquals("HEAD", host.nextRequest().method)
-                assertEquals("\"b\"", host.nextRequest().getHeader("If-Match"))
-                factory.retainPlaybackOccurrences { setOf(requireNotNull(spec.key)) }
-                assertArrayEquals("ABCD".toByteArray(), readSource(factory, spec))
-
-                host.enqueue(MockResponse().setHeader("ETag", "W/\"weak\""))
-                host.enqueue(MockResponse().setBody("RAW!"))
-                val weakSpec = playbackSpec(weak)
-                assertArrayEquals("RAW!".toByteArray(), readSource(factory, weakSpec))
-                factory.rememberSong(weak, weakSpec.key)
-                assertEquals("HEAD", host.nextRequest().method)
-                assertNull(host.nextRequest().getHeader("If-Match"))
-                assertEquals(4L, store(owner).read().songs.values.single().audioSizeBytes)
-                assertNull(store(owner).read().songs.values.firstOrNull { it.id == weak.id })
+                assertEquals(1, host.requestCount)
             } finally { repo.detach() }
-        }
-    }
-
-    private enum class ProbeRace { DIRECT, RETAINED, REMOVED, CLOSED, REVOKED, SWITCHED }
-
-    @Test fun delayedLegacyHeadCanPinOnlyWhileItsPlaybackOccurrenceAndAuthorityRemain() = runBlocking<Unit> {
-        for (race in ProbeRace.entries) withMediaHost { host, owner ->
-            val probeStarted = CompletableDeferred<Unit>()
-            val probeReply = CountDownLatch(1)
-            host.dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse = when (request.method) {
-                    "HEAD" -> {
-                        probeStarted.complete(Unit)
-                        if (probeReply.await(5, TimeUnit.SECONDS))
-                            MockResponse().setHeader("ETag", "\"pinned\"").setHeader("Content-Length", "4")
-                        else MockResponse().setResponseCode(503)
-                    }
-                    "GET" -> MockResponse().setBody("LIVE").setHeader("ETag", "\"pinned\"")
-                    else -> MockResponse().setResponseCode(405)
-                }
-            }
-            val legacy = song("delayed").copy(audioUrl = host.url("/media/delayed.mp3").toString(), audioVersion = null, audioSizeBytes = null)
-            val spec = playbackSpec(legacy)
-            val stillCurrent = AtomicBoolean(true)
-            val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
-            val other = connection("other-media-owner")
-            repo.attach(owner)
-            val upstream = OkHttpDataSource.Factory(owner.network.mediaClient)
-            val factory = repo.playbackDataSource(owner, upstream, stillCurrent::get)
-            try {
-                val read = async(Dispatchers.IO) { runCatching { readSource(factory, spec) } }
-                try {
-                    withTimeout(5_000) { probeStarted.await() }
-                    when (race) {
-                        ProbeRace.DIRECT -> Unit
-                        ProbeRace.RETAINED -> factory.retainPlaybackOccurrences { setOf(requireNotNull(spec.key)) }
-                        ProbeRace.REMOVED -> factory.retainPlaybackOccurrences { emptySet() }
-                        ProbeRace.CLOSED -> factory.close()
-                        ProbeRace.REVOKED -> stillCurrent.set(false)
-                        ProbeRace.SWITCHED -> repo.attach(other)
-                    }
-                } finally { probeReply.countDown() }
-                val result = withTimeout(5_000) { read.await() }
-                assertEquals("HEAD", host.nextRequest().method)
-                if (race == ProbeRace.DIRECT || race == ProbeRace.RETAINED) {
-                    assertArrayEquals("LIVE".toByteArray(), result.getOrThrow())
-                    assertEquals("\"pinned\"", host.nextRequest().getHeader("If-Match"))
-                    assertArrayEquals("LIVE".toByteArray(), readSource(factory, spec))
-                    assertEquals(race.name, 2, host.requestCount)
-                } else {
-                    assertTrue(race.name, result.exceptionOrNull() is IOException)
-                    assertEquals(race.name, 1, host.requestCount)
-                    factory.rememberSong(legacy, spec.key)
-                    assertTrue(store(owner).read().songs.isEmpty())
-                    assertTrue(store(other).read().songs.isEmpty())
-                }
-                if (race == ProbeRace.CLOSED) {
-                    assertThrows(IOException::class.java) { readSource(factory, spec) }
-                    repo.playbackDataSource(owner, upstream) { true }.use { fresh ->
-                        assertArrayEquals("LIVE".toByteArray(), readSource(fresh, playbackSpec(legacy)))
-                    }
-                    assertEquals(3, host.requestCount)
-                }
-            } finally {
-                factory.close()
-                repo.detach()
-                other.network.retire()
-            }
         }
     }
 
@@ -844,12 +796,12 @@ class OfflineMediaTest {
                 assertThrows(PendingPlaybackSourceException::class.java) { readSource(factory, queued) }
                 assertEquals(0, host.requestCount)
                 owner.network.setOnlineVerified(true)
-                host.enqueue(MockResponse().setBody("OLD!").setHeader("ETag", requireNotNull(track.audioVersion)))
+                host.enqueue(MockResponse().setBody("OLD!").setHeader("ETag", requireNotNull(track.recordingVersion)))
                 assertArrayEquals("OLD!".toByteArray(), readSource(factory, queued))
-                assertEquals(track.audioVersion, host.nextRequest().getHeader("If-Match"))
+                assertEquals(track.recordingVersion, host.nextRequest().getHeader("If-Match"))
 
                 repo.clearCache(owner)
-                catalog[0] = track.copy(audioVersion = "\"replacement\"")
+                catalog[0] = track.copy(recordingVersion = "\"replacement\"")
                 assertThrows(IOException::class.java) { readSource(factory, queued) }
                 assertEquals("A replacement must never supply bytes for the queued version", 1, host.requestCount)
             } finally { repo.detach() }
@@ -1084,8 +1036,8 @@ class OfflineMediaTest {
         ))
         repo.attach(owner)
         val state = withTimeout(5_000) { repo.state.first { it.playlists.isNotEmpty() } }
-        assertEquals(old.audioVersion, state.downloadedSongs.single().audioVersion)
-        assertEquals(latest.audioVersion, state.playlists.single().entries.single().song.audioVersion)
+        assertEquals(old.recordingVersion, state.downloadedSongs.single().recordingVersion)
+        assertEquals(latest.recordingVersion, state.playlists.single().entries.single().song.recordingVersion)
         assertFalse(state.playlists.single().entries.single().canPlay)
         assertTrue(repo.localQueueEntries(owner, listOf(latest)).isEmpty())
         assertEquals(oldKey, repo.localQueueEntries(owner, listOf(old)).single().second.audioUrl)
@@ -1130,7 +1082,7 @@ class OfflineMediaTest {
             assertTrue(repo.refreshLibrary(owner).audioVersions)
 
             repo.savePlaylist(original, owner, cacheCovers = false, audioReadVersion = startedWithOldRecording)
-            assertEquals(verified.audioVersion, disk.read().playlists.single().entries.single().song.audioVersion)
+            assertEquals(verified.recordingVersion, disk.read().playlists.single().entries.single().song.recordingVersion)
             assertTrue(repo.localQueueEntries(owner, listOf(old), summary.id).isEmpty())
             assertEquals(oldKey, repo.localQueueEntries(owner, listOf(old)).single().second.audioUrl)
 
@@ -1138,7 +1090,7 @@ class OfflineMediaTest {
             repo.savePlaylist(original.copy(entries = listOf(PlaylistSong(later))), owner,
                 cacheCovers = false, audioReadVersion = startedAfterVerification)
             repo.savePlaylist(original, owner, cacheCovers = false, audioReadVersion = startedWithOldRecording)
-            assertEquals(later.audioVersion, disk.read().playlists.single().entries.single().song.audioVersion)
+            assertEquals(later.recordingVersion, disk.read().playlists.single().entries.single().song.recordingVersion)
 
             nextDetail.set(original.copy(entries = listOf(PlaylistSong(later))))
             holdResolve.set(true)
@@ -1149,7 +1101,7 @@ class OfflineMediaTest {
                 cacheCovers = false, audioReadVersion = startedDuringResolve)
             finishResolve.countDown()
             assertTrue(oldResolver.await().audioVersions)
-            assertEquals(newest.audioVersion, disk.read().playlists.single().entries.single().song.audioVersion)
+            assertEquals(newest.recordingVersion, disk.read().playlists.single().entries.single().song.recordingVersion)
         } finally {
             finishResolve.countDown()
             repo.detach()
@@ -1188,7 +1140,7 @@ class OfflineMediaTest {
             replace = { before, after -> if (current == before) { current = after; true } else false },
             replaceVersion = { record, newSong ->
                 assertEquals(initial.intentId, record.intentId)
-                assertEquals(latest.audioVersion, newSong.audioVersion)
+                assertEquals(latest.recordingVersion, newSong.recordingVersion)
                 current = DownloadRecord(newSong, lyricsStatus = OfflineLyricsStatus.COMPLETE)
                 true
             },
@@ -1207,106 +1159,6 @@ class OfflineMediaTest {
         assertEquals(listOf(OfflineMediaRepository.mediaKey(latest)), opens)
         assertEquals(OfflineDownloadStatus.COMPLETE, current.status)
         assertNotEquals(initial.intentId, current.intentId)
-    }
-
-    @Test fun legacyRefreshChecksTrackedMediaByHeadAndNeverRequeuesDeletedDownload() = runBlocking<Unit> {
-        val context = RuntimeEnvironment.getApplication()
-        val connectivity = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
-        val radio = shadowOf(connectivity)
-        @Suppress("DEPRECATION")
-        radio.setActiveNetworkInfo(ShadowNetworkInfo.newInstance(NetworkInfo.DetailedState.CONNECTED,
-            ConnectivityManager.TYPE_MOBILE, 0, true, NetworkInfo.State.CONNECTED))
-        val capabilities = ShadowNetworkCapabilities.newInstance()
-        shadowOf(capabilities).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
-        shadowOf(capabilities).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-        radio.setNetworkCapabilities(requireNotNull(connectivity.activeNetwork), capabilities)
-        assertTrue("The fixture provides mobile internet", connectivity.getNetworkCapabilities(connectivity.activeNetwork)
-            ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
-        val certificate = HeldCertificate.Builder().commonName("localhost")
-            .addSubjectAlternativeName("localhost").addSubjectAlternativeName("127.0.0.1").addSubjectAlternativeName("::1").build()
-        val hostTls = HandshakeCertificates.Builder().heldCertificate(certificate).build()
-        val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(certificate.certificate).build()
-        val client = OkHttpClient.Builder().sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager).build()
-        MockWebServer().use { host ->
-            host.useHttps(hostTls.sslSocketFactory(), false)
-            host.start()
-            val address = InstanceAddress.parse(host.url("/").toString())
-            val track = song("legacy").copy(audioUrl = host.url("/media/legacy.mp3").toString())
-            val legacyDto = track.copy(audioVersion = null, audioSizeBytes = null)
-            val detail = PlaylistDetail(PlaylistSummary("legacy-playlist", "Legacy Playlist", "regular"), listOf(PlaylistSong(legacyDto)))
-            val id = HistoryIdentity(address.origin, "legacy-listener")
-            val owner = ActiveConnection(SessionNetwork(address, baseClient = client), TestApi(listOf(legacyDto), listOf(detail)),
-                AuthSession(Account(id.accountId, "legacy", "Legacy"), "csrf", false))
-            val store = OfflineStore(context.noBackupFilesDir.resolve("offline_media_v1").resolve(OfflineMediaRepository.identityKey(id)))
-            val oldKey = requireNotNull(OfflineMediaRepository.mediaKey(track))
-            assertTrue(store.downloads.mkdirs())
-            store.complete(oldKey).writeBytes(byteArrayOf(4, 3, 2, 1))
-            store.write(OfflineIndex(downloads = mapOf(track.id to DownloadRecord(track, OfflineDownloadStatus.COMPLETE,
-                lyricsStatus = OfflineLyricsStatus.COMPLETE, completedBytes = 4))))
-            val repo = OfflineMediaRepository(context)
-            try {
-                repo.attach(owner)
-                withTimeout(5_000) { repo.networkAvailable.first { it } }
-                fun headReplacement() = host.enqueue(MockResponse().setHeader("ETag", "\"second\"").setHeader("Content-Length", "6"))
-                headReplacement()
-                repo.refreshLibrary(owner)
-                val hit = requireNotNull(host.takeRequest(2, TimeUnit.SECONDS))
-                assertEquals("HEAD", hit.method)
-                assertEquals("/media/legacy.mp3", hit.path)
-                assertEquals(id.accountId, hit.getHeader("X-FlareTune-Expected-Account"))
-                val replaced = store.read().downloads.getValue(track.id)
-                assertEquals("\"second\"", replaced.song.audioVersion)
-                assertEquals(6L, replaced.song.audioSizeBytes)
-                assertEquals(track.audioVersion, replaced.previousSong?.audioVersion)
-                assertTrue(store.complete(oldKey).exists())
-                host.enqueue(MockResponse().setResponseCode(503))
-                repo.refreshLibrary(owner)
-                assertEquals("HEAD", requireNotNull(host.takeRequest(2, TimeUnit.SECONDS)).method)
-                assertEquals("\"second\"", store.read().playlists.single().entries.single().song.audioVersion)
-                assertTrue(withTimeout(5_000) { repo.state.first { state ->
-                    state.playlists.singleOrNull()?.entries?.singleOrNull()?.song?.audioVersion == "\"second\""
-                } }.playlists.single().songs.isEmpty())
-
-                repo.deleteDownload(track.id, owner)
-                headReplacement()
-                repo.refreshLibrary(owner)
-                assertEquals("HEAD", requireNotNull(host.takeRequest(2, TimeUnit.SECONDS)).method)
-                assertTrue(store.read().downloads.isEmpty())
-                assertFalse(store.complete(oldKey).exists())
-            } finally { repo.detach() }
-        }
-        client.connectionPool.evictAll()
-    }
-
-    @Test fun confirmingVersionlessDownloadUsesTheReplacementFromThePreview() = runBlocking<Unit> {
-        setNetwork(NetworkCapabilities.TRANSPORT_CELLULAR)
-        withMediaHost { host, owner ->
-            val original = song("versionless").copy(audioUrl = host.url("/media/versionless.mp3").toString())
-            val input = original.copy(audioVersion = null, audioSizeBytes = null)
-            val store = store(owner)
-            val key = requireNotNull(OfflineMediaRepository.mediaKey(original))
-            store.downloads.mkdirs()
-            store.complete(key).writeText("OLD!")
-            store.write(OfflineIndex(downloads = mapOf(original.id to DownloadRecord(original, OfflineDownloadStatus.COMPLETE,
-                OfflineLyricsStatus.COMPLETE, completedBytes = 4))))
-            val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
-            try {
-                repo.attach(owner)
-                withTimeout(5_000) { repo.networkAvailable.first { it } }
-                host.enqueue(MockResponse().setHeader("ETag", "\"second\"").setHeader("Content-Length", "6"))
-                val preview = repo.previewDownload(listOf(input), owner)
-                assertEquals("HEAD", host.nextRequest().method)
-                assertEquals(1, preview.estimate.downloadCount)
-                assertEquals(6L, preview.estimate.totalBytes)
-                repo.enqueueDownloads(preview.songs, connection = owner)
-
-                val record = store.read().downloads.getValue(original.id)
-                assertEquals("\"second\"", record.song.audioVersion)
-                assertEquals(original.audioVersion, record.previousSong?.audioVersion)
-                assertTrue(store.complete(key).isFile)
-                assertEquals(OfflineDownloadStatus.QUEUED, record.status)
-            } finally { repo.detach() }
-        }
     }
 
     @Test fun pauseInvalidatesInFlightMobileRetryWithoutLosingThePartialDownload() = runBlocking<Unit> {
@@ -1361,7 +1213,7 @@ class OfflineMediaTest {
             store.write(OfflineIndex(downloads = mapOf(track.id to record)))
             val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
             try {
-                host.enqueue(MockResponse().setBody(Buffer().write(recording)).setHeader("ETag", requireNotNull(track.audioVersion))
+                host.enqueue(MockResponse().setBody(Buffer().write(recording)).setHeader("ETag", requireNotNull(track.recordingVersion))
                     .throttleBody(64 * 1024, 1, TimeUnit.SECONDS))
                 val background = launch { repo.drainInBackground(owner) }
                 withTimeout(5_000) { while (partial.length() == 0L) delay(20) }
@@ -1376,7 +1228,7 @@ class OfflineMediaTest {
                 assertFalse(store.complete(key).exists())
 
                 host.enqueue(MockResponse().setResponseCode(206).setBody(Buffer().write(recording, stopAt, recording.size - stopAt))
-                    .setHeader("ETag", requireNotNull(track.audioVersion))
+                    .setHeader("ETag", requireNotNull(track.recordingVersion))
                     .setHeader("Content-Range", "bytes $stopAt-${recording.lastIndex}/${recording.size}"))
                 repo.setUiVisible(true)
                 withTimeout(5_000) { repo.state.first { it.downloadedSongs.any { song -> song.id == track.id } } }
@@ -1419,7 +1271,7 @@ class OfflineMediaTest {
                 assertTrue(scheduler.allPendingJobs.any { it.id == offlineDownloadJob(component, true).id &&
                     it.networkType == JobInfo.NETWORK_TYPE_ANY })
 
-                host.enqueue(MockResponse().setBody("CELL").setHeader("ETag", requireNotNull(cellular.audioVersion)))
+                host.enqueue(MockResponse().setBody("CELL").setHeader("ETag", requireNotNull(cellular.recordingVersion)))
                 assertTrue(repo.drainInBackground(owner))
                 assertEquals("/media/allowed.mp3", host.nextRequest().path)
                 assertEquals(1, host.requestCount)

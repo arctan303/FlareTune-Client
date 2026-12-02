@@ -8,7 +8,7 @@ internal object LyricsDiagnostics {
     @Volatile private var sink: ((String) -> Unit)? = null
     private val operations = setOf("read", "translation")
     // Closed regex vocabulary prevents an identifier-shaped credential from being logged as an error code.
-    private val codes = Regex("(?:LYRIC_RESULT_INVALID|LYRIC_RESULT_RETIRED|LYRIC_RESULT_CHANGED|LYRIC_RESULT_UNAVAILABLE|LYRIC_SERVICE_UNAVAILABLE|LYRICS_INVOCATION_BUDGET_EXHAUSTED|LYRIC_SOURCE_UNAVAILABLE|LYRIC_SOURCE_FAILED|LYRIC_SONG_DELETED|PLUGIN_SERVICE_RETIRED|PLUGIN_SERVICE_CONTEXT_MISMATCH|PLUGIN_NOT_INSTALLED|PLUGIN_UNAVAILABLE|PLUGIN_NOT_FOUND|PLUGIN_BUILD_MISMATCH|PLUGIN_OPERATION_RETIRED|authentication_required|forbidden|csrf_rejected|account_changed|invalid_input|invalid_setting|method_not_allowed|revision_conflict|service_unavailable|source_unavailable|phase_not_ready|not_found)")
+    private val codes = Regex("(?:LYRIC_RESULT_INVALID|LYRIC_RESULT_RETIRED|LYRIC_RESULT_CHANGED|LYRIC_RESULT_UNAVAILABLE|LYRIC_SERVICE_UNAVAILABLE|LYRICS_INVOCATION_BUDGET_EXHAUSTED|LYRIC_SOURCE_UNAVAILABLE|LYRIC_SOURCE_FAILED|LYRIC_SONG_DELETED|UNAUTHORIZED|FORBIDDEN|ACCOUNT_MISMATCH|NOT_FOUND|CONFLICT|INVALID_REQUEST|SOURCE_DISABLED|SOURCE_AUTH_EXPIRED|SOURCE_UNAVAILABLE|RATE_LIMITED|INTERNAL_ERROR|authentication_required|forbidden|csrf_rejected|account_changed|invalid_input|invalid_setting|method_not_allowed|revision_conflict|service_unavailable|source_unavailable|not_found)")
     private val reasons = Regex("(?:lyrics_not_found|song_not_found|source_unavailable|instrumental)")
 
     fun install(sink: ((String) -> Unit)?) { synchronized(lock) { this.sink = sink } }

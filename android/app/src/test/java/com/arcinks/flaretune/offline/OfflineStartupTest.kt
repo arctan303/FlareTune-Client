@@ -61,8 +61,10 @@ class OfflineStartupTest {
         val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse(identity.origin)), api,
             AuthSession(Account(identity.accountId, "listener", "Listener"), "", false))
         connection.network.setOnlineVerified(false)
-        val previous = Song("present", "Present", audioUrl = "", audioVersion = "\"v1\"", audioSizeBytes = 4)
-        val missing = Song("missing", "Missing", audioUrl = "", audioVersion = "\"v1\"", audioSizeBytes = 4)
+        val previous = Song("present", "Present", audioUrl = "", recordingVersion = "\"v1\"", audioSizeBytes = 4,
+            capabilities = TrackCapabilities(offline = true, cacheable = true))
+        val missing = Song("missing", "Missing", audioUrl = "", recordingVersion = "\"v1\"", audioSizeBytes = 4,
+            capabilities = TrackCapabilities(offline = true, cacheable = true))
         val playlist = PlaylistSummary("p", "My Playlist", "regular")
         val order = PlaylistDetail(playlist, listOf(PlaylistSong(missing, 1), PlaylistSong(previous, 2)))
         val key = requireNotNull(OfflineMediaRepository.mediaKey(previous))
@@ -153,7 +155,8 @@ class OfflineStartupTest {
         try {
             for (status in listOf(502, 503, 504)) {
                 val identity = HistoryIdentity("https://music.example", "queue-gateway-$status")
-                val available = Song("local", "Local", audioUrl = "", audioVersion = "\"v1\"", durationSeconds = 96.0)
+                val available = Song("local", "Local", audioUrl = "", recordingVersion = "\"v1\"", durationSeconds = 96.0,
+                    capabilities = TrackCapabilities(offline = true, cacheable = true))
                 val video = QueueEntry("yt:abcdefghijk", "Video", durationSeconds = 120.0)
                 val saved = SavedPlaybackQueue(listOf(video, QueueEntry("local", "Local", durationSeconds = 96.0)), 1, 12_345L, true, 2)
                 val disk = InMemoryPlaybackQueueStore().apply { write(identity, saved) }
@@ -210,9 +213,10 @@ class OfflineStartupTest {
         val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(dispatcher)
         val identity = HistoryIdentity("https://music.example", "playlist-recording-refresh")
-        val old = Song("same-song", "Old recording", audioUrl = "${identity.origin}/media/song", audioVersion = "\"v1\"", audioSizeBytes = 4)
-        val replacement = old.copy(title = "New recording", audioVersion = "\"v2\"", audioSizeBytes = 6)
-        val later = replacement.copy(audioVersion = "\"v3\"", audioSizeBytes = 8)
+        val old = Song("same-song", "Old recording", audioUrl = "${identity.origin}/media/song", recordingVersion = "\"v1\"",
+            audioSizeBytes = 4, capabilities = TrackCapabilities(offline = true, cacheable = true))
+        val replacement = old.copy(title = "New recording", recordingVersion = "\"v2\"", audioSizeBytes = 6)
+        val later = replacement.copy(recordingVersion = "\"v3\"", audioSizeBytes = 8)
         val oldKey = requireNotNull(OfflineMediaRepository.mediaKey(old))
         val playlist = PlaylistSummary("list", "Playlist", "regular", revision = 3)
         val favorite = PlaylistSummary("favorite", "Favorites", "favorite", revision = 1)
@@ -273,15 +277,15 @@ class OfflineStartupTest {
             withTimeout(6_000) { model.state.first { it.libraryRefreshFeedback != null && !it.libraryRefreshing } }
             val retained = repo.readBrowsing(connection).playlistDetails.single { it.playlist.id == playlist.id }
             assertEquals(playlist.revision, retained.playlist.revision)
-            assertEquals(replacement.audioVersion, retained.entries.first().song.audioVersion)
+            assertEquals(replacement.recordingVersion, retained.entries.first().song.recordingVersion)
             assertTrue(store.complete(oldKey).isFile)
             finishDetail.countDown()
             val afterPlayAll = withTimeout(6_000) { player.state.first { it.current?.id == old.id } }
-            assertEquals(replacement.audioVersion, afterPlayAll.current?.audioVersion)
+            assertEquals(replacement.recordingVersion, afterPlayAll.current?.recordingVersion)
             player.state.value = originalPlayback
 
             gatewayFailed.set(true)
-            val stale = model.state.value.playlistSongs.single().copy(audioVersion = null)
+            val stale = model.state.value.playlistSongs.single().copy(recordingVersion = null)
             assertTrue(model.state.value.offline.connected)
             withContext(dispatcher) { model.playPlaylistSong(playlist.id, stale) }
             withTimeout(6_000) { model.state.first { it.playbackFeedback?.kind == PlaybackFeedbackKind.TRACK_UNAVAILABLE } }
@@ -292,7 +296,7 @@ class OfflineStartupTest {
             resolved.set(later)
             withContext(dispatcher) { model.playPlaylistSong(playlist.id, stale) }
             val afterFreshRead = withTimeout(6_000) { player.state.first { it.current?.id == old.id } }
-            assertEquals(later.audioVersion, afterFreshRead.current?.audioVersion)
+            assertEquals(later.recordingVersion, afterFreshRead.current?.recordingVersion)
             player.state.value = originalPlayback
 
             connection.network.setOnlineVerified(false)
@@ -374,9 +378,10 @@ class OfflineStartupTest {
         Dispatchers.setMain(dispatcher)
         val identity = HistoryIdentity("https://music.example", "favorite-audio-retry")
         val favorite = PlaylistSummary("favorite", "Favorites", "favorite", revision = 2)
-        val old = Song("song", "Song", audioUrl = "${identity.origin}/media/song", audioVersion = "\"v1\"")
-        val observed = old.copy(audioVersion = "\"v2\"")
-        val retried = old.copy(audioVersion = "\"v3\"")
+        val old = Song("song", "Song", audioUrl = "${identity.origin}/media/song", recordingVersion = "\"v1\"",
+            capabilities = TrackCapabilities(offline = true, cacheable = true))
+        val observed = old.copy(recordingVersion = "\"v2\"")
+        val retried = old.copy(recordingVersion = "\"v3\"")
         val stale = PlaylistDetail(favorite.copy(revision = 1), listOf(PlaylistSong(old)))
         val winning = PlaylistDetail(favorite, listOf(PlaylistSong(retried)))
         val playing = AtomicBoolean()
@@ -412,7 +417,7 @@ class OfflineStartupTest {
                 withContext(dispatcher) { model.playFavorites() }
                 val result = withTimeout(6_000) { player.state.first { it.playing } }
                 assertEquals(2, attempts.get())
-                assertEquals(retried.audioVersion, result.current?.audioVersion)
+                assertEquals(retried.recordingVersion, result.current?.recordingVersion)
             } finally { writes.unlock() }
         } finally {
             model.viewModelScope.cancel()
@@ -508,7 +513,7 @@ class OfflineStartupTest {
         val resumeDetail = CountDownLatch(1)
         val calls = AtomicInteger()
         val playlist = PlaylistSummary("remove-me", "Remove Me", "regular", revision = 3)
-        val itemRef = LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, playlist.id)
+        val itemRef = LibraryItemRef(LibraryItemKind.PLAYLIST, playlist.id)
         val library = PersonalLibrary(3, listOf(LibraryItem(itemRef, playlist.name, null, null, null)))
         val detail = PlaylistDetail(playlist, emptyList())
         val api = object : AccountApi by NoRemoteCalls() {
@@ -629,7 +634,7 @@ class OfflineStartupTest {
         val finishDetail = CountDownLatch(1)
         val detailCalls = AtomicInteger()
         val playlist = PlaylistSummary("removed-remotely", "Vanishing Playlist", "regular", revision = 3)
-        val itemRef = LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, playlist.id)
+        val itemRef = LibraryItemRef(LibraryItemKind.PLAYLIST, playlist.id)
         val library = PersonalLibrary(3, listOf(LibraryItem(itemRef, playlist.name, null, null, null)))
         val api = object : AccountApi by NoRemoteCalls() {
             override fun playlists(): List<PlaylistSummary> {
@@ -818,9 +823,12 @@ class OfflineStartupTest {
         val repo = connectedRepository()
         val context = RuntimeEnvironment.getApplication()
         val identity = HistoryIdentity("https://music.example", "cached-queue-listener")
-        val first = Song("first", "First", audioUrl = "", audioVersion = "\"v1\"", audioSizeBytes = 4)
-        val missing = Song("missing", "Missing", audioUrl = "", audioVersion = "\"v1\"", audioSizeBytes = 4)
-        val last = Song("last", "Last", audioUrl = "", audioVersion = "\"v1\"", audioSizeBytes = 4)
+        val first = Song("first", "First", audioUrl = "", recordingVersion = "\"v1\"", audioSizeBytes = 4,
+            capabilities = TrackCapabilities(offline = true, cacheable = true))
+        val missing = Song("missing", "Missing", audioUrl = "", recordingVersion = "\"v1\"", audioSizeBytes = 4,
+            capabilities = TrackCapabilities(offline = true, cacheable = true))
+        val last = Song("last", "Last", audioUrl = "", recordingVersion = "\"v1\"", audioSizeBytes = 4,
+            capabilities = TrackCapabilities(offline = true, cacheable = true))
         val playlist = PlaylistSummary("cached", "Cached", "regular", songCount = 3)
         val detail = PlaylistDetail(playlist, listOf(first, missing, last).mapIndexed { i, song -> PlaylistSong(song, i) })
         val store = OfflineStore(context.noBackupFilesDir.resolve("offline_media_v1").resolve(OfflineMediaRepository.identityKey(identity)))

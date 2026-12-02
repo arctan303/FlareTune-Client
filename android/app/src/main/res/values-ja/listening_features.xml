@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ft_artist_photo_credit">撮影 %1$s</string>
+    <string name="ft_artist_photo_original">ウィキメディア・コモンズの元画像</string>
+    <string name="ft_artist_photo_license">%1$s ライセンス</string>
     <string name="ft_listening_play_playlist">プレイリストを再生</string>
     <string name="ft_listening_shuffle_playlist">プレイリストをシャッフル再生</string>
     <string name="ft_listening_add_songs">曲を追加</string>
@@ -56,6 +59,7 @@
     <string name="ft_listening_unfavorite">お気に入りから削除</string>
     <string name="ft_listening_playlist_limit">プレイリストの上限50件に達しました。使っていないプレイリストを削除するか、既存のプレイリストを選択してください。</string>
     <string name="ft_listening_playlist_song_limit">このプレイリストには最大500曲まで追加できます。曲を削除してから追加してください。</string>
+    <string name="ft_listening_external_track_batch_limit">未保存の外部ソースの曲は、一度に6曲まで追加できます。</string>
     <string name="ft_listening_image_upload_limit">カバーのアップロード回数が多すぎます。しばらくしてから再試行してください。</string>
     <string name="ft_listening_image_too_large">この画像は大きすぎます。小さい画像を選択してください。</string>
     <string name="ft_sort_label">並べ替え</string>
@@ -106,4 +110,8 @@
     <string name="ft_quick_shuffle">シャッフル再生</string>
     <string name="ft_quick_enqueue">キューに追加</string>
     <string name="ft_random_change_batch">おすすめを入れ替える</string>
+    <string name="ft_availability_source_disabled">ソースが無効です</string>
+    <string name="ft_availability_auth_expired">ソース認証の有効期限切れ</string>
+    <string name="ft_availability_temporarily_unavailable">一時的に利用できません</string>
+    <string name="ft_availability_deleted">ソースから削除されました</string>
 </resources>

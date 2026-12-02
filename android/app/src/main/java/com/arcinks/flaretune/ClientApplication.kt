@@ -41,6 +41,7 @@ class ClientApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        com.arcinks.flaretune.data.AppLocale.syncWithSystem(this)
         crashJournal.install()
         DiagnosticEvents.install(diagnosticJournal)
         DiagnosticEvents.record(DiagnosticOperation.APP, DiagnosticResult.STARTED)

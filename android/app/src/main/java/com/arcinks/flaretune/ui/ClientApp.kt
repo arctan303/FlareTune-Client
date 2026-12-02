@@ -1799,6 +1799,7 @@ internal fun clientNoticeMessageRes(notice: ClientNotice): Int = when (notice) {
     ClientNotice.FORBIDDEN -> R.string.ft_notice_forbidden
     ClientNotice.PLAYLIST_LIMIT -> R.string.ft_listening_playlist_limit
     ClientNotice.PLAYLIST_SONG_LIMIT -> R.string.ft_listening_playlist_song_limit
+    ClientNotice.EXTERNAL_TRACK_BATCH_LIMIT -> R.string.ft_listening_external_track_batch_limit
     ClientNotice.IMAGE_UPLOAD_LIMIT -> R.string.ft_listening_image_upload_limit
     ClientNotice.IMAGE_TOO_LARGE -> R.string.ft_listening_image_too_large
     ClientNotice.GOOGLE_UNAVAILABLE -> R.string.ft_notice_google_unavailable

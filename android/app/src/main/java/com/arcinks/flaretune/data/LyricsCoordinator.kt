@@ -55,7 +55,7 @@ class LyricsCoordinator(
             clearLocked()
             return@synchronized
         }
-        val sameSong = this.song?.id == song.id && this.song?.audioVersion == song.audioVersion
+        val sameSong = this.song?.id == song.id && this.song?.recordingVersion == song.recordingVersion
         val sameIdentity = sameIdentity(this.connection, connection)
         val sameLanguage = languageKey(this.song?.language) == languageKey(song.language)
         this.song = song
@@ -114,7 +114,7 @@ class LyricsCoordinator(
     fun refreshAfterCalibration(active: ActiveConnection, adjustedSong: Song, document: LyricDocument) = synchronized(lock) {
         val current = song ?: return@synchronized
         if (!sameIdentity(connection, active) || !active.network.isActive ||
-            current.id != adjustedSong.id || current.audioVersion != adjustedSong.audioVersion
+            current.id != adjustedSong.id || current.recordingVersion != adjustedSong.recordingVersion
         ) return@synchronized
         showDocumentLocked(current.id, document, false)
         startLocked(active, current.id, reference = null, translate = false, savedCalibration = document)
@@ -246,7 +246,7 @@ class LyricsCoordinator(
                     if (!synchronized(lock) { currentLocked(ticket, active, songId) }) {
                         throw CancellationException("Lyric request retired")
                     }
-                    if (translate) active.api.translateLyrics(requireNotNull(reference))
+                    if (translate) active.api.translateLyrics(songId, requireNotNull(reference))
                     else active.api.lyrics(songId, reference)
                 }
             } catch (_: LyricLaneBusy) {
@@ -367,6 +367,7 @@ class LyricsCoordinator(
                 ClientNotice.INVALID_RESPONSE else null,
             translationLanguage = document.translationLanguage,
             translationTargetLanguage = document.translationTargetLanguage,
+            interludes = document.interludes.toList(),
         )
         mutableState.value = next.copy(activeLyricIndex = activeIndex(next))
     }

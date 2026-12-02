@@ -38,7 +38,7 @@ class LyricsDiagnosticsTest {
                 .put(JSONObject().put("text", " ")).put(JSONObject().put("private", "MISSING_TEXT_CANARY")))
             .put("translation", JSONObject().put("supported", true).put("state", "ready")
                 .put("lines", JSONArray().put("TRANSLATION_BODY_CANARY").put("").put("")))
-        LyricsDiagnostics.parsed("read", JSONObject().put("code", 200).put("data", data), failed = true)
+        LyricsDiagnostics.parsed("read", JSONObject().put("ok", true).put("data", data), failed = true)
         LyricsDiagnostics.http("read", 404, "LYRIC_RESULT_INVALID", "lyrics_not_found")
         assertEquals(2, events.size)
         val combined = events.joinToString()
@@ -131,7 +131,7 @@ class LyricsDiagnosticsTest {
         assertEquals("LYRIC_BODY_CANARY", api.lyrics("fixture-song").lines.single().text)
         server.enqueue(response(valid().apply { getJSONObject("data").put("version", "2") }))
         assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.lyrics("fixture-song") }.failure)
-        server.enqueue(response(JSONObject().put("code", 404).put("reason", "lyrics_not_found"), 404))
+        server.enqueue(response(JSONObject().put("ok", false).put("error", "NOT_FOUND").put("reason", "lyrics_not_found"), 404))
         val missing = assertThrows(ApiFailure::class.java) { api.lyrics("fixture-song") }
         assertEquals(Failure.REQUEST, missing.failure)
         assertEquals(404, missing.httpStatus)
@@ -153,7 +153,18 @@ class LyricsDiagnosticsTest {
         assertFalse(events.joinToString().contains("fixture-song"))
     }
 
-    private fun valid() = JSONObject().put("code", 200).put("data", JSONObject().put("version", 2)
+    @Test fun absentLyricsUseTheTrackEndpointAndProduceAnEmptyDocument() = withApi { api, server ->
+        val data = JSONObject().put("version", 2).put("status", "not_found").put("syncMode", "none")
+            .put("lines", JSONArray())
+        server.enqueue(response(JSONObject().put("ok", true).put("data", data)))
+        val document = api.lyrics("trk_loc_fixture")
+        assertTrue(document.lines.isEmpty())
+        assertFalse(document.instrumental)
+        assertFalse(document.translationSupported)
+        assertEquals("/api/tracks/trk_loc_fixture/lyrics", server.takeRequest().path)
+    }
+
+    private fun valid() = JSONObject().put("ok", true).put("data", JSONObject().put("version", 2)
         .put("source", "manual").put("format", "lrc").put("syncMode", "line").put("sourceId", "file")
         .put("resultRef", "RESULT_REF_CANARY").put("lines", JSONArray().put(JSONObject().put("text", "LYRIC_BODY_CANARY").put("time", 1.25)))
         .put("translation", JSONObject().put("supported", false).put("state", "unavailable")))

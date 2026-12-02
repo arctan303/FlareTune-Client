@@ -138,7 +138,7 @@ class LyricRequestLane internal constructor(
     }
 
     private fun fetch(connection: ActiveConnection, song: String, reference: String?, translate: Boolean): LyricDocument {
-        val document = if (translate) connection.api.translateLyrics(requireNotNull(reference)) else connection.api.lyrics(song, reference)
+        val document = if (translate) connection.api.translateLyrics(song, requireNotNull(reference)) else connection.api.lyrics(song, reference)
         recent.remove(song)
         recent[song] = Result(document, now())
         if (recent.size > 24) recent.remove(recent.keys.first())

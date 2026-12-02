@@ -26,7 +26,6 @@ import com.arcinks.flaretune.data.LyricRequestLane
 import com.arcinks.flaretune.model.AlbumDetail
 import com.arcinks.flaretune.model.ArtistDetail
 import com.arcinks.flaretune.model.LibraryItemKind
-import com.arcinks.flaretune.model.LibraryItemSource
 import com.arcinks.flaretune.model.LyricDocument
 import com.arcinks.flaretune.model.PlaylistDetail
 import com.arcinks.flaretune.model.PlaylistShelf
@@ -119,7 +118,6 @@ class OfflineMediaRepository(context: Context) {
         var audioVersionSync: Deferred<LibrarySyncResult>? = null
     }
 
-    private data class ScopedMediaVersion(val binding: Binding, val metadata: OfflineDownloadQueue.MediaMetadata)
     private data class ObservedAudio(val revision: Long, val song: Song)
 
     init {
@@ -302,8 +300,6 @@ class OfflineMediaRepository(context: Context) {
         private val upstream: DataSource.Factory,
         private val isCurrent: () -> Boolean,
     ) : DataSource.Factory, AutoCloseable {
-        private val legacyVersions = mutableMapOf<String, ScopedMediaVersion>()
-        private val pendingProbes = mutableMapOf<Any, String>()
         private var closed = false
 
         private fun permits(active: Binding) = !closed && isCurrent() && authorized(active)
@@ -314,56 +310,22 @@ class OfflineMediaRepository(context: Context) {
                 authorized = { active != null && synchronized(lock) { permits(active) } },
             ) { spec ->
                 val owner = requireNotNull(active)
-                playbackSource(owner, spec, upstream) { occurrence, url -> legacyPlaybackKey(owner, occurrence, url) }
-            }
-        }
-
-        private fun legacyPlaybackKey(active: Binding, occurrence: String, url: String): String? {
-            val songId = legacySongId(occurrence) ?: return null
-            val probe = Any()
-            synchronized(lock) {
-                if (!permits(active)) throw IOException("Retired media connection")
-                legacyVersions[occurrence]?.takeIf { it.binding === active }?.let { return mediaKey(songId, it.metadata.version) }
-                if (!connection.network.onlineVerified.value) return null
-                // The loader can start before the first timeline notification. Record the probe
-                // before releasing the lock so a concurrent removal can invalidate that attempt.
-                pendingProbes[probe] = occurrence
-            }
-            val observed = runCatching { queue.probeMedia(connection, url) }.getOrNull()
-            val metadata = synchronized(lock) {
-                if (pendingProbes.remove(probe) == null || !permits(active)) throw IOException("Retired playback occurrence")
-                legacyVersions[occurrence]?.takeIf { it.binding === active }?.metadata
-                    ?: observed?.also { legacyVersions[occurrence] = ScopedMediaVersion(active, it) }
-            }
-            return metadata?.let { mediaKey(songId, it.version) }
-        }
-
-        fun retainPlaybackOccurrences(readKeys: () -> Set<String>) {
-            synchronized(lock) {
-                if (closed || legacyVersions.isEmpty() && pendingProbes.isEmpty()) return
-                val keys = readKeys()
-                legacyVersions.keys.retainAll(keys)
-                pendingProbes.values.retainAll(keys)
+                playbackSource(owner, spec, upstream)
             }
         }
 
         /** Save metadata from actual playback so complete stream spans survive cold start. */
-        fun rememberSong(song: Song, playbackKey: String? = null) {
+        fun rememberSong(song: Song) {
             val active = capture(connection) ?: return
-            if (!isSelfHosted(song) || !isManagedAudioUrl(connection, song.audioUrl)) return
-            val resolved = synchronized(lock) {
+            if (!supportsCache(song) || !isManagedAudioUrl(connection, song.audioUrl)) return
+            val key = synchronized(lock) {
                 if (!permits(active)) return
-                if (mediaKey(song) != null) song else {
-                    if (playbackKey == null || legacySongId(playbackKey) != song.id) return
-                    val metadata = legacyVersions[playbackKey]?.takeIf { it.binding === active }?.metadata ?: return
-                    song.copy(audioVersion = metadata.version, audioSizeBytes = metadata.size)
-                }
-            }
-            val key = mediaKey(resolved) ?: return
+                mediaKey(song)
+            } ?: return
             scope.launch {
                 runCatching {
-                    update(active) { it.copy(songs = it.songs + (key to resolved)) }
-                    saveCover(active, resolved.coverUrl)
+                    update(active) { it.copy(songs = it.songs + (key to song)) }
+                    saveCover(active, song.coverUrl)
                 }
             }
         }
@@ -371,8 +333,6 @@ class OfflineMediaRepository(context: Context) {
         override fun close() {
             synchronized(lock) {
                 closed = true
-                legacyVersions.clear()
-                pendingProbes.clear()
             }
         }
     }
@@ -381,14 +341,12 @@ class OfflineMediaRepository(context: Context) {
         active: Binding,
         spec: DataSpec,
         upstream: DataSource.Factory,
-        legacyKey: (String, String) -> String?,
     ): Pair<DataSource, DataSpec> {
         val connection = active.connection
         if (spec.uri.pendingPlaybackSongId() != null) throw PendingPlaybackSourceException()
         val local = spec.uri.scheme == LOCAL_SCHEME
         val managed = isManagedAudioUrl(connection, spec.uri.toString())
         val key = spec.key?.takeIf { parseKey(it) != null } ?: spec.uri.toString().takeIf { local && parseKey(it) != null }
-            ?: spec.key?.takeIf { managed }?.let { legacyKey(it, spec.uri.toString()) }
         if (local && (key == null || key != spec.uri.toString())) throw IOException("Invalid local media URL")
         if (key != null && (local || managed)) {
             completedFile(active, key)?.let { saved ->
@@ -400,28 +358,36 @@ class OfflineMediaRepository(context: Context) {
             if (local && !online(active)) throw PendingPlaybackSourceException()
             if (!connection.network.onlineVerified.value) throw IOException("Media requires a network connection")
             val (songId, version) = requireNotNull(parseKey(key))
-            val uri = if (local) resolveLocalPlayback(active, songId, key) else spec.uri
+            val resolved = if (local) resolveLocalPlayback(active, songId, key) else null
+            val uri = resolved?.audioUrl?.let(Uri::parse) ?: spec.uri
             val checked = versionedUpstream(version, { isManagedAudioUrl(connection, it.toString()) }, upstream)
-            val source = if (cacheEnabled) audioCache.source(active.owner, checked) else checked.createDataSource()
+            val source = if (cacheEnabled && (resolved == null || supportsCache(resolved))) {
+                audioCache.source(active.owner, checked)
+            } else {
+                checked.createDataSource()
+            }
             return source to spec.buildUpon().setUri(uri).setKey(key).setFlags(spec.flags or DataSpec.FLAG_ALLOW_CACHE_FRAGMENTATION).build()
         }
         if (local || !connection.network.onlineVerified.value) throw IOException("Media requires a verified session")
         return upstream.createDataSource() to spec
     }
 
-    private fun resolveLocalPlayback(active: Binding, songId: String, key: String): Uri {
+    private fun resolveLocalPlayback(active: Binding, songId: String, key: String): Song {
         val connection = active.connection
         val resolved = runCatching {
             val song = connection.api.song(songId)
-            if (song.id != songId || !isSelfHosted(song) || !isManagedAudioUrl(connection, song.audioUrl)) return@runCatching null
-            if (song.audioVersion == null) queue.inspect(connection, song) else song
+            if (song.id != songId || !song.availability.isAvailable || !song.capabilities.stream ||
+                (!song.capabilities.cacheable && !song.capabilities.offline) ||
+                !isManagedAudioUrl(connection, song.audioUrl)
+            ) return@runCatching null
+            song
         }.getOrNull()
         if (resolved == null || mediaKey(resolved) != key) throw IOException("Selected recording is unavailable")
-        return Uri.parse(resolved.audioUrl)
+        return resolved
     }
 
     fun localSong(song: Song): Song? = state.value.playableSongs.firstOrNull {
-        it.id == song.id && (song.audioVersion == null || song.audioVersion == it.audioVersion)
+        it.id == song.id && (song.recordingVersion == null || song.recordingVersion == it.recordingVersion)
     }
 
     suspend fun savedLyrics(connection: ActiveConnection, song: Song): LyricDocument? = withContext(Dispatchers.IO) {
@@ -431,8 +397,8 @@ class OfflineMediaRepository(context: Context) {
             val record = index(active).downloads[song.id]
             when {
                 record == null -> null
-                song.audioVersion == null || song.audioVersion == record.song.audioVersion -> record.lyrics
-                song.audioVersion == record.previousSong?.audioVersion -> record.previousLyrics
+                song.recordingVersion == null || song.recordingVersion == record.song.recordingVersion -> record.lyrics
+                song.recordingVersion == record.previousSong?.recordingVersion -> record.previousLyrics
                 else -> null
             }
         }
@@ -445,10 +411,10 @@ class OfflineMediaRepository(context: Context) {
                 val current = index.downloads[song.id] ?: return@update index
                 val cached = document.copy(resultRef = null, translationSupported = false)
                 val revised = when {
-                    current.song.audioVersion == song.audioVersion -> current.copy(
+                    current.song.recordingVersion == song.recordingVersion -> current.copy(
                         lyricsStatus = OfflineLyricsStatus.COMPLETE, lyricsReference = null, lyrics = cached,
                     )
-                    current.previousSong != null && current.previousSong.audioVersion == song.audioVersion ->
+                    current.previousSong != null && current.previousSong.recordingVersion == song.recordingVersion ->
                         current.copy(previousLyrics = cached)
                     else -> return@update index
                 }
@@ -463,7 +429,8 @@ class OfflineMediaRepository(context: Context) {
         synchronized(lock) {
             val active = capture(connection) ?: return@synchronized emptyList()
             songs.map { song ->
-                if (!isSelfHosted(song) || !isManagedAudioUrl(connection, song.audioUrl)) return@map song
+                if ((!song.capabilities.offline && !song.capabilities.cacheable) ||
+                    !isManagedAudioUrl(connection, song.audioUrl)) return@map song
                 val observed = active.observedAudio[song.id]
                 val recording = when {
                     observed != null && observed.revision > readVersion -> observed.song
@@ -475,7 +442,7 @@ class OfflineMediaRepository(context: Context) {
                     else -> song
                 }
                 if (recording === song) song else song.copy(
-                    audioUrl = recording.audioUrl, audioVersion = recording.audioVersion, audioSizeBytes = recording.audioSizeBytes,
+                    audioUrl = recording.audioUrl, recordingVersion = recording.recordingVersion, audioSizeBytes = recording.audioSizeBytes,
                     audioSha256 = recording.audioSha256, durationSeconds = recording.durationSeconds,
                     trackGainDb = recording.trackGainDb, trackPeak = recording.trackPeak,
                 )
@@ -546,17 +513,18 @@ class OfflineMediaRepository(context: Context) {
                         val trusted = newer ?: previous[track.id]?.song?.takeIf { mediaKey(it) != null }
                             ?: known[track.id]?.takeIf { mediaKey(it) != null }
                         val version = mediaKey(track)
-                        val managed = isSelfHosted(track) && isManagedAudioUrl(active.connection, track.audioUrl)
+                        val managed = (track.capabilities.offline || track.capabilities.cacheable) &&
+                            isManagedAudioUrl(active.connection, track.audioUrl)
                         if (audioReadVersion != null && newer == null && version != null && managed) observed.add(track)
                         val versioned = if (trusted != null && (newer != null || version == null) && managed) track.copy(
-                                audioVersion = trusted.audioVersion, audioSizeBytes = trusted.audioSizeBytes, audioSha256 = trusted.audioSha256,
+                                recordingVersion = trusted.recordingVersion, audioSizeBytes = trusted.audioSizeBytes, audioSha256 = trusted.audioSha256,
                             ) else track
                         entry.copy(song = versioned.forOfflineBrowsing(address))
                     })
                 } else requireNotNull(before)
                 val snapshot = members.copy(playlist = members.playlist.mergeCoverRevision(newestCover))
                 coverUrl = snapshot.playlist.customCoverUrl
-                val summaries = if (summary == null) catalog.playlists else catalog.playlists?.map {
+                val summaries = if (summary == null) catalog.playlists else catalog.playlists.map {
                     if (it.id == incoming.id) it.mergeRevisions(snapshot.playlist) else it
                 }
                 if (expectedWriteRevision == null && (before != snapshot || summaries != catalog.playlists)) active.playlistWriteRevision++
@@ -689,7 +657,7 @@ class OfflineMediaRepository(context: Context) {
                     index.playlists.forEach { add(it.playlist.id) }
                     before.playlistShelf?.items.orEmpty().forEach { if (it.kind == "member") add(it.id) }
                     before.personalLibrary?.items.orEmpty().forEach { item ->
-                        if (item.ref.kind == LibraryItemKind.PLAYLIST && item.ref.source == LibraryItemSource.LOCAL) add(item.ref.id)
+                        if (item.ref.kind == LibraryItemKind.PLAYLIST) add(item.ref.id)
                     }
                 }
                 val catalog = writeBrowsing(active, before, before.copy(
@@ -795,10 +763,10 @@ class OfflineMediaRepository(context: Context) {
     private suspend fun syncTrackedVersions(active: Binding, updates: List<Song>, readVersion: Long): Boolean {
         val valid = updates.mapNotNull { song ->
             currentCoroutineContext().ensureActive()
-            if (!online(active) || !isSelfHosted(song) || !isManagedAudioUrl(active.connection, song.audioUrl)) return@mapNotNull null
-            // Existing local entries can use first-party HEAD on older hosts. One request at a time,
-            // and no body fetch or new download intent is created by this check.
-            if (mediaKey(song) == null) queue.inspect(active.connection, song)?.takeIf { mediaKey(it) != null } else song
+            if (!online(active) || (!song.capabilities.offline && !song.capabilities.cacheable) ||
+                !isManagedAudioUrl(active.connection, song.audioUrl)
+            ) return@mapNotNull null
+            song.takeIf { mediaKey(it) != null }
         }
         currentCoroutineContext().ensureActive()
         if (valid.isNotEmpty()) synchronized(lock) {
@@ -823,7 +791,7 @@ class OfflineMediaRepository(context: Context) {
             songs[key] = song
             replacements[song.id] = song
             val record = records[song.id] ?: continue
-            if (record.song.audioVersion != song.audioVersion) {
+            if (record.song.recordingVersion != song.recordingVersion) {
                 records[song.id] = newVersion(active, song, record,
                     paused = record.status == OfflineDownloadStatus.PAUSED, mobile = false)
             }
@@ -859,15 +827,11 @@ class OfflineMediaRepository(context: Context) {
 
     private fun estimate(active: Binding, songs: List<Song>): DownloadPreview {
         val unique = songs.distinctBy { it.id }
-        val eligible = unique.filter { candidate(active, it) }.map { song ->
-            if ((song.audioSizeBytes == null || mediaKey(song) == null) && online(active))
-                queue.inspect(active.connection, song) ?: song
-            else song
-        }
+        val eligible = unique.filter { candidate(active, it) }
         val incomplete = eligible.filter { song -> mediaKey(song)?.let { completedFile(active, it) == null } ?: true }
         val sizes = incomplete.map { song -> song.audioSizeBytes?.let { size ->
             val record = synchronized(lock) { if (authorized(active)) index(active).downloads[song.id] else null }
-            val partial = record?.takeIf { it.song.audioVersion == song.audioVersion }?.let { partialFile(active, it) }
+            val partial = record?.takeIf { it.song.recordingVersion == song.recordingVersion }?.let { partialFile(active, it) }
             (size - (partial?.length() ?: 0L)).coerceAtLeast(0L)
         } }
         val total = sizes.filterNotNull().fold(0L) { sum, size -> sum + size.coerceAtMost(Long.MAX_VALUE - sum) }
@@ -887,7 +851,7 @@ class OfflineMediaRepository(context: Context) {
             val records = index.downloads.toMutableMap()
             for (song in songs.distinctBy { it.id }.filter { candidate(active, it) }) {
                 val old = records[song.id]
-                if (old != null && (old.song.audioVersion == song.audioVersion || song.audioVersion == null)) {
+                if (old != null && (old.song.recordingVersion == song.recordingVersion || song.recordingVersion == null)) {
                     val working = asAvailable(active, old)
                     if (working.status != OfflineDownloadStatus.COMPLETE || working.lyricsStatus in LYRIC_RETRYABLE) {
                         records[song.id] = resume(working, allowMobileOnce || old.mobileOnce)
@@ -924,9 +888,8 @@ class OfflineMediaRepository(context: Context) {
                     if (authorized(active) && active.retries[songId] === request) index(active).downloads[songId] else null
                 } ?: return@withContext
                 val fresh = if (online(active)) {
-                    runCatching { active.connection.api.song(songId) }.getOrNull()?.let { song ->
-                        if (mediaKey(song) != null) song else queue.inspect(active.connection, song)
-                    }?.takeIf { it.id == songId && isManagedAudioUrl(active.connection, it.audioUrl) }
+                    runCatching { active.connection.api.song(songId) }.getOrNull()
+                        ?.takeIf { it.id == songId && supportsOffline(it) && mediaKey(it) != null && isManagedAudioUrl(active.connection, it.audioUrl) }
                 } else null
                 currentCoroutineContext().ensureActive()
                 if (update(active) { index ->
@@ -1068,7 +1031,7 @@ class OfflineMediaRepository(context: Context) {
                 active.index = after
                 before.downloads.values.forEach { retired ->
                     val next = after.downloads[retired.song.id]
-                    if (next == null || next.intentId != retired.intentId || next.song.audioVersion != retired.song.audioVersion) {
+                    if (next == null || next.intentId != retired.intentId || next.song.recordingVersion != retired.song.recordingVersion) {
                         partialFile(active, retired)?.delete()
                     }
                 }
@@ -1160,7 +1123,7 @@ class OfflineMediaRepository(context: Context) {
                     previewCovers = detail.entries.mapNotNull { playlistCoverFiles[it.song.coverUrl] }.distinct().take(4)),
                 entries = detail.entries.map { entry ->
                     val song = entry.song
-                    val playable = if (song.audioVersion == null) ready[song.id] else mediaKey(song)?.let(readyByKey::get)
+                    val playable = if (song.recordingVersion == null) ready[song.id] else mediaKey(song)?.let(readyByKey::get)
                     entry.copy(song = playable ?: song.copy(audioUrl = "", coverUrl = playlistCoverFiles[song.coverUrl]))
                 },
             )
@@ -1196,7 +1159,7 @@ class OfflineMediaRepository(context: Context) {
         else detail.entries.associate { entry ->
             val member = entry.song
             member.id to (active.observedAudio[member.id]?.song
-                ?: member.takeIf { it.audioVersion != null } ?: known[member.id] ?: member)
+                ?: member.takeIf { it.recordingVersion != null } ?: known[member.id] ?: member)
         }
     }
 
@@ -1210,13 +1173,13 @@ class OfflineMediaRepository(context: Context) {
             }
             val ready = libraryState(active, catalog)
             val variants = ready.playableSongs + ready.downloadedSongs + ready.playlists.flatMap { it.songs }
-            val versions = variants.associateBy { it.id to it.audioVersion }
+            val versions = variants.associateBy { it.id to it.recordingVersion }
             val byId = ready.playableSongs.associateBy { it.id }
             val savedMembership = playlistId != null && catalog.playlists.any { it.playlist.id == playlistId }
             val matches = requested.mapIndexedNotNull { index, song ->
                 // Page rows can precede the last recording check even when membership revisions match.
                 val current = recordings[song.id] ?: if (savedMembership) return@mapIndexedNotNull null else song
-                val found = if (current.audioVersion == null) byId[current.id] else versions[current.id to current.audioVersion]
+                val found = if (current.recordingVersion == null) byId[current.id] else versions[current.id to current.recordingVersion]
                 found?.let { index to it }
             }
             if (capture(connection) === active) matches else emptyList()
@@ -1302,7 +1265,7 @@ class OfflineMediaRepository(context: Context) {
     private fun online(active: Binding): Boolean =
         synchronized(lock) { authorized(active) } && active.connection.network.onlineVerified.value && connectivity.value.connected
 
-    private fun candidate(active: Binding, song: Song): Boolean = isSelfHosted(song) &&
+    private fun candidate(active: Binding, song: Song): Boolean = supportsOffline(song) &&
         (song.audioUrl.isBlank() || song.audioUrl == localMediaUri(song) || isManagedAudioUrl(active.connection, song.audioUrl))
 
     internal fun setUiVisible(visible: Boolean) {
@@ -1455,7 +1418,7 @@ class OfflineMediaRepository(context: Context) {
     private fun downloadCurrent(active: Binding, record: DownloadRecord): Boolean {
         if (!authorized(active)) return false
         val current = index(active).downloads[record.song.id] ?: return false
-        return current.intentId == record.intentId && current.song.audioVersion == record.song.audioVersion &&
+        return current.intentId == record.intentId && current.song.recordingVersion == record.song.recordingVersion &&
             current.status == OfflineDownloadStatus.DOWNLOADING
     }
 
@@ -1488,28 +1451,22 @@ class OfflineMediaRepository(context: Context) {
         private val STORAGE_KEY = Regex("[0-9a-f]{64}")
         private val LYRIC_RETRYABLE = setOf(OfflineLyricsStatus.PAUSED, OfflineLyricsStatus.FAILED)
 
-        fun isSelfHosted(song: Song): Boolean =
-            !song.id.startsWith("yt:") && (song.source == null || song.source in setOf("local", "r2", "upload"))
+        fun supportsOffline(song: Song): Boolean =
+            song.capabilities.offline && song.availability.isAvailable && song.id.isNotBlank()
+
+        fun supportsCache(song: Song): Boolean =
+            song.capabilities.cacheable && song.availability.isAvailable && song.id.isNotBlank()
+
+        fun playbackMediaKey(song: Song): String? = if (supportsCache(song)) mediaKey(song) else null
 
         fun mediaKey(song: Song): String? {
-            if (!isSelfHosted(song) || song.id.isBlank()) return null
-            val version = song.audioVersion?.strongAudioTag() ?: return null
+            if ((!song.capabilities.cacheable && !song.capabilities.offline) || song.id.isBlank()) return null
+            val version = song.recordingVersion?.validRecordingVersion() ?: return null
             return mediaKey(song.id, version)
         }
 
         private fun mediaKey(id: String, version: String) = Uri.Builder().scheme(LOCAL_SCHEME).authority(LOCAL_AUTHORITY)
             .appendPath(id).appendPath(version).build().toString()
-
-        internal fun legacyPlaybackOccurrence(song: Song): String? = song.takeIf {
-            isSelfHosted(it) && it.id.isNotBlank() && it.audioUrl.toHttpUrlOrNull()?.encodedPath?.startsWith("/media/") == true
-        }?.let { Uri.Builder().scheme(LOCAL_SCHEME).authority("legacy-audio").appendPath(it.id)
-            .appendPath(UUID.randomUUID().toString()).build().toString() }
-
-        private fun legacySongId(occurrence: String): String? = Uri.parse(occurrence).let { uri ->
-            if (uri.scheme == LOCAL_SCHEME && uri.authority == "legacy-audio" && uri.query == null && uri.fragment == null)
-                uri.pathSegments.takeIf { it.size == 2 }?.first()
-            else null
-        }
 
         fun localMediaUri(song: Song): String? = mediaKey(song)
 
@@ -1518,7 +1475,7 @@ class OfflineMediaRepository(context: Context) {
             val segments = uri.pathSegments
             if (uri.scheme != LOCAL_SCHEME || uri.authority != LOCAL_AUTHORITY ||
                 uri.query != null || uri.fragment != null || segments.size != 2) return null
-            return segments.first() to (segments.last().strongAudioTag() ?: return null)
+            return segments.first() to (segments.last().validRecordingVersion() ?: return null)
         }
 
         internal fun isManagedAudioUrl(connection: ActiveConnection, url: String): Boolean =

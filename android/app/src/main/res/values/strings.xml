@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name" translatable="false">FT Music</string>
+    <string name="app_name">FT Music</string>
     <string name="ft_restoring">Restoring your session…</string>
     <string name="ft_connect_title">Your music, connected.</string>
     <string name="ft_connect_subtitle">Sign in to your FlareTune instance to start listening.</string>

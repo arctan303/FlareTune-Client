@@ -15,14 +15,16 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.arcinks.flaretune.data.ActiveConnection
+import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.DiagnosticEvents
 import com.arcinks.flaretune.data.DiagnosticOperation
 import com.arcinks.flaretune.data.DiagnosticResult
 import com.arcinks.flaretune.data.PLAYBACK_VERIFICATION_HEADER
+import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.model.isYouTube
 import com.arcinks.flaretune.offline.PendingPlaybackSourceException
 import com.arcinks.flaretune.offline.pendingPlaybackSongId
+import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -160,21 +162,29 @@ internal class PlaybackRecovery(
             }
             if (!reconnect) retryCount++
             if (failure.needsVerification) retriedAfterVerification = true
-            val refreshed = if (failure.needsVerification) null else resolveAgain(failure)
+            val resolution = if (failure.needsVerification) ResolveOutcome.None else resolveAgain(failure)
             if (!eligible(player, failure)) return@launch
             pending = null
-            if (refreshed != null) {
-                val previous = failure.item.song()
-                if (previous.isPendingMedia()) {
-                    val index = player.currentMediaItemIndex
-                    val position = player.currentPosition.coerceAtLeast(0L)
-                    // An unresolved queue entry has never played. Adopt the resolved item's immutable version.
-                    player.replaceMediaItem(index, refreshed.item())
-                    player.seekTo(index, position)
-                    attemptUid = player.windowUid()
-                } else {
-                    refreshSource(previous.audioUrl, refreshed.audioUrl)
+            when (resolution) {
+                is ResolveOutcome.Terminal -> {
+                    skip(player, failure, resolution.song)
+                    return@launch
                 }
+                is ResolveOutcome.Refreshed -> {
+                    val refreshed = resolution.song
+                    val previous = failure.item.song()
+                    if (previous.isPendingMedia()) {
+                        val index = player.currentMediaItemIndex
+                        val position = player.currentPosition.coerceAtLeast(0L)
+                        // An unresolved queue entry has never played. Adopt the resolved item's immutable version.
+                        player.replaceMediaItem(index, refreshed.item())
+                        player.seekTo(index, position)
+                        attemptUid = player.windowUid()
+                    } else {
+                        refreshSource(previous.audioUrl, refreshed.audioUrl)
+                    }
+                }
+                ResolveOutcome.None -> Unit
             }
             // Retain the original queue occurrence and position. Replacing a MediaItem also resets
             // statistics and history, even when only a short-lived locator has changed.
@@ -186,26 +196,45 @@ internal class PlaybackRecovery(
     private fun eligible(player: ExoPlayer, failure: Failure) =
         isCurrent() && player.playWhenReady && pending === failure && player.windowUid() == failure.windowUid
 
-    private suspend fun resolveAgain(failure: Failure): Song? {
+    private sealed interface ResolveOutcome {
+        data object None : ResolveOutcome
+        data class Refreshed(val song: Song) : ResolveOutcome
+        data class Terminal(val song: Song?) : ResolveOutcome
+    }
+
+    private suspend fun resolveAgain(failure: Failure): ResolveOutcome {
         val song = failure.item.song()
         val pending = song.isPendingMedia()
-        val status = failure.error.httpFailure()?.responseCode
-        if (!pending && (!song.isYouTube || status !in setOf(401, 403, 404, 410))) return null
+        val http = failure.error.httpFailure()
+        val status = http?.responseCode
+        val errorCode = http?.errorCode()
+        if (errorCode in TERMINAL_SOURCE_CODES) return ResolveOutcome.Terminal(null)
+        if (!pending && status !in RECOVERABLE_HTTP_STATUSES && errorCode != "SOURCE_UNAVAILABLE") {
+            return ResolveOutcome.None
+        }
         return try {
-            withContext(ioDispatcher) {
+            val resolved = withContext(ioDispatcher) {
                 if (!isCurrent()) null else connection.api.song(song.id)
-            }?.takeIf { it.id == song.id && it.canPlay && !it.isPendingMedia() && (pending || it.isYouTube) }
+            } ?: return ResolveOutcome.None
+            if (resolved.id != song.id) return ResolveOutcome.None
+            when {
+                resolved.canPlay && !resolved.isPendingMedia() -> ResolveOutcome.Refreshed(resolved)
+                resolved.availability.status in TERMINAL_AVAILABILITY -> ResolveOutcome.Terminal(resolved)
+                else -> ResolveOutcome.None
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (error: ApiFailure) {
+            if (error.code in TERMINAL_SOURCE_CODES) ResolveOutcome.Terminal(null) else ResolveOutcome.None
         } catch (_: Exception) {
-            null
+            ResolveOutcome.None
         }
     }
 
-    private fun skip(player: ExoPlayer, failure: Failure) {
+    private fun skip(player: ExoPlayer, failure: Failure, resolvedSong: Song? = null) {
         DiagnosticEvents.record(DiagnosticOperation.PLAYBACK, DiagnosticResult.SKIPPED)
         exhausted += failure.windowUid
-        onTrackFailed(failure.item.song())
+        onTrackFailed(resolvedSong ?: failure.item.song())
         val timeline = player.currentTimeline
         val repeat = player.repeatMode.takeUnless { it == Player.REPEAT_MODE_ONE } ?: Player.REPEAT_MODE_OFF
         var next = player.currentMediaItemIndex
@@ -271,6 +300,13 @@ internal class PlaybackRecovery(
         private const val MAX_TRACK_RETRIES = 2
         private const val RETRY_DELAY_MS = 350L
         private const val HEALTHY_MS = 2_000L
+        private val RECOVERABLE_HTTP_STATUSES = setOf(401, 403, 404, 410, 502, 503)
+        private val TERMINAL_SOURCE_CODES = setOf("SOURCE_DISABLED", "SOURCE_AUTH_EXPIRED")
+        private val TERMINAL_AVAILABILITY = setOf(
+            AvailabilityStatus.SOURCE_DISABLED,
+            AvailabilityStatus.AUTH_EXPIRED,
+            AvailabilityStatus.DELETED,
+        )
 
         private fun isConnectionError(error: PlaybackException) = error.isPendingPlaybackSource() || error.errorCode in setOf(
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
@@ -312,3 +348,11 @@ internal fun Player.windowUid(): Any? {
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 private fun PlaybackException.httpFailure(): HttpDataSource.InvalidResponseCodeException? =
     generateSequence(cause) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()
+
+@androidx.annotation.OptIn(markerClass = [UnstableApi::class])
+private fun HttpDataSource.InvalidResponseCodeException.errorCode(): String? = try {
+    if (responseBody.isEmpty() || responseBody.size > 8192) null
+    else JSONObject(responseBody.toString(Charsets.UTF_8)).opt("error") as? String
+} catch (_: Exception) {
+    null
+}

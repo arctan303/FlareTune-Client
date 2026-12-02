@@ -85,6 +85,7 @@ import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.isCurrentAlbumTrack
 import com.arcinks.flaretune.model.libraryRef
+import com.arcinks.flaretune.offline.OfflineMediaRepository
 import com.arcinks.flaretune.ui.theme.FlareTokens
 
 @Composable
@@ -276,12 +277,16 @@ internal fun CatalogScreen(
                             )
                         }
                         itemsIndexed(state.playlistSongs, key = { index, song -> "$index:${song.id}" }) { _, song ->
+                            val canClick = song.canPlay || !state.offline.connected
+                            val unplayableSub = if (canClick) null else song.unavailableSubtitle()
                             SongRow(
                                 song = song,
                                 imageLoader = loader,
                                 current = song.id == state.playback.current?.id,
                                 playing = state.playback.playing,
                                 buffering = state.playback.buffering,
+                                clickEnabled = canClick,
+                                subtitleOverride = unplayableSub,
                             ) { actions.playSong(song) }
                         }
                     }
@@ -652,12 +657,15 @@ internal fun SongFeed(
                         item(key = "library-shortcuts") { headerContent() }
                     }
                     items(state.songs, key = { it.id }) { song ->
+                        val unplayableLabel = if (song.canPlay || !state.offline.connected) null else song.unavailableSubtitle()
                         SongRow(
                             song = song,
                             imageLoader = loader,
                             current = song.id == state.playback.current?.id,
                             playing = state.playback.playing,
                             buffering = state.playback.buffering,
+                            clickEnabled = song.canPlay || !state.offline.connected,
+                            subtitleOverride = unplayableLabel,
                             selectionActive = selectionActive,
                             selected = song.id in selectedIds,
                             onLongClick = onLongSelect?.let { { it(song) } },
@@ -748,10 +756,8 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
         kindLabel = stringResource(R.string.ft_album),
         title = album.title,
         subtitle = album.artist.ifBlank { stringResource(R.string.ft_unknown_artist) },
-        onSubtitleClick = if (album.artist.isNotBlank()) {
-            { actions.openArtist(Artist(album.artist)) }
-        } else {
-            null
+        onSubtitleClick = album.artistId?.takeIf { album.artist.isNotBlank() }?.let { id ->
+            { actions.openArtist(Artist(album.artist, id = id, source = album.source)) }
         },
         metaLine = album.knownTrackCount?.let { pluralStringResource(R.plurals.ft_track_count, it, it) }.orEmpty(),
         coverUrl = album.coverUrl ?: state.albumSongs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl,
@@ -813,12 +819,15 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
         listTestTag = "album_song_list",
     ) {
         items(state.albumSongs, key = { it.id }) { song ->
+            val unplayableLabel = if (song.canPlay || !state.offline.connected) null else song.unavailableSubtitle()
             SongRow(
                 song = song,
                 imageLoader = loader,
                 current = song.isCurrentAlbumTrack(state.playback.current, album.id),
                 playing = state.playback.playing,
                 buffering = state.playback.buffering,
+                clickEnabled = song.canPlay || !state.offline.connected,
+                subtitleOverride = unplayableLabel,
                 selectionActive = multiSelect.active,
                 selected = song.id in multiSelect.selectedIds,
                 onLongClick = { multiSelect.enter(song.id) },
@@ -830,6 +839,8 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
         }
     }
     if (albumMenuOpen) {
+        val canDownloadAlbum = state.albumSongs.any { OfflineMediaRepository.supportsOffline(it) }
+        val downloadUnsupported = !state.albumLoading && state.albumSongs.isNotEmpty() && !canDownloadAlbum
         AlbumActionsSheet(
             album = album,
             coverSong = state.albumSongs.firstOrNull(),
@@ -841,7 +852,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                 actions.enqueue(state.albumSongs)
                 albumMenuDismiss.dismiss { albumMenuOpen = false }
             },
-            onDownload = if (!album.id.startsWith("yt:")) {
+            onDownload = if (canDownloadAlbum) {
                 {
                     albumMenuDismiss.dismiss {
                         albumMenuOpen = false
@@ -849,7 +860,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                     }
                 }
             } else null,
-            downloadUnsupported = album.id.startsWith("yt:"),
+            downloadUnsupported = downloadUnsupported,
             savedToLibrary = saved,
             saveToLibraryEnabled = state.offline.connected && !state.libraryMutationBusy,
             onToggleLibrary = { if (saved != null) actions.setLibraryItemSaved(libraryRef, !saved) },

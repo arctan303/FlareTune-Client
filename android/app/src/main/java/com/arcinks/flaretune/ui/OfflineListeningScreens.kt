@@ -416,7 +416,7 @@ internal fun DownloadsPage(
                     isEmpty = songs.isEmpty(),
                     listTestTag = "downloads_song_list",
                 ) {
-                    itemsIndexed(songs, key = { _, song -> "${song.id}:${song.audioVersion}" }) { index, _ ->
+                    itemsIndexed(songs, key = { _, song -> "${song.id}:${song.recordingVersion}" }) { index, _ ->
                         OfflineSongRow(songs, index, state, actions, loader)
                     }
                 }

@@ -37,6 +37,41 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
+    @Test fun mixedPlaylistKeepsPlaceholderAndNewSelectionNeverPlaysAnotherTrackInItsPlace() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            val remote = (1..7).map { librarySong("remote-$it").copy(source = "youtube") }
+            val unavailable = librarySong("remote-unavailable").copy(
+                source = "youtube", audioUrl = "",
+                availability = TrackAvailability(AvailabilityStatus.TEMPORARILY_UNAVAILABLE),
+            )
+            val local = librarySong("local").copy(source = "local")
+            val members = remote.take(6) + listOf(unavailable, local, remote.last())
+            f.api.entries = members.mapIndexed { index, song -> PlaylistSong(song, index) }
+            advanceUntilIdle()
+            f.model.openPlaylist(f.api.regular)
+            advanceUntilIdle()
+
+            f.model.playPlaylist(f.api.regular)
+            advanceUntilIdle()
+            val expectedQueue = members.filter { it.canPlay }
+            assertEquals(expectedQueue.map { it.id }, f.player.state.value.queue.map { it.id })
+            assertEquals(PlaybackFeedbackKind.TRACK_SKIPPED, f.model.state.value.playbackFeedback?.kind)
+
+            f.model.playPlaylistSong(f.api.regular.id, remote.last())
+            advanceUntilIdle()
+            assertEquals(remote.last().id, f.player.state.value.current?.id)
+            val priorPlayback = f.player.state.value
+            f.model.playPlaylistSong(f.api.regular.id, unavailable)
+            advanceUntilIdle()
+            assertEquals(PlaybackFeedbackKind.TRACK_UNAVAILABLE, f.model.state.value.playbackFeedback?.kind)
+            assertEquals(priorPlayback, f.player.state.value)
+            assertEquals(members.map { it.id }, f.model.state.value.selectedPlaylistEntries.map { it.song.id })
+            assertEquals(AvailabilityStatus.TEMPORARILY_UNAVAILABLE,
+                f.model.state.value.selectedPlaylistEntries[6].song.availability.status)
+        } finally { f.close() }
+    }
+
     @Test fun conflictRefreshesCompleteMembersWithoutAutomaticallyReplayingOldDraft() = runTest {
         val f = LibraryFixture(this)
         try {
@@ -430,6 +465,33 @@ class LibraryMutationStateTest {
             assertEquals(ClientNotice.PLAYLIST_SONG_LIMIT, f.model.state.value.libraryMutationNotice)
             assertFalse(f.model.state.value.libraryMutationConflict)
             assertEquals(0L, f.model.state.value.libraryMutationVersion)
+        } finally { f.close() }
+    }
+
+    @Test fun externalTrackLimitKeepsTheCreateAndAddFlowsOpenWithAnActionableNotice() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            advanceUntilIdle()
+            val code = "EXTERNAL_TRACK_BATCH_LIMIT"
+            val ids = (1..7).map { "opaque-id-$it" }
+            f.api.createError = ApiFailure(Failure.REQUEST, 422, code)
+            f.model.createPlaylist("Mixed", songIds = ids)
+            advanceUntilIdle()
+            assertEquals(ClientNotice.EXTERNAL_TRACK_BATCH_LIMIT, f.model.state.value.libraryMutationNotice)
+            assertFalse(f.model.state.value.libraryMutationConflict)
+            assertEquals(0L, f.model.state.value.libraryMutationVersion)
+
+            f.api.partial = true
+            f.api.partialCode = code
+            f.model.addPlaylistSongs(listOf("regular", "fav"), ids)
+            advanceUntilIdle()
+            val state = f.model.state.value
+            assertEquals(ClientNotice.EXTERNAL_TRACK_BATCH_LIMIT, state.libraryMutationNotice)
+            assertEquals(listOf("applied", "failed"), state.libraryMutationResults.map { it.outcome })
+            assertFalse(state.libraryMutationConflict)
+            assertEquals(0L, state.libraryMutationVersion)
+            assertEquals(R.string.ft_listening_external_track_batch_limit,
+                clientNoticeMessageRes(checkNotNull(state.libraryMutationNotice)))
         } finally { f.close() }
     }
 

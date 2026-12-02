@@ -188,6 +188,47 @@ class PlayEventRepositoryTest {
         } finally { repository.clear(); connection.network.retire() }
     }
 
+    @Test fun deferredEventsStayQueuedDuringSourceOutageWhileAcceptedAndRejectedAreCleared() = runTest {
+        val backend = Memory()
+        val store = JsonPlayEventStore(backend)
+        val initial = listOf(
+            PlayEvent("e_acc", "song-acc", 1000L),
+            PlayEvent("e_def", "song-def", 1001L),
+            PlayEvent("e_rej", "song-rej", 1002L),
+        )
+        store.write(a, initial)
+        val api = Api()
+        api.reply = { events ->
+            if (api.calls.size == 1) {
+                PlayEventReceipt(
+                    recorded = 1,
+                    acceptedEventIds = listOf("e_acc"),
+                    deferredEventIds = listOf("e_def"),
+                    rejectedEventIds = listOf("e_rej"),
+                )
+            } else {
+                PlayEventReceipt(1, events.map { it.eventId })
+            }
+        }
+        val connection = connection("account-A", api)
+        val repository = PlayEventRepository(store, backgroundScope, StandardTestDispatcher(testScheduler), { 2000 }, { "unused" })
+        try {
+            repository.bind(a, connection) { true }; runCurrent()
+            repository.flush(); runCurrent()
+            // Deferred event must not loop immediately in the first drain, and stays persisted on disk.
+            assertEquals(1, api.calls.size)
+            assertEquals(listOf("e_def"), repository.pending.value.map { it.eventId })
+            assertEquals(listOf("e_def"), store.read(a).map { it.eventId })
+
+            // When flushed later after source recovery, the deferred event succeeds and clears.
+            repository.flush(); runCurrent()
+            assertEquals(2, api.calls.size)
+            assertEquals(listOf("e_def"), api.calls.last().map { it.eventId })
+            assertTrue(repository.pending.value.isEmpty())
+            assertTrue(store.read(a).isEmpty())
+        } finally { repository.clear(); connection.network.retire() }
+    }
+
     private class Memory : HistoryStorage {
         val values = ConcurrentHashMap<String, String>()
         var writesFail = false

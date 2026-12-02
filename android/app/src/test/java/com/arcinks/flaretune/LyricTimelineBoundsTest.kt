@@ -1,6 +1,7 @@
 package com.arcinks.flaretune
 
 import com.arcinks.flaretune.model.LyricDocument
+import com.arcinks.flaretune.model.LyricInterlude
 import com.arcinks.flaretune.model.LyricLine
 import com.arcinks.flaretune.model.LyricTimeline
 import com.arcinks.flaretune.model.LyricWord
@@ -37,5 +38,16 @@ class LyricTimelineBoundsTest {
         )))
         assertFalse(early.allows(-200))
         assertFalse(late.allows(200))
+    }
+
+    @Test fun calibrationLeavesOptionalInterludesForTheServerToClip() {
+        val timeline = LyricTimeline("revision", LyricDocument(
+            lines = listOf(LyricLine("First line", timeSeconds = 2.0)),
+            interludes = listOf(LyricInterlude(0.2, 1.0), LyricInterlude(86398.0, 86399.8)),
+        ))
+        assertTrue(timeline.allows(-500))
+        assertTrue(timeline.allows(-2000))
+        assertTrue(timeline.allows(3000))
+        assertFalse(timeline.allows(-2001))
     }
 }

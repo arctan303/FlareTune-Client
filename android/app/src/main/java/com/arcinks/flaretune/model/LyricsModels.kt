@@ -3,6 +3,8 @@ package com.arcinks.flaretune.model
 
 data class LyricWord(val text: String, val startTimeSeconds: Double, val endTimeSeconds: Double)
 
+data class LyricInterlude(val timeSeconds: Double, val endTimeSeconds: Double)
+
 data class LyricLine(
     val text: String,
     val translation: String? = null,
@@ -12,6 +14,7 @@ data class LyricLine(
 )
 
 data class LyricTimeline(val etag: String, val document: LyricDocument) {
+    // The server clips optional interludes. Only sung lines and words limit calibration.
     private val bounds = document.lines.flatMap { line ->
         listOfNotNull(line.timeSeconds, line.endTimeSeconds) +
             line.words.flatMap { listOf(it.startTimeSeconds, it.endTimeSeconds) }
@@ -42,6 +45,7 @@ data class LyricDocument(
     val syncMode: String = "none",
     val translationLanguage: String? = null,
     val translationTargetLanguage: String? = null,
+    val interludes: List<LyricInterlude> = emptyList(),
 )
 
 data class LyricState(
@@ -56,4 +60,5 @@ data class LyricState(
     val notice: ClientNotice? = null,
     val translationLanguage: String? = null,
     val translationTargetLanguage: String? = null,
+    val interludes: List<LyricInterlude> = emptyList(),
 )

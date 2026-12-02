@@ -81,41 +81,39 @@ class SplashMotionAndHandoffTest {
     }
 
     @Test
-    fun splashExitMath_startsAtExactRestGeometryAndNeverShrinks() {
-        val start = SplashExitMath.evaluate(progress = 0f, reducedMotion = false)
+    fun splashExitMath_fadesOutMonotonicallyFromOpaqueToZero() {
+        val start = SplashExitMath.evaluate(progress = 0f)
         assertEquals(1f, start.scrimAlpha, 0.001f)
         assertEquals(1f, start.emblemAlpha, 0.001f)
-        assertEquals(1f, start.emblemScale, 0.001f)
-        assertEquals(0f, start.emblemRotationDeg, 0.001f)
 
-        var prevScale = start.emblemScale
-        var prevRot = start.emblemRotationDeg
+        var prevScrim = start.scrimAlpha
+        var prevEmblem = start.emblemAlpha
         for (step in 1..20) {
-            val frame = SplashExitMath.evaluate(progress = step / 20f, reducedMotion = false)
-            assertTrue("Emblem scale must never shrink below 1f, got ${frame.emblemScale}", frame.emblemScale >= prevScale)
-            assertTrue("Emblem rotation must advance monotonically, got ${frame.emblemRotationDeg}", frame.emblemRotationDeg >= prevRot)
-            prevScale = frame.emblemScale
-            prevRot = frame.emblemRotationDeg
+            val frame = SplashExitMath.evaluate(progress = step / 20f)
+            assertTrue("Scrim alpha must decrease monotonically, got ${frame.scrimAlpha}", frame.scrimAlpha <= prevScrim)
+            assertTrue("Emblem alpha must decrease monotonically, got ${frame.emblemAlpha}", frame.emblemAlpha <= prevEmblem)
+            prevScrim = frame.scrimAlpha
+            prevEmblem = frame.emblemAlpha
         }
 
-        val end = SplashExitMath.evaluate(progress = 1f, reducedMotion = false)
-        assertEquals(0f, end.scrimAlpha, 0.001f)
-        assertEquals(0f, end.emblemAlpha, 0.001f)
-        assertEquals(1.32f, end.emblemScale, 0.001f)
-        assertEquals(36f, end.emblemRotationDeg, 0.01f)
-    }
-
-    @Test
-    fun splashExitMath_reducedMotionFadesCleanlyWithoutScaleOrRotation() {
-        val mid = SplashExitMath.evaluate(progress = 0.5f, reducedMotion = true)
-        assertEquals(1f, mid.emblemScale, 0.001f)
-        assertEquals(0f, mid.emblemRotationDeg, 0.001f)
+        val mid = SplashExitMath.evaluate(progress = 0.5f)
         assertTrue(mid.scrimAlpha in 0.05f..0.95f)
         assertTrue(mid.emblemAlpha in 0.05f..0.95f)
 
-        val end = SplashExitMath.evaluate(progress = 1f, reducedMotion = true)
+        val end = SplashExitMath.evaluate(progress = 1f)
         assertEquals(0f, end.scrimAlpha, 0.001f)
         assertEquals(0f, end.emblemAlpha, 0.001f)
+    }
+
+    @Test
+    fun splashExitMath_clampsOutOfRangeProgress() {
+        val beforeStart = SplashExitMath.evaluate(progress = -0.5f)
+        assertEquals(1f, beforeStart.scrimAlpha, 0.001f)
+        assertEquals(1f, beforeStart.emblemAlpha, 0.001f)
+
+        val afterEnd = SplashExitMath.evaluate(progress = 1.5f)
+        assertEquals(0f, afterEnd.scrimAlpha, 0.001f)
+        assertEquals(0f, afterEnd.emblemAlpha, 0.001f)
     }
 
     @Test
@@ -155,13 +153,52 @@ class SplashMotionAndHandoffTest {
     }
 
     @Test
+    fun accountSwitchSplash_displaysRestoringTextAfterDelay() {
+        var state by mutableStateOf(ClientUiState(screen = ClientScreen.RESTORING, splashNonce = 1))
+        val restoringText = rule.activity.getString(R.string.ft_restoring)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            FlareTuneTheme {
+                ClientApp(
+                    state = state,
+                    actions = NoopSplashActions(),
+                    playColdOpenSplash = true,
+                )
+            }
+        }
+
+        rule.mainClock.advanceTimeBy(120)
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodesWithText(restoringText, useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+
+        rule.mainClock.advanceTimeBy(300)
+        rule.waitForIdle()
+        rule.onNodeWithTag("cold_open_splash").assertExists()
+        assertTrue(rule.onAllNodesWithText(restoringText, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+
+        rule.runOnIdle {
+            state = ClientUiState(
+                screen = ClientScreen.LIBRARY,
+                destination = MainDestination.HOME,
+                splashNonce = 1,
+            )
+        }
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(600)
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodesWithTag("cold_open_splash").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
     fun launcherSplashAndNotificationDrawables_parseAndRenderNonEmptyPixels() {
-        val drawables = listOf(
+        val brightDrawables = listOf(
             R.drawable.ic_launcher,
+            R.drawable.ic_launcher_foreground,
             R.drawable.ic_splash_brand,
             R.drawable.ic_notification,
         )
-        for (resId in drawables) {
+        for (resId in brightDrawables) {
             val drawable = ContextCompat.getDrawable(rule.activity, resId)
             assertTrue("Expected drawable 0x${Integer.toHexString(resId)} to load", drawable != null)
             val bmp = Bitmap.createBitmap(108, 108, Bitmap.Config.ARGB_8888)
@@ -180,6 +217,23 @@ class SplashMotionAndHandoffTest {
             bmp.recycle()
             assertTrue("Expected non-empty bright emblem pixels for 0x${Integer.toHexString(resId)}", brightPixels > 100)
         }
+
+        val monochrome = ContextCompat.getDrawable(rule.activity, R.drawable.ic_launcher_monochrome)
+        assertTrue("Expected ic_launcher_monochrome to load", monochrome != null)
+        val monoBmp = Bitmap.createBitmap(108, 108, Bitmap.Config.ARGB_8888)
+        monochrome!!.setBounds(0, 0, 108, 108)
+        monochrome.draw(Canvas(monoBmp))
+        var darkPixels = 0
+        for (y in 20 until 88) {
+            for (x in 20 until 88) {
+                val px = monoBmp.getPixel(x, y)
+                if (AndroidColor.alpha(px) > 128 && AndroidColor.red(px) < 20) {
+                    darkPixels++
+                }
+            }
+        }
+        monoBmp.recycle()
+        assertTrue("Expected non-empty monochrome emblem pixels", darkPixels > 100)
     }
 
     @Test
@@ -254,7 +308,7 @@ class SplashMotionAndHandoffTest {
             AndroidColor.red(bridgedPixel) > 240 && AndroidColor.green(bridgedPixel) > 240,
         )
 
-        // Advance into Beat 3 (EvenOdd aperture open) and verify Skia draw pass succeeds cleanly.
+        // Advance into fade-out exit and verify Skia draw pass succeeds cleanly.
         rule.mainClock.advanceTimeBy(520)
         rule.waitForIdle()
         drawDecorAndSampleCornerPixel()

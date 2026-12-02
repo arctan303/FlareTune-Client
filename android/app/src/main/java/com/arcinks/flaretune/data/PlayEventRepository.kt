@@ -286,15 +286,20 @@ class PlayEventRepository(
         if (!current(value)) return
         val submitted = command.submitted.map { it.eventId }.toSet()
         val accepted = command.receipt.acceptedEventIds.filter { it in submitted }.toSet()
+        val rejected = command.receipt.rejectedEventIds.filter { it in submitted && it !in accepted }.toSet()
+        val deferred = command.receipt.deferredEventIds.filter { it in submitted && it !in accepted && it !in rejected }.toSet()
+        val removed = accepted + rejected
         synchronized(lock) {
             if (!current(value)) return
-            accepted.forEach { queues[value.identity]?.remove(it) }
+            removed.forEach { queues[value.identity]?.remove(it) }
             value.flushing = false; value.failures = 0
             mutableUploading.value = false
             if (accepted.isNotEmpty()) mutableAcknowledgedAt.value = now()
         }
         persist(value.identity)
-        val more = synchronized(lock) { sorted(value.identity).any { it.eventId !in command.attempted } }
+        val more = synchronized(lock) {
+            sorted(value.identity).any { it.eventId !in command.attempted && it.eventId !in deferred }
+        }
         if (more) send(Command.Flush(value, command.attempted)) else schedule(value, 30_000)
     }
     private fun failed(command: Command.Failed) {

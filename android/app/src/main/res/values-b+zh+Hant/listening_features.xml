@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ft_artist_photo_credit">攝影署名 %1$s</string>
+    <string name="ft_artist_photo_original">Wikimedia Commons 原圖</string>
+    <string name="ft_artist_photo_license">%1$s 授權</string>
     <string name="ft_listening_play_playlist">播放全部</string>
     <string name="ft_listening_shuffle_playlist">隨機播放</string>
     <string name="ft_listening_add_songs">新增歌曲</string>
@@ -56,6 +59,7 @@
     <string name="ft_listening_unfavorite">取消收藏</string>
     <string name="ft_listening_playlist_limit">已達 50 個播放清單上限，請刪除不再使用的播放清單，或選擇現有播放清單。</string>
     <string name="ft_listening_playlist_song_limit">每個播放清單最多可容納 500 首歌曲，請先移除部分歌曲再加入。</string>
+    <string name="ft_listening_external_track_batch_limit">尚未儲存的外部歌曲，每次最多可加入 6 首。</string>
     <string name="ft_listening_image_upload_limit">封面上傳次數過多，請稍後再試。</string>
     <string name="ft_listening_image_too_large">這張圖片過大，請改用較小的圖片。</string>
     <string name="ft_sort_label">排序</string>
@@ -106,4 +110,8 @@
     <string name="ft_quick_shuffle">隨機播放</string>
     <string name="ft_quick_enqueue">加入佇列</string>
     <string name="ft_random_change_batch">換一批</string>
+    <string name="ft_availability_source_disabled">來源已停用</string>
+    <string name="ft_availability_auth_expired">來源授權已過期</string>
+    <string name="ft_availability_temporarily_unavailable">來源暫時無法使用</string>
+    <string name="ft_availability_deleted">已從來源移除</string>
 </resources>

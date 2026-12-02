@@ -314,21 +314,21 @@ class AccountSettingsStateTest {
             val url = chain.request().url
             val path = url.encodedPath
             val body = when {
-                path == "/api/instance/status" -> """{"state":"ready"}"""
-                path == "/api/auth/session" -> """{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-1","user":{"accountId":"acct-1","username":"alice","displayName":"Alice"}}"""
-                path == "/api/account/images/slots/avatar/avatar" -> """{"imageId":"avatar-1","url":"/api/account/images/avatar-1","revision":5}"""
-                path == "/api/account/profile" -> """{"user":{"accountId":"acct-1","username":"alice","displayName":"Alice Renamed","avatar":null}}"""
+                path == "/api/instance/status" -> """{"ok":true,"data":{"state":"ready"}}"""
+                path == "/api/auth/session" -> """{"ok":true,"data":{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-1","user":{"accountId":"acct-1","username":"alice","displayName":"Alice"}}}"""
+                path == "/api/account/images/slots/avatar/avatar" -> """{"ok":true,"data":{"imageId":"avatar-1","url":"/api/account/images/avatar-1","revision":5}}"""
+                path == "/api/account/profile" -> """{"ok":true,"data":{"user":{"accountId":"acct-1","username":"alice","displayName":"Alice Renamed","avatar":null}}}"""
                 path == "/api/account/playlists" -> """{"ok":true,"data":{"playlists":[{"id":"fav-1","name":"Favorites","kind":"favorite","songCount":1,"revision":1}]}}"""
-                path == "/api/account/playlists/fav-1" -> """{"ok":true,"data":{"playlist":{"id":"fav-1","name":"Favorites","kind":"favorite","songCount":1,"revision":1,"songs":[{"id":"song-1","title":"Song One","artist":"Artist","album":"Album","duration":180,"audio_url":"/media/song-1","sortOrder":0,"addedAt":1}]}}}"""
-                path == "/api/account/playlist-shelf" -> """{"ok":true,"data":{"shelf":{"revision":1,"items":[{"kind":"member","id":"fav-1"}]}}}"""
-                path == "/api/songs" && url.queryParameter("counts") == "language" -> """{"code":200,"data":{}}"""
-                path == "/api/songs" -> """{"code":200,"data":{"songs":[{"id":"song-1","title":"Song One","artist":"Artist","album":"Album","duration":180,"audio_url":"/media/song-1"}],"hasMore":false,"nextOffset":1}}"""
-                path == "/api/songs/random" -> """{"code":200,"data":{"songs":[]}}"""
-                path == "/api/albums" -> """{"code":200,"data":{"albums":[],"hasMore":false}}"""
-                path == "/api/stats/plays" -> if (url.queryParameter("view") == "summary") {
-                    """{"songs":[],"view":"summary"}"""
+                path == "/api/account/playlists/fav-1" -> """{"ok":true,"data":{"playlist":{"id":"fav-1","name":"Favorites","kind":"favorite","songCount":1,"revision":1,"tracks":[{"id":"song-1","title":"Song One","artist":"Artist","album":"Album","duration":180,"mediaUrl":"/media/tracks/song-1","sortOrder":0,"addedAt":1}]}}}"""
+                path == "/api/account/library" -> """{"ok":true,"data":{"revision":1,"items":[{"kind":"playlist","id":"fav-1"}]}}"""
+                path == "/api/tracks" && url.queryParameter("counts") == "language" -> """{"ok":true,"data":{}}"""
+                path == "/api/tracks" -> """{"ok":true,"data":{"tracks":[{"id":"song-1","title":"Song One","artist":"Artist","album":"Album","duration":180,"mediaUrl":"/media/tracks/song-1"}],"hasMore":false,"nextOffset":1}}"""
+                path == "/api/tracks/random" -> """{"ok":true,"data":{"tracks":[]}}"""
+                path == "/api/albums" -> """{"ok":true,"data":{"albums":[],"hasMore":false}}"""
+                path == "/api/account/play-events" -> if (url.queryParameter("view") == "summary") {
+                    """{"ok":true,"data":{"tracks":[],"view":"summary"}}"""
                 } else {
-                    """{"songs":[],"playCounts":{},"totalPlays":0,"totalUniqueSongs":0}"""
+                    """{"ok":true,"data":{"tracks":[],"playCounts":{},"totalPlays":0,"totalUniqueSongs":0}}"""
                 }
                 else -> """{}"""
             }

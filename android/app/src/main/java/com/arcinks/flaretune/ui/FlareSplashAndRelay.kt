@@ -1,12 +1,12 @@
 package com.arcinks.flaretune.ui
 
-import android.graphics.Matrix
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -16,10 +16,12 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
@@ -40,38 +42,37 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
 import androidx.core.content.ContextCompat
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 
@@ -85,27 +86,13 @@ internal val SplashBrandCharcoal = Color(0xFF18181B)
 
 internal const val SPLASH_THEME_BRIDGE_MS = 160
 internal const val SPLASH_SYSTEM_REMOVAL_TIMEOUT_MS = 180L
-internal const val SPLASH_EXIT_MS = 360
+internal const val SPLASH_ENTER_MS = 150
+internal const val SPLASH_EXIT_MS = 220
 private const val SPLASH_REDUCED_MOTION_EXIT_MS = 150
+private const val SPLASH_RESTORING_LABEL_DELAY_MS = 240L
 private const val SPLASH_SETTLE_FRAME_MAX_NS = 45_000_000L
 private const val SPLASH_SETTLE_BUDGET_NS = 320_000_000L
 private const val SPLASH_SETTLE_MAX_FRAMES = 24
-private const val SPLASH_EXIT_TARGET_SCALE = 1.32f
-private const val SPLASH_EXIT_ROTATION_DEG = 36f
-
-// Canonical 108x108 viewport constants shared pixel-for-pixel with ic_splash_brand.xml
-private const val SPLASH_VIEWPORT = 108f
-private const val DISC_RING_RADIUS = 25.5f
-private const val DISC_RING_STROKE = 5.4f
-private const val DISC_RING_GAP_CENTER_DEG = -35f
-private const val DISC_RING_GAP_REST_DEG = 28f
-private const val DISC_GROOVE_RATIO = 20.5f / 25.5f
-private const val DISC_GROOVE_STROKE = 1.4f
-private const val DISC_GROOVE_START_DEG = 30f
-private const val DISC_GROOVE_SWEEP_DEG = 205f
-private const val NOTE_OFFSET_X = 1.5f
-private const val NOTE_OFFSET_Y = 1.0f
-private const val NOTE_BASE_SCALE = 0.62f
 
 private data class CubicSegment(
     val x0: Float,
@@ -139,80 +126,24 @@ data class SplashHandoffMetrics(
 )
 
 /**
- * Immutable GPU-layer transform snapshot for the cold-open & account-switch splash exit.
- * Drives pure `graphicsLayer` scale, rotation, and alpha with zero per-frame Path tessellation
- * or EvenOdd cutout overdraw, keeping high-refresh-rate tablets locked at 120fps.
+ * Pure alpha fade-out snapshot for cold-open and account-switch splash exit.
  */
 @Immutable
 internal data class SplashExitFrame(
     val scrimAlpha: Float,
     val emblemAlpha: Float,
-    val emblemScale: Float,
-    val emblemRotationDeg: Float,
 )
 
 internal object SplashExitMath {
-    private fun smoothstep(t: Float): Float {
-        val c = t.coerceIn(0f, 1f)
-        return c * c * (3f - 2f * c)
-    }
-
-    fun evaluate(
-        progress: Float,
-        reducedMotion: Boolean = false,
-    ): SplashExitFrame {
+    fun evaluate(progress: Float): SplashExitFrame {
         val t = progress.coerceIn(0f, 1f)
-        val eased = FlareMotion.EmphasizedDecelerate.transform(t)
-        val scrimAlpha = 1f - smoothstep((t - 0.04f) / 0.88f)
-        val emblemAlpha = 1f - smoothstep((t - 0.04f) / 0.72f)
-        val emblemScale = if (reducedMotion) 1f else lerp(1f, SPLASH_EXIT_TARGET_SCALE, eased)
-        val emblemRotationDeg = if (reducedMotion) 0f else lerp(0f, SPLASH_EXIT_ROTATION_DEG, eased)
+        val eased = FastOutSlowInEasing.transform(t)
+        val alpha = (1f - eased).coerceIn(0f, 1f)
         return SplashExitFrame(
-            scrimAlpha = scrimAlpha,
-            emblemAlpha = emblemAlpha,
-            emblemScale = emblemScale,
-            emblemRotationDeg = emblemRotationDeg,
+            scrimAlpha = alpha,
+            emblemAlpha = alpha,
         )
     }
-}
-
-private fun buildSingleNoteWingPath(): Path = Path().apply {
-    moveTo(0f, -1.5f)
-    cubicTo(10f, -1.5f, 20f, 3.2f, 22f, 13.5f)
-    cubicTo(17.2f, 8.6f, 10.5f, 6.8f, 0f, 7.2f)
-    close()
-}
-
-/**
- * Pre-unioned single eighth note path (stem + flowing tail wing + tilted notehead) in local note
- * coordinates so translucent fade-out during Beat 3 renders in one pass with zero overlap seam.
- */
-private fun buildUnifiedSingleNotePath(): Path {
-    val stem = Path().apply {
-        addRoundRect(
-            RoundRect(
-                left = -1.5f,
-                top = -24f,
-                right = 6.1f,
-                bottom = 12f,
-                cornerRadius = CornerRadius(3.8f, 3.8f),
-            ),
-        )
-    }
-    val wing = buildSingleNoteWingPath().apply {
-        translate(Offset(2.5f, -22f))
-    }
-    val headAndroid = android.graphics.Path().apply {
-        addOval(-12.6f, -10.2f, 12.6f, 10.2f, android.graphics.Path.Direction.CW)
-        val matrix = Matrix().apply {
-            postRotate(-14.9f)
-            postTranslate(-6.5f, 13.5f)
-        }
-        transform(matrix)
-    }
-    val head = headAndroid.asComposePath()
-    val stemAndWing = Path.combine(PathOperation.Union, stem, wing)
-    return Path.combine(PathOperation.Union, stemAndWing, head)
 }
 
 /**
@@ -341,16 +272,13 @@ internal fun LoginAvatarBadge(
 }
 
 /**
- * Hardware-composited one-shot cold-open & account-switch splash overlay (MP-D04 Option 4):
- * 1) Pixel-locked handoff from Android 12+ system splash with zero-race first-frame draw callback
- *    and system-removal synchronized 160ms system-theme -> App-theme color bridge (no flash, no
- *    pre-handoff size jump/shrink).
- * 2) Stays calm behind the opaque scrim while session restoration and Home's first layout pass
- *    finish, waiting briefly for 2 settled frames (<= 320ms cap) so the exit animation never
- *    collides with cold-start first-composition spikes.
- * 3) Plays a pure-`graphicsLayer` exit (~360ms): subtle clockwise vinyl turn (+36 deg), gentle
- *    monotone scale-up (1.0x -> 1.32x, never shrinking), and smooth alpha dissolve of emblem &
- *    scrim with zero per-frame Path tessellation or EvenOdd cutout overdraw.
+ * Lightweight hardware-composited cold-open & account-switch splash overlay:
+ * 1) Pixel-locked handoff from Android 12+ system splash using `ic_splash_brand` directly,
+ *    with system-removal synchronized 160ms system-theme -> App-theme color bridge.
+ * 2) For account switches (`splashNonce > 0`), softly fades in (`150ms`) and reveals
+ *    `R.string.ft_restoring` below the emblem if restoration exceeds `240ms`.
+ * 3) Plays a pure alpha fade-out (`220ms`, or `150ms` under reduced motion) with zero scaling or
+ *    rotation once destination layout settles.
  */
 @Composable
 internal fun ColdOpenSplashOverlay(
@@ -396,7 +324,11 @@ internal fun ColdOpenSplashOverlay(
     val themeBridgeAnim = remember { Animatable(1f) }
     var handoffGateReleased by remember { mutableStateOf(!isColdOpen || systemSplashRemoved) }
 
+    val enterAnim = remember(isColdOpen, animatorsEnabled) {
+        Animatable(if (!isColdOpen && animatorsEnabled) 0f else 1f)
+    }
     val exitAnim = remember { Animatable(0f) }
+    var showRestoringLabel by remember { mutableStateOf(false) }
 
     val latestState by rememberUpdatedState(state)
     val latestSystemSplashRemoved by rememberUpdatedState(systemSplashRemoved)
@@ -411,7 +343,6 @@ internal fun ColdOpenSplashOverlay(
     }
 
     val notifiedDraws = remember { BooleanArray(2) }
-    val unifiedNotePath = remember { buildUnifiedSingleNotePath() }
 
     // Reactive cross-theme color bridge: stays locked to exact system splash colors until the
     // Android 12+ SplashScreenView is removed (or gate timeout), then smoothly bridges in 160ms
@@ -434,13 +365,34 @@ internal fun ColdOpenSplashOverlay(
         )
     }
 
+    LaunchedEffect(isColdOpen, state.screen) {
+        if (!isColdOpen && state.screen == ClientScreen.RESTORING) {
+            delay(SPLASH_RESTORING_LABEL_DELAY_MS)
+            showRestoringLabel = true
+        }
+    }
+
     LaunchedEffect(Unit) {
         try {
             // Frame 0 draws pixel-locked system splash geometry & colors before any clock advances.
             withFrameNanos { }
 
+            val enterJob = if (!isColdOpen && animatorsEnabled) {
+                launch {
+                    enterAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = SPLASH_ENTER_MS,
+                            easing = FlareMotion.StandardDecelerate,
+                        ),
+                    )
+                }
+            } else {
+                null
+            }
+
             // Wait for Android 12+ SplashScreenView removal before starting color bridge & exit
-            // so the system splash never lifts onto an already-shifted color or moving emblem.
+            // so the system splash never lifts onto an already-shifted color or fading emblem.
             if (isColdOpen && !latestSystemSplashRemoved) {
                 withTimeoutOrNull(SPLASH_SYSTEM_REMOVAL_TIMEOUT_MS) {
                     snapshotFlow { latestSystemSplashRemoved }.first { it }
@@ -448,15 +400,15 @@ internal fun ColdOpenSplashOverlay(
             }
             handoffGateReleased = true
 
-            // Keep splash calm behind the opaque scrim while session restore finishes, then let
-            // the newly mounted destination complete its heavy first layout pass before animating.
-            val waitedForRestore = latestState.screen == ClientScreen.RESTORING
-            if (waitedForRestore) {
+            // Keep splash calm behind the scrim while session restore finishes, then let the
+            // newly mounted destination complete its heavy first layout pass before fading out.
+            if (latestState.screen == ClientScreen.RESTORING) {
                 snapshotFlow { latestState.screen }.first { it != ClientScreen.RESTORING }
             }
+            enterJob?.join()
 
             // Bounded settle barrier: wait for 2 consecutive clean frames (<= 45ms) so first-frame
-            // composition/layout spikes never collide with the visible GPU exit animation.
+            // composition/layout spikes never collide with the exit fade.
             var settleStartNanos = 0L
             var prevFrameNanos = 0L
             var cleanFrames = 0
@@ -497,8 +449,15 @@ internal fun ColdOpenSplashOverlay(
     // handoff never oversizes and then shrinks when real SplashScreenView metrics arrive.
     val fallbackEmblemBasePx = with(density) { 240.dp.toPx() }
     val blockUnderlyingInput by remember { derivedStateOf { exitAnim.value < 0.08f } }
-    val reducedMotion = !animatorsEnabled
     val showEmblem = !isColdOpen || handoff != null || handoffGateReleased
+    val restoringLabelAlpha by animateFloatAsState(
+        targetValue = if (!isColdOpen && showRestoringLabel) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (animatorsEnabled) 180 else 0,
+            easing = FlareMotion.StandardDecelerate,
+        ),
+        label = "splash_restoring_label_alpha",
+    )
 
     BoxWithConstraints(
         modifier = Modifier
@@ -533,12 +492,14 @@ internal fun ColdOpenSplashOverlay(
             .testTag("cold_open_splash")
             .clearAndSetSemantics { },
     ) {
-        // 1) Pure RenderNode scrim layer: zero Path allocation or EvenOdd cutout overdraw.
+        // 1) Pure RenderNode scrim layer.
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    alpha = SplashExitMath.evaluate(exitAnim.value, reducedMotion).scrimAlpha
+                    val enterAlpha = enterAnim.value.coerceIn(0f, 1f)
+                    val exitFrame = SplashExitMath.evaluate(exitAnim.value)
+                    alpha = enterAlpha * exitFrame.scrimAlpha
                 }
                 .drawBehind {
                     val bridgeT = themeBridgeAnim.value.coerceIn(0f, 1f)
@@ -546,7 +507,7 @@ internal fun ColdOpenSplashOverlay(
                 },
         )
 
-        // 2) Fixed-size pixel-locked brand emblem transformed purely via GPU graphicsLayer.
+        // 2) Fixed-size pixel-locked brand emblem rendered directly from ic_splash_brand.
         if (showEmblem) {
             val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -558,68 +519,41 @@ internal fun ColdOpenSplashOverlay(
             val emblemCenterY = handoff?.let { it.centerYInWindow - rootWindowOrigin.y } ?: (rootH / 2f)
             val emblemWidthDp = with(density) { emblemWidthPx.toDp() }
             val emblemHeightDp = with(density) { emblemHeightPx.toDp() }
+            val bridgeT = themeBridgeAnim.value.coerceIn(0f, 1f)
+            val emblemColor = lerpColor(bridgeFromEmblem, bridgeToEmblem, bridgeT)
 
-            Canvas(
+            Image(
+                painter = painterResource(R.drawable.ic_splash_brand),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                colorFilter = ColorFilter.tint(emblemColor),
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .size(width = emblemWidthDp, height = emblemHeightDp)
                     .graphicsLayer {
-                        val frame = SplashExitMath.evaluate(exitAnim.value, reducedMotion)
+                        val enterAlpha = enterAnim.value.coerceIn(0f, 1f)
+                        val exitFrame = SplashExitMath.evaluate(exitAnim.value)
                         translationX = emblemCenterX - emblemWidthPx / 2f
                         translationY = emblemCenterY - emblemHeightPx / 2f
-                        scaleX = frame.emblemScale
-                        scaleY = frame.emblemScale
-                        rotationZ = frame.emblemRotationDeg
-                        alpha = frame.emblemAlpha
+                        alpha = enterAlpha * exitFrame.emblemAlpha
                     },
-            ) {
-                val unitScale = minOf(size.width, size.height) / SPLASH_VIEWPORT
-                if (unitScale <= 0f) return@Canvas
-                val cx = size.width / 2f
-                val cy = size.height / 2f
-                val bridgeT = themeBridgeAnim.value.coerceIn(0f, 1f)
-                val emblemColor = lerpColor(bridgeFromEmblem, bridgeToEmblem, bridgeT)
+            )
 
-                // Outer vinyl ring + subtle inner groove arc (exact parity with ic_splash_brand.xml)
-                val r = DISC_RING_RADIUS * unitScale
-                drawArc(
-                    color = emblemColor,
-                    startAngle = DISC_RING_GAP_CENTER_DEG + DISC_RING_GAP_REST_DEG / 2f,
-                    sweepAngle = 360f - DISC_RING_GAP_REST_DEG,
-                    useCenter = false,
-                    topLeft = Offset(cx - r, cy - r),
-                    size = Size(r * 2f, r * 2f),
-                    style = Stroke(
-                        width = DISC_RING_STROKE * unitScale,
-                        cap = StrokeCap.Round,
-                    ),
+            if (!isColdOpen && restoringLabelAlpha > 0f) {
+                val labelTopPx = emblemCenterY + emblemHeightPx * 0.34f
+                Text(
+                    text = stringResource(R.string.ft_restoring),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = emblemColor.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 24.dp)
+                        .graphicsLayer {
+                            val exitFrame = SplashExitMath.evaluate(exitAnim.value)
+                            translationY = labelTopPx
+                            alpha = restoringLabelAlpha * exitFrame.emblemAlpha
+                        },
                 )
-                val grooveR = r * DISC_GROOVE_RATIO
-                drawArc(
-                    color = emblemColor,
-                    startAngle = DISC_GROOVE_START_DEG,
-                    sweepAngle = DISC_GROOVE_SWEEP_DEG,
-                    useCenter = false,
-                    topLeft = Offset(cx - grooveR, cy - grooveR),
-                    size = Size(grooveR * 2f, grooveR * 2f),
-                    alpha = 0.36f,
-                    style = Stroke(
-                        width = DISC_GROOVE_STROKE * unitScale,
-                        cap = StrokeCap.Round,
-                    ),
-                )
-
-                // Centered sculpted single eighth note (pre-unioned path = zero alpha seam)
-                val noteScale = NOTE_BASE_SCALE * unitScale
-                withTransform({
-                    translate(cx + NOTE_OFFSET_X * unitScale, cy + NOTE_OFFSET_Y * unitScale)
-                    scale(noteScale, noteScale, Offset.Zero)
-                }) {
-                    drawPath(
-                        path = unifiedNotePath,
-                        color = emblemColor,
-                    )
-                }
             }
         }
     }

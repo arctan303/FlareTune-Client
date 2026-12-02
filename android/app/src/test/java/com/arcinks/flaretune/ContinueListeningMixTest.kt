@@ -92,7 +92,7 @@ class ContinueListeningMixTest {
     @Test fun sourceOwnedIdsAreNotCollapsedAcrossDifferentProviders() {
         val mixed = buildContinueListeningMix(
             recentStats = emptyList(), allTimeStats = emptyList(),
-            favorites = listOf(song("same-reference", source = "local"), song("same-reference", source = "youtube")),
+            favorites = listOf(song("trk_local_same", source = "local"), song("trk_youtube_same", source = "youtube")),
             random = Random(11),
         )
         assertEquals(2, mixed.size)

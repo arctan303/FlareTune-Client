@@ -38,6 +38,7 @@ import com.arcinks.flaretune.model.PlaylistDetail
 import com.arcinks.flaretune.model.PlaylistSong
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.TrackCapabilities
 import com.arcinks.flaretune.offline.OfflineDownload
 import com.arcinks.flaretune.offline.OfflineDownloadEstimate
 import com.arcinks.flaretune.offline.OfflineDownloadStatus
@@ -186,8 +187,8 @@ class OfflineListeningUiTest {
     }
 
     @Test fun sortedPlaylistPassesTheExactCachedMemberVersionToPlayback() {
-        val old = missing.copy(title = "Old Recording", audioUrl = "flaretune://audio/two/%22old%22", audioVersion = "\"old\"")
-        val latest = missing.copy(title = "New Recording", audioVersion = "\"new\"")
+        val old = missing.copy(title = "Old Recording", audioUrl = "flaretune://audio/two/%22old%22", recordingVersion = "\"old\"")
+        val latest = missing.copy(title = "New Recording", recordingVersion = "\"new\"")
         val updatedDetail = detail.copy(entries = listOf(first, latest, last).mapIndexed { index, song -> PlaylistSong(song, index) })
         val state = ClientUiState(
             screen = ClientScreen.LIBRARY, destination = MainDestination.LIBRARY, selectedPlaylist = playlist,
@@ -511,6 +512,10 @@ class OfflineListeningUiTest {
 
         albumState.value = albumState.value.copy(
             selectedAlbum = Album("yt:live-1", "Live at Taipei Arena", "sodagreen", knownTrackCount = 2),
+            albumSongs = listOf(
+                first.copy(capabilities = TrackCapabilities(offline = false)),
+                last.copy(capabilities = TrackCapabilities(offline = false)),
+            ),
         )
         rule.waitForIdle()
         rule.onNodeWithTag("album_download").assertDoesNotExist()

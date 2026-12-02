@@ -66,6 +66,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -442,7 +443,9 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
         label = "artist_bar_alpha",
     )
     val bgColor = MaterialTheme.colorScheme.background
-    val heroImageUrl = artist.photoUrl
+    val photoAttribution = artist.photoAttribution?.takeIf { artist.coverUrl != null }
+    val heroImageUrl = artist.coverUrl.takeIf { photoAttribution != null }
+        ?: artist.photoUrl
         ?: artist.coverUrl
         ?: state.artistSongs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
         ?: state.artistAlbums.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
@@ -482,9 +485,13 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                         }
                                     }
                                     itemsIndexed(state.artistSongs, key = { _, song -> song.id }) { index, song ->
+                                        val canClick = song.canPlay || !state.offline.connected
+                                        val unplayableSub = if (canClick) null else song.unavailableSubtitle()
                                         SongRow(
                                             song, loader, song.id == state.playback.current?.id, state.playback.playing, state.playback.buffering,
                                             modifier = Modifier.testTag("artist_song_" + song.id),
+                                            clickEnabled = canClick,
+                                            subtitleOverride = unplayableSub,
                                         ) { actions.playSongs(state.artistSongs, index) }
                                     }
                                     if (state.artistHasMore) item {
@@ -536,6 +543,7 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                                 overflow = TextOverflow.Ellipsis,
                                                 textAlign = TextAlign.Center,
                                             )
+                                            if (photoAttribution != null) ArtistPhotoCredit(photoAttribution)
                                             if (state.artistSongs.isNotEmpty()) {
                                                 FlowRow(
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
@@ -741,6 +749,9 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                 }
                             }
                         }
+                        if (photoAttribution != null) item(key = "artist-photo-credit") {
+                            ArtistPhotoCredit(photoAttribution, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                        }
                         if (state.libraryItemMutationRef?.key == libraryRef.key && state.libraryMutationNotice != null) {
                             item(key = "artist_library_notice") { Notice(state.libraryMutationNotice, Modifier.padding(horizontal = 16.dp)) }
                         }
@@ -856,6 +867,33 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun ArtistPhotoCredit(attribution: ArtistPhotoAttribution, modifier: Modifier = Modifier) {
+    val uriHandler = LocalUriHandler.current
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(modifier.fillMaxWidth()) {
+        attribution.credit?.let { credit ->
+            Text(stringResource(R.string.ft_artist_photo_credit, credit), style = MaterialTheme.typography.labelMedium, color = labelColor)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+            TextButton(
+                onClick = { runCatching { uriHandler.openUri(attribution.pageUrl) } },
+                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("artist_photo_original"),
+            ) { Text(stringResource(R.string.ft_artist_photo_original)) }
+            val license = stringResource(R.string.ft_artist_photo_license, attribution.license)
+            if (attribution.licenseUrl != null) {
+                TextButton(
+                    onClick = { runCatching { uriHandler.openUri(attribution.licenseUrl) } },
+                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("artist_photo_license"),
+                ) { Text(license) }
+            } else {
+                Text(license, style = MaterialTheme.typography.labelMedium, color = labelColor)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 internal fun ListeningStatsPage(
     state: ClientUiState,
     actions: ClientActions,
@@ -874,6 +912,10 @@ internal fun ListeningStatsPage(
             .mapValues { it.value.sum() }
             .entries
             .sortedByDescending { it.value }
+    }
+    val artistLinks = remember(ranked) {
+        ranked.flatMap { it.song.relatedArtists() }.filter { it.id != null }
+            .groupBy { it.name }.mapValues { (_, matches) -> matches.distinctBy { it.id }.singleOrNull() }
     }
     val totalPlays = state.playStats?.totalPlays ?: ranked.sumOf { it.playCount }
     val leadSong = ranked.firstOrNull { !it.song.coverUrl.isNullOrBlank() }?.song ?: ranked.firstOrNull()?.song
@@ -950,7 +992,9 @@ internal fun ListeningStatsPage(
                         Row(
                             Modifier.fillMaxWidth()
                                 .heightIn(min = 56.dp)
-                                .clickable { actions.openArtist(Artist(artist.key)) }
+                                .then(artistLinks[artist.key]?.let { linked ->
+                                    Modifier.clickable { actions.openArtist(linked) }
+                                } ?: Modifier)
                                 .padding(horizontal = 20.dp, vertical = 14.dp)
                                 .testTag("stats_artist_${artist.key}"),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2328,8 +2372,7 @@ internal fun ListeningLibraryOverview(
                 LibraryItemKind.ARTIST -> artistKindLabel
             }
             val knownPlaylist = if (ref.kind == LibraryItemKind.PLAYLIST) playlistRowsById[ref.id] else null
-            val localArtist = ref.kind == LibraryItemKind.ARTIST && ref.source == LibraryItemSource.LOCAL
-            val title = item.title ?: if (localArtist) ref.id else kindLabel
+            val title = item.title ?: ref.id
             if (knownPlaylist != null) knownPlaylist.copy(key = ref.key)
             else LibraryRowModel(
                 key = ref.key,
@@ -2343,10 +2386,10 @@ internal fun ListeningLibraryOverview(
                 onOpen = {
                     when (ref.kind) {
                         LibraryItemKind.PLAYLIST -> actions.openPlaylist(PlaylistSummary(ref.id, title, "regular"))
-                        LibraryItemKind.ALBUM -> actions.openAlbum(Album(ref.id, title, item.subtitle.orEmpty(), item.coverUrl, knownTrackCount = null))
+                        LibraryItemKind.ALBUM -> actions.openAlbum(Album(ref.id, title, item.subtitle.orEmpty(), item.coverUrl, knownTrackCount = null, source = ref.source))
                         LibraryItemKind.ARTIST -> actions.openArtist(Artist(
-                            if (localArtist) ref.id else title,
-                            photoUrl = item.coverUrl, id = ref.id.takeUnless { localArtist },
+                            title,
+                            photoUrl = item.coverUrl, id = ref.id, source = ref.source,
                             knownSongCount = null, knownAlbumCount = null,
                         ))
                     }
@@ -3159,12 +3202,7 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
     ) {
         itemsIndexed(sortedEntries, key = { index, entry -> "${index}:${entry.song.id}" }) { _, entry ->
             val canClick = entry.canPlay || checkAudioOnPlay
-            val unplayableSub = if (canClick) null else {
-                listOfNotNull(
-                    entry.song.artist.takeIf { it.isNotBlank() },
-                    unplayableLabel,
-                ).joinToString(" · ")
-            }
+            val unplayableSub = if (canClick) null else entry.song.unavailableSubtitle()
             SongRow(
                 entry.song, loader, entry.song.id == state.playback.current?.id, state.playback.playing, state.playback.buffering,
                 modifier = Modifier.testTag("playlist_song_" + entry.song.id),

@@ -98,7 +98,7 @@ internal fun ListeningInteractionHost(
 ) {
     var song by remember { mutableStateOf<SongMenuTarget?>(null) }
     var timelineSong by remember(state.navigationIdentity, state.screen, state.playback.current?.id,
-        state.playback.current?.audioVersion) { mutableStateOf<Song?>(null) }
+        state.playback.current?.recordingVersion) { mutableStateOf<Song?>(null) }
     var downloadToDelete by remember(state.navigationIdentity, state.screen) { mutableStateOf<String?>(null) }
     var targetSongs by remember { mutableStateOf<List<Song>?>(null) }
     var playlistOptions by remember { mutableStateOf<PlaylistSummary?>(null) }
@@ -344,9 +344,9 @@ internal fun ListeningInteractionHost(
             else if (playlistId != null) state.offline.playlists.firstOrNull { it.playlist.id == playlistId }
                 ?.songs?.firstOrNull { it.id == selected.id }
             else state.offline.playableSongs.firstOrNull { it.id == selected.id }
-        val downloadSupported = OfflineMediaRepository.isSelfHosted(selected)
+        val downloadSupported = OfflineMediaRepository.supportsOffline(selected)
         val isDownloaded = state.offline.downloadedSongs.any {
-            it.id == selected.id && (selected.audioVersion == null || it.audioVersion == selected.audioVersion)
+            it.id == selected.id && (selected.recordingVersion == null || it.recordingVersion == selected.recordingVersion)
         }
         val activeDownload = state.offline.downloads.firstOrNull {
             it.song.id == selected.id && it.status != OfflineDownloadStatus.COMPLETE
@@ -356,12 +356,8 @@ internal fun ListeningInteractionHost(
             OfflineDownloadStatus.FAILED,
             OfflineDownloadStatus.NO_SPACE,
         )
-        val relatedArtists = selected.relatedArtists()
-        val relatedAlbum = selected.relatedAlbum() ?: if (!selected.isYouTube) {
-            // Legacy local rows may omit the reference; use only an already loaded local entity.
-            (listOfNotNull(state.selectedAlbum) + state.albums + state.searchAlbums + state.artistAlbums)
-                .firstOrNull { !it.id.startsWith("yt:") && it.title == selected.album && it.artist == selected.artist }
-        } else null
+        val relatedArtists = selected.relatedArtists().filter { it.id != null }
+        val relatedAlbum = selected.relatedAlbum()
         val removeLabel = when (val source = target.source) {
             is SongMenuSource.Playlist -> R.string.ft_library_remove_song.takeIf {
                 state.canRemovePlaylistSong(source.id, selected.id)

@@ -7,6 +7,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
@@ -85,6 +87,30 @@ class ListeningFeaturesUiTest {
         rule.runOnIdle { assertEquals(Triple("Morning music", "A quiet start", emptyList<String>()), controller.created) }
         rule.onNodeWithTag("playlist_name").assertDoesNotExist()
         rule.onNodeWithTag("library_playlist_created").assertExists()
+    }
+
+    @Test fun artistDetailShowsPhotoCreditAndOpensOnlyTheSelectedCommonsOrLicenseLink() {
+        val attribution = ArtistPhotoAttribution("Portrait Author", "CC BY-SA 4.0",
+            "https://creativecommons.org/licenses/by-sa/4.0/", "https://commons.wikimedia.org/wiki/File:Artist_portrait.jpg")
+        val initial = fixture().copy(selectedArtist = artist.copy(photoAttribution = attribution))
+        controller = FeatureActions(mutableStateOf(initial), songs, regular)
+        val links = mutableListOf<String>()
+        val handler = object : UriHandler { override fun openUri(uri: String) { links += uri } }
+        rule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 2f), LocalUriHandler provides handler) {
+                FlareTuneTheme { ListeningArtistPage(controller.state.value, controller, null, 0.dp, 0.dp) }
+            }
+        }
+        rule.onNodeWithText("Portrait Author", substring = true).assertIsDisplayed()
+        rule.onNodeWithTag("artist_photo_original").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("artist_photo_license").assertIsDisplayed().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf(attribution.pageUrl, attribution.licenseUrl), links)
+            controller.state.value = initial.copy(selectedArtist = artist)
+        }
+        rule.onNodeWithTag("artist_photo_original").assertDoesNotExist()
+        rule.onNodeWithTag("artist_photo_license").assertDoesNotExist()
     }
 
     @Test
@@ -293,7 +319,7 @@ class ListeningFeaturesUiTest {
     }
 
     @Test fun mixedLibraryFiltersAndSavesTheCompleteOrderAcrossEntityTypes() {
-        val favoriteRef = LibraryItemRef(LibraryItemKind.PLAYLIST, LibraryItemSource.LOCAL, favorites.id)
+        val favoriteRef = LibraryItemRef(LibraryItemKind.PLAYLIST, favorites.id)
         val artistRef = artist.libraryRef()
         val albumRef = Album("yt:album:MPREb_blue", "Blue hour", "The Slow Hours").libraryRef()
         val items = listOf(

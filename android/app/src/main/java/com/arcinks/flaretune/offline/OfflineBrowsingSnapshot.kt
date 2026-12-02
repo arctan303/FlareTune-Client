@@ -6,7 +6,6 @@ import com.arcinks.flaretune.model.AlbumDetail
 import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.ArtistDetail
 import com.arcinks.flaretune.model.LibraryItemKind
-import com.arcinks.flaretune.model.LibraryItemSource
 import com.arcinks.flaretune.model.PersonalLibrary
 import com.arcinks.flaretune.model.PlayStats
 import com.arcinks.flaretune.model.PlaylistDetail
@@ -52,13 +51,12 @@ internal data class OfflineBrowsingSnapshot(
         val savedItems = personalLibrary?.items.orEmpty()
         val savedAlbums = savedItems.mapNotNull { item ->
             if (item.ref.kind != LibraryItemKind.ALBUM) return@mapNotNull null
-            item.title?.let { Album(item.ref.id, it, item.subtitle.orEmpty(), item.coverUrl, knownTrackCount = null) }
+            item.title?.let { Album(item.ref.id, it, item.subtitle.orEmpty(), item.coverUrl, knownTrackCount = null, source = item.ref.source) }
         }
         val savedArtists = savedItems.mapNotNull { item ->
             if (item.ref.kind != LibraryItemKind.ARTIST) return@mapNotNull null
-            val local = item.ref.source == LibraryItemSource.LOCAL
-            val name = item.title ?: if (local) item.ref.id else return@mapNotNull null
-            Artist(name, coverUrl = item.coverUrl, id = item.ref.id.takeUnless { local }, knownSongCount = null, knownAlbumCount = null)
+            val name = item.title ?: item.ref.id
+            Artist(name, coverUrl = item.coverUrl, id = item.ref.id, knownSongCount = null, knownAlbumCount = null, source = item.ref.source)
         }
         val songCatalog = sequenceOf(
             playlistDetails.asSequence().flatMap { it.entries.asSequence().map { entry -> entry.song } },
@@ -139,7 +137,6 @@ internal data class OfflineBrowsingSearch(
 private const val MAX_SEARCH_ROWS = 2_000
 private val WHITESPACE = Regex("\\s+")
 private val IMAGE_REVISIONS = setOf("v", "rev", "revision")
-private val YOUTUBE_IMAGE_HOSTS = setOf("lh3.googleusercontent.com", "i.ytimg.com", "yt3.ggpht.com", "yt3.googleusercontent.com")
 
 private fun <T> Map<String, T>.mapChanged(previous: Map<String, T>, normalize: (T) -> T): Map<String, T> =
     if (this === previous) this else mapValues { (key, value) -> if (value === previous[key]) value else normalize(value) }
@@ -154,25 +151,20 @@ internal fun PlaylistSummary.forOfflineBrowsing(address: InstanceAddress? = null
 
 private fun Album.forOfflineBrowsing(address: InstanceAddress) = copy(coverUrl = offlineBrowseImage(coverUrl, address))
 
-private fun Artist.forOfflineBrowsing(address: InstanceAddress) =
-    copy(photoUrl = offlineBrowseImage(photoUrl, address), coverUrl = offlineBrowseImage(coverUrl, address))
+private fun Artist.forOfflineBrowsing(address: InstanceAddress): Artist {
+    val cover = offlineBrowseImage(coverUrl, address)
+    return copy(photoUrl = offlineBrowseImage(photoUrl, address), coverUrl = cover, photoAttribution = photoAttribution.takeIf { cover != null })
+}
 
-/** Accept stable art and the bound instance's canonical YouTube image proxy. */
+/** Accept stable cover artwork (/media/covers/..., /api/account/images/..., or clean HTTPS URLs) without private tokens. */
 internal fun offlineBrowseImage(raw: String?, address: InstanceAddress?): String? {
     val url = raw?.toHttpUrlOrNull() ?: return null
     if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) return null
-    if (url.encodedPath.startsWith("/media/youtube/audio/")) return null
-    if (url.encodedPath == "/media/youtube/image") {
-        if (address?.sameOrigin(url) != true || url.queryParameterNames.any { it !in setOf("url", "size") }) return null
-        val size = url.queryParameterValues("size")
-        if (size.isNotEmpty() && size != listOf("1200")) return null
-        val target = url.queryParameterValues("url").singleOrNull()?.toHttpUrlOrNull() ?: return null
-        return raw.takeIf {
-            target.isHttps && target.host in YOUTUBE_IMAGE_HOSTS && target.port == 443 &&
-                target.username.isEmpty() && target.password.isEmpty() && target.query == null && target.fragment == null
+    if (url.encodedPath.startsWith("/media/tracks/")) return null
+    if (address != null && url.encodedPath.startsWith("/media/") && !address.sameOrigin(url)) return null
+    return raw.takeIf {
+        url.queryParameterNames.all { name ->
+            name in IMAGE_REVISIONS && url.queryParameterValues(name).all { value -> value?.toLongOrNull() != null }
         }
     }
-    return raw.takeIf { url.queryParameterNames.all { name ->
-        name in IMAGE_REVISIONS && url.queryParameterValues(name).all { it?.toLongOrNull() != null }
-    } }
 }

@@ -1838,6 +1838,7 @@ private fun ClassicLyricsSceneContent(
     val hasIntroInterlude by remember(
         lyricState.status,
         lyricState.lines,
+        lyricState.interludes,
         effectiveActiveIdx,
         userScrolling,
         lyricState.syncMode,
@@ -1852,6 +1853,7 @@ private fun ClassicLyricsSceneContent(
                     lineIndex = 0,
                     userScrolling = userScrolling,
                     syncMode = lyricState.syncMode,
+                    interludes = lyricState.interludes,
                 ).let { it.isInterlude && it.window.kind == InterludeKind.INTRO }
             } else {
                 false
@@ -2034,14 +2036,20 @@ private fun ClassicLyricsSceneContent(
                                 val line = lines[lineIndex]
                                 val isActive = lineIndex == effectiveActiveIdx
                                 val isInterludeCandidate = isActive || (lineIndex == 0 && effectiveActiveIdx <= 0)
-                                val interludeWindow by remember(isInterludeCandidate, lines, effectiveActiveIdx, lineIndex, userScrolling, lyricState.syncMode) {
+                                val interludeWindow by remember(
+                                    isInterludeCandidate, lines, effectiveActiveIdx, lineIndex, userScrolling,
+                                    lyricState.syncMode, lyricState.interludes,
+                                ) {
                                     derivedStateOf {
                                         if (!isInterludeCandidate || userScrolling) {
                                             null
                                         } else {
                                             val sec = livePositionMsState.value / 1000.0
                                             val validTime = if (sec.isFinite() && sec >= 0.0) sec else 0.0
-                                            val w = resolveInterludeWindow(validTime, lines, effectiveActiveIdx, lineIndex, lyricState.syncMode)
+                                            val w = resolveInterludeWindow(
+                                                validTime, lines, effectiveActiveIdx, lineIndex,
+                                                lyricState.syncMode, lyricState.interludes,
+                                            )
                                             val start = w.startSeconds
                                             val end = w.endSeconds
                                             if (w.active && start != null && end != null && validTime >= start && validTime < end) {

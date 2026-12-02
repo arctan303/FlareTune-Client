@@ -32,7 +32,10 @@ import com.arcinks.flaretune.data.PLAYBACK_VERIFICATION_HEADER
 import com.arcinks.flaretune.data.SessionNetwork
 import com.arcinks.flaretune.model.Account
 import com.arcinks.flaretune.model.AuthSession
+import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.TrackAvailability
+import com.arcinks.flaretune.model.TrackCapabilities
 import com.arcinks.flaretune.offline.PendingPlaybackSourceException
 import com.arcinks.flaretune.playback.AudibleHandoff
 import com.arcinks.flaretune.playback.AudioEffectPreset
@@ -73,8 +76,18 @@ import kotlin.math.abs
 @Config(sdk = [35])
 class PlaybackRoadmapTest {
     @Test fun soundAndVersionSurviveControllerAndSingleNextRoundTrips() {
-        val song = track("one").copy(audioVersion = "\"v2\"", audioSizeBytes = 4096,
-            audioSha256 = "f".repeat(64), trackGainDb = 2.0, trackPeak = 0.92)
+        val song = track("one").copy(
+            mediaType = "video",
+            recordingVersion = "v2:hash",
+            audioSizeBytes = 4096,
+            audioSha256 = "f".repeat(64),
+            trackGainDb = 2.0,
+            trackPeak = 0.92,
+            capabilities = TrackCapabilities(stream = true, seek = false, cacheable = true, offline = false),
+            availability = TrackAvailability(AvailabilityStatus.TEMPORARILY_UNAVAILABLE, "SOURCE_UNAVAILABLE"),
+            trackNumber = 3,
+            discNumber = 2,
+        )
         assertEquals(song, song.item().song())
         assertEquals(song, song.toSingleNextBundle().toSingleNextSong())
         assertNull(track("old-server").item().song().trackGainDb)
@@ -179,8 +192,8 @@ class PlaybackRoadmapTest {
         } finally { recovery.close() }
     }
 
-    @Test fun unresolvedYouTubeReturning404ReportsFailureAndStopsAfterTwoRetries() = runTest {
-        val pending = track("yt:abcdefghijk").copy(source = "youtube", audioUrl = "flaretune://pending/yt%3Aabcdefghijk")
+    @Test fun unresolvedTrackReturning404ReportsFailureAndStopsAfterTwoRetries() = runTest {
+        val pending = track("opaque-track-id").copy(source = null, audioUrl = "flaretune://pending/opaque-track-id")
         var resolutions = 0
         val connection = connection {
             resolutions++
@@ -201,6 +214,43 @@ class PlaybackRoadmapTest {
             assertEquals(listOf(pending), failed)
             assertFalse(engine.playWhenReady)
             assertFalse(recovery.isWaitingForNetwork)
+        } finally { recovery.close() }
+    }
+
+    @Test fun genericHttp404OrSourceUnavailableResolvesAnySourceAndDisabledSkipsImmediately() = runTest {
+        val stale = track("track-kugou").copy(source = null, audioUrl = "https://flare.test/media/tracks/track-kugou")
+        val fresh = stale.copy(audioUrl = "https://flare.test/media/tracks/track-kugou?v=2")
+        val disabled = track("track-disabled").copy(source = "youtube")
+        var resolutions = 0
+        val connection = connection { id ->
+            resolutions++
+            when (id) {
+                stale.id -> fresh
+                disabled.id -> disabled.copy(availability = TrackAvailability(AvailabilityStatus.SOURCE_DISABLED, "SOURCE_DISABLED"))
+                else -> error("Unexpected id $id")
+            }
+        }
+        val engine = TestEngine(listOf(stale, disabled)).apply { playWhenReady = true; position = 4_000L }
+        val failed = mutableListOf<Song>()
+        val refreshedUrls = mutableListOf<Pair<String, String>>()
+        val recovery = PlaybackRecovery(connection, this, { true }, { true }, {}, { failed += it },
+            { original, updated -> refreshedUrls += original to updated }, StandardTestDispatcher(testScheduler))
+        recovery.attach(engine.player)
+        try {
+            engine.failHttp(404, emptyMap())
+            advanceTimeBy(400); runCurrent()
+            assertEquals(1, resolutions)
+            assertEquals(1, engine.prepares)
+            assertEquals(listOf(stale.audioUrl to fresh.audioUrl), refreshedUrls)
+            assertEquals(4_000L, engine.position)
+
+            engine.index = 1
+            engine.failHttp(503, emptyMap(), """{"ok":false,"error":"SOURCE_DISABLED","message":"disabled"}""".toByteArray())
+            advanceTimeBy(400); runCurrent()
+            assertEquals(1, resolutions)
+            assertEquals(1, engine.prepares)
+            assertEquals(listOf(disabled), failed)
+            assertFalse(engine.playWhenReady)
         } finally { recovery.close() }
     }
 
@@ -767,9 +817,9 @@ class PlaybackRoadmapTest {
             listeners.toList().forEach { it.onPlayerError(PlaybackException("Media failed", cause, code)) }
         }
 
-        fun failHttp(status: Int, headers: Map<String, List<String>>) {
+        fun failHttp(status: Int, headers: Map<String, List<String>>, body: ByteArray = byteArrayOf()) {
             val spec = DataSpec(Uri.parse(items[index].song().audioUrl))
-            val error = HttpDataSource.InvalidResponseCodeException(status, "Media failed", null, headers, spec, byteArrayOf())
+            val error = HttpDataSource.InvalidResponseCodeException(status, "Media failed", null, headers, spec, body)
             listeners.toList().forEach { it.onPlayerError(PlaybackException("Media failed", error, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)) }
         }
     }

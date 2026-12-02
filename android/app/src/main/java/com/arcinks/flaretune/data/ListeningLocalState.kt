@@ -81,9 +81,8 @@ class SearchHistoryStore(private val storage: HistoryStorage) {
     }
 }
 
-internal fun sameSearchEntity(left: SearchEntity, right: SearchEntity): Boolean = left.type == right.type &&
-    if (left.type == "artist" && !left.id.startsWith("yt:artist:") && !right.id.startsWith("yt:artist:"))
-        left.id.trim().lowercase(Locale.ROOT) == right.id.trim().lowercase(Locale.ROOT) else left.id == right.id
+internal fun sameSearchEntity(left: SearchEntity, right: SearchEntity): Boolean =
+    left.type == right.type && left.id == right.id
 
 data class CachedSpotlight(val artist: String, val songCount: Int, val songs: List<QueueEntry>)
 data class DiscoveryCacheSnapshot(val date: String, val songs: List<QueueEntry> = emptyList(), val spotlight: CachedSpotlight? = null, val dailyLoaded: Boolean = false, val spotlightLoaded: Boolean = false)

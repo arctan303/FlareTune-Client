@@ -1,6 +1,8 @@
 package com.arcinks.flaretune.offline
 
 import com.arcinks.flaretune.data.InstanceAddress
+import com.arcinks.flaretune.data.readArtistPhotoAttribution
+import com.arcinks.flaretune.data.toJson
 import com.arcinks.flaretune.data.writeAtomically
 import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.AlbumDetail
@@ -9,7 +11,6 @@ import com.arcinks.flaretune.model.ArtistDetail
 import com.arcinks.flaretune.model.LibraryItem
 import com.arcinks.flaretune.model.LibraryItemKind
 import com.arcinks.flaretune.model.LibraryItemRef
-import com.arcinks.flaretune.model.LibraryItemSource
 import com.arcinks.flaretune.model.PersonalLibrary
 import com.arcinks.flaretune.model.PlayStats
 import com.arcinks.flaretune.model.PlayStatsWindow
@@ -90,30 +91,35 @@ private fun readShelf(row: JSONObject) = PlaylistShelf(row.getLong("revision"), 
 
 private fun writeLibrary(library: PersonalLibrary) = JSONObject().put("revision", library.revision)
     .put("items", rows(library.items) { item ->
-        JSONObject().put("kind", item.ref.kind.name).put("source", item.ref.source.name).put("id", item.ref.id)
+        JSONObject().put("kind", item.ref.kind.wire).put("source", item.ref.source).put("id", item.ref.id)
             .put("title", item.title).put("subtitle", item.subtitle).put("addedAt", item.addedAt)
             .put("cover", item.coverUrl)
     })
 
-private fun readLibrary(row: JSONObject) = PersonalLibrary(row.getLong("revision"), row.rows("items").map {
-    val ref = LibraryItemRef(LibraryItemKind.valueOf(it.getString("kind")), LibraryItemSource.valueOf(it.getString("source")), it.getString("id"))
-    LibraryItem(ref, it.text("title"), it.text("subtitle"), it.text("cover"), it.number("addedAt")?.toLong())
+private fun readLibrary(row: JSONObject) = PersonalLibrary(row.getLong("revision"), row.rows("items").map { item ->
+    val kindWire = item.getString("kind")
+    val kind = LibraryItemKind.entries.first { it.wire == kindWire || it.name == kindWire }
+    val ref = LibraryItemRef(kind, item.getString("id"), item.text("source"))
+    LibraryItem(ref, item.text("title"), item.text("subtitle"), item.text("cover"), item.number("addedAt")?.toLong())
 })
 
 private fun writeAlbum(album: Album) = JSONObject().put("id", album.id).put("title", album.title).put("artist", album.artist)
     .put("cover", album.coverUrl).put("trackCount", album.trackCount).put("knownTrackCount", album.knownTrackCount)
+    .put("source", album.source).put("artistId", album.artistId)
 
 private fun readAlbum(row: JSONObject) = Album(row.getString("id"), row.getString("title"), row.getString("artist"),
-    row.text("cover"), row.getInt("trackCount"), row.number("knownTrackCount")?.toInt())
+    row.text("cover"), row.getInt("trackCount"), row.number("knownTrackCount")?.toInt(), row.text("source"), row.text("artistId"))
 
 private fun writeArtist(artist: Artist) = JSONObject().put("name", artist.name).put("id", artist.id)
     .put("songCount", artist.songCount).put("albumCount", artist.albumCount)
     .put("knownSongCount", artist.knownSongCount).put("knownAlbumCount", artist.knownAlbumCount)
-    .put("photo", artist.photoUrl).put("cover", artist.coverUrl)
+    .put("photo", artist.photoUrl).put("cover", artist.coverUrl).put("source", artist.source)
+    .put("photoAttribution", artist.photoAttribution?.toJson())
 
 private fun readArtist(row: JSONObject) = Artist(row.getString("name"), row.getInt("songCount"), row.getInt("albumCount"),
     row.text("photo"), row.text("cover"), row.text("id"),
-    row.number("knownSongCount")?.toInt(), row.number("knownAlbumCount")?.toInt())
+    row.number("knownSongCount")?.toInt(), row.number("knownAlbumCount")?.toInt(), row.text("source"),
+    photoAttribution = row.text("cover")?.let { row.optJSONObject("photoAttribution")?.readArtistPhotoAttribution() })
 
 private fun writeAlbumDetail(detail: AlbumDetail) = JSONObject().put("album", writeAlbum(detail.album))
     .put("songs", rows(detail.songs, ::writeSong))

@@ -4,25 +4,12 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Outer vinyl ring with refined upper-right acoustic break (matches ColdOpenSplashOverlay frame 0) -->
-    <path
-        android:pathData="M77.81,44.86 A25.5,25.5 0 1,1 70.73,34.76"
-        android:strokeColor="@color/splash_brand_fg"
-        android:strokeLineCap="round"
-        android:strokeWidth="5.4" />
-    <!-- Subtle inner vinyl groove arc -->
-    <path
-        android:pathData="M71.75,64.25 A20.5,20.5 0 1,1 42.24,37.21"
-        android:strokeAlpha="0.36"
-        android:strokeColor="@color/splash_brand_fg"
-        android:strokeLineCap="round"
-        android:strokeWidth="1.4" />
-    <!-- Centered sculpted single eighth note -->
+    <!-- Centered sculpted single eighth note (matches ColdOpenSplashOverlay) -->
     <group
-        android:scaleX="0.62"
-        android:scaleY="0.62"
-        android:translateX="55.5"
-        android:translateY="55.0">
+        android:scaleX="0.86"
+        android:scaleY="0.86"
+        android:translateX="53.6"
+        android:translateY="53.6">
         <!-- Rounded stem -->
         <path
             android:fillColor="@color/splash_brand_fg"
