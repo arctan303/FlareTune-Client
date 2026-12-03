@@ -127,9 +127,18 @@ class OfflineMediaTest {
         val ytImage = proxy(owner.network.address, "/media/covers/public.jpg")
         val signedYtImage = proxy(owner.network.address, "/media/covers/signed.jpg", "embedded-private-grant")
         val foreignProxy = proxy(InstanceAddress.parse("https://foreign.example"), "/media/covers/public.jpg")
+        val publicYoutubeCover = owner.network.address.endpoint("/media/covers/youtube").newBuilder()
+            .addQueryParameter("url", "https://i.ytimg.com/vi/fixture/hqdefault.jpg?sqp=variant&rs=proof")
+            .addQueryParameter("size", "1200").build()
+        val signedYoutubeCover = publicYoutubeCover.newBuilder()
+            .setQueryParameter("url", "https://i.ytimg.com/vi/fixture/hqdefault.jpg?token=private").build()
+        val foreignYoutubeCover = publicYoutubeCover.newBuilder().host("foreign.example").build()
         val discovery = listOf(external, external.copy(id = "yt:covered", title = "Public art", coverUrl = ytImage),
             external.copy(id = "yt:signed", title = "Signed art", coverUrl = signedYtImage),
-            external.copy(id = "yt:foreign", title = "Foreign art", coverUrl = foreignProxy))
+            external.copy(id = "yt:foreign", title = "Foreign art", coverUrl = foreignProxy),
+            external.copy(id = "yt:public-proxy", title = "Proxy art", coverUrl = publicYoutubeCover.toString()),
+            external.copy(id = "yt:signed-proxy", title = "Signed proxy art", coverUrl = signedYoutubeCover.toString()),
+            external.copy(id = "yt:foreign-proxy", title = "Foreign proxy art", coverUrl = foreignYoutubeCover.toString()))
         val playlist = PlaylistSummary("legacy", "Evening Mix", "regular", songCount = 2, revision = 3, previewCovers = listOf(ytImage))
         val album = Album("album", "Evening Album", "City", knownTrackCount = null)
         val photoAttribution = ArtistPhotoAttribution("Photo Author", "CC BY 4.0",
@@ -166,7 +175,8 @@ class OfflineMediaTest {
                 assertEquals(listOf(external.id, track.id), saved.playlistDetails.single().songIds)
                 assertEquals(listOf(track.id), saved.continueListeningSongs.map { it.id })
                 assertEquals(cover, saved.homeLibrarySongs.single().coverUrl)
-                assertEquals(listOf(null, ytImage, null, null), saved.discoverySongs.map { it.coverUrl })
+                assertEquals(listOf(null, ytImage, null, null, publicYoutubeCover.toString(), null, null),
+                    saved.discoverySongs.map { it.coverUrl })
                 assertEquals(listOf(ytImage), saved.playlistDetails.single().playlist.previewCovers)
                 assertEquals(mapOf("en" to 2), saved.languageCounts)
                 assertEquals(listOf(track.id), saved.search("evening north").songs.map { it.id })
@@ -557,6 +567,15 @@ class OfflineMediaTest {
             assertNull(stored.lyrics?.resultRef)
             assertEquals(adjusted.interludes, stored.lyrics?.interludes)
 
+            val pending = adjusted.copy(resultRef = "new-pending",
+                translationState = LyricTranslationStatus.PENDING, translationSupported = true)
+            repo.saveCalibratedLyrics(owner, track, pending)
+            val savedPending = store.read().downloads.getValue(track.id)
+            assertEquals(OfflineLyricsStatus.PENDING, savedPending.lyricsStatus)
+            assertEquals("new-pending", savedPending.lyricsReference)
+            assertNull(savedPending.lyrics?.resultRef)
+            assertEquals(adjusted.lines, savedPending.lyrics?.lines)
+
             repo.attach(nextOwner)
             repo.saveCalibratedLyrics(owner, track, original)
             assertNull(repo.savedLyrics(nextOwner, track))
@@ -851,6 +870,46 @@ class OfflineMediaTest {
         advanceUntilIdle()
         assertEquals(listOf("middle" to "middle-ref", "last" to null), api.lyricRequests.drop(requestedBeforeResume))
         assertEquals(OfflineLyricsStatus.COMPLETE, records.getValue("last").lyricsStatus)
+    }
+
+    @Test fun anInFlightOfflineReadCannotOverwriteTheNewPublishedLyricsOrTheirPendingReference() = runTest {
+        val track = song("replacement")
+        val previous = LyricDocument(lines = listOf(LyricLine("Old lyrics")), resultRef = "old-ref")
+        val pending = LyricDocument(lines = listOf(LyricLine("New lyrics")), resultRef = "new-ref",
+            translationState = LyricTranslationStatus.PENDING, translationSupported = true)
+        val completed = pending.copy(lines = listOf(LyricLine("New lyrics", translation = "New translation")),
+            translationState = LyricTranslationStatus.READY)
+        var current = DownloadRecord(track, OfflineDownloadStatus.COMPLETE, OfflineLyricsStatus.PENDING, previous.resultRef)
+        val references = mutableListOf<String?>()
+        val persistedText = mutableListOf<String>()
+        val api = object : AccountApi by TestApi(listOf(track)) {
+            override fun lyrics(songId: String, resultRef: String?): LyricDocument {
+                references += resultRef
+                if (resultRef == previous.resultRef) {
+                    current = current.copy(lyricsReference = pending.resultRef, lyrics = pending.copy(resultRef = null))
+                    return previous
+                }
+                return completed
+            }
+        }
+        OfflineDownloadQueue().run(connection("a", api), canContinue = { true }, read = { listOf(current) },
+            replace = { old, new ->
+                if (current != old) false
+                else {
+                    current = new
+                    new.lyrics?.lines?.singleOrNull()?.let { persistedText += it.text }
+                    true
+                }
+            },
+            replaceVersion = { _, _ -> error("Unchanged version") },
+            preparePartial = { _, _ -> error("Already downloaded") },
+            openPartial = { _, _, _ -> error("Already downloaded") },
+            promote = { _, _, _ -> error("Already downloaded") },
+            finalize = { _, _, _ -> error("Already downloaded") }, saveCover = {}, changed = {})
+        assertEquals(listOf("old-ref", "new-ref"), references)
+        assertEquals(listOf("New lyrics"), persistedText)
+        assertEquals(OfflineLyricsStatus.COMPLETE, current.lyricsStatus)
+        assertEquals("New translation", current.lyrics?.lines?.single()?.translation)
     }
 
     @Test fun playerShowsSavedLyricsWhileDownloadPendingAndOnlyQueriesCurrentHolder() = runTest {

@@ -159,7 +159,7 @@ class ExternalCatalogContractsTest {
         for (id in listOf("", ".", "..", " leading", "bad\nid", "x".repeat(3201))) {
             assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.album(id) }.failure)
         }
-        for (id in listOf("", " ", "bad\nid", "x".repeat(301))) {
+        for (id in listOf("", " ", "bad\nid", "x".repeat(257))) {
             assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.artist(id) }.failure)
         }
         assertEquals(1, server.requestCount)

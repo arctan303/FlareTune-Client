@@ -336,18 +336,16 @@ class LibraryMutationStateTest {
         try {
             advanceUntilIdle()
             assertEquals(1, first.api.randomRequests)
-            assertEquals(1, first.api.spotlightRequests)
+            assertEquals(0, first.api.spotlightRequests)
             first.model.refreshHome(); advanceUntilIdle()
             assertEquals(1, first.api.randomRequests)
             assertEquals(listOf("random"), first.model.state.value.discoverySongs.map { it.id })
             first.model.refreshDiscovery(); advanceUntilIdle()
             assertEquals(1, first.api.randomRequests)
             first.cache!!.markRefreshed(HistoryIdentity("https://music.example", "library-account"), "daily", System.currentTimeMillis() - 3000)
-            first.cache.markRefreshed(HistoryIdentity("https://music.example", "library-account"), "spotlight", System.currentTimeMillis() - 3000)
             first.model.refreshDiscovery(); advanceUntilIdle()
             assertEquals(2, first.api.randomRequests)
             assertEquals(listOf("random"), first.api.randomExcludes.last())
-            assertTrue("Spotlight" in first.api.spotlightExcludes.last())
             first.close()
             val second = LibraryFixture(this, storage)
             try {
@@ -358,6 +356,47 @@ class LibraryMutationStateTest {
                 assertTrue(second.model.state.value.discoverySongs.all { it.canPlay })
             } finally { second.close() }
         } finally { first.close() }
+    }
+
+    @Test fun randomRecommendationsRefetchWhenNoneOfTheCachedTracksCanBeRestored() = runTest {
+        val storage = LibraryMemoryStorage()
+        val identity = HistoryIdentity("https://music.example", "library-account")
+        DiscoveryCache(storage).saveDaily(identity, "2026-11-12", listOf(librarySong("unavailable")))
+        val f = LibraryFixture(this, storage)
+        try {
+            val fresh = librarySong("unavailable").copy(source = "youtube", language = null)
+            f.api.unavailableResolutionIds = setOf("unavailable")
+            f.api.randomBatch = listOf(fresh)
+            advanceUntilIdle()
+
+            assertEquals(listOf(emptyList<String>()), f.api.randomExcludes)
+            assertEquals(listOf(fresh), f.model.state.value.discoverySongs)
+            assertEquals(listOf(fresh.id), f.cache!!.load(identity)?.songs?.map { it.id })
+            assertNull(f.model.state.value.discoveryNotice)
+        } finally { f.close() }
+    }
+
+    @Test fun successfulRandomRefreshIsIndependentOfMetadataStorageAndKeepsOldSongsOnRequestFailure() = runTest {
+        val storage = LibraryMemoryStorage()
+        val f = LibraryFixture(this, storage)
+        try {
+            advanceUntilIdle()
+            val previous = f.model.state.value.discoverySongs
+            val identity = HistoryIdentity("https://music.example", "library-account")
+            f.cache!!.markRefreshed(identity, "daily", System.currentTimeMillis() - 3000)
+            f.api.randomFailure = ApiFailure(Failure.REQUEST, 500)
+            f.model.refreshDiscovery(); advanceUntilIdle()
+            assertEquals(previous, f.model.state.value.discoverySongs)
+            assertEquals(ClientNotice.REQUEST_FAILED, f.model.state.value.discoveryNotice)
+
+            val fresh = librarySong("new-youtube").copy(source = "youtube", language = null)
+            f.api.randomFailure = null
+            f.api.randomBatch = listOf(fresh)
+            storage.failNextWrite = true
+            f.model.refreshDiscovery(); advanceUntilIdle()
+            assertEquals(listOf(fresh), f.model.state.value.discoverySongs)
+            assertNull(f.model.state.value.discoveryNotice)
+        } finally { f.close() }
     }
 
     @Test fun explicitCollectionPlaybackOwnsItsContextAndLanguageSortDoesNotAlterMembership() = runTest {
@@ -556,15 +595,18 @@ private class LibraryApi : AccountApi {
     var failCover = false
     var randomRequests = 0
     var spotlightRequests = 0
+    var randomBatch = listOf(librarySong("random"))
+    var randomFailure: ApiFailure? = null
+    var unavailableResolutionIds = emptySet<String>()
     val randomExcludes = mutableListOf<List<String>>()
-    val spotlightExcludes = mutableListOf<List<String>>()
     val songSorts = mutableListOf<String>()
     override fun randomSongs(limit: Int, exclude: List<String>): List<Song> {
         randomRequests++; randomExcludes += exclude
-        return listOf(librarySong("random"))
+        randomFailure?.let { throw it }
+        return randomBatch
     }
     override fun spotlightArtist(exclude: List<String>): SpotlightArtist {
-        spotlightRequests++; spotlightExcludes += exclude
+        spotlightRequests++
         return SpotlightArtist("Spotlight", 1, listOf(librarySong("spotlight-song")))
     }
     override fun songs(query: String, offset: Int, language: String, sort: String): SongPage {
@@ -639,7 +681,7 @@ private class LibraryApi : AccountApi {
     override fun artists(query: String, offset: Int, language: String) = ArtistPage(listOf(Artist("Singer")), 50, false)
     override fun artist(name: String, offset: Int) = ArtistDetail(Artist(name), listOf(librarySong("artist-$offset")), offset + 50, offset == 0)
     override fun song(id: String) = librarySong(id)
-    override fun resolveSongs(ids: List<String>) = ids.map(::librarySong)
+    override fun resolveSongs(ids: List<String>) = ids.filterNot(unavailableResolutionIds::contains).map(::librarySong)
     override fun imageSlot(purpose: String, targetId: String): ImageSlot {
         if (purpose == "playlist") coverCalls += "slot"
         return ImageSlot(revision = 44)

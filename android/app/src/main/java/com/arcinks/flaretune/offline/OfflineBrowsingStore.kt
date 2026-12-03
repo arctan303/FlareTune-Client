@@ -113,13 +113,15 @@ private fun readAlbum(row: JSONObject) = Album(row.getString("id"), row.getStrin
 private fun writeArtist(artist: Artist) = JSONObject().put("name", artist.name).put("id", artist.id)
     .put("songCount", artist.songCount).put("albumCount", artist.albumCount)
     .put("knownSongCount", artist.knownSongCount).put("knownAlbumCount", artist.knownAlbumCount)
-    .put("photo", artist.photoUrl).put("cover", artist.coverUrl).put("source", artist.source)
+    .put("photo", artist.photoUrl).put("cover", artist.coverUrl).put("source", artist.source).put("thumbnail", artist.thumbnailUrl)
     .put("photoAttribution", artist.photoAttribution?.toJson())
+    .put("canonicalArtistId", artist.canonicalArtistId)
 
 private fun readArtist(row: JSONObject) = Artist(row.getString("name"), row.getInt("songCount"), row.getInt("albumCount"),
     row.text("photo"), row.text("cover"), row.text("id"),
     row.number("knownSongCount")?.toInt(), row.number("knownAlbumCount")?.toInt(), row.text("source"),
-    photoAttribution = row.text("cover")?.let { row.optJSONObject("photoAttribution")?.readArtistPhotoAttribution() })
+    photoAttribution = row.text("cover")?.let { row.optJSONObject("photoAttribution")?.readArtistPhotoAttribution() },
+    thumbnailUrl = row.text("thumbnail"), canonicalArtistId = row.text("canonicalArtistId"))
 
 private fun writeAlbumDetail(detail: AlbumDetail) = JSONObject().put("album", writeAlbum(detail.album))
     .put("songs", rows(detail.songs, ::writeSong))
@@ -129,10 +131,11 @@ private fun readAlbumDetail(row: JSONObject) = AlbumDetail(readAlbum(row.getJSON
 private fun writeArtistDetail(detail: ArtistDetail) = JSONObject().put("artist", writeArtist(detail.artist))
     .put("songs", rows(detail.songs, ::writeSong)).put("albums", rows(detail.albums, ::writeAlbum))
     .put("nextOffset", detail.nextOffset).put("hasMore", detail.hasMore).put("capped", detail.capped)
+    .put("artistAliases", rows(detail.artistAliases, ::writeArtist))
 
 private fun readArtistDetail(row: JSONObject) = ArtistDetail(readArtist(row.getJSONObject("artist")),
     row.rows("songs").map(::readSong), row.getInt("nextOffset"), row.getBoolean("hasMore"), row.optBoolean("capped"),
-    row.rows("albums").map(::readAlbum))
+    row.rows("albums").map(::readAlbum), artistAliases = row.rows("artistAliases").map(::readArtist))
 
 private fun writeSpotlight(artist: SpotlightArtist) = JSONObject().put("artist", artist.artist).put("songCount", artist.songCount)
     .put("songs", rows(artist.songs, ::writeSong))

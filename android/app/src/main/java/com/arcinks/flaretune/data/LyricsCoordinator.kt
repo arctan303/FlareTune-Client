@@ -120,6 +120,18 @@ class LyricsCoordinator(
         startLocked(active, current.id, reference = null, translate = false, savedCalibration = document)
     }
 
+    fun showPublishedLyrics(active: ActiveConnection, target: Song, document: LyricDocument) = synchronized(lock) {
+        val current = song ?: return@synchronized
+        if (!sameIdentity(connection, active) || !active.network.isActive ||
+            current.id != target.id || current.recordingVersion != target.recordingVersion
+        ) return@synchronized
+        invalidateRequestLocked()
+        showDocumentLocked(current.id, document, false)
+        if (document.translationState == LyricTranslationStatus.PENDING && resultRef != null) {
+            startLocked(active, current.id, reference = resultRef, translate = false)
+        }
+    }
+
     fun clear() = synchronized(lock) { clearLocked() }
 
     private fun languageKey(language: String?) = language?.takeUnless { it.isBlank() }

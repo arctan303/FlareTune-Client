@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import com.arcinks.flaretune.playback.buildCoverImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -100,7 +99,7 @@ internal fun WideMiniPlayerArtwork(
                     .apply { if (animatorsEnabled) crossfade(220) }
                     .build()
             }
-            AsyncImage(
+            SessionArtwork(
                 model = request,
                 imageLoader = loader,
                 contentDescription = null,

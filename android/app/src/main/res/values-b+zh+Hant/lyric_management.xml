@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_lyric_management_title">歌詞管理</string>
+    <string name="ft_lyric_management_refresh">重新整理歌詞</string>
+    <string name="ft_lyric_management_rescrape">重新擷取歌詞</string>
+    <string name="ft_lyric_management_confirm">重新尋找合適的歌詞。找到後會取代伺服器上所有人共用的歌詞。</string>
+    <string name="ft_lyric_management_rescraping">正在重新尋找歌詞…</string>
+    <string name="ft_lyric_management_refreshed">歌詞已重新整理</string>
+    <string name="ft_lyric_management_replaced">新歌詞已儲存</string>
+    <string name="ft_lyric_management_offline_error">歌詞已更新，離線副本更新失敗。</string>
+    <string name="ft_lyric_management_no_match">找不到合適的歌詞，仍可使用原有歌詞。</string>
+    <string name="ft_lyric_management_changed">歌詞或歌曲的錄音版本已變更，請重新整理後再試。</string>
+    <string name="ft_lyric_management_lookup_disabled">此伺服器已關閉線上歌詞搜尋。</string>
+    <string name="ft_lyric_management_rescrape_failed">暫時無法取代歌詞，請再試一次。</string>
+</resources>

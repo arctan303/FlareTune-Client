@@ -67,6 +67,7 @@ internal class SystemMediaControls(
 ) : MediaSession.Callback {
     private val orderCommand = SessionCommand(SYSTEM_MEDIA_CYCLE_ORDER, Bundle.EMPTY)
     private val playSingleNextCommand = SessionCommand(PLAYBACK_PLAY_SINGLE_NEXT, Bundle.EMPTY)
+    private val navigateTrackCommand = SessionCommand(PLAYBACK_NAVIGATE_TRACK, Bundle.EMPTY)
     private val favorites = SystemMediaFavorites(scope, SystemMediaFavoriteApi(connection, ioDispatcher), ::current) {
         changes.publish(connection, it)
     }
@@ -91,7 +92,9 @@ internal class SystemMediaControls(
         val result = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
         if (current() && trusted(controller)) {
             result.add(orderCommand)
-            if (controller.uid == Process.myUid()) result.add(playSingleNextCommand)
+            if (controller.uid == Process.myUid()) {
+                result.add(playSingleNextCommand).add(navigateTrackCommand)
+            }
             result.add(SessionCommand(favorites.state.value.commandId, Bundle.EMPTY))
         }
         return result.build()
@@ -151,6 +154,13 @@ internal class SystemMediaControls(
             return Futures.immediateFuture(
                 SessionResult(if (played) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE),
             )
+        }
+        if (customCommand.customAction == PLAYBACK_NAVIGATE_TRACK) {
+            if (controller.uid != Process.myUid()) return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+            val navigation = PlaybackTrackNavigation.entries.firstOrNull { it.name == args.getString("navigation") }
+                ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
+            val applied = navigatePlaybackTrack(session.player, navigation, args.getInt("index", -1), args.getString("id"))
+            return Futures.immediateFuture(SessionResult(if (applied) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE))
         }
         // The opaque action is issued for one observed track/state. Request arguments cannot choose a song or account.
         if (customCommand.customAction != favorites.state.value.commandId ||

@@ -83,25 +83,8 @@ internal class PersistentTransportPlayer(player: Player) : ForwardingSimpleBaseP
     override fun handleSeek(mediaItemIndex: Int, positionMs: Long, seekCommand: Int): ListenableFuture<*> {
         val delegate = getPlayer()
         recovery?.cancel()
-        val pending = crossfade?.pendingManualIndex?.takeIf { it in 0 until delegate.currentTimeline.windowCount }
-        val repeat = delegate.repeatMode.takeUnless { it == Player.REPEAT_MODE_ONE } ?: Player.REPEAT_MODE_OFF
-        val adjacent = seekCommand in setOf(Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
-            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-        val target = when (seekCommand) {
-            Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> if (pending == null) {
-                delegate.previousMediaItemIndex
-            } else delegate.currentTimeline.getPreviousWindowIndex(pending, repeat, delegate.shuffleModeEnabled)
-            Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> if (pending == null) {
-                delegate.nextMediaItemIndex
-            } else delegate.currentTimeline.getNextWindowIndex(pending, repeat, delegate.shuffleModeEnabled)
-            else -> mediaItemIndex
-        }
-        if (pending != null && adjacent && target == C.INDEX_UNSET) return Futures.immediateVoidFuture()
-        if (crossfade?.manualSeek(target, positionMs) == true) return Futures.immediateVoidFuture()
         crossfade?.invalidate()
-        if (pending != null && adjacent) {
-            delegate.seekToDefaultPosition(target)
-        } else when (seekCommand) {
+        when (seekCommand) {
             Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> {
                 if (!delegate.currentTimeline.isEmpty && !delegate.isPlayingAd) {
                     if (delegate.hasPreviousMediaItem() || delegate.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {

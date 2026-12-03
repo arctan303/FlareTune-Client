@@ -134,14 +134,11 @@ class BatchCUiTest {
         }
     }
 
-    @Test fun librarySortDropdownAndQuickShelfSortRespectDraftAndPersistence() {
+    @Test fun libraryHeaderOmitsSortDropdownAndQuickShelfSortRespectsDraftAndPersistence() {
         render(baseState(MainDestination.LIBRARY))
-        rule.onNodeWithTag("library_header_pills").performScrollToNode(hasTestTag("library_sort_button"))
-        rule.onNodeWithTag("library_sort_button").performClick()
-        rule.onNodeWithTag("library_sort_option_TRACK_COUNT").performClick()
-        rule.runOnIdle { assertEquals(PlaylistSortMode.TRACK_COUNT, actions.state.value.playlistSortMode) }
+        rule.onNodeWithTag("library_sort_button").assertDoesNotExist()
+        rule.onNodeWithTag("library_filter_all").assertIsDisplayed()
 
-        rule.onNodeWithTag("library_header_pills").performScrollToNode(hasTestTag("edit_shelf"))
         rule.onNodeWithTag("edit_shelf").performClick()
         rule.onNodeWithTag("shelf_order_save").assertIsNotEnabled()
         rule.onNodeWithTag("shelf_quick_name").performScrollTo().performClick()
@@ -449,8 +446,16 @@ class BatchCUiTest {
         rule.onAllNodesWithText("4", substring = true).assertCountEquals(0)
         rule.onNodeWithTag("browse_artist_The Slow Hours").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("artist_shuffle").assertExists()
+        rule.onNodeWithTag("artist_play").assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("artist_shuffle").assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("artist_more").assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("artist_add_to_playlist").assertDoesNotExist()
+        rule.onNodeWithTag("artist_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("artist_actions_sheet").assertIsDisplayed()
         rule.onNodeWithTag("artist_add_to_playlist").assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("artist_actions_close").performClick()
+        rule.waitForIdle()
         rule.onAllNodesWithText("4 songs", substring = true, ignoreCase = true).assertCountEquals(0)
         rule.onAllNodesWithText("2 albums", substring = true, ignoreCase = true).assertCountEquals(0)
         rule.onAllNodesWithText("4 首歌曲", substring = true).assertCountEquals(0)

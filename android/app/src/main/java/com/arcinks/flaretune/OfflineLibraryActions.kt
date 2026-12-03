@@ -84,6 +84,7 @@ internal fun ClientUiState.withSavedBrowsing(saved: OfflineBrowsingSnapshot, con
         selectedAlbum = album?.album ?: selectedAlbum.takeIf { connected }, albumSongs = album?.songs.orEmpty(),
         albumLoading = connected && selectedAlbum != null && album == null,
         selectedArtist = artist?.artist ?: selectedArtist.takeIf { connected }, artistSongs = artist?.songs.orEmpty(),
+        artistAliases = artist?.artistAliases.orEmpty(),
         artistAlbums = artist?.albums.orEmpty(), artistLoading = connected && selectedArtist != null && artist == null,
         selectedPlaylist = playlist?.playlist ?: selectedPlaylist.takeIf { connected },
         playlistLoading = connected && selectedPlaylist != null && playlist == null,

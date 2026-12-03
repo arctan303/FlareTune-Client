@@ -105,7 +105,7 @@
     <string name="ft_play_history">播放歷史</string>
     <string name="ft_album_categories">專輯分類</string>
     <string name="ft_lyrics">歌詞</string>
-    <string name="ft_lyrics_unavailable">目前曲目尚未載入歌詞</string>
+    <string name="ft_lyrics_unavailable">暫無歌詞</string>
     <string name="ft_swipe_track_hint">左右滑動切換歌曲</string>
     <string name="ft_tap_for_lyrics">點選封面查看歌詞</string>
     <string name="ft_custom_playlists">自訂播放清單</string>
@@ -381,4 +381,16 @@
     <plurals name="ft_audio_seconds">
         <item quantity="other">%1$d 秒</item>
     </plurals>
+    <string name="ft_artist_merge">合併同一歌手</string>
+    <string name="ft_artist_merge_search">搜尋歌手名稱</string>
+    <string name="ft_artist_merge_existing">已合併</string>
+    <string name="ft_artist_merge_unlink">取消合併</string>
+    <string name="ft_artist_merge_shared">此操作會影響目前執行個體所有使用者看到的歌手頁面。</string>
+    <string name="ft_artist_merge_apply">合併</string>
+    <string name="ft_artist_merge_none">沒有其他相符的歌手。</string>
+    <string name="ft_artist_merge_error">暫時無法讀取或修改歌手合併關係。</string>
+    <string name="ft_artist_merge_conflict">歌手合併關係已變更，請確認最新結果後再試。</string>
+    <string name="ft_artist_merge_local">本站曲庫</string>
+    <string name="ft_artist_merge_link_with">將 %1$s 合併到 %2$s？</string>
+    <string name="ft_artist_merge_unlink_from">將 %1$s 與 %2$s 分開？</string>
 </resources>

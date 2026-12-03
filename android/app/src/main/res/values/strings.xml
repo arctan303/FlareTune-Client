@@ -106,7 +106,7 @@
     <string name="ft_play_history">Play history</string>
     <string name="ft_album_categories">Categories</string>
     <string name="ft_lyrics">Lyrics</string>
-    <string name="ft_lyrics_unavailable">No lyrics loaded for this track yet.</string>
+    <string name="ft_lyrics_unavailable">No lyrics available</string>
     <string name="ft_swipe_track_hint">Swipe to switch tracks</string>
     <string name="ft_tap_for_lyrics">Tap cover for lyrics</string>
     <string name="ft_custom_playlists">Playlists</string>
@@ -388,4 +388,16 @@
         <item quantity="one">%1$d second</item>
         <item quantity="other">%1$d seconds</item>
     </plurals>
+    <string name="ft_artist_merge">Merge the same artist</string>
+    <string name="ft_artist_merge_search">Search artist names</string>
+    <string name="ft_artist_merge_existing">Currently merged</string>
+    <string name="ft_artist_merge_unlink">Undo merge</string>
+    <string name="ft_artist_merge_shared">This changes the artist page for everyone on this instance.</string>
+    <string name="ft_artist_merge_apply">Merge</string>
+    <string name="ft_artist_merge_none">No other matching artists.</string>
+    <string name="ft_artist_merge_error">Could not load or update artist links.</string>
+    <string name="ft_artist_merge_conflict">Artist links changed. Review the latest results and try again.</string>
+    <string name="ft_artist_merge_local">Local library</string>
+    <string name="ft_artist_merge_link_with">Merge %1$s with %2$s?</string>
+    <string name="ft_artist_merge_unlink_from">Separate %1$s from %2$s?</string>
 </resources>

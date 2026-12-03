@@ -105,7 +105,7 @@
     <string name="ft_play_history">재생 기록</string>
     <string name="ft_album_categories">앨범 분류</string>
     <string name="ft_lyrics">가사</string>
-    <string name="ft_lyrics_unavailable">이 곡에는 아직 가사가 없습니다.</string>
+    <string name="ft_lyrics_unavailable">가사가 없습니다</string>
     <string name="ft_swipe_track_hint">밀어서 곡 전환</string>
     <string name="ft_tap_for_lyrics">커버를 눌러 가사 보기</string>
     <string name="ft_custom_playlists">재생목록</string>
@@ -381,4 +381,16 @@
     <plurals name="ft_audio_seconds">
         <item quantity="other">%1$d초</item>
     </plurals>
+    <string name="ft_artist_merge">같은 아티스트 병합</string>
+    <string name="ft_artist_merge_search">아티스트 이름 검색</string>
+    <string name="ft_artist_merge_existing">병합됨</string>
+    <string name="ft_artist_merge_unlink">병합 취소</string>
+    <string name="ft_artist_merge_shared">이 작업은 이 인스턴스의 모든 사용자에게 표시되는 아티스트 페이지에 영향을 줍니다.</string>
+    <string name="ft_artist_merge_apply">병합</string>
+    <string name="ft_artist_merge_none">일치하는 다른 아티스트가 없습니다.</string>
+    <string name="ft_artist_merge_error">아티스트 병합 정보를 불러오거나 변경할 수 없습니다.</string>
+    <string name="ft_artist_merge_conflict">아티스트 병합 정보가 변경되었습니다. 최신 결과를 확인한 후 다시 시도하세요.</string>
+    <string name="ft_artist_merge_local">로컬 라이브러리</string>
+    <string name="ft_artist_merge_link_with">%1$s을(를) %2$s와(과) 병합하시겠습니까?</string>
+    <string name="ft_artist_merge_unlink_from">%1$s을(를) %2$s에서 분리하시겠습니까?</string>
 </resources>

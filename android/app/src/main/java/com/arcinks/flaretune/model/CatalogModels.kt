@@ -65,7 +65,23 @@ data class Artist(
     val knownAlbumCount: Int? = albumCount,
     val source: String? = null,
     val photoAttribution: ArtistPhotoAttribution? = null,
+    val thumbnailUrl: String? = null,
+    val canonicalArtistId: String? = null,
 )
+
+private val localArtistPhotoIdPattern = Regex("art_loc_[A-Za-z0-9_-]{1,120}")
+private val youtubeArtistIdPattern = Regex("art_youtube_UC[A-Za-z0-9_-]{1,126}")
+
+internal fun String.isLocalArtistPhotoId(): Boolean = localArtistPhotoIdPattern.matches(this)
+internal fun String.isYouTubeArtistId(): Boolean = youtubeArtistIdPattern.matches(this)
+
+internal fun Artist.localPhotoId(): String? = id?.takeIf {
+    (source == null || source == "local") && it.isLocalArtistPhotoId()
+}
+
+internal fun Artist.preferredArtistCover(): String? =
+    photoUrl?.takeIf(String::isNotBlank) ?: coverUrl?.takeIf(String::isNotBlank) ?: thumbnailUrl?.takeIf(String::isNotBlank)
+
 data class ArtistPage(
     val artists: List<Artist>,
     val nextOffset: Int,
@@ -82,7 +98,9 @@ data class ArtistDetail(
     val capped: Boolean = false,
     val albums: List<Album> = emptyList(),
     val nextCursor: String? = null,
+    val artistAliases: List<Artist> = emptyList(),
 )
+data class ArtistLinkIndex(val revision: Long, val links: Map<String, String>, val artists: List<Artist> = emptyList())
 data class SpotlightArtist(val artist: String, val songCount: Int, val songs: List<Song>, val photoUrl: String? = null, val coverUrl: String? = null)
 data class RankedSong(val song: Song, val playCount: Long, val lastPlayedAt: Long)
 data class PlayStatsWindow(val days: Int, val fromMs: Long, val toMs: Long)
@@ -108,5 +126,5 @@ data class ImageSlot(val imageId: String? = null, val url: String? = null, val r
 
 data class ArtistPhoto(val url: String, val artistName: String? = null, val type: String? = null, val label: String? = null,
     val source: String? = null, val sourceName: String? = null, val width: Int? = null, val height: Int? = null,
-    val isRealArtist: Boolean? = null, val is169: Boolean? = null)
+    val isRealArtist: Boolean? = null, val is169: Boolean? = null, val attribution: ArtistPhotoAttribution? = null)
 data class ArtistPhotos(val artist: String, val artistNames: List<String>, val primary: String?, val photos: List<ArtistPhoto>)

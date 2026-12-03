@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_lyric_workbench_title">歌詞ワークスペース</string>
+    <string name="ft_lyric_workbench_search">歌詞を検索</string>
+    <string name="ft_lyric_workbench_preview">歌詞のプレビュー</string>
+    <string name="ft_lyric_workbench_song">曲名</string>
+    <string name="ft_lyric_workbench_searching">検索中…</string>
+    <string name="ft_lyric_workbench_checking">候補を確認中…</string>
+    <string name="ft_lyric_workbench_search_failed">歌詞を検索できませんでした。</string>
+    <string name="ft_lyric_workbench_partial">一部の提供元を利用できず、結果が不完全な場合があります。</string>
+    <string name="ft_lyric_workbench_empty">一致する歌詞が見つかりませんでした。</string>
+    <string name="ft_lyric_workbench_unchecked">未確認</string>
+    <string name="ft_lyric_workbench_apply">この歌詞を使う</string>
+    <string name="ft_lyric_workbench_apply_failed">選んだ歌詞を保存できませんでした。もう一度お試しください。</string>
+    <string name="ft_lyric_workbench_gone">この歌詞は取得できなくなりました。検索し直してください。</string>
+    <string name="ft_lyric_workbench_conflict">音源または保存済みの歌詞が変わりました。検索し直してください。</string>
+    <string name="ft_lyric_workbench_score">%1$d / 25 点</string>
+    <string name="ft_lyric_workbench_points">音源 %1$d · 同期 %2$d · 翻訳 +%3$d</string>
+    <string name="ft_lyric_workbench_ineligible">自動選択の対象外</string>
+    <string name="ft_lyric_workbench_drift">曲が進むにつれて同期がずれます。</string>
+    <string name="ft_lyric_workbench_mismatch">音源のバージョンが一致しません。</string>
+    <string name="ft_lyric_workbench_insufficient">自動選択に必要な情報が不足しています。</string>
+    <string name="ft_lyric_workbench_search_score">編集した検索語に基づく評価です。</string>
+    <string name="ft_lyric_workbench_word">単語単位</string>
+    <string name="ft_lyric_workbench_line">行単位</string>
+    <string name="ft_lyric_workbench_plain">同期なし</string>
+    <string name="ft_lyric_workbench_translation">翻訳：%1$s</string>
+    <string name="ft_lyric_workbench_no_translation">翻訳なし</string>
+    <string name="ft_lyric_workbench_unknown_translation">翻訳言語は不明</string>
+    <string name="ft_lyric_workbench_custom_source">カスタム歌詞提供元</string>
+    <string name="ft_lyric_workbench_check_more">次の候補を確認</string>
+    <string name="ft_lyric_workbench_check_failed">確認できませんでした</string>
+</resources>

@@ -121,7 +121,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.createBitmap
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.arcinks.flaretune.R
@@ -187,7 +186,7 @@ internal fun AccountAvatarBadge(
         }
         val avatarRequest = rememberCoverImageRequest(avatarUrl, loader, size)
         if (loader != null && avatarRequest != null) {
-            AsyncImage(
+            SessionArtwork(
                 model = avatarRequest,
                 imageLoader = loader,
                 contentDescription = contentDescription,

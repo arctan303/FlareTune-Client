@@ -507,4 +507,21 @@ object ClientIcons {
         curveTo(3f, 7.03f, 7.03f, 3f, 12f, 3f); close()
         moveTo(8.5f, 12.5f); lineTo(11f, 15f); lineTo(15.5f, 9.5f)
     }
+    val Merge = lines("Merge") {
+        // Two converging paths merging upward into a single arrow
+        moveTo(8.5f, 7.5f); lineTo(12f, 4f); lineTo(15.5f, 7.5f)
+        moveTo(12f, 4f); lineTo(12f, 13.5f)
+        moveTo(6.5f, 19.5f); lineTo(12f, 13.5f); lineTo(17.5f, 19.5f)
+    }
+    val Sparkles = lines("Sparkles") {
+        // Primary four-point sparkle + companion accent star for automatic lyric scraping
+        moveTo(10.5f, 3.5f)
+        quadTo(10.5f, 10.5f, 17.5f, 10.5f)
+        quadTo(10.5f, 10.5f, 10.5f, 17.5f)
+        quadTo(10.5f, 10.5f, 3.5f, 10.5f)
+        quadTo(10.5f, 10.5f, 10.5f, 3.5f)
+        close()
+        moveTo(18.5f, 14.5f); lineTo(18.5f, 20.5f)
+        moveTo(15.5f, 17.5f); lineTo(21.5f, 17.5f)
+    }
 }

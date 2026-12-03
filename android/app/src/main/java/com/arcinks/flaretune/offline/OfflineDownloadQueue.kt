@@ -283,12 +283,14 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
         replace: (DownloadRecord, DownloadRecord) -> Boolean,
     ): Boolean {
         var recoveredReference = false
-        var reference = first.lyricsReference
+        var retryFresh = false
         var graceAttempts = 0
         repeat(MAX_POLLS + 1) { attempt ->
             currentCoroutineContext().ensureActive()
             val current = read().firstOrNull { it.intentId == first.intentId && it.lyricsStatus.runnable } ?: return true
             if (!canContinue(current.mobileOnce)) return false
+            val reference = if (retryFresh) null else current.lyricsReference
+            retryFresh = false
             val document = try {
                 if (current.song.language == "instrumental") LyricDocument(instrumental = true,
                     translationState = LyricTranslationStatus.NOT_NEEDED)
@@ -310,7 +312,7 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
                 if (!recoveredReference && reference != null && error.httpStatus == 409 &&
                     error.code in setOf("LYRIC_RESULT_RETIRED", "LYRIC_RESULT_CHANGED")) {
                     recoveredReference = true
-                    reference = null
+                    retryFresh = true
                     return@repeat
                 }
                 if (error.httpStatus == 404 && error.reason == "lyrics_not_found") LyricDocument()
@@ -323,7 +325,7 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
                 return true
             }
             if (!canContinue(current.mobileOnce)) return false
-            reference = document.resultRef ?: reference
+            val nextReference = document.resultRef ?: reference
             val grace = document.needsFailureGrace(graceAttempts)
             if (grace) graceAttempts++
             val pending = document.translationState == LyricTranslationStatus.PENDING || grace
@@ -332,7 +334,7 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
                 attempt == MAX_POLLS -> OfflineLyricsStatus.PAUSED
                 else -> OfflineLyricsStatus.PENDING
             }
-            if (!updateLyrics(read, replace, current, status, reference, document)) return true
+            if (!updateLyrics(read, replace, current, status, nextReference, document)) return true
             if (!pending) return true
             if (status == OfflineLyricsStatus.PAUSED) return false
             delay(POLL_INTERVAL_MS)
@@ -347,6 +349,9 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
         repeat(3) {
             val latest = read().firstOrNull { it.intentId == expected.intentId && it.lyricsStatus.runnable } ?: return false
             if (expected.song.recordingVersion != null && latest.song.recordingVersion != expected.song.recordingVersion) return false
+            if (latest.lyricsReference != expected.lyricsReference || latest.lyrics != expected.lyrics ||
+                latest.lyricsStatus != expected.lyricsStatus
+            ) return false
             val after = latest.copy(lyricsStatus = status, lyricsReference = reference,
                 lyrics = document?.takeIf { it.instrumental || it.lines.isNotEmpty() || status == OfflineLyricsStatus.COMPLETE }
                     ?.copy(resultRef = null, translationSupported = false) ?: latest.lyrics)

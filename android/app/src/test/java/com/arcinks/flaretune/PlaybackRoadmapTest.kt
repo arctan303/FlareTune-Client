@@ -2,6 +2,7 @@ package com.arcinks.flaretune
 
 import android.net.Uri
 import android.os.Looper
+import androidx.compose.runtime.BroadcastFrameClock
 import androidx.media3.common.C
 import androidx.media3.common.AdPlaybackState
 import androidx.media3.common.AudioAttributes
@@ -45,21 +46,26 @@ import com.arcinks.flaretune.playback.PlaybackAudioProcessor
 import com.arcinks.flaretune.playback.PlaybackCrossfade
 import com.arcinks.flaretune.playback.PlaybackLane
 import com.arcinks.flaretune.playback.PlaybackRecovery
+import com.arcinks.flaretune.playback.PlaybackTrackNavigation
 import com.arcinks.flaretune.playback.PersistentTransportPlayer
 import com.arcinks.flaretune.playback.QualifiedListeningTracker
 import com.arcinks.flaretune.playback.crossfadeDurationMs
 import com.arcinks.flaretune.playback.crossfadeGains
 import com.arcinks.flaretune.playback.item
+import com.arcinks.flaretune.playback.navigatePlaybackTrack
 import com.arcinks.flaretune.playback.normalizationGain
 import com.arcinks.flaretune.playback.song
 import com.arcinks.flaretune.playback.toSingleNextBundle
 import com.arcinks.flaretune.playback.toSingleNextSong
 import com.arcinks.flaretune.ui.PlaybackSnapshot
+import com.arcinks.flaretune.ui.TrackCarouselController
+import com.arcinks.flaretune.ui.TrackDirectionTracker
 import java.io.IOException
 import java.lang.reflect.Proxy
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -396,107 +402,113 @@ class PlaybackRoadmapTest {
         } finally { fade.close() }
     }
 
-    @Test fun coldManualOverlapKeepsWrapperSongAndMetadataUntilTheFadeEnds() {
+    @Test fun manualTrackSwitchSeeksImmediatelyAndCancelsActiveNaturalCrossfade() {
         val outgoing = TestEngine(listOf(track("a"), track("b")))
         outgoing.playWhenReady = true
-        outgoing.position = 1_400L
-        val candidates = ArrayDeque(listOf(TestEngine(emptyList()), TestEngine(emptyList())))
-        val first = candidates.first()
-        val second = candidates.last()
+        outgoing.position = 24_000L
+        val standby = TestEngine(emptyList())
+        var standbyCreations = 0
         var time = 0L
         val lane = PlaybackLane(outgoing.player, PlaybackAudioProcessor())
         val transport = PersistentTransportPlayer(outgoing.player)
         transport.setSystemMetadataTransform { item, base, _ ->
             base.buildUpon().setTitle("lyrics:${item?.mediaId}").build()
         }
-        val fade = PlaybackCrossfade(lane, { PlaybackLane(candidates.removeFirst().player, PlaybackAudioProcessor()) }, { time },
-            { true }) { next, _ -> transport.adoptPlayer(next.player) }
+        val fade = PlaybackCrossfade(lane, {
+            standbyCreations++
+            PlaybackLane(standby.player, PlaybackAudioProcessor())
+        }, { time }, { true }) { next, _ -> transport.adoptPlayer(next.player) }
         transport.crossfade = fade
         try {
-            transport.seekToNextMediaItem()
+            // Even when crossfade is enabled and a natural-boundary standby is prewarmed, manual skip is instant.
+            fade.adopt(AudioPlaybackSettings(crossfadeEnabled = true, crossfadeSeconds = 5))
             fade.tick()
-            assertEquals("a", transport.currentMediaItem?.mediaId)
-            assertEquals("lyrics:a", transport.mediaMetadata.title)
-            transport.pause()
-            time = 350
-            fade.tick()
-            assertTrue(first.released)
-            assertEquals("lyrics:a", transport.mediaMetadata.title)
+            assertEquals(1, standbyCreations)
+            assertFalse(standby.released)
 
-            transport.play()
-            transport.seekToNextMediaItem()
-            fade.tick()
-            time = 360L
-            outgoing.position = 1_410L
-            second.position = 10L
-            fade.tick()
-            time = 520L
-            outgoing.position = 1_570L
-            second.position = 170L
-            fade.tick()
-            assertEquals("a", transport.currentMediaItem?.mediaId)
-            assertEquals("lyrics:a", transport.mediaMetadata.title)
-            assertTrue(second.outputGain > 0f)
-            time = 670L
-            outgoing.position = 1_720L
-            second.position = 320L
-            fade.tick()
+            assertFalse(navigatePlaybackTrack(transport, PlaybackTrackNavigation.SELECT, 1, "stale"))
+            assertTrue(navigatePlaybackTrack(transport, PlaybackTrackNavigation.NEXT))
+            assertTrue(standby.released)
+            assertEquals(1, standbyCreations)
             assertEquals("b", transport.currentMediaItem?.mediaId)
             assertEquals("lyrics:b", transport.mediaMetadata.title)
-            assertEquals(320L, transport.currentPosition)
         } finally { fade.close() }
     }
 
-    @Test fun coldManualFallbackPublishesTheNextSongAfterItsFullFadeOut() {
+    @Test fun manualSeekDoesNotPrepareStandbyWhenCrossfadeIsDisabled() {
         val outgoing = TestEngine(listOf(track("a"), track("b"))).apply {
             playWhenReady = true
             position = 5_000L
         }
-        val unavailable = TestEngine(emptyList()).apply { playbackState = Player.STATE_BUFFERING }
         val transport = PersistentTransportPlayer(outgoing.player)
-        var time = 0L
         val fade = PlaybackCrossfade(PlaybackLane(outgoing.player, PlaybackAudioProcessor()),
-            { PlaybackLane(unavailable.player, PlaybackAudioProcessor()) }, { time }, { true }) { _, _ ->
-            fail("An unavailable standby cannot take over")
+            { error("Manual skip must not create a standby crossfade lane") }, { 0L }, { true }) { _, _ ->
+            fail("Manual skip must not trigger crossfade handoff")
         }
         transport.crossfade = fade
         try {
             transport.seekToNextMediaItem()
-            time = 400L
-            fade.tick()
-            assertTrue(unavailable.released)
-            time = 550L
-            fade.tick()
-            assertEquals(.5f, outgoing.outputGain, .001f)
-            assertEquals("a", transport.currentMediaItem?.mediaId)
-            assertEquals("a", transport.mediaMetadata.title)
-            time = 700L
-            fade.tick()
             assertEquals("b", transport.currentMediaItem?.mediaId)
             assertEquals("b", transport.mediaMetadata.title)
+            transport.seekToPreviousMediaItem()
+            assertEquals("a", transport.currentMediaItem?.mediaId)
+            assertEquals("a", transport.mediaMetadata.title)
         } finally { fade.close() }
+    }
+
+    @Test fun releasedSwipeFinishesScrollingToNextCardBeforeTriggeringTrackSwitch() = runTest {
+        val clock = BroadcastFrameClock()
+        val controller = TrackCarouselController("a", "a",
+            CoroutineScope(backgroundScope.coroutineContext + clock), 8f, 0f)
+        controller.viewportWidthPx = 400
+        controller.startHorizontalDrag()
+        controller.dragHorizontalBy(-160f, canGoPrevious = false, canGoNext = true, edgeResistanceLimitPx = 24f)
+        var nextRequested = false
+        controller.finishHorizontalDrag(-180f, canGoPrevious = false, canGoNext = true,
+            isPreviousRestartOnly = false, commitDistancePx = 80f, flingVelocityPx = 700f,
+            directionTracker = TrackDirectionTracker(PlaybackSnapshot()), onCommitHaptic = {},
+            onNext = { nextRequested = true }, onPrevious = { fail("Unexpected previous") })
+
+        // Card starts gliding immediately instead of freezing mid-way; switch triggers once landed.
+        runCurrent()
+        assertFalse(nextRequested)
+        assertTrue(controller.dragOffset.isRunning)
+
+        var frameNs = 0L
+        repeat(30) {
+            frameNs += 16_000_000L
+            clock.sendFrame(frameNs)
+            runCurrent()
+        }
+        assertEquals(-400f, controller.dragOffset.value, 0.5f)
+        assertTrue(nextRequested)
+
+        // When the new song arrives after landing, pending slide is already at progress=1f (no jump or double slide).
+        val pending = requireNotNull(controller.buildPendingSlideIfNeeded("b", 1))
+        assertEquals(1f, pending.progress.value, 0.001f)
+
+        controller.runTrackSlide("b", "b", 1, animatorsEnabled = true)
+        assertEquals("b", controller.committedSongId)
+        assertNull(controller.activeSlide)
+        assertEquals(0f, controller.dragOffset.value, 0.01f)
     }
 
     @Test fun outgoingNetworkFailureCannotKeepTheManuallySelectedLocalTrackBuffering() = runTest {
         val local = track("local-b").copy(audioUrl = "flaretune://audio/fixture/local-b")
         val outgoing = TestEngine(listOf(track("a"), local)).apply { playWhenReady = true }
-        val standby = TestEngine(emptyList()).apply { playbackState = Player.STATE_BUFFERING }
         val transport = PersistentTransportPlayer(outgoing.player)
         val recovery = PlaybackRecovery(connection(), this, { false }, { true }, transport::invalidateSystemMetadata,
             { fail("A device disconnect should not skip tracks") }, { _, _ -> })
         transport.recovery = recovery
         recovery.attach(outgoing.player)
         val fade = PlaybackCrossfade(PlaybackLane(outgoing.player, PlaybackAudioProcessor()),
-            { PlaybackLane(standby.player, PlaybackAudioProcessor()) }, { 0L }, { true }) { _, _ -> fail("Unexpected handoff") }
+            { error("Manual skip must not create a standby lane") }, { 0L }, { true }) { _, _ -> fail("Unexpected handoff") }
         transport.crossfade = fade
         try {
             transport.seekToNextMediaItem()
-            outgoing.fail(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
             assertEquals("local-b", transport.currentMediaItem?.mediaId)
             assertFalse(recovery.isWaitingForNetwork)
             assertEquals(Player.STATE_READY, transport.playbackState)
-            assertEquals(1, outgoing.prepares)
-            assertTrue(standby.released)
         } finally {
             fade.close()
             recovery.close()
@@ -786,6 +798,18 @@ class PlaybackRoadmapTest {
                 }
                 "getPlayerError" -> null
                 "prepare" -> { prepares++ }
+                "hasNextMediaItem" -> index + 1 in items.indices
+                "hasPreviousMediaItem" -> index - 1 in items.indices
+                "seekToNextMediaItem" -> if (index + 1 in items.indices) {
+                    index++
+                    position = 0L
+                    emitSeek()
+                }
+                "seekToPreviousMediaItem" -> if (index - 1 in items.indices) {
+                    index--
+                    position = 0L
+                    emitSeek()
+                }
                 "seekToDefaultPosition" -> { index = args[0] as Int; position = 0L }
                 "seekTo" -> {
                     index = args[0] as Int

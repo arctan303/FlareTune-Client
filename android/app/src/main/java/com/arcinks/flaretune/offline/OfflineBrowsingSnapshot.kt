@@ -14,6 +14,7 @@ import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SpotlightArtist
 import com.arcinks.flaretune.model.libraryRef
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 
@@ -106,7 +107,8 @@ internal data class OfflineBrowsingSnapshot(
         },
         artistDetails = artistDetails.mapChanged(previous.artistDetails) { detail ->
             detail.copy(artist = detail.artist.forOfflineBrowsing(address), songs = detail.songs.metadata(address),
-                albums = detail.albums.map { it.forOfflineBrowsing(address) })
+                albums = detail.albums.map { it.forOfflineBrowsing(address) },
+                artistAliases = detail.artistAliases.map { it.forOfflineBrowsing(address) })
         },
         searchSongs = if (searchSongs === previous.searchSongs) searchSongs else searchSongs.take(MAX_SEARCH_ROWS).metadata(address),
         searchAlbums = if (searchAlbums === previous.searchAlbums) searchAlbums else searchAlbums.take(MAX_SEARCH_ROWS).map { it.forOfflineBrowsing(address) },
@@ -137,6 +139,8 @@ internal data class OfflineBrowsingSearch(
 private const val MAX_SEARCH_ROWS = 2_000
 private val WHITESPACE = Regex("\\s+")
 private val IMAGE_REVISIONS = setOf("v", "rev", "revision")
+private val YOUTUBE_IMAGE_HOSTS = setOf("lh3.googleusercontent.com", "i.ytimg.com", "yt3.ggpht.com", "yt3.googleusercontent.com")
+private val YOUTUBE_IMAGE_VARIANT = Regex("[A-Za-z0-9_=-]{1,500}")
 
 private fun <T> Map<String, T>.mapChanged(previous: Map<String, T>, normalize: (T) -> T): Map<String, T> =
     if (this === previous) this else mapValues { (key, value) -> if (value === previous[key]) value else normalize(value) }
@@ -153,7 +157,8 @@ private fun Album.forOfflineBrowsing(address: InstanceAddress) = copy(coverUrl =
 
 private fun Artist.forOfflineBrowsing(address: InstanceAddress): Artist {
     val cover = offlineBrowseImage(coverUrl, address)
-    return copy(photoUrl = offlineBrowseImage(photoUrl, address), coverUrl = cover, photoAttribution = photoAttribution.takeIf { cover != null })
+    return copy(photoUrl = offlineBrowseImage(photoUrl, address), coverUrl = cover,
+        thumbnailUrl = offlineBrowseImage(thumbnailUrl, address), photoAttribution = photoAttribution.takeIf { cover != null })
 }
 
 /** Accept stable cover artwork (/media/covers/..., /api/account/images/..., or clean HTTPS URLs) without private tokens. */
@@ -161,10 +166,26 @@ internal fun offlineBrowseImage(raw: String?, address: InstanceAddress?): String
     val url = raw?.toHttpUrlOrNull() ?: return null
     if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || url.fragment != null) return null
     if (url.encodedPath.startsWith("/media/tracks/")) return null
+    if (url.encodedPath == "/media/covers/youtube") {
+        return raw.takeIf { address?.sameOrigin(url) == true && safeYouTubeArtwork(url) }
+    }
     if (address != null && url.encodedPath.startsWith("/media/") && !address.sameOrigin(url)) return null
     return raw.takeIf {
         url.queryParameterNames.all { name ->
             name in IMAGE_REVISIONS && url.queryParameterValues(name).all { value -> value?.toLongOrNull() != null }
         }
+    }
+}
+
+private fun safeYouTubeArtwork(proxy: HttpUrl): Boolean {
+    if (proxy.queryParameterNames.any { it != "url" && it != "size" }) return false
+    val sizes = proxy.queryParameterValues("size")
+    if (sizes.isNotEmpty() && sizes.singleOrNull() != "1200") return false
+    val target = proxy.queryParameterValues("url").singleOrNull()?.takeIf { it.length <= 2048 }?.toHttpUrlOrNull() ?: return false
+    if (!target.isHttps || target.port != 443 || target.host !in YOUTUBE_IMAGE_HOSTS ||
+        target.username.isNotEmpty() || target.password.isNotEmpty() || target.fragment != null) return false
+    if (target.query == null) return true
+    return target.host == "i.ytimg.com" && target.queryParameterNames.all { name ->
+        (name == "sqp" || name == "rs") && target.queryParameterValues(name).singleOrNull()?.matches(YOUTUBE_IMAGE_VARIANT) == true
     }
 }

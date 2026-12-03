@@ -105,7 +105,7 @@
     <string name="ft_play_history">播放历史</string>
     <string name="ft_album_categories">专辑分类</string>
     <string name="ft_lyrics">歌词</string>
-    <string name="ft_lyrics_unavailable">当前曲目暂未加载歌词</string>
+    <string name="ft_lyrics_unavailable">暂无歌词</string>
     <string name="ft_swipe_track_hint">左右滑动切歌</string>
     <string name="ft_tap_for_lyrics">点击封面查看歌词</string>
     <string name="ft_custom_playlists">自建歌单</string>
@@ -381,4 +381,16 @@
     <plurals name="ft_audio_seconds">
         <item quantity="other">%1$d 秒</item>
     </plurals>
+    <string name="ft_artist_merge">合并同一歌手</string>
+    <string name="ft_artist_merge_search">搜索歌手名称</string>
+    <string name="ft_artist_merge_existing">已合并</string>
+    <string name="ft_artist_merge_unlink">取消合并</string>
+    <string name="ft_artist_merge_shared">此操作会影响当前实例所有用户看到的歌手页面。</string>
+    <string name="ft_artist_merge_apply">合并</string>
+    <string name="ft_artist_merge_none">没有其他匹配的歌手。</string>
+    <string name="ft_artist_merge_error">暂时无法读取或修改歌手合并关系。</string>
+    <string name="ft_artist_merge_conflict">歌手合并关系已变化，请核对最新结果后再试。</string>
+    <string name="ft_artist_merge_local">本站曲库</string>
+    <string name="ft_artist_merge_link_with">将 %1$s 合并到 %2$s？</string>
+    <string name="ft_artist_merge_unlink_from">将 %1$s 与 %2$s 分开？</string>
 </resources>

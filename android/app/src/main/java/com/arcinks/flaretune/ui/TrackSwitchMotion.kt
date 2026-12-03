@@ -26,6 +26,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -248,6 +249,7 @@ internal data class ActiveTrackSlide<T>(
     val outgoing: T,
     val fromOffsetPx: Float,
     val direction: Int,
+    val progress: Animatable<Float, AnimationVector1D> = Animatable(0f),
 )
 
 @Stable
@@ -260,9 +262,9 @@ internal class TrackCarouselController<T>(
     internal val pausedSwitchMotion: Boolean = false,
     private val startExpandedProvider: () -> Boolean = { false },
     internal val dragShrinkThresholdPx: Float = 0f,
+    private val animatorsEnabledProvider: () -> Boolean = { true },
 ) {
     val dragOffset: Animatable<Float, AnimationVector1D> = Animatable(0f)
-    val slideProgress: Animatable<Float, AnimationVector1D> = Animatable(1f)
     val coverPauseHold: Animatable<Float, AnimationVector1D> = Animatable(0f)
     var viewportWidthPx by mutableIntStateOf(0)
         internal set
@@ -283,6 +285,7 @@ internal class TrackCarouselController<T>(
     private var committedSwipeDirection: Int? = null
     private var committedSwipeTimeMs: Long = 0L
     private var committedSwipeVelocityX: Float = 0f
+    private var settledSwipeDirection: Int? = null
 
     val spanPx: Float
         get() = (viewportWidthPx + slideGapPx).coerceAtLeast(1f)
@@ -290,7 +293,7 @@ internal class TrackCarouselController<T>(
     fun currentActiveVisualOffsetPx(): Float {
         val slide = activeSlide ?: return dragOffset.value
         val start = slide.fromOffsetPx + slide.direction * spanPx
-        return lerp(start, 0f, slideProgress.value.coerceIn(0f, 1f))
+        return lerp(start, 0f, slide.progress.value.coerceIn(0f, 1f))
     }
 
     fun isVisualTransitionActive(currentSongId: String): Boolean =
@@ -307,6 +310,7 @@ internal class TrackCarouselController<T>(
 
     fun buildPendingSlideIfNeeded(songId: String, direction: Int): ActiveTrackSlide<T>? {
         if (songId == committedSongId) return null
+        val dir = if (direction < 0) -1 else 1
         val recentSwipe = committedSwipeDirection != null &&
             SystemClock.uptimeMillis() - committedSwipeTimeMs <= TRACK_HINT_WINDOW_MS
         val startOffset = if (recentSwipe || abs(dragOffset.value) > 0.5f) {
@@ -316,10 +320,14 @@ internal class TrackCarouselController<T>(
         } else {
             0f
         }
+        val alreadyLanded = settledSwipeDirection == dir &&
+            viewportWidthPx > 0 &&
+            abs(startOffset + dir * spanPx) <= 2f
         return ActiveTrackSlide(
             outgoing = lastActiveSlot,
             fromOffsetPx = startOffset,
-            direction = if (direction < 0) -1 else 1,
+            direction = dir,
+            progress = Animatable(if (alreadyLanded) 1f else 0f),
         )
     }
 
@@ -337,30 +345,54 @@ internal class TrackCarouselController<T>(
         } else {
             0f
         }
+        val alreadyLanded = slide != null &&
+            settledSwipeDirection == slide.direction &&
+            viewportWidthPx > 0 &&
+            abs(slide.fromOffsetPx + slide.direction * spanPx) <= 2f
         committedSongId = newSongId
         lastActiveSlot = newSlot
         committedSwipeDirection = null
         committedSwipeVelocityX = 0f
+        settledSwipeDirection = null
+        settleJob?.cancel()
+        settleJob = null
         fallbackSwipeResetJob?.cancel()
         fallbackSwipeResetJob = null
         if (slide == null) return
 
         coverHoldJob?.cancel()
         shrinkJob?.cancel()
-        activeSlide = slide
-        dragOffset.snapTo(0f)
-        if (!animatorsEnabled || viewportWidthPx <= 0) {
-            slideProgress.snapTo(1f)
-            coverPauseHold.snapTo(0f)
+        if (!animatorsEnabled || viewportWidthPx <= 0 || alreadyLanded) {
+            dragOffset.snapTo(0f)
             activeSlide = null
+            if (pausedSwitchMotion) {
+                if (animatorsEnabled && alreadyLanded && startExpandedProvider()) {
+                    coverPauseHold.snapTo(1f)
+                    coverHoldJob = scope.launch {
+                        coverPauseHold.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = 0.78f,
+                                stiffness = 200f,
+                            ),
+                        )
+                    }
+                } else {
+                    coverPauseHold.snapTo(0f)
+                }
+            } else {
+                coverPauseHold.snapTo(0f)
+            }
             return
         }
+        // A new handoff starts at zero without rewinding the preceding slide's layers.
+        activeSlide = slide
+        dragOffset.snapTo(0f)
         val remainingPx = abs(-slide.direction * spanPx - slide.fromOffsetPx).coerceAtLeast(spanPx * 0.15f)
         val progressVelocity = (-slide.direction * swipeVelocityX / remainingPx).coerceIn(0f, 8f)
         if (!pausedSwitchMotion) {
-            slideProgress.snapTo(0f)
             if (abs(slide.fromOffsetPx) > 1f && progressVelocity > 0.35f) {
-                slideProgress.animateTo(
+                slide.progress.animateTo(
                     targetValue = 1f,
                     animationSpec = spring(dampingRatio = 0.96f, stiffness = 360f),
                     initialVelocity = progressVelocity,
@@ -372,7 +404,7 @@ internal class TrackCarouselController<T>(
                 } else {
                     300
                 }
-                slideProgress.animateTo(
+                slide.progress.animateTo(
                     targetValue = 1f,
                     animationSpec = tween(durationMillis = durationMs, easing = FastOutSlowInEasing),
                 )
@@ -389,7 +421,6 @@ internal class TrackCarouselController<T>(
             spanPx = spanPx,
             currentPauseHold = coverPauseHold.value,
         )
-        slideProgress.snapTo(0f)
         try {
             if (timing.isGestureHandoff) {
                 coverPauseHold.snapTo(1f)
@@ -411,7 +442,7 @@ internal class TrackCarouselController<T>(
             }
 
             if (timing.isGestureHandoff && progressVelocity > 0.35f) {
-                slideProgress.animateTo(
+                slide.progress.animateTo(
                     targetValue = 1f,
                     animationSpec = spring(dampingRatio = 0.96f, stiffness = 320f),
                     initialVelocity = progressVelocity,
@@ -422,7 +453,7 @@ internal class TrackCarouselController<T>(
                 } else {
                     CoverGracefulGlideEasing
                 }
-                slideProgress.animateTo(
+                slide.progress.animateTo(
                     targetValue = 1f,
                     animationSpec = tween(
                         durationMillis = timing.glideDurationMs,
@@ -456,10 +487,14 @@ internal class TrackCarouselController<T>(
 
     fun startHorizontalDrag() {
         settleJob?.cancel()
+        settleJob = null
         coverHoldJob?.cancel()
         shrinkJob?.cancel()
         fallbackSwipeResetJob?.cancel()
         fallbackSwipeResetJob = null
+        committedSwipeDirection = null
+        committedSwipeVelocityX = 0f
+        settledSwipeDirection = null
         isDragging = true
         if (pausedSwitchMotion) {
             coverHoldJob = scope.launch {
@@ -519,18 +554,12 @@ internal class TrackCarouselController<T>(
 
         if (shouldGoNext) {
             onCommitHaptic()
-            committedSwipeDirection = 1
-            committedSwipeTimeMs = SystemClock.uptimeMillis()
-            committedSwipeVelocityX = velocityX
-            directionTracker.notifyDirection(1)
-            if (pausedSwitchMotion) {
-                coverHoldJob?.cancel()
-                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    coverPauseHold.snapTo(1f)
-                }
-            }
-            onNext()
-            scheduleFallbackReset(expectedSongId = committedSongId)
+            commitHorizontalSwipe(
+                direction = 1,
+                velocityX = velocityX,
+                directionTracker = directionTracker,
+                onCommit = onNext,
+            )
             return
         }
         if (shouldGoPrev) {
@@ -540,26 +569,89 @@ internal class TrackCarouselController<T>(
                 snapBack(velocityX)
                 return
             }
-            committedSwipeDirection = -1
-            committedSwipeTimeMs = SystemClock.uptimeMillis()
-            committedSwipeVelocityX = velocityX
-            directionTracker.notifyDirection(-1)
-            if (pausedSwitchMotion) {
-                coverHoldJob?.cancel()
-                scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    coverPauseHold.snapTo(1f)
-                }
-            }
-            onPrevious()
-            scheduleFallbackReset(expectedSongId = committedSongId)
+            commitHorizontalSwipe(
+                direction = -1,
+                velocityX = velocityX,
+                directionTracker = directionTracker,
+                onCommit = onPrevious,
+            )
             return
         }
         snapBack(velocityX)
     }
 
+    private fun commitHorizontalSwipe(
+        direction: Int,
+        velocityX: Float,
+        directionTracker: TrackDirectionTracker,
+        onCommit: () -> Unit,
+    ) {
+        val expectedSongId = committedSongId
+        committedSwipeDirection = direction
+        committedSwipeTimeMs = SystemClock.uptimeMillis()
+        committedSwipeVelocityX = velocityX
+        settledSwipeDirection = null
+        directionTracker.notifyDirection(direction)
+        if (pausedSwitchMotion) {
+            coverHoldJob?.cancel()
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                coverPauseHold.snapTo(1f)
+            }
+        }
+        settleJob?.cancel()
+        fallbackSwipeResetJob?.cancel()
+        fallbackSwipeResetJob = null
+        if (!animatorsEnabledProvider() || viewportWidthPx <= 0) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                dragOffset.snapTo(0f)
+            }
+            onCommit()
+            scheduleFallbackReset(expectedSongId = expectedSongId)
+            return
+        }
+        val targetOffset = -direction * spanPx
+        val remainingPx = abs(targetOffset - dragOffset.value)
+        settleJob = scope.launch {
+            if (remainingPx > 0.5f) {
+                val directedVelocity = -direction * velocityX
+                val travelFraction = (remainingPx / spanPx).coerceIn(0.24f, 1f)
+                if (directedVelocity > spanPx * 0.6f) {
+                    dragOffset.animateTo(
+                        targetValue = targetOffset,
+                        animationSpec = spring(
+                            dampingRatio = 0.96f,
+                            stiffness = if (pausedSwitchMotion) 320f else 380f,
+                        ),
+                        initialVelocity = velocityX,
+                    )
+                } else {
+                    val durationMs = if (pausedSwitchMotion) {
+                        (300f * travelFraction).roundToInt().coerceIn(150, 300)
+                    } else {
+                        (220f * travelFraction).roundToInt().coerceIn(120, 220)
+                    }
+                    val easing = if (pausedSwitchMotion) CoverSwipeFinishEasing else FastOutSlowInEasing
+                    dragOffset.animateTo(
+                        targetValue = targetOffset,
+                        animationSpec = tween(durationMillis = durationMs, easing = easing),
+                    )
+                }
+            } else {
+                dragOffset.snapTo(targetOffset)
+            }
+            if (committedSongId != expectedSongId || isDragging) return@launch
+            settledSwipeDirection = direction
+            committedSwipeTimeMs = SystemClock.uptimeMillis()
+            onCommit()
+            scheduleFallbackReset(expectedSongId = expectedSongId)
+        }
+    }
+
     fun cancelHorizontalDrag() {
         isDragging = false
+        committedSwipeDirection = null
         committedSwipeVelocityX = 0f
+        settledSwipeDirection = null
         snapBack()
     }
 
@@ -605,27 +697,13 @@ internal class TrackCarouselController<T>(
     private fun scheduleFallbackReset(expectedSongId: String) {
         fallbackSwipeResetJob?.cancel()
         fallbackSwipeResetJob = scope.launch {
-            delay(420L)
-            if (committedSongId == expectedSongId && !isDragging && abs(dragOffset.value) > 0.5f) {
+            // If the track switch was a no-op (e.g., queue changed concurrently), recover cleanly.
+            delay(700L)
+            if (committedSongId == expectedSongId && !isDragging) {
                 committedSwipeDirection = null
                 committedSwipeVelocityX = 0f
-                dragOffset.animateTo(
-                    targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMedium),
-                )
-                if (pausedSwitchMotion) {
-                    coverHoldJob?.cancel()
-                    coverHoldJob = scope.launch {
-                        if (startExpandedProvider()) {
-                            coverPauseHold.animateTo(
-                                targetValue = 0f,
-                                animationSpec = spring(dampingRatio = 0.78f, stiffness = 200f),
-                            )
-                        } else {
-                            coverPauseHold.snapTo(0f)
-                        }
-                    }
-                }
+                settledSwipeDirection = null
+                if (abs(dragOffset.value) > 0.5f) snapBack()
             }
         }
     }
@@ -641,6 +719,7 @@ internal fun <T> rememberTrackCarouselController(
     dragShrinkThresholdDp: Dp = 44.dp,
 ): TrackCarouselController<T> {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val density = LocalDensity.current
     val touchSlopPx = androidx.compose.ui.platform.LocalViewConfiguration.current.touchSlop
     val slideGapPx = with(density) { slideGapDp.toPx() }
@@ -656,6 +735,7 @@ internal fun <T> rememberTrackCarouselController(
             pausedSwitchMotion = pausedSwitchMotion,
             startExpandedProvider = { latestIsExpanded() },
             dragShrinkThresholdPx = dragShrinkThresholdPx,
+            animatorsEnabledProvider = { systemAnimatorsEnabled(context) },
         )
     }
     SideEffect {
@@ -663,6 +743,13 @@ internal fun <T> rememberTrackCarouselController(
     }
     return controller
 }
+
+private data class VisibleTrackSlot<T>(
+    val content: T,
+    val isActive: Boolean = false,
+    val isPreview: Boolean = false,
+    val offset: () -> Float,
+)
 
 /**
  * Shared horizontal carousel viewport used by both the MiniPlayer song card and Full-Screen Artwork.
@@ -677,6 +764,7 @@ internal fun <T> TrackCarouselViewport(
     direction: Int,
     previousPreviewSlot: T?,
     nextPreviewSlot: T?,
+    slotKey: (T) -> String,
     modifier: Modifier = Modifier,
     clipVerticalAllowance: Dp = 0.dp,
     clipHorizontalAllowance: Dp = 0.dp,
@@ -696,9 +784,8 @@ internal fun <T> TrackCarouselViewport(
         )
     }
 
-    val pendingSlide = controller.buildPendingSlideIfNeeded(songId, direction)
+    val pendingSlide = if (animatorsEnabled) controller.buildPendingSlideIfNeeded(songId, direction) else null
     val slide = pendingSlide ?: controller.activeSlide
-    val isPendingSlide = pendingSlide != null
     val shouldClip by remember(clipWhenIdle, slide, controller) {
         derivedStateOf {
             clipWhenIdle || slide != null || controller.isDragging || abs(controller.dragOffset.value) > 0.5f
@@ -739,54 +826,38 @@ internal fun <T> TrackCarouselViewport(
             ),
         contentAlignment = contentAlignment,
     ) {
-        if (slide != null) {
-            Box(
-                Modifier.graphicsLayer {
-                    val p = if (isPendingSlide) 0f else controller.slideProgress.value.coerceIn(0f, 1f)
-                    val span = controller.spanPx
-                    translationX = lerp(slide.fromOffsetPx, -slide.direction * span, p)
+        val slots = if (slide != null) {
+            listOf(
+                VisibleTrackSlot(slide.outgoing) {
+                    lerp(slide.fromOffsetPx, -slide.direction * controller.spanPx, slide.progress.value.coerceIn(0f, 1f))
                 },
-                contentAlignment = contentAlignment,
-            ) {
-                slotContent(slide.outgoing, false, false)
-            }
-            Box(
-                Modifier.graphicsLayer {
-                    val p = if (isPendingSlide) 0f else controller.slideProgress.value.coerceIn(0f, 1f)
-                    val span = controller.spanPx
-                    translationX = lerp(slide.fromOffsetPx + slide.direction * span, 0f, p)
+                VisibleTrackSlot(currentSlot, isActive = true) {
+                    lerp(slide.fromOffsetPx + slide.direction * controller.spanPx, 0f, slide.progress.value.coerceIn(0f, 1f))
                 },
-                contentAlignment = contentAlignment,
-            ) {
-                slotContent(currentSlot, true, false)
-            }
+            )
         } else {
-            if (peekSide > 0 && nextPreviewSlot != null) {
-                Box(
-                    Modifier.graphicsLayer {
-                        translationX = controller.dragOffset.value + controller.spanPx
-                    },
-                    contentAlignment = contentAlignment,
-                ) {
-                    slotContent(nextPreviewSlot, false, true)
+            buildList {
+                val preview = when {
+                    peekSide > 0 -> nextPreviewSlot
+                    peekSide < 0 && canShowPreviousPreview() -> previousPreviewSlot
+                    else -> null
                 }
-            } else if (peekSide < 0 && previousPreviewSlot != null && canShowPreviousPreview()) {
-                Box(
-                    Modifier.graphicsLayer {
-                        translationX = controller.dragOffset.value - controller.spanPx
-                    },
-                    contentAlignment = contentAlignment,
-                ) {
-                    slotContent(previousPreviewSlot, false, true)
-                }
+                if (preview != null) add(VisibleTrackSlot(preview, isPreview = true) {
+                    controller.dragOffset.value + peekSide * controller.spanPx
+                })
+                add(VisibleTrackSlot(currentSlot, isActive = true) { controller.dragOffset.value })
             }
-            Box(
-                Modifier.graphicsLayer {
-                    translationX = controller.dragOffset.value
-                },
-                contentAlignment = contentAlignment,
-            ) {
-                slotContent(currentSlot, true, false)
+        }
+        for (slot in slots) {
+            val id = slotKey(slot.content)
+            // Keep the incoming artwork composed as it moves from preview to active to idle.
+            key(id, slot.isPreview && id == songId) {
+                Box(
+                    Modifier.graphicsLayer { translationX = slot.offset() },
+                    contentAlignment = contentAlignment,
+                ) {
+                    slotContent(slot.content, slot.isActive, slot.isPreview)
+                }
             }
         }
     }

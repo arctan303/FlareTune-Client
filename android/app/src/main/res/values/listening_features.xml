@@ -42,7 +42,7 @@
     </plurals>
     <string name="ft_listening_song_actions">Song actions</string>
     <string name="ft_listening_create_playlist">Create playlist</string>
-    <string name="ft_listening_shelf_order">Arrange library</string>
+    <string name="ft_listening_shelf_order">Reorder</string>
     <string name="ft_listening_order_conflict">This list changed elsewhere. Close, refresh and review the latest order before saving.</string>
     <string name="ft_listening_up">Up</string>
     <string name="ft_listening_down">Down</string>

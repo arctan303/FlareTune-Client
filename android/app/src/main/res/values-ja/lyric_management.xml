@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_lyric_management_title">歌詞の管理</string>
+    <string name="ft_lyric_management_refresh">歌詞を再読み込み</string>
+    <string name="ft_lyric_management_rescrape">歌詞を再取得</string>
+    <string name="ft_lyric_management_confirm">曲に合う歌詞を探し直します。見つかると、このサーバーで共有している歌詞を置き換えます。</string>
+    <string name="ft_lyric_management_rescraping">歌詞を探しています…</string>
+    <string name="ft_lyric_management_refreshed">歌詞を再読み込みしました</string>
+    <string name="ft_lyric_management_replaced">新しい歌詞を保存しました</string>
+    <string name="ft_lyric_management_offline_error">歌詞を更新しました。オフラインの歌詞は更新できませんでした。</string>
+    <string name="ft_lyric_management_no_match">適切な歌詞が見つかりませんでした。保存済みの歌詞は引き続き利用できます。</string>
+    <string name="ft_lyric_management_changed">歌詞または音源のバージョンが変わりました。再読み込みしてからお試しください。</string>
+    <string name="ft_lyric_management_lookup_disabled">このサーバーではオンライン歌詞検索が無効です。</string>
+    <string name="ft_lyric_management_rescrape_failed">歌詞を置き換えられませんでした。もう一度お試しください。</string>
+</resources>

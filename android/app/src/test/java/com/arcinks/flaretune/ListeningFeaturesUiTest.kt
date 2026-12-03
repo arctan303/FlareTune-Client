@@ -42,7 +42,7 @@ class ListeningFeaturesUiTest {
     private val regular = PlaylistSummary("commute", "On the way", "regular", "Music for the journey", 3, 7,
         previewCovers = listOf("https://fixture.invalid/art/0"))
     private val album = Album("album-blue", "Blue hour", "The Slow Hours", "https://fixture.invalid/art/0", 2)
-    private val artist = Artist("The Slow Hours", 2, 1, coverUrl = "https://fixture.invalid/art/0")
+    private val artist = Artist("The Slow Hours", 2, 1, coverUrl = "https://fixture.invalid/art/0", id = "art_local_slow_hours")
     private fun fixture(destination: MainDestination = MainDestination.LIBRARY) = ClientUiState(
         screen = ClientScreen.LIBRARY, instanceUrl = "https://music.example", username = "listener", accountName = "Listener",
         destination = destination, songs = songs.filter { it.canPlay }, albums = listOf(album), searchAlbums = listOf(album), artists = listOf(artist),
@@ -52,15 +52,22 @@ class ListeningFeaturesUiTest {
         playback = PlaybackSnapshot(songs.first(), listOf(songs.first(), songs.last()), 0, true, positionMs = 30_000, durationMs = 180_000),
     )
     private lateinit var controller: FeatureActions
-    private fun render(initial: ClientUiState = fixture(), largeText: Boolean = false) {
-        controller = FeatureActions(mutableStateOf(initial), songs, regular)
+    private fun render(
+        initial: ClientUiState = fixture(),
+        largeText: Boolean = false,
+        artistPhotos: Map<String, ArtistPhoto> = emptyMap(),
+        observeArtwork: (String) -> Unit = {},
+    ) {
+        controller = FeatureActions(mutableStateOf(initial), songs, regular).apply { availableArtistPhotos = artistPhotos }
         // Resolve the activity before composition. Reading rule.activity from Coil's
         // main-thread interceptor drains Robolectric's looper inside an active layout.
         val resources = rule.activity.resources
         val loader = coil.ImageLoader.Builder(rule.activity).components {
             add(object : coil.intercept.Interceptor {
                 override suspend fun intercept(chain: coil.intercept.Interceptor.Chain): coil.request.ImageResult {
-                    val index = chain.request.data.toString().substringAfterLast('/').toIntOrNull() ?: 0
+                    val artwork = chain.request.data.toString()
+                    observeArtwork(artwork)
+                    val index = artwork.substringAfterLast('/').toIntOrNull() ?: 0
                     val bitmap = Bitmap.createBitmap(240, 240, Bitmap.Config.ARGB_8888)
                     val canvas = android.graphics.Canvas(bitmap)
                     canvas.drawColor(if (index % 2 == 0) 0xFF31596B.toInt() else 0xFF86533E.toInt())
@@ -76,6 +83,41 @@ class ListeningFeaturesUiTest {
                 FlareTuneTheme { ClientApp(controller.state.value, controller, loader) }
             }
         }
+    }
+
+    @Test fun aVisibleCoverRetriesWhenTheAccountFinishesOnlineVerification() {
+        val coverUrl = "https://fixture.invalid/media/covers/reconnect.webp"
+        val appOnline = java.util.concurrent.atomic.AtomicBoolean(false)
+        val earlyRequest = java.util.concurrent.atomic.AtomicBoolean(false)
+        val retriedRequest = java.util.concurrent.atomic.AtomicBoolean(false)
+        val initial = fixture().let { state ->
+            state.copy(playlists = listOf(regular.copy(customCoverUrl = coverUrl)),
+                playlistShelf = null, offline = state.offline.copy(connected = false))
+        }
+        controller = FeatureActions(mutableStateOf(initial), songs, regular)
+        val resources = rule.activity.resources
+        val loader = coil.ImageLoader.Builder(rule.activity).components {
+            add(object : coil.intercept.Interceptor {
+                override suspend fun intercept(chain: coil.intercept.Interceptor.Chain): coil.request.ImageResult {
+                    if (chain.request.data == coverUrl) {
+                        if (appOnline.get()) retriedRequest.set(true) else earlyRequest.set(true)
+                    }
+                    if (!appOnline.get()) return coil.request.ErrorResult(null, chain.request, java.io.IOException("Not verified"))
+                    val image = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+                    return coil.request.SuccessResult(android.graphics.drawable.BitmapDrawable(resources, image),
+                        chain.request, coil.decode.DataSource.MEMORY)
+                }
+            })
+        }.build()
+        rule.setContent { FlareTuneTheme { ClientApp(controller.state.value, controller, loader) } }
+        rule.waitUntil(5_000) { earlyRequest.get() }
+        rule.runOnIdle {
+            appOnline.set(true)
+            controller.state.value = initial.copy(offline = initial.offline.copy(connected = true))
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("library_playlist_" + regular.id).assertIsDisplayed()
+        rule.waitUntil(5_000) { retriedRequest.get() }
     }
 
     @Test fun createPlaylistSubmitsNameAndDescriptionAndClosesOnlyAfterAcknowledgement() {
@@ -301,6 +343,93 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("action_feedback_toast").assertExists()
     }
 
+    @Test fun fullscreenLyricManagementRefreshesConfirmsReplacementAndOpensExistingTiming() {
+        render(fixture(MainDestination.SEARCH).copy(query = "first", lyricState = LyricState(
+            songId = songs.first().id, status = LyricStatus.READY,
+            lines = listOf(LyricLine("Lyrics without timing")), syncMode = "none",
+        )))
+        rule.onNodeWithTag("song_more_first").performClick()
+        rule.onNodeWithTag("song_action_manage_lyrics").assertDoesNotExist()
+        rule.onNodeWithTag("song_action_enqueue").performClick()
+        rule.onNodeWithTag("mini_player").performClick()
+
+        fun openManagement() {
+            rule.onNodeWithTag("player_more").performClick()
+            rule.onNodeWithTag("song_action_manage_lyrics").performScrollTo().performClick()
+        }
+
+        openManagement()
+        rule.onNodeWithTag("lyric_management_timeline").assertIsNotEnabled()
+        rule.onNodeWithTag("lyric_management_refresh").performClick()
+        rule.runOnIdle { assertEquals(listOf("refresh:first"), controller.lyricActions) }
+
+        openManagement()
+        rule.onNodeWithTag("lyric_management_rescrape").performClick()
+        rule.runOnIdle { assertEquals(listOf("refresh:first"), controller.lyricActions) }
+        rule.onNodeWithTag("lyric_management_confirm").performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("refresh:first", "rescrape:first"), controller.lyricActions)
+            assertTrue(controller.state.value.playback.playing)
+        }
+
+        openManagement()
+        rule.onNodeWithTag("lyric_management_timeline").assertIsEnabled().performClick()
+        rule.onNodeWithTag("lyric_timeline_slider").assertExists()
+        rule.runOnIdle { assertEquals("timing:first", controller.lyricActions.last()) }
+    }
+
+    @Test fun fullscreenWorkbenchUsesEditedSearchShowsPreviewAndSavesTheSelectedLyricsToThePlayingSong() {
+        render(fixture())
+        rule.onNodeWithTag("mini_player").performClick()
+        rule.onNodeWithTag("player_more").performClick()
+        rule.onNodeWithTag("song_action_manage_lyrics").performScrollTo().performClick()
+        rule.onNodeWithTag("lyric_management_search").performScrollTo().performClick()
+        rule.onNodeWithTag("lyric_workbench_page").assertIsDisplayed()
+        rule.onNodeWithTag("lyric_workbench_title").performTextReplacement("踊り子")
+        rule.onNodeWithTag("lyric_workbench_artist").performTextReplacement("Vaundy")
+        rule.onNodeWithTag("lyric_workbench_search").performClick()
+
+        val target = "lyric_workbench_candidate_selected"
+        rule.onNodeWithTag("lyric_workbench_content").performScrollToNode(hasTestTag(target))
+        rule.onNodeWithText("24 / 25 points", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Word-synced", substring = true).assertIsDisplayed()
+        // Top-ranked candidate ("selected") updates the live full-screen lyrics viewport directly.
+        rule.onNodeWithText("我只选择这一份").assertIsDisplayed()
+        rule.runOnIdle { assertEquals(listOf(listOf("top", "selected", "third", "fourth")), controller.lyricInspectionBatches) }
+
+        rule.onNodeWithTag("lyric_workbench_content").performScrollToNode(hasTestTag("lyric_workbench_check_more"))
+        rule.onNodeWithTag("lyric_workbench_check_more").performClick()
+        rule.onNodeWithTag("lyric_workbench_content").performScrollToNode(hasTestTag("lyric_workbench_candidate_fifth"))
+        rule.onNodeWithText("18 / 25 points", substring = true).assertIsDisplayed()
+
+        // Selecting another candidate card updates the live lyrics viewport immediately.
+        rule.onNodeWithTag("lyric_workbench_candidate_fifth").performClick()
+        rule.onNodeWithText("我只选择这一份").assertDoesNotExist()
+        rule.runOnIdle { assertNull(controller.appliedLyricSelection) }
+
+        // Switching back to the target card restores its live preview in the player lyrics.
+        rule.onNodeWithTag("lyric_workbench_content").performScrollToNode(hasTestTag(target))
+        rule.onNodeWithTag(target).performClick()
+        rule.onNodeWithText("我只选择这一份").assertIsDisplayed()
+
+        // Back returns to the search form with query preserved; resume returns to cached cards.
+        rule.onNodeWithTag("lyric_workbench_back").performClick()
+        rule.onNodeWithTag("lyric_workbench_title").assertTextContains("踊り子")
+        rule.onNodeWithText("我只选择这一份").assertDoesNotExist()
+        rule.onNodeWithTag("lyric_workbench_resume_results").performClick()
+        rule.onNodeWithTag("lyric_workbench_content").performScrollToNode(hasTestTag(target))
+        rule.onNodeWithTag(target).performClick()
+        rule.onNodeWithTag("lyric_workbench_apply").performClick()
+        rule.onNodeWithTag("lyric_workbench_page").assertDoesNotExist()
+        rule.runOnIdle {
+            assertEquals("first", controller.lyricSearchSongId)
+            assertEquals(LyricSearchQuery("踊り子", "Vaundy"), controller.lyricSearchQuery)
+            assertEquals(Triple("first", "selected", 7L), controller.appliedLyricSelection)
+            assertEquals(listOf(listOf("top", "selected", "third", "fourth"), listOf("fifth")), controller.lyricInspectionBatches)
+            assertTrue(controller.state.value.playback.playing)
+        }
+    }
+
     @Test fun deletingAPlaylistRequiresConfirmationAndDoesNotClearAudioQueue() {
         render(fixture().copy(selectedPlaylist = regular, selectedPlaylistEntries = songs.map { PlaylistSong(it) }, playlistSongs = songs.filter { it.canPlay }))
         rule.onNodeWithTag("playlist_more_commute").performClick()
@@ -312,7 +441,7 @@ class ListeningFeaturesUiTest {
 
     @Test fun shelfReorderingSendsACompleteMixedFavoriteAndRegularSequence() {
         render()
-        rule.onNodeWithTag("edit_shelf").performScrollTo().performClick()
+        rule.onNodeWithTag("edit_shelf").performClick()
         rule.onNodeWithTag("shelf_down_liked-real").performClick()
         rule.onNodeWithTag("shelf_order_save").performClick()
         rule.runOnIdle { assertEquals(listOf("commute", "liked-real"), controller.shelf) }
@@ -329,12 +458,20 @@ class ListeningFeaturesUiTest {
         )
         render(fixture().copy(personalLibrary = PersonalLibrary(8, items)))
         rule.onNodeWithTag("library_item_${artistRef.key}").assertExists()
+        rule.onNodeWithTag("library_downloads").assertExists()
+        rule.onNodeWithTag("create_playlist").assertExists()
         screenshot("mixed-library-items")
-        rule.onNodeWithTag("library_filter_button").performClick()
+        rule.onNodeWithTag("library_header_pills").performScrollToNode(hasTestTag("library_filter_playlist"))
+        rule.onNodeWithTag("library_filter_playlist").performClick()
+        rule.onNodeWithTag("library_downloads").assertDoesNotExist()
+        rule.onNodeWithTag("create_playlist").assertExists()
+        rule.onNodeWithTag("library_header_pills").performScrollToNode(hasTestTag("library_filter_album"))
         rule.onNodeWithTag("library_filter_album").performClick()
         rule.onNodeWithTag("library_item_${artistRef.key}").assertDoesNotExist()
         rule.onNodeWithTag("library_item_${albumRef.key}").assertExists()
-        rule.onNodeWithTag("edit_shelf").performScrollTo().performClick()
+        rule.onNodeWithTag("library_downloads").assertDoesNotExist()
+        rule.onNodeWithTag("create_playlist").assertDoesNotExist()
+        rule.onNodeWithTag("edit_shelf").performClick()
         rule.onNodeWithTag("shelf_up_${artistRef.key}").performClick()
         rule.onNodeWithTag("shelf_order_save").performClick()
         rule.runOnIdle {
@@ -358,6 +495,70 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("browse_album_album-blue").performScrollTo().assertExists()
     }
 
+    @Test fun searchArtistAndSavedArtistUseTheSamePhotoLookupAsDetail() {
+        val local = Artist("Phoenix Legend", id = "art_loc_phoenix", source = "local")
+        val remote = Artist("Provider Artist", id = "art_youtube_fixture", source = "youtube")
+        val recentRemoteId = "art_youtube_UCphoenix"
+        val attribution = ArtistPhotoAttribution("Portrait Author", "CC BY 4.0",
+            "https://creativecommons.org/licenses/by/4.0/", "https://commons.wikimedia.org/wiki/File:Portrait.webp")
+        val photo = ArtistPhoto("https://fixture.invalid/media/artist-photos/art_loc_phoenix/fixture.webp", attribution = attribution)
+        val initial = fixture(MainDestination.SEARCH).copy(query = "legend", artists = listOf(local, remote))
+        render(initial, artistPhotos = mapOf(local.id!! to photo,
+            recentRemoteId to ArtistPhoto("https://fixture.invalid/media/covers/provider-phoenix.webp")))
+        val searchCard = rule.onNodeWithTag("browse_artist_${local.name}")
+        searchCard.performScrollTo().assertIsDisplayed()
+        rule.runOnIdle { assertEquals(listOf(local.id), controller.artistPhotoLookups.toList()) }
+        searchCard.performClick()
+        rule.onNodeWithTag("artist_photo_original").performScrollTo().assertIsDisplayed()
+        rule.runOnIdle {
+            assertEquals(listOf(local.id, local.id), controller.artistPhotoLookups.toList())
+            val saved = LibraryItem(local.libraryRef(), local.name, null, null, 1)
+            controller.state.value = initial.copy(destination = MainDestination.LIBRARY,
+                personalLibrary = PersonalLibrary(1, listOf(saved)))
+        }
+        rule.onNodeWithTag("library_item_${local.libraryRef().key}").performScrollTo().assertIsDisplayed()
+        rule.runOnIdle {
+            assertEquals(listOf(local.id, local.id, local.id), controller.artistPhotoLookups.toList())
+            controller.state.value = initial.copy(query = "", recentSearches = listOf(
+                SearchEntity.fromArtist(local.name, local.id), SearchEntity.fromArtist(local.name, recentRemoteId),
+            ))
+        }
+        rule.onAllNodesWithText(local.name).assertCountEquals(2)
+        rule.runOnIdle {
+            assertEquals(5, controller.artistPhotoLookups.size)
+            assertEquals(setOf(local.id, recentRemoteId), controller.artistPhotoLookups.takeLast(2).toSet())
+        }
+    }
+
+    @Test fun artistOverflowConfirmsSharedMergeAndCanUndoThroughTheSameDialog() {
+        val local = Artist("Phoenix Legend", id = "art_loc_phoenix", source = "local")
+        val remote = Artist("Phoenix Legend", id = "art_youtube_UCphoenix", source = "youtube")
+        val thirdSource = Artist("Phoenix Legend", id = "art_future_phoenix", source = "Future Provider")
+        val sameSource = Artist("Phoenix Legend", id = "art_loc_another_phoenix", source = "local")
+        render(fixture(MainDestination.SEARCH).copy(selectedArtist = local, artistAliases = listOf(remote)))
+        rule.runOnIdle {
+            controller.availableArtistLinks = ArtistLinkIndex(7, emptyMap(), listOf(remote, thirdSource, sameSource))
+        }
+        fun openMerge() {
+            rule.onNodeWithTag("artist_more").performClick()
+            rule.onNodeWithTag("artist_merge_action").performClick()
+        }
+        openMerge()
+        rule.onNodeWithTag("artist_merge_candidate_${remote.id}").performClick()
+        rule.runOnIdle { assertNull(controller.lastArtistLinkChange) }
+        rule.onNodeWithTag("artist_merge_confirm").performClick()
+        rule.runOnIdle { assertEquals(Triple(remote.id, local.id, 7L), controller.lastArtistLinkChange) }
+
+        openMerge()
+        rule.onNodeWithTag("artist_merge_linked_${remote.id}").assertExists()
+        rule.onNodeWithTag("artist_merge_candidate_${sameSource.id}").assertDoesNotExist()
+        rule.onNodeWithTag("artist_merge_candidate_${thirdSource.id}").performScrollTo().assertExists()
+        rule.onNodeWithText("Future Provider").assertExists()
+        rule.onNodeWithText("Undo merge").performClick()
+        rule.onNodeWithTag("artist_merge_confirm").performClick()
+        rule.runOnIdle { assertEquals(Triple(remote.id, null, 8L), controller.lastArtistLinkChange) }
+    }
+
     @Test fun preSearchShowsSplitRecentTermsAndDirectPicksWithoutQuickAccess() {
         render(
             fixture(MainDestination.SEARCH).copy(
@@ -372,7 +573,11 @@ class ListeningFeaturesUiTest {
 
     @Test fun artistCollectionAppendAndAndroidBackKeepExistingPlayer() {
         render(fixture().copy(selectedArtist = artist, artistSongs = songs.filter { it.canPlay }, artistAlbums = listOf(album)))
+        rule.onNodeWithTag("artist_enqueue").assertDoesNotExist()
+        rule.onNodeWithTag("artist_more").performClick()
+        rule.onNodeWithTag("artist_actions_sheet").assertIsDisplayed()
         rule.onNodeWithTag("artist_enqueue").performClick()
+        rule.waitForIdle()
         rule.runOnIdle { assertEquals(listOf("first", "last"), controller.enqueued) }
         rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.onNodeWithTag("artist_detail").assertDoesNotExist()
@@ -458,15 +663,17 @@ class ListeningFeaturesUiTest {
         rule.runOnIdle { assertEquals("unavailable", controller.historyPlayed) }
     }
 
-    @Test fun continueListeningIncludesOnlyTheOnePlayedTrackFromALargeQueue() {
+    @Test fun continueListeningUsesTheChosenSnapshotWithoutAddingQueueHistoryOrFavorites() {
         val queue = listOf(songs.first()) + (0 until 29).map { Song("queued-$it", "Queued $it", audioUrl="https://fixture.invalid/$it.mp3") }
         render(fixture(MainDestination.HOME).copy(
             playback = PlaybackSnapshot(songs.first(), queue, 0, true),
-            playHistory = listOf(songs.first()),
+            playHistory = listOf(songs.first(), queue[2]),
+            favoriteSongs = listOf(queue[1]),
             continueListeningSongs = listOf(songs.first()),
         ))
         rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_continue_song_first"))
         rule.onNodeWithTag("home_continue_song_queued-0").assertDoesNotExist()
+        rule.onNodeWithTag("home_continue_song_queued-1").assertDoesNotExist()
         rule.onNodeWithTag("home_continue_song_first").performClick()
         rule.runOnIdle { assertEquals(songs.first().id, controller.state.value.playback.current?.id) }
         rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_featured_cards"))
@@ -628,8 +835,8 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("home_continue_song_first").assertExists()
         rule.onNodeWithTag("home_continue_shelf").performScrollToNode(hasTestTag("home_continue_playlist_commute"))
         rule.onNodeWithTag("home_continue_playlist_commute").assertIsDisplayed()
-        rule.onNodeWithTag("home_continue_shelf").performScrollToNode(hasTestTag("home_continue_artist_The Slow Hours"))
-        rule.onNodeWithTag("home_continue_artist_The Slow Hours").assertIsDisplayed()
+        rule.onNodeWithTag("home_continue_shelf").performScrollToNode(hasTestTag("home_continue_artist_art_local_slow_hours"))
+        rule.onNodeWithTag("home_continue_artist_art_local_slow_hours").assertIsDisplayed()
 
         val dockBounds = rule.onNodeWithTag("dock_compact").fetchSemanticsNode().boundsInRoot
         val navBounds = rule.onNodeWithTag("nav_discover").fetchSemanticsNode().boundsInRoot
@@ -643,6 +850,55 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("nav_home").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+    }
+
+    @Test fun continueListeningOpensArtistAndAlbumByTheirOriginalIds() {
+        val externalArtistId = "art_youtube_slow_hours"
+        val externalAlbumId = "alb_youtube_blue_hour"
+        val track = songs.first().copy(source = "youtube", artistId = externalArtistId, albumId = externalAlbumId)
+        render(fixture(MainDestination.HOME).copy(
+            continueListeningSongs = listOf(track),
+            recentSearches = listOf(SearchEntity.fromArtist(track.artist)),
+        ))
+
+        val artistTag = "home_continue_artist_$externalArtistId"
+        rule.onNodeWithTag("home_continue_shelf").performScrollToNode(hasTestTag(artistTag))
+        rule.onNodeWithTag(artistTag).assertIsDisplayed().performClick()
+        rule.runOnIdle {
+            assertEquals(externalArtistId, controller.state.value.selectedArtist?.id)
+            assertEquals("youtube", controller.state.value.selectedArtist?.source)
+            controller.state.value = controller.state.value.copy(selectedArtist = null)
+        }
+
+        val albumTag = "home_continue_album_$externalAlbumId"
+        rule.onNodeWithTag("home_continue_shelf").performScrollToNode(hasTestTag(albumTag))
+        rule.onNodeWithTag(albumTag).assertIsDisplayed().performClick()
+        rule.runOnIdle {
+            assertEquals(externalAlbumId, controller.state.value.selectedAlbum?.id)
+            assertEquals("youtube", controller.state.value.selectedAlbum?.source)
+        }
+    }
+
+    @Test fun continueListeningFillsTheExistingArtistCardWhenItsPortraitArrives() {
+        val artistId = "art_youtube_slow_hours"
+        val portrait = "https://fixture.invalid/media/covers/late-artist.webp"
+        val portraitRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+        val track = songs.first().copy(source = "youtube", artistId = artistId, coverUrl = null)
+        val initial = fixture(MainDestination.HOME).copy(continueListeningSongs = listOf(track),
+            visitedArtists = listOf(VisitedArtist(artistId, track.artist, "youtube", 10)))
+        render(initial, observeArtwork = { if (it == portrait) portraitRequested.set(true) })
+        val artistTag = "home_continue_artist_$artistId"
+        rule.onNodeWithTag("home_continue_shelf").performScrollToNode(hasTestTag(artistTag))
+        val tile = rule.onNodeWithTag(artistTag).assertIsDisplayed()
+        val before = tile.fetchSemanticsNode().boundsInRoot
+        assertFalse(portraitRequested.get())
+        rule.runOnIdle {
+            controller.state.value = controller.state.value.copy(visitedArtists =
+                listOf(initial.visitedArtists.single().copy(coverUrl = portrait)))
+        }
+        rule.waitForIdle()
+        assertEquals(before, tile.fetchSemanticsNode().boundsInRoot)
+        rule.waitUntil(5_000) { portraitRequested.get() }
     }
 
     @Test @Config(qualifiers = "w1280dp-h800dp-night-mdpi")
@@ -715,7 +971,9 @@ class ListeningFeaturesUiTest {
             ),
         )
         rule.onNodeWithTag("library_refresh").assertDoesNotExist()
-        rule.onNodeWithTag("library_heading_pill").assertExists()
+        rule.onNodeWithTag("library_heading_pill").assertDoesNotExist()
+        rule.onNodeWithTag("library_filter_all").assertExists()
+        rule.onNodeWithTag("library_sort_button").assertDoesNotExist()
         rule.onNodeWithText("还没有自建歌单，点击“创建歌单”创建你的第一个歌单吧。").assertIsDisplayed()
         rule.onNodeWithTag("nav_discover").performClick()
         rule.waitForIdle()
@@ -1016,8 +1274,9 @@ class ListeningFeaturesUiTest {
         allHome.assertHeightIsAtLeast(48.dp)
         val playAllHomeRect = playAllHome.getUnclippedBoundsInRoot()
         val allHomeRect = allHome.getUnclippedBoundsInRoot()
-        assertTrue(playAllHomeRect.right <= allHomeRect.left + 1.dp || playAllHomeRect.bottom <= allHomeRect.top + 1.dp)
+        assertTrue(allHomeRect.right <= playAllHomeRect.left + 1.dp || allHomeRect.bottom <= playAllHomeRect.top + 1.dp)
         assertTrue(allHomeRect.right <= viewportMaxWidth + 1.dp)
+        assertTrue(playAllHomeRect.right <= viewportMaxWidth + 1.dp)
 
         rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
         rule.onNodeWithTag("home_history").performClick()
@@ -1093,6 +1352,68 @@ private class FeatureActions(
     var removedPlaylistSongs: List<String>? = null
     var query = ""; var artistQuery = ""; var albumQuery = ""; var pickerQuery = ""
     private fun success(update: (ClientUiState)->ClientUiState = { it }) { state.value = update(state.value).copy(libraryMutationVersion = state.value.libraryMutationVersion + 1) }
+    val lyricActions = mutableListOf<String>()
+    var lyricSearchSongId: String? = null
+    var lyricSearchQuery: LyricSearchQuery? = null
+    val lyricInspectionBatches = mutableListOf<List<String>>()
+    var appliedLyricSelection: Triple<String, String, Long>? = null
+    override suspend fun searchLyricCandidates(song: Song, query: LyricSearchQuery): LyricCandidateSession {
+        lyricSearchSongId = song.id
+        lyricSearchQuery = query
+        return LyricCandidateSession(
+            song.id, query, LyricWorkspace("test-recording", 7, "prior-file", LyricDocument()),
+            LyricCandidateSearchResult(listOf(
+                LyricCandidate("lrclib", "top", query.title, query.artist),
+                LyricCandidate("lyric_fixture", "selected", query.title, query.artist),
+                LyricCandidate("lrclib", "third", query.title, query.artist),
+                LyricCandidate("lrclib", "fourth", query.title, query.artist),
+                LyricCandidate("lrclib", "fifth", query.title, query.artist),
+            ), mapOf("lyric_fixture" to "Fixture lyric source")), 0L,
+        )
+    }
+    override suspend fun inspectLyricCandidates(
+        song: Song,
+        session: LyricCandidateSession,
+        candidates: List<LyricCandidate>,
+    ): Map<LyricCandidate, Result<LyricCandidatePreview>> {
+        assertEquals(song.id, session.songId)
+        assertEquals(lyricSearchQuery, session.query)
+        lyricInspectionBatches += candidates.map { it.providerLyricId }
+        return candidates.associateWith { candidate ->
+            val chosen = candidate.providerLyricId == "selected"
+            val translation = "我只选择这一份".takeIf { chosen }
+            Result.success(LyricCandidatePreview(
+                lines = listOf(LyricLine("Preview lyrics", translation = translation, timeSeconds = 4.0)),
+                syncMode = if (chosen) "word" else "line",
+                score = when (candidate.providerLyricId) {
+                    "selected" -> 24
+                    "fifth" -> 18
+                    else -> 19
+                },
+                versionPoints = 11, syncPoints = if (chosen) 12 else 8, translationPoints = if (chosen) 1 else 0,
+                versionEvidence = "aligned", translationAvailable = chosen, translationLanguage = "zh".takeIf { chosen },
+            ))
+        }
+    }
+    override suspend fun applyLyricCandidate(song: Song, session: LyricCandidateSession, candidate: LyricCandidate): Boolean {
+        assertEquals(lyricSearchQuery, session.query)
+        appliedLyricSelection = Triple(song.id, candidate.providerLyricId, session.workspace.revision)
+        return true
+    }
+    override suspend fun refreshPublishedLyrics(song: Song): Boolean {
+        lyricActions += "refresh:${song.id}"
+        return true
+    }
+    override suspend fun rescrapeLyrics(song: Song): Boolean {
+        lyricActions += "rescrape:${song.id}"
+        state.value = state.value.copy(lyricState = state.value.lyricState.copy(syncMode = "line",
+            lines = listOf(LyricLine("New lyrics", timeSeconds = 1.0))))
+        return true
+    }
+    override suspend fun loadLyricTimeline(song: Song): LyricTimeline {
+        lyricActions += "timing:${song.id}"
+        return LyricTimeline("latest", LyricDocument(lines = state.value.lyricState.lines, syncMode = "line"))
+    }
     override fun dismissLibraryMutationNotice() { state.value = state.value.copy(libraryMutationNotice = null) }
     override fun createPlaylist(name:String,description:String,songIds:List<String>) {
         created = Triple(name,description,songIds)
@@ -1159,6 +1480,22 @@ private class FeatureActions(
         state.value = state.value.copy(query = query)
         refreshArtists(query)
         searchAlbums(query)
+    }
+    var availableArtistPhotos: Map<String, ArtistPhoto> = emptyMap()
+    var availableArtistLinks = ArtistLinkIndex(0, emptyMap())
+    var lastArtistLinkChange: Triple<String, String?, Long>? = null
+    override suspend fun loadArtistLinks(query: String): ArtistLinkIndex = availableArtistLinks
+    override suspend fun saveArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex {
+        lastArtistLinkChange = Triple(artistId, canonicalArtistId, expectedRevision)
+        val links = if (canonicalArtistId == null) availableArtistLinks.links - artistId
+            else availableArtistLinks.links + (artistId to canonicalArtistId)
+        availableArtistLinks = availableArtistLinks.copy(revision = expectedRevision + 1L, links = links)
+        return availableArtistLinks
+    }
+    val artistPhotoLookups = mutableListOf<String>()
+    override suspend fun loadArtistPhoto(artistId: String): ArtistPhoto? {
+        artistPhotoLookups.add(artistId)
+        return availableArtistPhotos[artistId]
     }
     override fun openArtist(artist:Artist) { state.value=state.value.copy(selectedArtist=artist,artistSongs=songs.filter { it.canPlay }) }
     override fun closeArtist() { state.value=state.value.copy(selectedArtist=null) }

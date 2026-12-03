@@ -39,7 +39,7 @@
     </plurals>
     <string name="ft_listening_song_actions">곡 작업</string>
     <string name="ft_listening_create_playlist">재생목록 만들기</string>
-    <string name="ft_listening_shelf_order">라이브러리 순서 변경</string>
+    <string name="ft_listening_shelf_order">순서 변경</string>
     <string name="ft_listening_order_conflict">목록이 다른 곳에서 변경되었습니다. 닫고 새로고침한 뒤 최신 순서를 확인하고 저장하세요.</string>
     <string name="ft_listening_up">위로 이동</string>
     <string name="ft_listening_down">아래로 이동</string>

@@ -51,9 +51,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -87,7 +92,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.SearchEntity
 import com.arcinks.flaretune.data.sortPlaylistEntries
@@ -101,10 +105,15 @@ import java.text.Collator
 import java.util.Date
 
 @Composable
-internal fun ListeningPageTitle(title: String, back: (() -> Unit)? = null) {
+internal fun ListeningPageTitle(
+    title: String,
+    back: (() -> Unit)? = null,
+    trailing: @Composable RowScope.() -> Unit = {},
+) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (back != null) ActionIcon(ClientIcons.ChevronLeft, stringResource(R.string.ft_back), back)
         Text(title, Modifier.weight(1f).padding(horizontal = 8.dp), style = MaterialTheme.typography.headlineMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        trailing()
     }
 }
 
@@ -120,58 +129,43 @@ private fun ListeningRetry(notice: ClientNotice?, retry: () -> Unit, tag: String
 @Composable
 private fun ListeningSectionHeader(
     title: String,
-    actionLabel: String? = null,
+    canViewAll: Boolean = false,
     onAction: (() -> Unit)? = null,
     actionTag: String? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
-    val stackActions = LocalDensity.current.fontScale >= 1.35f && (trailing != null || (onAction != null && actionLabel != null))
-    val seeAllButton: @Composable () -> Unit = {
-        if (onAction != null && actionLabel != null) {
-            TextButton(
-                onClick = onAction,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                modifier = (if (actionTag != null) Modifier.testTag(actionTag) else Modifier).heightIn(min = 48.dp),
-            ) {
-                Text(actionLabel, style = MaterialTheme.typography.labelLarge)
-                Icon(ClientIcons.ChevronRight, null, Modifier.size(16.dp))
-            }
-        }
-    }
+    val clickableAction = if (canViewAll) onAction else null
+    val stackActions = LocalDensity.current.fontScale >= 1.35f && trailing != null
     if (stackActions) {
         Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 18.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 4.dp),
         ) {
-            Text(
-                title,
-                Modifier.fillMaxWidth(),
-                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 21.sp, fontWeight = FontWeight.Bold),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+            ClickableSectionTitle(
+                title = title,
+                onClick = clickableAction,
+                tag = actionTag,
             )
             FlowRow(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().padding(start = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                trailing?.invoke()
-                seeAllButton()
+                trailing.invoke()
             }
         }
     } else {
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 18.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 16.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                title,
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 21.sp, fontWeight = FontWeight.Bold),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                ClickableSectionTitle(
+                    title = title,
+                    onClick = clickableAction,
+                    tag = actionTag,
+                )
+            }
             trailing?.invoke()
-            seeAllButton()
         }
     }
 }
@@ -228,6 +222,66 @@ private fun ListeningAlbumCard(album: Album, loader: ImageLoader?, modifier: Mod
 }
 
 @Composable
+internal fun rememberArtistPhoto(artist: Artist, detail: Boolean = false, skipLookup: Boolean = false): ArtistPhoto? {
+    val lookup = LocalArtistPhotoLookup.current
+    val id = artist.localPhotoId() ?: artist.id?.takeIf {
+        !detail && (artist.source == null || artist.source == "youtube") && it.isYouTubeArtistId()
+    }
+    val shouldFetch = !skipLookup && (detail || (artist.photoUrl.isNullOrBlank() && artist.coverUrl.isNullOrBlank()))
+    var photo by remember(lookup?.owner, id) { mutableStateOf<ArtistPhoto?>(null) }
+    LaunchedEffect(lookup, id, shouldFetch) {
+        if (id != null && lookup?.online == true && shouldFetch) photo = lookup.actions.loadArtistPhoto(id)
+    }
+    return photo.takeIf { shouldFetch }
+}
+
+@Composable
+private fun ArtistAvatar(artist: Artist, loader: ImageLoader?, modifier: Modifier, size: Dp, iconSize: Dp) {
+    val photo = rememberArtistPhoto(artist)
+    val lookup = LocalArtistPhotoLookup.current
+    val artwork = listOfNotNull(photo?.url, artist.photoUrl, artist.coverUrl, artist.thumbnailUrl)
+        .filter(String::isNotBlank).distinct()
+    var failed by remember(artwork, loader, lookup?.owner, LocalArtworkConnectionVerified.current) { mutableStateOf(emptySet<String>()) }
+    val url = artwork.firstOrNull { it !in failed }
+    val request = rememberCoverImageRequest(url, loader, size)
+    Box(
+        modifier.clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(ClientIcons.Artist, null, Modifier.size(iconSize), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (loader != null && request != null && url != null) {
+            SessionArtwork(
+                model = request,
+                imageLoader = loader,
+                contentDescription = artist.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                onError = { failed = failed + url },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun rememberArtistCoversById(state: ClientUiState): Map<String, String> =
+    remember(state.personalLibrary, state.visitedArtists, state.artists) {
+        buildMap {
+            state.visitedArtists.forEach { artist ->
+                val id = artist.id ?: return@forEach
+                artist.coverUrl?.takeIf(String::isNotBlank)?.let { put(id, it) }
+            }
+            state.personalLibrary?.items.orEmpty().filter { it.ref.kind == LibraryItemKind.ARTIST }.forEach { item ->
+                if (item.ref.id !in this) item.coverUrl?.takeIf(String::isNotBlank)?.let { put(item.ref.id, it) }
+            }
+            state.artists.forEach { artist ->
+                val id = artist.id ?: return@forEach
+                val cover = listOfNotNull(artist.photoUrl, artist.coverUrl, artist.thumbnailUrl).firstOrNull(String::isNotBlank)
+                if (id !in this && cover != null) put(id, cover)
+            }
+        }
+    }
+
+@Composable
 private fun ListeningArtistTile(artist: Artist, loader: ImageLoader?, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 80.dp).clickable(onClick = onClick)
@@ -235,12 +289,7 @@ private fun ListeningArtistTile(artist: Artist, loader: ImageLoader?, onClick: (
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Artwork(
-            Song("artist:" + artist.name, artist.name, audioUrl = "", coverUrl = artist.photoUrl ?: artist.coverUrl),
-            loader,
-            Modifier.size(60.dp).clip(CircleShape),
-            radius = 30.dp,
-        )
+        ArtistAvatar(artist, loader, Modifier.size(60.dp), 60.dp, 26.dp)
         Column(Modifier.weight(1f)) {
             Text(artist.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
@@ -263,23 +312,7 @@ internal fun ListeningArtistCard(artist: Artist, loader: ImageLoader?, modifier:
             .padding(horizontal = 6.dp, vertical = 8.dp).testTag("browse_artist_" + artist.name),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        val imageUrl = artist.photoUrl ?: artist.coverUrl
-        val artistImageReq = rememberCoverImageRequest(imageUrl, loader, 112.dp)
-        Box(
-            Modifier.size(112.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(ClientIcons.Artist, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (loader != null && artistImageReq != null) {
-                AsyncImage(
-                    model = artistImageReq,
-                    imageLoader = loader,
-                    contentDescription = artist.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
+        ArtistAvatar(artist, loader, Modifier.size(112.dp), 112.dp, 40.dp)
         Spacer(Modifier.height(8.dp))
         Text(
             artist.name,
@@ -431,6 +464,11 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
     val tracksNotice = state.artistNotice.browseNotice()
     val albumsNotice = state.artistAlbumsNotice.browseNotice()
     var subview by rememberSaveable(artist.name, artist.id) { mutableStateOf("overview") }
+    var artistMenuOpen by remember(artist.id, artist.name) { mutableStateOf(false) }
+    val artistMenuDismiss = remember { FlareSheetDismissHandle() }
+    var mergeDialogOpen by remember(artist.id) { mutableStateOf(false) }
+    val canMergeArtist = state.offline.connected && artist.id?.let { it.isLocalArtistPhotoId() || it.isYouTubeArtistId() } == true
+    if (mergeDialogOpen) ArtistMergeDialog(artist, state.artistAliases, actions) { mergeDialogOpen = false }
     BackHandler(enabled = LocalSecondaryPageActive.current && subview != "overview") { subview = "overview" }
     val interaction = LocalListeningInteractions.current
     val listState = rememberLazyListState()
@@ -443,12 +481,28 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
         label = "artist_bar_alpha",
     )
     val bgColor = MaterialTheme.colorScheme.background
-    val photoAttribution = artist.photoAttribution?.takeIf { artist.coverUrl != null }
-    val heroImageUrl = artist.coverUrl.takeIf { photoAttribution != null }
-        ?: artist.photoUrl
-        ?: artist.coverUrl
-        ?: state.artistSongs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
-        ?: state.artistAlbums.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
+    val hasSelectedGroupCover = state.artistAliases.isNotEmpty() && !artist.coverUrl.isNullOrBlank()
+    val photo = rememberArtistPhoto(artist, detail = true, skipLookup = hasSelectedGroupCover)
+    val heroArtwork = listOfNotNull(
+        artist.coverUrl.takeIf { hasSelectedGroupCover },
+        photo?.url,
+        artist.coverUrl.takeIf { artist.photoAttribution != null },
+        artist.photoUrl,
+        artist.coverUrl,
+        artist.thumbnailUrl,
+        state.artistSongs.firstNotNullOfOrNull { it.coverUrl?.takeIf(String::isNotBlank) },
+        state.artistAlbums.firstNotNullOfOrNull { it.coverUrl?.takeIf(String::isNotBlank) },
+    ).filter(String::isNotBlank).distinct()
+    var failedHero by remember(heroArtwork, loader, state.navigationIdentity, LocalArtworkConnectionVerified.current) {
+        mutableStateOf(emptySet<String>())
+    }
+    val heroImageUrl = heroArtwork.firstOrNull { it !in failedHero }
+    val photoAttribution = when {
+        heroImageUrl == null -> null
+        heroImageUrl == photo?.url -> photo.attribution ?: artist.photoAttribution.takeIf { heroImageUrl == artist.coverUrl }
+        heroImageUrl == artist.coverUrl -> artist.photoAttribution
+        else -> null
+    }
 
     val density = LocalDensity.current
     val forwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
@@ -473,16 +527,40 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                         ListeningPageTitle(
                             title = artist.name + " · " + stringResource(R.string.ft_songs),
                             back = { subview = "overview" },
+                            trailing = {
+                                if (state.artistSongs.isNotEmpty()) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        FilledIconButton(
+                                            onClick = { actions.playSongs(state.artistSongs) },
+                                            shape = CircleShape,
+                                            modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("artist_songs_play"),
+                                        ) {
+                                            Icon(ClientIcons.Play, stringResource(R.string.ft_play), Modifier.size(22.dp))
+                                        }
+                                        FilledTonalIconButton(
+                                            onClick = { actions.playSongs(state.artistSongs, 0, shuffle = true) },
+                                            shape = CircleShape,
+                                            modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("artist_songs_shuffle"),
+                                        ) {
+                                            Icon(ClientIcons.Shuffle, stringResource(R.string.ft_quick_shuffle), Modifier.size(20.dp))
+                                        }
+                                    }
+                                }
+                            },
                         )
                         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                            val splitPane = maxWidth >= 840.dp
-                            @Composable
-                            fun ArtistSongsList(listModifier: Modifier) {
+                            val listModifier = if (maxWidth >= 600.dp) {
+                                Modifier.widthIn(max = 760.dp).fillMaxSize()
+                            } else {
+                                Modifier.fillMaxSize()
+                            }
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                                 LazyColumn(listModifier, contentPadding = PaddingValues(bottom = bottomInset)) {
-                                    if (!splitPane) {
-                                        item(key = "artist-songs-notice") {
-                                            ListeningRetry(tracksNotice, { actions.openArtist(artist) })
-                                        }
+                                    item(key = "artist-songs-notice") {
+                                        ListeningRetry(tracksNotice, { actions.openArtist(artist) })
                                     }
                                     itemsIndexed(state.artistSongs, key = { _, song -> song.id }) { index, song ->
                                         val canClick = song.canPlay || !state.offline.connected
@@ -501,94 +579,6 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                             load = actions::loadMoreArtistSongs,
                                         )
                                     }
-                                }
-                            }
-                            if (splitPane) {
-                                Column(Modifier.fillMaxSize()) {
-                                    HorizontalDivider(
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                        thickness = 0.8.dp,
-                                    )
-                                    Row(Modifier.fillMaxSize()) {
-                                        Column(
-                                            Modifier.width(308.dp)
-                                                .fillMaxHeight()
-                                                .verticalScroll(rememberScrollState())
-                                                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = bottomInset + 16.dp)
-                                                .testTag("artist_songs_split_left"),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            Box(
-                                                Modifier.size(116.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(ClientIcons.Artist, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                val splitHeroReq = rememberCoverImageRequest(heroImageUrl, loader, 116.dp)
-                                                if (loader != null && splitHeroReq != null) {
-                                                    AsyncImage(
-                                                        model = splitHeroReq,
-                                                        imageLoader = loader,
-                                                        contentDescription = artist.name,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                artist.name,
-                                                style = MaterialTheme.typography.titleLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                textAlign = TextAlign.Center,
-                                            )
-                                            if (photoAttribution != null) ArtistPhotoCredit(photoAttribution)
-                                            if (state.artistSongs.isNotEmpty()) {
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Button(
-                                                        onClick = { actions.playSongs(state.artistSongs) },
-                                                        shape = CircleShape,
-                                                        modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
-                                                    ) {
-                                                        Icon(ClientIcons.Play, null, Modifier.size(18.dp))
-                                                        Spacer(Modifier.width(6.dp))
-                                                        Text(stringResource(R.string.ft_play))
-                                                    }
-                                                    FilledTonalButton(
-                                                        onClick = { actions.playSongs(state.artistSongs, 0, shuffle = true) },
-                                                        shape = CircleShape,
-                                                        modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
-                                                    ) {
-                                                        Icon(ClientIcons.Shuffle, null, Modifier.size(18.dp))
-                                                        Spacer(Modifier.width(6.dp))
-                                                        Text(stringResource(R.string.ft_quick_shuffle))
-                                                    }
-                                                }
-                                            }
-                                            ListeningRetry(tracksNotice, { actions.openArtist(artist) })
-                                        }
-                                        VerticalDivider(
-                                            modifier = Modifier.fillMaxHeight(),
-                                            thickness = 0.8.dp,
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                                        )
-                                        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
-                                            ArtistSongsList(Modifier.widthIn(max = 720.dp).fillMaxSize())
-                                        }
-                                    }
-                                }
-                            } else {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-                                    val listModifier = if (this@BoxWithConstraints.maxWidth >= 600.dp) {
-                                        Modifier.widthIn(max = 680.dp).fillMaxSize()
-                                    } else {
-                                        Modifier.fillMaxSize()
-                                    }
-                                    ArtistSongsList(listModifier)
                                 }
                             }
                             if (state.artistLoading) {
@@ -641,13 +631,14 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                         item(key = "artist-hero") {
                             Box(Modifier.fillMaxWidth().height(316.dp + topInset)) {
                                 val heroCoverReq = rememberCoverImageRequestPx(heroImageUrl, loader, PlayerPrewarmArtworkPx)
-                                if (loader != null && heroCoverReq != null) {
-                                    AsyncImage(
+                                if (loader != null && heroCoverReq != null && heroImageUrl != null) {
+                                    SessionArtwork(
                                         model = heroCoverReq,
                                         imageLoader = loader,
                                         contentDescription = artist.name,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.fillMaxSize(),
+                                        onError = { failedHero = failedHero + heroImageUrl },
                                     )
                                 } else {
                                     Box(
@@ -690,60 +681,38 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Spacer(Modifier.height(14.dp))
+                                    val heroActionColors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = Color.White.copy(alpha = 0.18f),
+                                        contentColor = Color.White,
+                                        disabledContainerColor = Color.White.copy(alpha = 0.08f),
+                                        disabledContentColor = Color.White.copy(alpha = 0.38f),
+                                    )
                                     Row(
-                                        Modifier.horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Button(
+                                        FilledIconButton(
                                             onClick = { actions.playSongs(state.artistSongs) },
                                             enabled = state.artistSongs.isNotEmpty(),
                                             shape = CircleShape,
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
-                                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("artist_play"),
+                                            colors = IconButtonDefaults.filledIconButtonColors(
+                                                containerColor = Color.White,
+                                                contentColor = Color.Black,
+                                                disabledContainerColor = Color.White.copy(alpha = 0.28f),
+                                                disabledContentColor = Color.Black.copy(alpha = 0.45f),
+                                            ),
+                                            modifier = Modifier.size(56.dp).testTag("artist_play"),
                                         ) {
-                                            Icon(ClientIcons.Play, null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(stringResource(R.string.ft_play))
+                                            Icon(ClientIcons.Play, stringResource(R.string.ft_play), Modifier.size(26.dp))
                                         }
-                                        FilledTonalButton(
+                                        FilledTonalIconButton(
                                             onClick = { actions.playSongs(state.artistSongs, 0, shuffle = true) },
                                             enabled = state.artistSongs.isNotEmpty(),
                                             shape = CircleShape,
-                                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("artist_shuffle"),
+                                            colors = heroActionColors,
+                                            modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("artist_shuffle"),
                                         ) {
-                                            Icon(ClientIcons.Shuffle, null, Modifier.size(18.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(stringResource(R.string.ft_quick_shuffle))
-                                        }
-                                        FilledTonalIconButton(
-                                            onClick = { actions.enqueue(state.artistSongs) },
-                                            enabled = state.artistSongs.isNotEmpty(),
-                                            modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("artist_enqueue"),
-                                        ) {
-                                            Icon(
-                                                ClientIcons.Queue,
-                                                stringResource(R.string.ft_listening_enqueue),
-                                                Modifier.size(20.dp),
-                                            )
-                                        }
-                                        if (interaction != null && state.artistSongs.isNotEmpty()) {
-                                            FilledTonalIconButton(
-                                                onClick = { interaction.addToPlaylists(state.artistSongs) },
-                                                modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("artist_add_to_playlist"),
-                                            ) {
-                                                Icon(ClientIcons.Plus, stringResource(R.string.ft_listening_add_to_playlist), Modifier.size(20.dp))
-                                            }
-                                        }
-                                        if (saved != null) {
-                                            val label = stringResource(if (saved) R.string.ft_personal_library_remove else R.string.ft_personal_library_add)
-                                            FilledTonalIconButton(
-                                                onClick = { actions.setLibraryItemSaved(libraryRef, !saved) },
-                                                enabled = state.offline.connected && !state.libraryMutationBusy,
-                                                modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("artist_toggle_library")
-                                                    .semantics { selected = saved },
-                                            ) { Icon(if (saved) ClientIcons.StarFilled else ClientIcons.Star, label) }
+                                            Icon(ClientIcons.Shuffle, stringResource(R.string.ft_quick_shuffle), Modifier.size(22.dp))
                                         }
                                     }
                                 }
@@ -766,8 +735,9 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                         item(key = "artist-songs-section") {
                             ListeningSectionHeader(
                                 title = stringResource(R.string.ft_songs),
-                                actionLabel = if (state.artistSongs.size > 16 || state.artistHasMore) stringResource(R.string.ft_see_all) else null,
+                                canViewAll = state.artistSongs.size > 16 || state.artistHasMore,
                                 onAction = if (state.artistSongs.isNotEmpty()) {{ subview = "songs" }} else null,
+                                actionTag = "artist_all_songs",
                             )
                             if (!state.artistLoading && state.artistSongs.isEmpty()) {
                                 Text(stringResource(R.string.ft_empty_search), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -787,8 +757,9 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                         item(key = "artist-albums-section") {
                             ListeningSectionHeader(
                                 title = stringResource(R.string.ft_albums),
-                                actionLabel = if (state.artistAlbums.size > 3 || state.artistAlbumsHasMore) stringResource(R.string.ft_see_all) else null,
+                                canViewAll = state.artistAlbums.size > 3 || state.artistAlbumsHasMore,
                                 onAction = if (state.artistAlbums.isNotEmpty()) {{ subview = "albums" }} else null,
+                                actionTag = "artist_all_albums",
                             )
                             if (!state.artistAlbumsLoading && state.artistAlbums.isEmpty()) {
                                 Text(stringResource(R.string.ft_listening_empty_albums), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -851,6 +822,17 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                 )
                             }
                         }
+                        Surface(
+                            color = iconSurface,
+                            shape = CircleShape,
+                        ) {
+                            IconButton(
+                                onClick = { artistMenuOpen = true },
+                                modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("artist_more"),
+                            ) {
+                                Icon(ClientIcons.More, stringResource(R.string.ft_more_options), tint = iconTint)
+                            }
+                        }
                     }
                     if (state.artistLoading || state.artistAlbumsLoading) {
                         LinearProgressIndicator(
@@ -861,6 +843,54 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                 }
             }
             }
+        }
+        if (artistMenuOpen) {
+            ArtistActionsSheet(
+                artist = artist,
+                avatarUrl = heroImageUrl,
+                hasSongs = state.artistSongs.isNotEmpty(),
+                loading = state.artistLoading,
+                online = state.offline.connected,
+                loader = loader,
+                onPlay = {
+                    artistMenuDismiss.dismiss {
+                        artistMenuOpen = false
+                        actions.playSongs(state.artistSongs)
+                    }
+                },
+                onShuffle = {
+                    artistMenuDismiss.dismiss {
+                        artistMenuOpen = false
+                        actions.playSongs(state.artistSongs, 0, shuffle = true)
+                    }
+                },
+                onEnqueue = {
+                    actions.enqueue(state.artistSongs)
+                    artistMenuDismiss.dismiss { artistMenuOpen = false }
+                },
+                onAddToPlaylist = interaction?.let { host ->
+                    {
+                        artistMenuDismiss.dismiss {
+                            artistMenuOpen = false
+                            host.addToPlaylists(state.artistSongs)
+                        }
+                    }
+                },
+                savedToLibrary = saved,
+                saveToLibraryEnabled = state.offline.connected && !state.libraryMutationBusy,
+                onToggleLibrary = { if (saved != null) actions.setLibraryItemSaved(libraryRef, !saved) },
+                saveLibraryNotice = state.libraryMutationNotice.takeIf { state.libraryItemMutationRef?.key == libraryRef.key },
+                onMergeArtist = if (canMergeArtist) {
+                    {
+                        artistMenuDismiss.dismiss {
+                            artistMenuOpen = false
+                            mergeDialogOpen = true
+                        }
+                    }
+                } else null,
+                onDismiss = { artistMenuOpen = false },
+                dismissHandle = artistMenuDismiss,
+            )
         }
     }
 }
@@ -1301,22 +1331,7 @@ internal fun ListeningSearchPage(
                 .associate { it.id to it.coverUrl!! }
         }
     }
-    val artistCoverLookup = remember(activeSearching, state.artists, state.spotlightArtist) {
-        if (activeSearching) {
-            emptyMap()
-        } else {
-            buildMap {
-                state.artists.forEach { a ->
-                    val url = a.photoUrl ?: a.coverUrl
-                    if (!url.isNullOrBlank()) put(a.name.lowercase(), url)
-                }
-                state.spotlightArtist?.let { s ->
-                    val url = s.photoUrl ?: s.coverUrl
-                    if (!url.isNullOrBlank()) put(s.artist.lowercase(), url)
-                }
-            }
-        }
-    }
+    val artistCoversById = rememberArtistCoversById(state)
 
     FrostedHeaderScaffold(
         topInset = topInset,
@@ -1343,7 +1358,6 @@ internal fun ListeningSearchPage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        AccountAvatar(state, actions)
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1512,7 +1526,7 @@ internal fun ListeningSearchPage(
                                             RecentSearchEntityCard(
                                                 entry = entry,
                                                 coverUrl = if (entry.type == "artist") {
-                                                    artistCoverLookup[entry.name.lowercase()]
+                                                    artistCoversById[entry.id]
                                                 } else {
                                                     songCoverLookup[entry.id]
                                                 },
@@ -1860,8 +1874,9 @@ internal fun ListeningSearchPage(
                                 item(key = "search-artists-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_listening_artists),
-                                        actionLabel = if (state.artists.size > 4 || state.artistsHasMore) stringResource(R.string.ft_see_all) else null,
+                                        canViewAll = state.artists.size > 4 || state.artistsHasMore,
                                         onAction = if (state.artists.isNotEmpty()) {{ sectionDetail = "artists" }} else null,
+                                        actionTag = "search_all_artists",
                                     )
                                     ListeningRetry(artistNotice, actions::retrySearchArtists, tag = "search_artists_retry")
                                     LazyRow(
@@ -1905,8 +1920,9 @@ internal fun ListeningSearchPage(
                                 item(key = "search-songs-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_songs),
-                                        actionLabel = if (state.songs.size > 16 || state.hasMore) stringResource(R.string.ft_see_all) else null,
+                                        canViewAll = state.songs.size > 16 || state.hasMore,
                                         onAction = if (state.songs.isNotEmpty()) {{ sectionDetail = "songs" }} else null,
+                                        actionTag = "search_all_songs",
                                         trailing = {
                                             if (state.songs.isNotEmpty()) Row(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1953,8 +1969,9 @@ internal fun ListeningSearchPage(
                                 item(key = "search-albums-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_albums),
-                                        actionLabel = if (state.searchAlbums.size > 4 || state.albumSearchHasMore) stringResource(R.string.ft_see_all) else null,
+                                        canViewAll = state.searchAlbums.size > 4 || state.albumSearchHasMore,
                                         onAction = if (state.searchAlbums.isNotEmpty()) {{ sectionDetail = "albums" }} else null,
+                                        actionTag = "search_all_albums",
                                     )
                                     ListeningRetry(albumNotice, actions::retrySearchAlbums, tag = "search_albums_retry")
                                     LazyRow(
@@ -2058,32 +2075,34 @@ private fun RecentSearchEntityCard(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.size(88.dp)) {
-            Box(
-                Modifier.size(80.dp)
-                    .align(Alignment.Center)
-                    .clip(if (isArtist) CircleShape else RoundedCornerShape(12.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    when (entry.type) {
-                        "artist" -> ClientIcons.Artist
-                        "album" -> ClientIcons.Disc
-                        else -> ClientIcons.Music
-                    },
-                    null,
-                    Modifier.size(30.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val entityCoverReq = rememberCoverImageRequest(coverUrl, loader, 80.dp)
-                if (loader != null && entityCoverReq != null) {
-                    AsyncImage(
-                        model = entityCoverReq,
-                        imageLoader = loader,
-                        contentDescription = entry.name,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+            if (isArtist) {
+                val artist = Artist(entry.name, id = entry.id.takeIf { it != entry.name },
+                    source = entry.relations.source, coverUrl = coverUrl)
+                ArtistAvatar(artist, loader, Modifier.size(80.dp).align(Alignment.Center), 80.dp, 30.dp)
+            } else {
+                Box(
+                    Modifier.size(80.dp)
+                        .align(Alignment.Center)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        if (entry.type == "album") ClientIcons.Disc else ClientIcons.Music,
+                        null,
+                        Modifier.size(30.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    val entityCoverReq = rememberCoverImageRequest(coverUrl, loader, 80.dp)
+                    if (loader != null && entityCoverReq != null) {
+                        SessionArtwork(
+                            model = entityCoverReq,
+                            imageLoader = loader,
+                            contentDescription = entry.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
             Box(
@@ -2225,6 +2244,7 @@ private data class LibraryRowModel(
     val onOpen: () -> Unit,
     val onMore: (() -> Unit)?,
     val kind: LibraryItemKind = LibraryItemKind.PLAYLIST,
+    val artist: Artist? = null,
 )
 
 private enum class PersonalLibrarySort(val label: Int) {
@@ -2253,7 +2273,6 @@ internal fun ListeningLibraryOverview(
     val interaction = LocalListeningInteractions.current
     var editShelf by remember(state.instanceUrl, state.username) { mutableStateOf(false) }
     var filter by rememberSaveable(state.instanceUrl, state.username) { mutableStateOf<LibraryItemKind?>(null) }
-    var personalSort by rememberSaveable(state.instanceUrl, state.username) { mutableStateOf(PersonalLibrarySort.CUSTOM) }
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     LaunchedEffect(scrollToTopNonce) {
@@ -2264,15 +2283,12 @@ internal fun ListeningLibraryOverview(
     val customPlaylists = remember(state.playlists, state.playlistShelf) {
         sortPlaylists(state.playlists, PlaylistSortMode.CUSTOM, state.playlistShelf)
     }
-    val playlists = remember(state.playlists, state.playlistSortMode, state.playlistShelf) {
-        sortPlaylists(state.playlists, state.playlistSortMode, state.playlistShelf)
-    }
-    var sortMenuOpen by remember { mutableStateOf(false) }
+    val playlists = customPlaylists
     val mixed = state.personalLibrary
     val playlistsNotice = state.playlistsNotice.browseNotice()
     val personalLibraryNotice = state.personalLibraryNotice.browseNotice()
     val networkRequired = stringResource(R.string.ft_offline_needs_network)
-    val useMixedSort = mixed != null && filter != LibraryItemKind.PLAYLIST
+    val useMixedView = mixed != null && filter != LibraryItemKind.PLAYLIST
     val downloadsTitle = stringResource(R.string.ft_offline_downloaded)
     val downloadsSubtitle = pluralStringResource(
         R.plurals.ft_listening_tracks_count,
@@ -2373,6 +2389,10 @@ internal fun ListeningLibraryOverview(
             }
             val knownPlaylist = if (ref.kind == LibraryItemKind.PLAYLIST) playlistRowsById[ref.id] else null
             val title = item.title ?: ref.id
+            val artist = if (ref.kind == LibraryItemKind.ARTIST) Artist(
+                title, coverUrl = item.coverUrl, id = ref.id, source = ref.source,
+                knownSongCount = null, knownAlbumCount = null,
+            ) else null
             if (knownPlaylist != null) knownPlaylist.copy(key = ref.key)
             else LibraryRowModel(
                 key = ref.key,
@@ -2387,41 +2407,47 @@ internal fun ListeningLibraryOverview(
                     when (ref.kind) {
                         LibraryItemKind.PLAYLIST -> actions.openPlaylist(PlaylistSummary(ref.id, title, "regular"))
                         LibraryItemKind.ALBUM -> actions.openAlbum(Album(ref.id, title, item.subtitle.orEmpty(), item.coverUrl, knownTrackCount = null, source = ref.source))
-                        LibraryItemKind.ARTIST -> actions.openArtist(Artist(
-                            title,
-                            photoUrl = item.coverUrl, id = ref.id, source = ref.source,
-                            knownSongCount = null, knownAlbumCount = null,
-                        ))
+                        LibraryItemKind.ARTIST -> artist?.let(actions::openArtist)
                     }
                 },
                 onMore = null,
                 kind = ref.kind,
+                artist = artist,
             )
         }
     }
-    val contentEntries = remember(mixed, filter, personalSort, playlistRows, mixedEntries) {
+    val contentEntries = remember(mixed, filter, playlistRows, mixedEntries) {
         if (mixed == null || filter == LibraryItemKind.PLAYLIST) {
             playlistRows
         } else {
-            val visible = mixedEntries.filter { filter == null || it.kind == filter }
-            when (personalSort) {
-                PersonalLibrarySort.CUSTOM -> visible
-                PersonalLibrarySort.NAME -> {
-                    val collator = Collator.getInstance().apply { strength = Collator.SECONDARY }
-                    visible.sortedWith { left, right -> collator.compare(left.name, right.name) }
-                }
-                PersonalLibrarySort.ADDED -> {
-                    val addedAt = mixed.items.associate { it.ref.key to it.addedAt }
-                    visible.sortedByDescending { addedAt[it.key] ?: 0 }
-                }
-            }
+            mixedEntries.filter { filter == null || it.kind == filter }
         }
     }
-    val libraryEntries = remember(mixed, filter, contentEntries, downloadsEntry) {
-        if (mixed != null && filter in setOf(LibraryItemKind.ALBUM, LibraryItemKind.ARTIST)) {
-            contentEntries
+    val libraryEntries = remember(filter, contentEntries, downloadsEntry) {
+        if (filter == null) contentEntries + downloadsEntry else contentEntries
+    }
+
+    val filterOptions = remember(mixed != null) {
+        if (mixed != null) {
+            listOf(
+                null to R.string.ft_all,
+                LibraryItemKind.PLAYLIST to R.string.ft_library_page,
+                LibraryItemKind.ARTIST to R.string.ft_listening_artists,
+                LibraryItemKind.ALBUM to R.string.ft_albums,
+            )
         } else {
-            contentEntries + downloadsEntry
+            listOf(null to R.string.ft_all)
+        }
+    }
+    val orderEnabled = (mixed?.items?.isNotEmpty() ?: (state.playlistShelf != null && playlists.isNotEmpty())) &&
+        !state.libraryMutationBusy
+
+    val showCreatePlaylistCard = filter == null || filter == LibraryItemKind.PLAYLIST
+    val onCreatePlaylist: () -> Unit = {
+        if (state.offline.connected) {
+            interaction?.createPlaylist?.invoke(emptyList())
+        } else {
+            interaction?.feedback?.invoke(networkRequired)
         }
     }
 
@@ -2429,176 +2455,49 @@ internal fun ListeningLibraryOverview(
         topInset = topInset,
         modifier = Modifier.fillMaxSize().testTag("library_page"),
         headerContent = {
-            AccountAvatar(state, actions)
             LazyRow(
                 Modifier.weight(1f).testTag("library_header_pills"),
                 contentPadding = PaddingValues(horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                item(key = "library_heading_pill") {
-                    Box(
-                        Modifier.heightIn(min = 48.dp)
-                            .semantics { heading() }
-                            .testTag("library_heading_pill"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier.heightIn(min = 32.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                stringResource(if (mixed == null) R.string.ft_personal_library else R.string.ft_mixed_personal_library),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                if (mixed != null) item(key = "library_filter_pill") {
-                    LibraryKindFilter(filter) { filter = it }
-                }
-                item(key = "library_create_pill") {
-                    Box(
-                        Modifier.heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button) {
-                                if (state.offline.connected) interaction?.createPlaylist?.invoke(emptyList())
-                                else interaction?.feedback?.invoke(networkRequired)
-                            }
-                            .testTag("create_playlist"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            Modifier.heightIn(min = 32.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Icon(ClientIcons.Plus, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurface)
-                            Text(
-                                stringResource(R.string.ft_listening_create_playlist),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                item(key = "library_order_pill") {
-                    val orderEnabled = (mixed?.items?.isNotEmpty() ?: (state.playlistShelf != null && playlists.isNotEmpty())) &&
-                        !state.libraryMutationBusy
-                    Box(
-                        Modifier.heightIn(min = 48.dp)
-                            .clip(CircleShape)
-                            .clickable(enabled = orderEnabled, role = Role.Button) {
-                                if (state.offline.connected) {
-                                    actions.dismissLibraryMutationNotice()
-                                    editShelf = true
-                                } else {
-                                    interaction?.feedback?.invoke(networkRequired)
-                                }
-                            }
-                            .testTag("edit_shelf"),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            Modifier.heightIn(min = 32.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (orderEnabled) 1f else 0.45f))
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                stringResource(R.string.ft_listening_shelf_order),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (orderEnabled) 1f else 0.42f),
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
-                item(key = "library_sort_pill") {
-                    val sortLabel = stringResource(
-                        if (useMixedSort) personalSort.label else when (state.playlistSortMode) {
-                            PlaylistSortMode.CUSTOM -> R.string.ft_playlist_sort_custom
-                            PlaylistSortMode.RECENTLY_UPDATED -> R.string.ft_playlist_sort_recent
-                            PlaylistSortMode.NAME -> R.string.ft_playlist_sort_name
-                            PlaylistSortMode.TRACK_COUNT -> R.string.ft_playlist_sort_count
-                        },
+                items(filterOptions, key = { (kind, _) -> "library_filter_${kind?.wire ?: "all"}" }) { (kind, labelRes) ->
+                    LibraryFilterPill(
+                        label = stringResource(labelRes),
+                        selected = filter == kind,
+                        tag = "library_filter_${kind?.wire ?: "all"}",
+                        onClick = { filter = kind },
                     )
-                    Box {
-                        Box(
-                            Modifier.heightIn(min = 48.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button) { sortMenuOpen = true }
-                                .testTag("library_sort_button"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(
-                                Modifier.heightIn(min = 32.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    stringResource(R.string.ft_sort_label) + ": " + sortLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                )
-                                Icon(ClientIcons.ChevronDown, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurface)
-                            }
-                        }
-                        DropdownMenu(
-                            expanded = sortMenuOpen,
-                            onDismissRequest = { sortMenuOpen = false },
-                        ) {
-                            if (useMixedSort) {
-                                PersonalLibrarySort.entries.forEach { option ->
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(option.label)) },
-                                        trailingIcon = if (option == personalSort) ({ Icon(ClientIcons.Check, null) }) else null,
-                                        onClick = { personalSort = option; sortMenuOpen = false },
-                                        modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin)
-                                            .testTag("library_sort_option_${option.name}"),
-                                    )
-                                }
-                            } else {
-                                val options = listOf(
-                                    PlaylistSortMode.CUSTOM to R.string.ft_playlist_sort_custom,
-                                    PlaylistSortMode.RECENTLY_UPDATED to R.string.ft_playlist_sort_recent,
-                                    PlaylistSortMode.NAME to R.string.ft_playlist_sort_name,
-                                    PlaylistSortMode.TRACK_COUNT to R.string.ft_playlist_sort_count,
-                                )
-                                options.forEach { (mode, labelRes) ->
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(labelRes)) },
-                                        trailingIcon = if (state.playlistSortMode == mode) {
-                                            { Icon(ClientIcons.Check, null, Modifier.size(18.dp)) }
-                                        } else null,
-                                        onClick = {
-                                            actions.selectPlaylistSort(mode)
-                                            sortMenuOpen = false
-                                        },
-                                        modifier = Modifier.heightIn(min = 48.dp).testTag("library_sort_option_${mode.name}"),
-                                    )
-                                }
-                            }
+                }
+            }
+            Box(
+                Modifier.heightIn(min = FlareTokens.TouchTargetMin)
+                    .clip(CircleShape)
+                    .clickable(enabled = orderEnabled, role = Role.Button) {
+                        if (state.offline.connected) {
+                            actions.dismissLibraryMutationNotice()
+                            editShelf = true
+                        } else {
+                            interaction?.feedback?.invoke(networkRequired)
                         }
                     }
+                    .testTag("edit_shelf"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.heightIn(min = 32.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (orderEnabled) 1f else 0.45f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        stringResource(R.string.ft_listening_shelf_order),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (orderEnabled) 1f else 0.42f),
+                        maxLines = 1,
+                    )
                 }
             }
         },
@@ -2606,8 +2505,8 @@ internal fun ListeningLibraryOverview(
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val useListLayout = maxWidth < 600.dp
             val showEmptyHint = !state.playlistsLoading &&
-                if (useMixedSort) contentEntries.none { !it.isFavorite } else playlists.none { it.kind != "favorite" }
-            val emptyHint = stringResource(if (useMixedSort) R.string.ft_personal_library_empty else R.string.ft_empty_playlists)
+                if (useMixedView) contentEntries.none { !it.isFavorite } else playlists.none { it.kind != "favorite" }
+            val emptyHint = stringResource(if (useMixedView) R.string.ft_personal_library_empty else R.string.ft_empty_playlists)
 
             if (useListLayout) {
                 LazyColumn(
@@ -2629,6 +2528,11 @@ internal fun ListeningLibraryOverview(
                     state.libraryMutationNotice?.let { notice ->
                         item(key = "library-mutation-notice") {
                             Notice(notice, Modifier.padding(horizontal = 16.dp))
+                        }
+                    }
+                    if (showCreatePlaylistCard) {
+                        item(key = "library-create-playlist") {
+                            CreatePlaylistListRow(onClick = onCreatePlaylist)
                         }
                     }
                     items(libraryEntries, key = { it.key }) { item ->
@@ -2671,6 +2575,11 @@ internal fun ListeningLibraryOverview(
                     items(libraryEntries, key = { it.key }) { item ->
                         PlaylistGridCard(item = item, loader = loader)
                     }
+                    if (showCreatePlaylistCard) {
+                        item(key = "library-create-playlist") {
+                            CreatePlaylistGridCard(onClick = onCreatePlaylist)
+                        }
+                    }
                     if (showEmptyHint) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(
@@ -2709,63 +2618,174 @@ internal fun ListeningLibraryOverview(
 }
 
 @Composable
-private fun LibraryKindFilter(filter: LibraryItemKind?, select: (LibraryItemKind?) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val options = listOf(
-        null to R.string.ft_all,
-        LibraryItemKind.PLAYLIST to R.string.ft_library_page,
-        LibraryItemKind.ALBUM to R.string.ft_albums,
-        LibraryItemKind.ARTIST to R.string.ft_listening_artists,
-    )
-    val active = filter != null
+private fun LibraryFilterPill(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
     val pillBg by animateColorAsState(
-        targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
         animationSpec = FlareMotion.fastTween(),
         label = "library_filter_bg",
     )
     val pillFg by animateColorAsState(
-        targetValue = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
         animationSpec = FlareMotion.fastTween(),
         label = "library_filter_fg",
     )
-    Box {
+    Box(
+        Modifier.heightIn(min = FlareTokens.TouchTargetMin)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { this.selected = selected }
+            .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
         Box(
-            Modifier.heightIn(min = FlareTokens.TouchTargetMin)
+            Modifier.heightIn(min = 32.dp)
                 .clip(CircleShape)
-                .clickable(role = Role.Button) { open = true }
-                .semantics { selected = active }
-                .testTag("library_filter_button"),
+                .background(pillBg)
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Row(
-                Modifier.heightIn(min = 32.dp)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = pillFg,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CreatePlaylistListRow(onClick: () -> Unit) {
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
+    val fillColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.24f)
+    val rowInteraction = remember { MutableInteractionSource() }
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = 72.dp)
+            .flarePressScale(pressedScale = 0.98f, interactionSource = rowInteraction)
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .testTag("create_playlist")
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(58.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(fillColor)
+                .drawBehind {
+                    val strokePx = 1.5.dp.toPx()
+                    val radiusPx = 10.dp.toPx()
+                    drawRoundRect(
+                        color = borderColor,
+                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        style = Stroke(
+                            width = strokePx,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f),
+                        ),
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.size(30.dp)
                     .clip(CircleShape)
-                    .background(pillBg)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    stringResource(options.first { it.first == filter }.second),
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = pillFg,
-                    maxLines = 1,
-                )
-                Icon(ClientIcons.ChevronDown, null, Modifier.size(15.dp), tint = pillFg)
-            }
-        }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            options.forEach { (kind, label) ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(label)) },
-                    trailingIcon = if (filter == kind) ({ Icon(ClientIcons.Check, null) }) else null,
-                    onClick = { select(kind); open = false },
-                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin)
-                        .testTag("library_filter_${kind?.wire ?: "all"}"),
+                Icon(
+                    ClientIcons.Plus,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary,
                 )
             }
         }
+        Spacer(Modifier.width(14.dp))
+        Text(
+            text = stringResource(R.string.ft_listening_create_playlist),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun CreatePlaylistGridCard(onClick: () -> Unit) {
+    val borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
+    val fillColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.22f)
+    val cardInteraction = remember { MutableInteractionSource() }
+    Column(
+        Modifier.fillMaxWidth()
+            .flarePressScale(pressedScale = 0.97f, interactionSource = cardInteraction)
+            .clickable(
+                interactionSource = cardInteraction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .testTag("create_playlist"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(
+            Modifier.fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(fillColor)
+                .drawBehind {
+                    val strokePx = 1.8.dp.toPx()
+                    val radiusPx = 14.dp.toPx()
+                    drawRoundRect(
+                        color = borderColor,
+                        topLeft = Offset(strokePx / 2f, strokePx / 2f),
+                        size = Size(size.width - strokePx, size.height - strokePx),
+                        cornerRadius = CornerRadius(radiusPx, radiusPx),
+                        style = Stroke(
+                            width = strokePx,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f), 0f),
+                        ),
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier.size(48.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    ClientIcons.Plus,
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = stringResource(R.string.ft_listening_create_playlist),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
     }
 }
 
@@ -2782,17 +2802,7 @@ private fun PlaylistListRow(
             .padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        PlaylistCoverArt(
-            name = item.name,
-            customCoverUrl = item.customCoverUrl,
-            previewCovers = item.previewCovers,
-            isFavorite = item.isFavorite,
-            isDownloaded = item.isDownloaded,
-            loader = loader,
-            modifier = Modifier.size(58.dp),
-            radius = if (item.kind == LibraryItemKind.ARTIST) 29.dp else 10.dp,
-            fallbackIcon = libraryItemIcon(item.kind),
-        )
+        LibraryRowArtwork(item, loader, Modifier.size(58.dp), 58.dp, 10.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -2848,17 +2858,7 @@ private fun PlaylistGridCard(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
-            PlaylistCoverArt(
-                name = item.name,
-                customCoverUrl = item.customCoverUrl,
-                previewCovers = item.previewCovers,
-                isFavorite = item.isFavorite,
-                isDownloaded = item.isDownloaded,
-                loader = loader,
-                modifier = Modifier.fillMaxSize(),
-                radius = if (item.kind == LibraryItemKind.ARTIST) 240.dp else 14.dp,
-                fallbackIcon = libraryItemIcon(item.kind),
-            )
+            LibraryRowArtwork(item, loader, Modifier.fillMaxSize(), 152.dp, 14.dp)
             if (item.onMore != null && item.moreTag != null) {
                 IconButton(
                     onClick = item.onMore,
@@ -2898,6 +2898,25 @@ private fun PlaylistGridCard(
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+        )
+    }
+}
+
+@Composable
+private fun LibraryRowArtwork(item: LibraryRowModel, loader: ImageLoader?, modifier: Modifier, size: Dp, radius: Dp) {
+    if (item.artist != null) {
+        ArtistAvatar(item.artist, loader, modifier, size, 34.dp)
+    } else {
+        PlaylistCoverArt(
+            name = item.name,
+            customCoverUrl = item.customCoverUrl,
+            previewCovers = item.previewCovers,
+            isFavorite = item.isFavorite,
+            isDownloaded = item.isDownloaded,
+            loader = loader,
+            modifier = modifier,
+            radius = radius,
+            fallbackIcon = libraryItemIcon(item.kind),
         )
     }
 }
@@ -3064,7 +3083,12 @@ private fun ListeningShelfOrderSheet(
                         submitted = state.libraryMutationVersion
                         onSave(draft, baseRevision)
                     },
-                ) { Text(stringResource(R.string.ft_listening_save)) }
+                ) {
+                    InlineBusyButtonContent(
+                        busy = state.libraryMutationBusy,
+                        label = stringResource(R.string.ft_listening_save),
+                    )
+                }
             }
         }
     }

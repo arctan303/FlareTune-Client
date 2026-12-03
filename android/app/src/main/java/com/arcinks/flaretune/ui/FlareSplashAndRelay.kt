@@ -16,7 +16,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,23 +36,27 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
@@ -85,14 +88,12 @@ internal val SplashBrandWhite = Color(0xFFFAFAFA)
 internal val SplashBrandCharcoal = Color(0xFF18181B)
 
 internal const val SPLASH_THEME_BRIDGE_MS = 160
-internal const val SPLASH_SYSTEM_REMOVAL_TIMEOUT_MS = 180L
 internal const val SPLASH_ENTER_MS = 150
 internal const val SPLASH_EXIT_MS = 220
 private const val SPLASH_REDUCED_MOTION_EXIT_MS = 150
 private const val SPLASH_RESTORING_LABEL_DELAY_MS = 240L
-private const val SPLASH_SETTLE_FRAME_MAX_NS = 45_000_000L
-private const val SPLASH_SETTLE_BUDGET_NS = 320_000_000L
-private const val SPLASH_SETTLE_MAX_FRAMES = 24
+private const val SPLASH_DESTINATION_DRAW_TIMEOUT_MS = 160L
+private const val SPLASH_BREATH_HALF_CYCLE_MS = 700
 
 private data class CubicSegment(
     val x0: Float,
@@ -123,6 +124,7 @@ data class SplashHandoffMetrics(
     val iconHeightPx: Int,
     val centerXInWindow: Float,
     val centerYInWindow: Float,
+    val iconBitmap: ImageBitmap? = null,
 )
 
 /**
@@ -273,17 +275,19 @@ internal fun LoginAvatarBadge(
 
 /**
  * Lightweight hardware-composited cold-open & account-switch splash overlay:
- * 1) Pixel-locked handoff from Android 12+ system splash using `ic_splash_brand` directly,
+ * 1) Pixel-locked handoff from Android 12+ using its icon pixels and placement,
  *    with system-removal synchronized 160ms system-theme -> App-theme color bridge.
  * 2) For account switches (`splashNonce > 0`), softly fades in (`150ms`) and reveals
  *    `R.string.ft_restoring` below the emblem if restoration exceeds `240ms`.
+ *    Cold launches can breathe softly while waiting, without changing the emblem bounds.
  * 3) Plays a pure alpha fade-out (`220ms`, or `150ms` under reduced motion) with zero scaling or
- *    rotation once destination layout settles.
+ *    rotation after the destination draws.
  */
 @Composable
 internal fun ColdOpenSplashOverlay(
     state: ClientUiState,
     handoff: SplashHandoffMetrics?,
+    destinationDrawn: Boolean,
     systemSplashRemoved: Boolean = true,
     onFirstFrameDrawn: (Boolean) -> Unit = {},
     onFinished: () -> Unit,
@@ -322,16 +326,18 @@ internal fun ColdOpenSplashOverlay(
     var bridgeFromEmblem by remember { mutableStateOf(initialEmblemColor) }
     var bridgeToEmblem by remember { mutableStateOf(initialEmblemColor) }
     val themeBridgeAnim = remember { Animatable(1f) }
-    var handoffGateReleased by remember { mutableStateOf(!isColdOpen || systemSplashRemoved) }
+    val handoffGateReleased = !isColdOpen || systemSplashRemoved
 
     val enterAnim = remember(isColdOpen, animatorsEnabled) {
         Animatable(if (!isColdOpen && animatorsEnabled) 0f else 1f)
     }
     val exitAnim = remember { Animatable(0f) }
+    val loadingEmblemAlpha = remember { Animatable(1f) }
     var showRestoringLabel by remember { mutableStateOf(false) }
 
-    val latestState by rememberUpdatedState(state)
-    val latestSystemSplashRemoved by rememberUpdatedState(systemSplashRemoved)
+    val latestHandoffGateReleased by rememberUpdatedState(handoffGateReleased)
+    val latestScreen by rememberUpdatedState(state.screen)
+    val latestDestinationDrawn by rememberUpdatedState(destinationDrawn)
     val latestOnFirstFrameDrawn by rememberUpdatedState(onFirstFrameDrawn)
     val latestOnFinished by rememberUpdatedState(onFinished)
 
@@ -345,7 +351,7 @@ internal fun ColdOpenSplashOverlay(
     val notifiedDraws = remember { BooleanArray(2) }
 
     // Reactive cross-theme color bridge: stays locked to exact system splash colors until the
-    // Android 12+ SplashScreenView is removed (or gate timeout), then smoothly bridges in 160ms
+    // Android 12+ SplashScreenView is removed, then smoothly bridges in 160ms
     // and also smoothly handles any late themeMode changes.
     LaunchedEffect(isColdOpen, handoffGateReleased, targetScrimColor, targetEmblemColor) {
         if (isColdOpen && !handoffGateReleased) return@LaunchedEffect
@@ -372,6 +378,19 @@ internal fun ColdOpenSplashOverlay(
         }
     }
 
+    LaunchedEffect(isColdOpen, handoffGateReleased, state.screen, animatorsEnabled) {
+        if (!isColdOpen || !handoffGateReleased || state.screen != ClientScreen.RESTORING || !animatorsEnabled) {
+            return@LaunchedEffect
+        }
+        val spec = tween<Float>(SPLASH_BREATH_HALF_CYCLE_MS, easing = FastOutSlowInEasing)
+        while (true) {
+            // Avoid spinning if the system turns animation duration to zero mid-restore.
+            withFrameNanos { }
+            loadingEmblemAlpha.animateTo(0.86f, spec)
+            loadingEmblemAlpha.animateTo(1f, spec)
+        }
+    }
+
     LaunchedEffect(Unit) {
         try {
             // Frame 0 draws pixel-locked system splash geometry & colors before any clock advances.
@@ -391,46 +410,12 @@ internal fun ColdOpenSplashOverlay(
                 null
             }
 
-            // Wait for Android 12+ SplashScreenView removal before starting color bridge & exit
-            // so the system splash never lifts onto an already-shifted color or fading emblem.
-            if (isColdOpen && !latestSystemSplashRemoved) {
-                withTimeoutOrNull(SPLASH_SYSTEM_REMOVAL_TIMEOUT_MS) {
-                    snapshotFlow { latestSystemSplashRemoved }.first { it }
-                }
-            }
-            handoffGateReleased = true
-
-            // Keep splash calm behind the scrim while session restore finishes, then let the
-            // newly mounted destination complete its heavy first layout pass before fading out.
-            if (latestState.screen == ClientScreen.RESTORING) {
-                snapshotFlow { latestState.screen }.first { it != ClientScreen.RESTORING }
-            }
+            snapshotFlow { latestHandoffGateReleased && latestScreen != ClientScreen.RESTORING }.first { it }
             enterJob?.join()
 
-            // Bounded settle barrier: wait for 2 consecutive clean frames (<= 45ms) so first-frame
-            // composition/layout spikes never collide with the exit fade.
-            var settleStartNanos = 0L
-            var prevFrameNanos = 0L
-            var cleanFrames = 0
-            var totalFrames = 0
-            while (cleanFrames < 2 && totalFrames < SPLASH_SETTLE_MAX_FRAMES) {
-                withFrameNanos { frameNanos ->
-                    if (settleStartNanos == 0L) {
-                        settleStartNanos = frameNanos
-                    } else {
-                        val dt = frameNanos - prevFrameNanos
-                        if (dt in 1L..SPLASH_SETTLE_FRAME_MAX_NS) {
-                            cleanFrames++
-                        } else {
-                            cleanFrames = 0
-                        }
-                    }
-                    prevFrameNanos = frameNanos
-                    totalFrames++
-                }
-                if (settleStartNanos != 0L && prevFrameNanos - settleStartNanos >= SPLASH_SETTLE_BUDGET_NS) {
-                    break
-                }
+            // Wait for real pixels beneath the scrim, with a fallback for interrupted drawing.
+            withTimeoutOrNull(SPLASH_DESTINATION_DRAW_TIMEOUT_MS) {
+                snapshotFlow { latestDestinationDrawn }.first { it }
             }
 
             exitAnim.animateTo(
@@ -445,9 +430,8 @@ internal fun ColdOpenSplashOverlay(
         }
     }
 
-    // Matches AOSP's 240dp non-adaptive splash icon box (no background circle) so fallback
-    // handoff never oversizes and then shrinks when real SplashScreenView metrics arrive.
-    val fallbackEmblemBasePx = with(density) { 240.dp.toPx() }
+    // Android's icon box without an icon background is 300dp.
+    val fallbackEmblemBasePx = with(density) { (if (isColdOpen) 300.dp else 240.dp).toPx() }
     val blockUnderlyingInput by remember { derivedStateOf { exitAnim.value < 0.08f } }
     val showEmblem = !isColdOpen || handoff != null || handoffGateReleased
     val restoringLabelAlpha by animateFloatAsState(
@@ -507,7 +491,7 @@ internal fun ColdOpenSplashOverlay(
                 },
         )
 
-        // 2) Fixed-size pixel-locked brand emblem rendered directly from ic_splash_brand.
+        // 2) Keep the system emblem fixed independently of the loading and exit fades.
         if (showEmblem) {
             val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
             val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -521,21 +505,25 @@ internal fun ColdOpenSplashOverlay(
             val emblemHeightDp = with(density) { emblemHeightPx.toDp() }
             val bridgeT = themeBridgeAnim.value.coerceIn(0f, 1f)
             val emblemColor = lerpColor(bridgeFromEmblem, bridgeToEmblem, bridgeT)
+            val systemPainter = remember(handoff?.iconBitmap) { handoff?.iconBitmap?.let { BitmapPainter(it) } }
+            val emblemPainter = systemPainter ?: painterResource(R.drawable.ic_splash_brand)
 
-            Image(
-                painter = painterResource(R.drawable.ic_splash_brand),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                colorFilter = ColorFilter.tint(emblemColor),
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
+                    .align(AbsoluteAlignment.TopLeft)
                     .size(width = emblemWidthDp, height = emblemHeightDp)
                     .graphicsLayer {
-                        val enterAlpha = enterAnim.value.coerceIn(0f, 1f)
-                        val exitFrame = SplashExitMath.evaluate(exitAnim.value)
                         translationX = emblemCenterX - emblemWidthPx / 2f
                         translationY = emblemCenterY - emblemHeightPx / 2f
-                        alpha = enterAlpha * exitFrame.emblemAlpha
+                    }
+                    .drawBehind {
+                        val enterAlpha = enterAnim.value.coerceIn(0f, 1f)
+                        val exitFrame = SplashExitMath.evaluate(exitAnim.value)
+                        val opacity = enterAlpha * loadingEmblemAlpha.value * exitFrame.emblemAlpha
+                        val paintSize = if (systemPainter != null) size else Size(size.minDimension, size.minDimension)
+                        translate((size.width - paintSize.width) / 2f, (size.height - paintSize.height) / 2f) {
+                            with(emblemPainter) { draw(paintSize, opacity, ColorFilter.tint(emblemColor)) }
+                        }
                     },
             )
 

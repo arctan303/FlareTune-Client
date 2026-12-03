@@ -10,6 +10,8 @@ import com.arcinks.flaretune.data.AppLanguage
 import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.data.AppUpdateError
 import com.arcinks.flaretune.data.AppUpdateRelease
+import com.arcinks.flaretune.data.ApiFailure
+import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.PlayedCollectionType
 import com.arcinks.flaretune.data.SearchEntity
@@ -32,6 +34,14 @@ enum class AppUpdateStatus {
     INSTALL_PERMISSION_REQUIRED,
     FAILED,
 }
+
+data class LyricCandidateSession(
+    val songId: String,
+    val query: LyricSearchQuery,
+    val workspace: LyricWorkspace,
+    val results: LyricCandidateSearchResult,
+    internal val ownerGeneration: Long,
+)
 
 data class AppUpdateState(
     val currentVersion: String = "",
@@ -171,6 +181,8 @@ data class ClientUiState(
     val albumSearchHasMore: Boolean = false,
     val albumSearchNotice: ClientNotice? = null,
     val artistAlbums: List<Album> = emptyList(),
+    val artistAliases: List<Artist> = emptyList(),
+    val artistLinks: Map<String, String> = emptyMap(),
     val artistAlbumsLoading: Boolean = false,
     val artistAlbumsLoadingMore: Boolean = false,
     val artistAlbumsHasMore: Boolean = false,
@@ -445,6 +457,11 @@ interface ClientActions {
     fun refreshArtists(query: String = "") {}
     fun loadMoreArtists() {}
     fun openArtist(artist: Artist) {}
+    suspend fun loadArtistPhoto(artistId: String): ArtistPhoto? = null
+    suspend fun loadArtistLinks(query: String): ArtistLinkIndex = error("Artist links unavailable")
+    suspend fun previewArtistLink(artistId: String): List<Song> = emptyList()
+    suspend fun saveArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex =
+        error("Artist links unavailable")
     fun closeArtist() {}
     fun loadMoreArtistSongs() {}
     fun refreshPlayStats() {}
@@ -476,6 +493,17 @@ interface ClientActions {
     fun toggleTranslation() {}
     fun setTranslationEnabled(enabled: Boolean) {}
     fun retryLyrics() {}
+    suspend fun refreshPublishedLyrics(song: Song): Boolean = throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)
+    suspend fun rescrapeLyrics(song: Song): Boolean = throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)
+    suspend fun searchLyricCandidates(song: Song, query: LyricSearchQuery): LyricCandidateSession =
+        throw ApiFailure(Failure.REQUEST)
+    suspend fun inspectLyricCandidates(
+        song: Song,
+        session: LyricCandidateSession,
+        candidates: List<LyricCandidate>,
+    ): Map<LyricCandidate, Result<LyricCandidatePreview>> = throw ApiFailure(Failure.REQUEST)
+    suspend fun applyLyricCandidate(song: Song, session: LyricCandidateSession, candidate: LyricCandidate): Boolean =
+        throw ApiFailure(Failure.REQUEST)
     fun requestLyricTranslation() {}
     suspend fun loadLyricTimeline(song: Song): LyricTimeline =
         throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)

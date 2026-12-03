@@ -85,7 +85,6 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.PlayedCollectionType
 import com.arcinks.flaretune.model.AvailabilityStatus
@@ -281,6 +280,7 @@ internal fun FlareModalSheet(
     modifier: Modifier = Modifier,
     sheetGesturesEnabled: Boolean = true,
     dismissHandle: FlareSheetDismissHandle? = null,
+    blockDismiss: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -323,6 +323,9 @@ internal fun FlareModalSheet(
         onDismissRequest = { if (!dismissing) latestOnDismiss() },
         sheetState = sheetState,
         sheetGesturesEnabled = sheetGesturesEnabled,
+        properties = if (blockDismiss) {
+            ModalBottomSheetProperties(shouldDismissOnBackPress = false, shouldDismissOnClickOutside = false)
+        } else ModalBottomSheetDefaults.properties,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
@@ -631,7 +634,7 @@ internal fun PlaylistCoverArt(
             }
             loader != null && !customCoverUrl.isNullOrBlank() -> {
                 val customReq = rememberCoverImageRequestPx(customCoverUrl, loader, PlayerPrewarmArtworkPx)
-                AsyncImage(
+                SessionArtwork(
                     model = customReq,
                     imageLoader = loader,
                     contentDescription = name,
@@ -646,18 +649,18 @@ internal fun PlaylistCoverArt(
                 val tile3 = rememberCoverImageRequestPx(validPreviews[3], loader, ThumbArtworkPx)
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        AsyncImage(tile0, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
-                        AsyncImage(tile1, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        SessionArtwork(tile0, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        SessionArtwork(tile1, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
                     }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        AsyncImage(tile2, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
-                        AsyncImage(tile3, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        SessionArtwork(tile2, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        SessionArtwork(tile3, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
                     }
                 }
             }
             loader != null && validPreviews.isNotEmpty() -> {
                 val firstReq = rememberCoverImageRequestPx(validPreviews.first(), loader, PlayerPrewarmArtworkPx)
-                AsyncImage(
+                SessionArtwork(
                     model = firstReq,
                     imageLoader = loader,
                     contentDescription = name,
@@ -1523,7 +1526,7 @@ internal fun PlayHistoryPage(
                                         Icon(ClientIcons.Artist, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         val artistCoverReq = rememberCoverImageRequest(cover, loader, 48.dp)
                                         if (artistCoverReq != null && loader != null) {
-                                            AsyncImage(
+                                            SessionArtwork(
                                                 model = artistCoverReq,
                                                 contentDescription = null,
                                                 imageLoader = loader,

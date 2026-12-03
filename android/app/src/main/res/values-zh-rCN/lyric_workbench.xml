@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_lyric_workbench_title">歌词工作台</string>
+    <string name="ft_lyric_workbench_search">搜索歌词</string>
+    <string name="ft_lyric_workbench_preview">歌词预览</string>
+    <string name="ft_lyric_workbench_song">歌名</string>
+    <string name="ft_lyric_workbench_searching">正在搜索…</string>
+    <string name="ft_lyric_workbench_checking">正在检查候选…</string>
+    <string name="ft_lyric_workbench_search_failed">无法搜索歌词。</string>
+    <string name="ft_lyric_workbench_partial">部分来源不可用，结果可能不完整。</string>
+    <string name="ft_lyric_workbench_empty">没有找到匹配的歌词。</string>
+    <string name="ft_lyric_workbench_unchecked">待检查</string>
+    <string name="ft_lyric_workbench_apply">使用这版</string>
+    <string name="ft_lyric_workbench_apply_failed">无法保存选中的歌词，请重试。</string>
+    <string name="ft_lyric_workbench_gone">这份歌词已不可用，请重新搜索。</string>
+    <string name="ft_lyric_workbench_conflict">录音或已保存的歌词已变更，请重新搜索。</string>
+    <string name="ft_lyric_workbench_score">%1$d / 25 分</string>
+    <string name="ft_lyric_workbench_points">版本 %1$d · 时间轴 %2$d · 译文 +%3$d</string>
+    <string name="ft_lyric_workbench_ineligible">不参与自动选择</string>
+    <string name="ft_lyric_workbench_drift">时间轴在歌曲中逐渐偏离。</string>
+    <string name="ft_lyric_workbench_mismatch">录音版本不匹配。</string>
+    <string name="ft_lyric_workbench_insufficient">自动选择所需的证据不足。</string>
+    <string name="ft_lyric_workbench_search_score">评分参考修改后的搜索词。</string>
+    <string name="ft_lyric_workbench_word">逐字</string>
+    <string name="ft_lyric_workbench_line">逐行</string>
+    <string name="ft_lyric_workbench_plain">无时间轴</string>
+    <string name="ft_lyric_workbench_translation">%1$s译文</string>
+    <string name="ft_lyric_workbench_no_translation">无译文</string>
+    <string name="ft_lyric_workbench_unknown_translation">译文语言未知</string>
+    <string name="ft_lyric_workbench_custom_source">自定义歌词源</string>
+    <string name="ft_lyric_workbench_check_more">继续检查</string>
+    <string name="ft_lyric_workbench_check_failed">检查失败</string>
+</resources>

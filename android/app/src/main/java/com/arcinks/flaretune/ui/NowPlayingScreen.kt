@@ -74,6 +74,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -187,7 +188,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.core.os.ConfigurationCompat
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.arcinks.flaretune.R
@@ -195,6 +195,7 @@ import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.LyricLine
 import com.arcinks.flaretune.model.LyricState
 import com.arcinks.flaretune.model.LyricStatus
+import com.arcinks.flaretune.model.LyricTimelineSave
 import com.arcinks.flaretune.model.LyricTranslationStatus
 import com.arcinks.flaretune.model.LyricWord
 import com.arcinks.flaretune.model.Song
@@ -345,6 +346,8 @@ internal fun resolveUnifiedTranslationButtonMode(lyricState: LyricState): Unifie
  * - Animated playing/paused cover scale & phone Song <-> Lyrics view toggle
  * - Streamlined dotless progress/volume tracks and 5-button transport row
  */
+private enum class PlayerBottomMode { TRANSPORT, LYRIC_TIMELINE, LYRIC_WORKBENCH }
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun NowPlayingScreen(
@@ -353,6 +356,7 @@ internal fun NowPlayingScreen(
     translationEnabled: Boolean = false,
     translationNotice: ClientNotice? = null,
     keepScreenOnEnabled: Boolean = true,
+    online: Boolean = true,
     actions: ClientActions,
     imageLoader: ImageLoader?,
     onClose: () -> Unit,
@@ -368,8 +372,68 @@ internal fun NowPlayingScreen(
     mobileLyricsMode: Boolean = false,
     onMobileLyricsModeChange: ((Boolean) -> Unit)? = null,
     sheetVisible: Boolean = true,
+    lyricTimelineActive: Boolean = false,
+    onDismissLyricTimeline: () -> Unit = {},
+    onSavedLyricTimeline: (LyricTimelineSave) -> Unit = {},
+    lyricWorkbenchActive: Boolean = false,
+    onDismissLyricWorkbench: () -> Unit = {},
+    onSavedLyricWorkbench: (Boolean) -> Unit = {},
 ) {
     val song = state.current ?: return
+    var lyricPreviewOffsetMs by remember(song.id, lyricTimelineActive) { mutableIntStateOf(0) }
+    val activePreviewOffsetMs = if (lyricTimelineActive) lyricPreviewOffsetMs else 0
+    var workbenchPreview by remember(song.id, lyricWorkbenchActive) {
+        mutableStateOf<LyricWorkbenchPreviewState>(LyricWorkbenchPreviewState.None)
+    }
+    val activeWorkbenchPreview = if (lyricWorkbenchActive) workbenchPreview else LyricWorkbenchPreviewState.None
+    var workbenchPreviewTranslationEnabled by remember(song.id, lyricWorkbenchActive) { mutableStateOf(true) }
+    val effectiveLyricState = when (val preview = activeWorkbenchPreview) {
+        LyricWorkbenchPreviewState.None -> lyricState
+        is LyricWorkbenchPreviewState.Loading -> LyricState(
+            songId = "${song.id}#wb:${preview.candidateKey}",
+            status = LyricStatus.LOADING,
+        )
+        is LyricWorkbenchPreviewState.Failed -> LyricState(
+            songId = "${song.id}#wb:${preview.candidateKey}",
+            status = LyricStatus.FAILED,
+        )
+        is LyricWorkbenchPreviewState.Ready -> LyricState(
+            songId = "${song.id}#wb:${preview.candidateKey}",
+            status = if (preview.preview.lines.isEmpty()) LyricStatus.EMPTY else LyricStatus.READY,
+            lines = preview.preview.lines,
+            activeLyricIndex = -1,
+            translationState = if (preview.preview.translationAvailable) {
+                LyricTranslationStatus.READY
+            } else {
+                LyricTranslationStatus.UNAVAILABLE
+            },
+            translationSupported = false,
+            syncMode = preview.preview.syncMode,
+            translationLanguage = preview.preview.translationLanguage,
+            translationTargetLanguage = lyricState.translationTargetLanguage,
+            interludes = preview.preview.interludes,
+        )
+    }
+    val isPreviewingCandidate = activeWorkbenchPreview is LyricWorkbenchPreviewState.Ready
+    val effectiveTranslationEnabled = if (isPreviewingCandidate) {
+        workbenchPreviewTranslationEnabled
+    } else {
+        translationEnabled
+    }
+    val effectiveTranslationNotice = if (activeWorkbenchPreview == LyricWorkbenchPreviewState.None) {
+        translationNotice
+    } else {
+        null
+    }
+    val effectiveOnRetryLyrics: () -> Unit = when (val preview = activeWorkbenchPreview) {
+        is LyricWorkbenchPreviewState.Failed -> preview.onRetry
+        else -> actions::retryLyrics
+    }
+    val effectiveOnSetTranslationEnabled: (Boolean) -> Unit = if (isPreviewingCandidate) {
+        { workbenchPreviewTranslationEnabled = it }
+    } else {
+        actions::setTranslationEnabled
+    }
     var fallbackMobilePane by rememberSaveable { mutableStateOf(ClassicMobilePane.SONG) }
     val mobilePane = if (onMobileLyricsModeChange != null) {
         if (mobileLyricsMode) ClassicMobilePane.LYRICS else ClassicMobilePane.SONG
@@ -594,7 +658,12 @@ internal fun NowPlayingScreen(
             val screenMaxWidth = maxWidth
             val screenMaxHeight = maxHeight
             val twoColumns = screenMaxWidth >= 1000.dp || (screenMaxWidth >= 600.dp && screenMaxWidth > screenMaxHeight * 1.1f)
-            BackHandler(enabled = sheetVisible && !twoColumns && mobilePane == ClassicMobilePane.LYRICS) {
+            LaunchedEffect(lyricTimelineActive, twoColumns) {
+                if (lyricTimelineActive && !twoColumns) {
+                    setMobilePane(ClassicMobilePane.LYRICS)
+                }
+            }
+            BackHandler(enabled = sheetVisible && !lyricTimelineActive && !twoColumns && mobilePane == ClassicMobilePane.LYRICS) {
                 setMobilePane(ClassicMobilePane.SONG)
             }
             val bodyHeight = (screenMaxHeight - ClassicDragHeaderHeight).coerceAtLeast(0.dp)
@@ -695,20 +764,22 @@ internal fun NowPlayingScreen(
                             {
                                 ClassicLyricsViewport(
                                     song = song,
-                                    lyricState = lyricState,
-                                    translationEnabled = translationEnabled,
-                                    translationNotice = translationNotice,
+                                    lyricState = effectiveLyricState,
+                                    translationEnabled = effectiveTranslationEnabled,
+                                    translationNotice = effectiveTranslationNotice,
                                     playbackPositionMs = state.positionMs,
                                     playing = state.playing && isMotionActive,
                                     buffering = state.buffering,
                                     twoColumns = true,
                                     onSeekTo = actions::seekTo,
-                                    onRetry = actions::retryLyrics,
-                                    onSetTranslationEnabled = actions::setTranslationEnabled,
+                                    onRetry = effectiveOnRetryLyrics,
+                                    onSetTranslationEnabled = effectiveOnSetTranslationEnabled,
                                     onTranslate = actions::requestLyricTranslation,
                                     trackDirection = trackDirection,
                                     lyricScale = metrics.lyricScale,
                                     controlScale = metrics.controlScale,
+                                    previewOffsetMs = activePreviewOffsetMs,
+                                    computeActiveFromPosition = isPreviewingCandidate,
                                     modifier = Modifier
                                         .widthIn(max = (artSize * 1.38f).coerceAtLeast(440.dp))
                                         .fillMaxWidth()
@@ -748,9 +819,14 @@ internal fun NowPlayingScreen(
                         }
                     }
                 } else {
-                    val translationMode = resolveUnifiedTranslationButtonMode(lyricState)
+                    val translationMode = resolveUnifiedTranslationButtonMode(effectiveLyricState)
                     val useCompactTransport = bodyHeight < 400.dp
                     val stageMinCompactHeight = 260.dp
+                    val bottomMode = when {
+                        lyricWorkbenchActive -> PlayerBottomMode.LYRIC_WORKBENCH
+                        lyricTimelineActive -> PlayerBottomMode.LYRIC_TIMELINE
+                        else -> PlayerBottomMode.TRANSPORT
+                    }
                     Layout(
                         modifier = Modifier.width(metrics.contentWidth),
                         contents = listOf(
@@ -769,15 +845,17 @@ internal fun NowPlayingScreen(
                                         if (pane == ClassicMobilePane.LYRICS) {
                                             ClassicMobileLyricsStage(
                                                 song = song,
-                                                lyricState = lyricState,
-                                                translationEnabled = translationEnabled,
-                                                translationNotice = translationNotice,
+                                                lyricState = effectiveLyricState,
+                                                translationEnabled = effectiveTranslationEnabled,
+                                                translationNotice = effectiveTranslationNotice,
                                                 translationMode = translationMode,
                                                 playbackPositionMs = state.positionMs,
                                                 playing = state.playing && isMotionActive,
                                                 buffering = state.buffering,
                                                 imageLoader = imageLoader,
                                                 actions = actions,
+                                                onRetryLyrics = effectiveOnRetryLyrics,
+                                                onSetTranslationEnabled = effectiveOnSetTranslationEnabled,
                                                 onBackToArtwork = { setMobilePane(ClassicMobilePane.SONG) },
                                                 sharedTransitionScope = sharedScope,
                                                 animatedVisibilityScope = animatedScope,
@@ -790,6 +868,8 @@ internal fun NowPlayingScreen(
                                                 lyricScale = metrics.lyricScale,
                                                 controlScale = metrics.controlScale,
                                                 interactionEnabled = sheetVisible,
+                                                previewOffsetMs = activePreviewOffsetMs,
+                                                computeActiveFromPosition = isPreviewingCandidate,
                                             )
                                         } else {
                                             ClassicMobileSongStage(
@@ -814,15 +894,58 @@ internal fun NowPlayingScreen(
                                 }
                             },
                             {
-                                ClassicPlayerTransportPanel(
-                                    state = state,
-                                    actions = actions,
-                                    onQueue = onQueue,
-                                    compactVertical = useCompactTransport,
-                                    controlScale = metrics.controlScale,
-                                    onTrackDirectionHint = directionTracker::notifyDirection,
-                                    modifier = Modifier.fillMaxWidth().then(revealModifier),
-                                )
+                                AnimatedContent(
+                                    targetState = bottomMode,
+                                    transitionSpec = {
+                                        (fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 3 }) togetherWith
+                                            (fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 3 })
+                                    },
+                                    label = "classic_mobile_bottom_slot",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (lyricWorkbenchActive) Modifier.imePadding() else Modifier)
+                                        .then(revealModifier),
+                                ) { mode ->
+                                    when (mode) {
+                                        PlayerBottomMode.LYRIC_WORKBENCH -> {
+                                            LyricWorkbenchBar(
+                                                song = song,
+                                                online = online,
+                                                playing = state.playing || state.buffering,
+                                                onTogglePlay = actions::togglePlay,
+                                                actions = actions,
+                                                onPreviewStateChange = { workbenchPreview = it },
+                                                onDismiss = onDismissLyricWorkbench,
+                                                onSaved = onSavedLyricWorkbench,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        PlayerBottomMode.LYRIC_TIMELINE -> {
+                                            LyricTimelineBar(
+                                                song = song,
+                                                playing = state.playing || state.buffering,
+                                                onTogglePlay = actions::togglePlay,
+                                                load = { actions.loadLyricTimeline(song) },
+                                                save = { delta, etag -> actions.saveLyricTimeline(song, delta, etag) },
+                                                onPreviewDeltaChange = { lyricPreviewOffsetMs = it },
+                                                onDismiss = onDismissLyricTimeline,
+                                                onSaved = onSavedLyricTimeline,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        PlayerBottomMode.TRANSPORT -> {
+                                            ClassicPlayerTransportPanel(
+                                                state = state,
+                                                actions = actions,
+                                                onQueue = onQueue,
+                                                compactVertical = useCompactTransport,
+                                                controlScale = metrics.controlScale,
+                                                onTrackDirectionHint = directionTracker::notifyDirection,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
                             },
                         ),
                     ) { measurables, constraints ->
@@ -845,6 +968,47 @@ internal fun NowPlayingScreen(
                     }
                 }
             }
+            AnimatedVisibility(
+                visible = twoColumns && lyricTimelineActive,
+                enter = slideInVertically(tween(240, easing = FlareMotion.StandardDecelerate)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { it } + fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                label = "wide_lyric_timeline_bar",
+            ) {
+                LyricTimelineBar(
+                    song = song,
+                    playing = state.playing || state.buffering,
+                    onTogglePlay = actions::togglePlay,
+                    load = { actions.loadLyricTimeline(song) },
+                    save = { delta, etag -> actions.saveLyricTimeline(song, delta, etag) },
+                    onPreviewDeltaChange = { lyricPreviewOffsetMs = it },
+                    onDismiss = onDismissLyricTimeline,
+                    onSaved = onSavedLyricTimeline,
+                )
+            }
+            AnimatedVisibility(
+                visible = twoColumns && lyricWorkbenchActive,
+                enter = slideInVertically(tween(240, easing = FlareMotion.StandardDecelerate)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { it } + fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .imePadding()
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                label = "wide_lyric_workbench_bar",
+            ) {
+                LyricWorkbenchBar(
+                    song = song,
+                    online = online,
+                    playing = state.playing || state.buffering,
+                    onTogglePlay = actions::togglePlay,
+                    actions = actions,
+                    onPreviewStateChange = { workbenchPreview = it },
+                    onDismiss = onDismissLyricWorkbench,
+                    onSaved = onSavedLyricWorkbench,
+                )
+            }
         }
     }
 }
@@ -862,6 +1026,8 @@ private fun ClassicMobileLyricsStage(
     buffering: Boolean,
     imageLoader: ImageLoader?,
     actions: ClientActions,
+    onRetryLyrics: () -> Unit = actions::retryLyrics,
+    onSetTranslationEnabled: (Boolean) -> Unit = actions::setTranslationEnabled,
     onBackToArtwork: () -> Unit,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
@@ -874,6 +1040,8 @@ private fun ClassicMobileLyricsStage(
     lyricScale: Float = 1f,
     controlScale: Float = 1f,
     interactionEnabled: Boolean = true,
+    previewOffsetMs: Int = 0,
+    computeActiveFromPosition: Boolean = false,
 ) {
     Column(Modifier.fillMaxSize()) {
         ClassicLyricsTopRow(
@@ -883,7 +1051,7 @@ private fun ClassicMobileLyricsStage(
             translationMode = translationMode,
             translationEnabled = translationEnabled,
             targetLanguage = lyricState.translationTargetLanguage,
-            onSetTranslationEnabled = actions::setTranslationEnabled,
+            onSetTranslationEnabled = onSetTranslationEnabled,
             onTranslate = actions::requestLyricTranslation,
             trackDirection = trackDirection,
             sharedTransitionScope = sharedTransitionScope,
@@ -906,13 +1074,15 @@ private fun ClassicMobileLyricsStage(
             buffering = buffering,
             twoColumns = false,
             onSeekTo = actions::seekTo,
-            onRetry = actions::retryLyrics,
-            onSetTranslationEnabled = actions::setTranslationEnabled,
+            onRetry = onRetryLyrics,
+            onSetTranslationEnabled = onSetTranslationEnabled,
             onTranslate = actions::requestLyricTranslation,
             showInlineTranslationToggle = false,
             trackDirection = trackDirection,
             lyricScale = lyricScale,
             controlScale = controlScale,
+            previewOffsetMs = previewOffsetMs,
+            computeActiveFromPosition = computeActiveFromPosition,
             modifier = Modifier.weight(1f).fillMaxWidth().then(revealModifier),
         )
     }
@@ -1109,6 +1279,7 @@ private fun ClassicArtworkCarousel(
         direction = trackDirection,
         previousPreviewSlot = prevPreview,
         nextPreviewSlot = nextPreview,
+        slotKey = { it.id },
         modifier = modifier.horizontalTrackSwipe(
             enabled = swipeEnabled,
             controller = carouselController,
@@ -1311,7 +1482,7 @@ private fun ClassicArtwork(
                 tint = Color.White.copy(alpha = 0.42f),
             )
             if (imageLoader != null && artworkRequest != null) {
-                AsyncImage(
+                SessionArtwork(
                     model = artworkRequest,
                     imageLoader = imageLoader,
                     contentDescription = null,
@@ -1440,7 +1611,7 @@ private fun ClassicLyricsTopRow(
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Icon(ClientIcons.Music, null, Modifier.size(20.dp * controlScale), tint = FlareTokens.ClassicSubtitle)
                         if (imageLoader != null && thumbRequest != null) {
-                            AsyncImage(
+                            SessionArtwork(
                                 model = thumbRequest,
                                 imageLoader = imageLoader,
                                 contentDescription = null,
@@ -1552,6 +1723,8 @@ private fun ClassicLyricsViewport(
     trackDirection: Int = 1,
     lyricScale: Float = 1f,
     controlScale: Float = 1f,
+    previewOffsetMs: Int = 0,
+    computeActiveFromPosition: Boolean = false,
 ) {
     val context = LocalContext.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
@@ -1613,6 +1786,8 @@ private fun ClassicLyricsViewport(
                     lineSpacingPx = lineSpacingPx,
                     fallbackHeightPx = fallbackHeightPx,
                     lyricScale = lyricScale,
+                    previewOffsetMs = if (scene.trackKey == currentTrackKey) previewOffsetMs else 0,
+                    computeActiveFromPosition = computeActiveFromPosition && scene.trackKey == currentTrackKey,
                 )
             }
         }
@@ -1747,6 +1922,8 @@ private fun ClassicLyricsSceneContent(
     lineSpacingPx: Float,
     fallbackHeightPx: Float,
     lyricScale: Float,
+    previewOffsetMs: Int = 0,
+    computeActiveFromPosition: Boolean = false,
 ) {
     val song = scene.song
     val lyricState = scene.lyricState
@@ -1759,7 +1936,15 @@ private fun ClassicLyricsSceneContent(
     var lastBrowseScrollOffsetPx by remember(scene.trackKey) { mutableFloatStateOf(0f) }
     val interactionSource = remember(scene.trackKey) { MutableInteractionSource() }
     var scrollGeneration by remember(scene.trackKey) { mutableIntStateOf(0) }
-    val livePositionMsState = rememberPlaybackPositionMsState(playbackPositionMs)
+    val rawLivePositionMsState = rememberPlaybackPositionMsState(playbackPositionMs)
+    val livePositionMsState = remember(rawLivePositionMsState, previewOffsetMs) {
+        if (previewOffsetMs == 0) {
+            rawLivePositionMsState
+        } else {
+            derivedStateOf { (rawLivePositionMsState.value - previewOffsetMs).coerceAtLeast(0L) }
+        }
+    }
+    val shiftedBasePositionMs = (playbackPositionMs - previewOffsetMs).coerceAtLeast(0L)
 
     class AnchorSnapshot(var key: Any? = null, var baselineY: Float? = null, var slotIdx: Int = 0)
     class SceneTracker(
@@ -1785,7 +1970,29 @@ private fun ClassicLyricsSceneContent(
         controller.applyScrollDelta(delta)
     }
 
-    val activeIdx = lyricState.activeLyricIndex
+    val activeIdx by remember(
+        lyricState.status,
+        lyricState.lines,
+        lyricState.activeLyricIndex,
+        previewOffsetMs,
+        computeActiveFromPosition,
+        livePositionMsState,
+    ) {
+        derivedStateOf {
+            if ((previewOffsetMs != 0 || computeActiveFromPosition) &&
+                lyricState.status == LyricStatus.READY &&
+                lyricState.lines.isNotEmpty()
+            ) {
+                val sec = livePositionMsState.value / 1000.0
+                lyricState.lines.indexOfLast { line ->
+                    val t = line.timeSeconds
+                    t != null && t <= sec
+                }
+            } else {
+                lyricState.activeLyricIndex
+            }
+        }
+    }
     LaunchedEffect(activeIdx, pendingSeekTargetIdx) {
         val target = pendingSeekTargetIdx ?: return@LaunchedEffect
         if (activeIdx == target) {
@@ -1901,19 +2108,39 @@ private fun ClassicLyricsSceneContent(
                         Column(
                             Modifier.padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
                         ) {
                             Text(
                                 stringResource(R.string.ft_lyrics_failed),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = FlareTokens.ClassicVibrantSecondary,
+                                style = MaterialTheme.typography.titleLarge.copy(fontSize = if (twoColumns) 24.sp else 20.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = FlareTokens.ClassicVibrantPrimary,
                                 textAlign = TextAlign.Center,
                             )
-                            TextButton(
-                                onClick = onRetry,
-                                colors = ButtonDefaults.textButtonColors(contentColor = FlareTokens.ClassicIconActive),
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                    .clickable(role = Role.Button, onClick = onRetry)
+                                    .padding(horizontal = 22.dp, vertical = 12.dp)
+                                    .then(if (isPrimaryScene) Modifier.testTag("player_lyrics_retry") else Modifier),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(stringResource(R.string.ft_retry))
+                                Icon(
+                                    ClientIcons.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = FlareTokens.ClassicVibrantPrimary,
+                                )
+                                Text(
+                                    stringResource(R.string.ft_retry),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = FlareTokens.ClassicVibrantPrimary,
+                                )
                             }
                         }
                     }
@@ -2160,7 +2387,7 @@ private fun ClassicLyricsSceneContent(
                                             }
                                             controller.resetScrollOffset()
                                             userScrolling = false
-                                            onSeekTo((sec * 1000.0).toLong().coerceAtLeast(0L))
+                                            onSeekTo(((sec * 1000.0).toLong() + previewOffsetMs).coerceAtLeast(0L))
                                         }
                                     } ?: Modifier
                                 } else {
@@ -2248,7 +2475,7 @@ private fun ClassicLyricsSceneContent(
                                         if (wordSynced) {
                                             KaraokeLyricText(
                                                 line = line,
-                                                basePositionMs = playbackPositionMs,
+                                                basePositionMs = shiftedBasePositionMs,
                                                 playing = playing && !buffering,
                                                 fontSize = primarySize,
                                                 lineHeight = primaryLineHeight,
@@ -2327,7 +2554,7 @@ private fun ClassicLyricsSceneContent(
                                             ) {
                                                 InterludeDotsRow(
                                                     interludeState = displayInterlude,
-                                                    playbackPositionMs = playbackPositionMs,
+                                                    playbackPositionMs = shiftedBasePositionMs,
                                                     active = isInterlude && playing && !buffering,
                                                     lyricScale = lyricScale,
                                                     interactive = isInterlude,
@@ -2499,11 +2726,11 @@ private fun ClassicLyricsSceneContent(
                     }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        ClassicLyricsEmptyPlaceholder(song)
+                        ClassicLyricsEmptyPlaceholder(twoColumns)
                     }
                 }
                 LyricsContentBucket.EMPTY -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    ClassicLyricsEmptyPlaceholder(song)
+                    ClassicLyricsEmptyPlaceholder(twoColumns)
                 }
             }
         }
@@ -3193,35 +3420,15 @@ private fun TranslationFailedExclamationBadge(
 }
 
 @Composable
-private fun ClassicLyricsEmptyPlaceholder(song: Song) {
-    Column(
-        Modifier.padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(ClientIcons.Lyrics, null, Modifier.size(28.dp), tint = FlareTokens.ClassicVibrantSecondary)
-        Text(
-            stringResource(R.string.ft_lyrics),
-            style = MaterialTheme.typography.titleMedium,
-            color = FlareTokens.ClassicVibrantPrimary,
-        )
-        Text(
-            stringResource(R.string.ft_lyrics_unavailable),
-            style = MaterialTheme.typography.bodyMedium,
-            color = FlareTokens.ClassicVibrantSecondary,
-            textAlign = TextAlign.Center,
-        )
-        if (song.album.isNotBlank()) {
-            Text(
-                "${song.title} · ${song.album}",
-                style = MaterialTheme.typography.labelMedium,
-                color = FlareTokens.ClassicVibrantTertiary,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+private fun ClassicLyricsEmptyPlaceholder(twoColumns: Boolean) {
+    Text(
+        stringResource(R.string.ft_lyrics_unavailable),
+        style = MaterialTheme.typography.titleLarge.copy(fontSize = if (twoColumns) 24.sp else 20.sp),
+        fontWeight = FontWeight.SemiBold,
+        color = FlareTokens.ClassicVibrantPrimary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(24.dp),
+    )
 }
 
 @Composable
@@ -3712,7 +3919,7 @@ private fun PlayerMoreMenu(
         slotHeight = touchSize,
         touchSize = touchSize,
         enabled = interactionEnabled && listeningInteractions != null,
-        onClick = { listeningInteractions?.song(song) },
+        onClick = { listeningInteractions?.songInContext?.invoke(song, SongMenuSource.Player) },
         contentDescription = stringResource(R.string.ft_listening_song_actions),
         modifier = Modifier.testTag("player_more"),
     ) {

@@ -3,6 +3,7 @@ package com.arcinks.flaretune.offline
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.NetworkInfo
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import coil.ImageLoader
 import com.arcinks.flaretune.ClientViewModel
@@ -10,6 +11,7 @@ import com.arcinks.flaretune.data.*
 import com.arcinks.flaretune.model.*
 import com.arcinks.flaretune.playback.PlaybackGateway
 import com.arcinks.flaretune.ui.ClientScreen
+import com.arcinks.flaretune.ui.ClientUiState
 import com.arcinks.flaretune.ui.MainDestination
 import com.arcinks.flaretune.ui.PlaybackFeedbackKind
 import com.arcinks.flaretune.ui.PlaybackSnapshot
@@ -21,6 +23,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -710,6 +713,73 @@ class OfflineStartupTest {
         radio.setNetworkCapabilities(requireNotNull(connectivity.activeNetwork), capabilities)
         return OfflineMediaRepository(context).also { repo ->
             withTimeout(6_000) { repo.state.first { it.connected } }
+        }
+    }
+
+    @Test fun restoredArtistShowsCacheBeforeOnlineVisitAndPaginationDoesNotVisitAgain() = runBlocking<Unit> {
+        val repo = connectedRepository()
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(dispatcher)
+        val requests = Channel<Triple<Int, String?, Boolean>>(Channel.UNLIMITED)
+        val portrait = "https://music.example/media/artist-photos/phoenix.webp"
+        val artist = Artist("Phoenix Legend", id = "art_loc_phoenix", source = "local",
+            coverUrl = portrait, canonicalArtistId = "art_loc_phoenix")
+        val alias = Artist(artist.name, id = "art_youtube_UCphoenix", source = "youtube")
+        val aliases = listOf(artist, alias)
+        val localAlbum = Album("local-album", "Local Album", artist.name)
+        val providerAlbum = Album("youtube-album", "Provider Album", artist.name)
+        val cached = Song("cached", "Saved Recording", audioUrl = "")
+        val online = cached.copy(id = "online", title = "Online Recording")
+        val api = object : AccountApi by NoRemoteCalls() {
+            override fun artist(id: String, offset: Int, cursor: String?, visit: Boolean): ArtistDetail {
+                assertEquals(artist.id, id)
+                requests.trySend(Triple(offset, cursor, visit))
+                return if (cursor == null) {
+                    ArtistDetail(artist, listOf(online), offset + 50, true, albums = listOf(localAlbum),
+                        nextCursor = "next", artistAliases = aliases)
+                } else {
+                    ArtistDetail(artist.copy(coverUrl = "https://music.example/media/covers/album.webp"),
+                        listOf(online.copy(id = "page-2")), offset + 50, false,
+                        albums = listOf(providerAlbum), artistAliases = aliases)
+                }
+            }
+        }
+        val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse("https://music.example")), api,
+            AuthSession(Account("artist-visit-listener", "listener", "Listener"), "", false))
+        connection.network.setOnlineVerified(false)
+        val navigation = SavedStateHandle()
+        ClientNavigationState(navigation).save(connection, ClientUiState(screen = ClientScreen.LIBRARY, selectedArtist = artist))
+        repo.attach(connection)
+        repo.updateBrowsing(connection) {
+            it.copy(artistDetails = mapOf(artist.libraryRef().key to ArtistDetail(artist, listOf(cached), 50, false,
+                albums = listOf(localAlbum), artistAliases = aliases)))
+        }
+        val model = ClientViewModel(OfflineConnections(connection), OfflinePlayer(), savedStateHandle = navigation, offlineMedia = repo)
+        try {
+            val cold = withTimeout(6_000) { model.state.first { it.playbackReady } }
+            assertEquals(listOf(cached.id), cold.artistSongs.map(Song::id))
+            assertEquals(aliases.map(Artist::id), cold.artistAliases.map(Artist::id))
+            assertEquals(portrait, cold.selectedArtist?.coverUrl)
+            assertTrue(requests.tryReceive().isFailure)
+            connection.network.setOnlineVerified(true)
+            assertEquals(Triple(0, null, true), withTimeout(6_000) { requests.receive() })
+            withTimeout(6_000) { model.state.first { it.artistHasMore && !it.artistLoading } }
+            withContext(dispatcher) { model.loadMoreArtistSongs() }
+            assertEquals(Triple(50, "next", false), withTimeout(6_000) { requests.receive() })
+            val continued = withTimeout(6_000) { model.state.first { state -> state.artistSongs.any { it.id == "page-2" } } }
+            assertEquals(listOf(localAlbum.id, providerAlbum.id), continued.artistAlbums.map(Album::id))
+            assertEquals(portrait, continued.selectedArtist?.coverUrl)
+            withContext(dispatcher) {
+                model.closeArtist()
+                model.openArtist(artist)
+            }
+            assertEquals(Triple(0, null, true), withTimeout(6_000) { requests.receive() })
+        } finally {
+            model.viewModelScope.cancel()
+            repo.detach()
+            connection.network.retire()
+            Dispatchers.resetMain()
+            dispatcher.close()
         }
     }
 

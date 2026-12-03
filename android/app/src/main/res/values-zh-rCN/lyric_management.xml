@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_lyric_management_title">歌词管理</string>
+    <string name="ft_lyric_management_refresh">刷新歌词</string>
+    <string name="ft_lyric_management_rescrape">重新挂削</string>
+    <string name="ft_lyric_management_confirm">重新查找合适的歌词。找到后会替换服务器上所有人共用的歌词。</string>
+    <string name="ft_lyric_management_rescraping">正在重新查找歌词…</string>
+    <string name="ft_lyric_management_refreshed">歌词已刷新</string>
+    <string name="ft_lyric_management_replaced">新歌词已保存</string>
+    <string name="ft_lyric_management_offline_error">歌词已更新，离线副本更新失败。</string>
+    <string name="ft_lyric_management_no_match">没有找到合适的歌词，已有歌词仍可使用。</string>
+    <string name="ft_lyric_management_changed">歌词或歌曲的录音版本已变更，请刷新后重试。</string>
+    <string name="ft_lyric_management_lookup_disabled">此服务器已关闭联网查词。</string>
+    <string name="ft_lyric_management_rescrape_failed">暂时无法替换歌词，请重试。</string>
+</resources>

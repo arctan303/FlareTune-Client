@@ -40,7 +40,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import com.arcinks.flaretune.model.Song
@@ -533,7 +532,7 @@ internal fun FlyingArtworkOverlay(
                     tint = Color.White.copy(alpha = 0.42f),
                 )
                 if (imageLoader != null && coverRequest != null) {
-                    AsyncImage(
+                    SessionArtwork(
                         model = coverRequest,
                         imageLoader = imageLoader,
                         contentDescription = null,

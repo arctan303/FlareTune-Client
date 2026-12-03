@@ -76,7 +76,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.max
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.Artist
@@ -456,7 +455,7 @@ private fun PlaylistRow(
             ) {
                 val cardCoverReq = rememberCoverImageRequest(coverUrl, loader, 56.dp)
                 if (loader != null && cardCoverReq != null) {
-                    AsyncImage(
+                    SessionArtwork(
                         model = cardCoverReq,
                         imageLoader = loader,
                         contentDescription = null,
@@ -520,7 +519,7 @@ private fun PlaylistDetailHeader(
             if (playlist.kind == "favorite") {
                 FavoriteHeartCover(Modifier.fillMaxSize())
             } else if (loader != null && headerCoverReq != null) {
-                AsyncImage(
+                SessionArtwork(
                     model = headerCoverReq,
                     imageLoader = loader,
                     contentDescription = null,

@@ -298,8 +298,11 @@ class HostMusicApiContractsTest {
     @Test fun randomSpotlightAndLanguageCountsKeepRealEmptyAndSoftExclusionContracts() {
         enqueue(catalog(JSONObject().put("zh", 5).put("en", 2)))
         assertEquals(mapOf("zh" to 5, "en" to 2), api.languageCounts()); assertEquals("language", take().requestUrl!!.queryParameter("counts"))
-        enqueue(catalog(JSONObject().put("tracks", JSONArray().put(song("recent")))))
-        assertEquals("recent", api.randomSongs(20, listOf("recent")).single().id)
+        val untagged = song("trk_youtube_first").put("source", "youtube").put("language", JSONObject.NULL)
+        enqueue(catalog(JSONObject().put("tracks", JSONArray().put(song("recent")).put(untagged))))
+        val recommendations = api.randomSongs(20, listOf("recent"))
+        assertEquals(listOf("recent", "trk_youtube_first"), recommendations.map { it.id })
+        assertTrue(recommendations.all { it.canPlay }); assertNull(recommendations.last().language)
         assertEquals("recent", take().requestUrl!!.queryParameter("exclude"))
         enqueue(catalog(JSONObject.NULL)); assertNull(api.spotlightArtist(listOf("Singer"))); assertEquals("Singer", take().requestUrl!!.queryParameter("exclude"))
     }
@@ -381,6 +384,106 @@ class HostMusicApiContractsTest {
         assertEquals(1024, result.photos.single().width)
         assertEquals("Singer", take().requestUrl!!.queryParameter("name"))
     }
+
+    @Test fun localArtistPhotoUsesTheWebIdRouteAndCatalogRetainsThumbnailFallback() {
+        val id = "art_loc_phoenix"
+        val portrait = "/media/artist-photos/$id/abcd.webp"
+        val thumbnail = "/media/covers/0123456789abcdef.webp"
+        enqueue(catalog(JSONObject().put("artists", JSONArray().put(JSONObject().put("id", id).put("name", "凤凰传奇")
+            .put("source", "local").put("coverUrl", JSONObject.NULL).put("thumbnailUrl", thumbnail)))))
+        val artist = api.artists("凤凰传奇").artists.single()
+        assertNull(artist.coverUrl)
+        assertEquals(server.url(thumbnail).toString(), artist.thumbnailUrl)
+        take()
+
+        enqueue(member(JSONObject().put("artist", "凤凰传奇").put("artistNames", JSONArray().put("凤凰传奇"))
+            .put("primary", portrait).put("photos", JSONArray().put(JSONObject().put("url", portrait)
+                .put("width", JSONObject.NULL).put("source", "commons").put("credit", "Example Author")
+                .put("license", "CC BY 4.0").put("licenseUrl", "https://creativecommons.org/licenses/by/4.0/")
+                .put("pageUrl", "https://commons.wikimedia.org/wiki/File:Portrait.webp")))))
+        val result = api.artistPhotosById(id)
+        assertEquals(server.url(portrait).toString(), result.primary)
+        assertEquals("Example Author", result.photos.single().attribution?.credit)
+        val url = take().requestUrl!!
+        assertEquals("/api/artist-photo", url.encodedPath)
+        assertEquals(setOf("id"), url.queryParameterNames)
+        assertEquals(id, url.queryParameter("id"))
+        assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.artistPhotosById("unregistered-name") }.failure)
+    }
+
+    @Test fun sharedArtistLinksUseExpectedRevisionAndExplicitNullForDetach() {
+        val local = "art_loc_phoenix"
+        val remote = "art_youtube_UCphoenix"
+        fun index(revision: Long, links: JSONObject, artists: JSONArray = JSONArray()) =
+            member(JSONObject().put("revision", revision).put("links", links).put("artists", artists))
+        val candidate = JSONObject().put("id", remote).put("source", "youtube").put("name", "Phoenix Legend")
+            .put("canonicalArtistId", local)
+        enqueue(index(7L, JSONObject().put(remote, local), JSONArray().put(candidate)))
+        val initial = api.artistLinks("Phoenix Legend")
+        assertEquals(7L, initial.revision)
+        assertEquals(mapOf(remote to local), initial.links)
+        assertEquals(local, initial.artists.single().canonicalArtistId)
+        val read = take()
+        assertEquals("/api/artists/links", read.requestUrl!!.encodedPath)
+        assertEquals("Phoenix Legend", read.requestUrl!!.queryParameter("q"))
+        assertNull(read.requestUrl!!.queryParameter("visit"))
+
+        enqueue(index(8L, JSONObject()))
+        assertEquals(emptyMap<String, String>(), api.updateArtistLink(remote, null, 7L).links)
+        val request = take()
+        assertWrite(request, "PUT", "/api/artists/links")
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals(remote, body.getString("artistId"))
+        assertEquals(7L, body.getLong("expectedRevision"))
+        assertTrue(body.has("canonicalArtistId") && body.isNull("canonicalArtistId"))
+    }
+
+    @Test fun artistVisitIsOptInForCanonicalFirstDetailOnly() {
+        val local = "art_loc_phoenix"
+        val youtube = "art_youtube_UCphoenix"
+        fun enqueueDetail(id: String) = enqueue(catalog(JSONObject().put("id", id).put("name", "Artist")
+            .put("tracks", JSONArray())))
+
+        enqueueDetail(local)
+        api.artist(local, 0, null, visit = true)
+        take().also { request ->
+            assertEquals("1", request.requestUrl!!.queryParameter("visit"))
+            assertEquals("FlareTune", request.getHeader("X-Requested-With"))
+            assertEquals(server.url("/").toString().removeSuffix("/"), request.getHeader("Origin"))
+        }
+        enqueueDetail(youtube)
+        api.artist(youtube, 0, null, visit = true)
+        assertEquals("1", take().requestUrl!!.queryParameter("visit"))
+        enqueueDetail(local)
+        api.artist(local, 50, "next", visit = true)
+        take().let { request ->
+            assertEquals("next", request.requestUrl!!.queryParameter("cursor"))
+            assertNull(request.requestUrl!!.queryParameter("visit"))
+            assertNull(request.getHeader("X-Requested-With"))
+            assertNull(request.getHeader("Origin"))
+        }
+        enqueueDetail(youtube)
+        api.artistCoverById(youtube)
+        take().requestUrl!!.let { url ->
+            assertEquals("1", url.queryParameter("limit"))
+            assertNull(url.queryParameter("visit"))
+        }
+        enqueueDetail(local)
+        api.artist(local, 0, null)
+        assertNull(take().requestUrl!!.queryParameter("visit"))
+    }
+
+    @Test fun youTubeArtistCoverUsesTheExistingDetailRouteWithOneTrack() {
+        val id = "art_youtube_UCfixture"
+        val cover = "/media/covers/youtube?url=https%3A%2F%2Fi.ytimg.com%2Fartist.webp"
+        enqueue(catalog(JSONObject().put("id", id).put("name", "Provider Artist").put("source", "youtube").put("coverUrl", cover)))
+        assertEquals(server.url(cover).toString(), api.artistCoverById(id))
+        val url = take().requestUrl!!
+        assertEquals("/api/artists/$id", url.encodedPath)
+        assertEquals(setOf("limit"), url.queryParameterNames)
+        assertEquals("1", url.queryParameter("limit"))
+    }
+
     @Test fun languageCountsSupportIncludeUntaggedOptInAndUntaggedSongFilter() {
         enqueue(catalog(JSONObject().put("zh", 5).put("en", 4).put("untagged", 3)))
         val withUntagged = api.languageCounts(includeUntagged = true)

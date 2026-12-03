@@ -466,6 +466,7 @@ internal fun ShellMiniPlayer(
                 direction = trackDirection,
                 previousPreviewSlot = prevPreviewSlot,
                 nextPreviewSlot = nextPreviewSlot,
+                slotKey = { it.song.id },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight(),

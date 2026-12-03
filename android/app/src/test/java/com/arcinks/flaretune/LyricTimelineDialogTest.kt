@@ -11,7 +11,6 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.model.LyricDocument
@@ -19,7 +18,8 @@ import com.arcinks.flaretune.model.LyricLine
 import com.arcinks.flaretune.model.LyricTimeline
 import com.arcinks.flaretune.model.LyricTimelineSave
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.ui.LyricTimelineDialog
+import com.arcinks.flaretune.ui.LyricTimelineBar
+import com.arcinks.flaretune.ui.resolvePagerIndicatorDotFraction
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -36,6 +36,7 @@ import java.io.File
 class LyricTimelineDialogTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val mutations = mutableListOf<Pair<Int, String>>()
+    private val previewDeltas = mutableListOf<Int>()
     private var loads = 0
     private var closes = 0
     private var saved = 0
@@ -43,7 +44,10 @@ class LyricTimelineDialogTest {
     private fun show(conflictOnce: Boolean = false) {
         rule.setContent {
             FlareTuneTheme {
-                LyricTimelineDialog(Song("song", "Current song", audioUrl = "https://music.example/song"), 2100,
+                LyricTimelineBar(
+                    song = Song("song", "Current song", audioUrl = "https://music.example/song"),
+                    playing = true,
+                    onTogglePlay = {},
                     load = {
                         loads++
                         LyricTimeline("version-$loads", LyricDocument(syncMode = "line",
@@ -54,25 +58,42 @@ class LyricTimelineDialogTest {
                         if (conflictOnce && mutations.size == 1) throw ApiFailure(Failure.REQUEST, 409)
                         LyricTimelineSave(offlineCopyUpdated = true)
                     },
-                    onDismiss = { closes++ }, onSaved = { saved++ })
+                    onPreviewDeltaChange = { previewDeltas += it },
+                    onDismiss = { closes++ },
+                    onSaved = { saved++ },
+                )
             }
         }
     }
 
-    @Test fun previewCanBeCancelledWithoutWriting() {
+    @Test fun previewEmitsLiveOffsetAndCanBeCancelledWithoutWriting() {
         show()
-        rule.onNodeWithText("50 ms earlier").performClick()
-        rule.onNodeWithText("0:01.950").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("lyric_timeline_earlier").performClick()
+        rule.onNodeWithText("50 ms earlier").assertIsDisplayed()
+        rule.onNodeWithText("Saving updates the lyrics shown to everyone on this instance.").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(-50, previewDeltas.last()) }
         capturePreview()
-        rule.onNodeWithText("Cancel").performClick()
+        rule.onNodeWithTag("lyric_timeline_cancel").performClick()
         rule.runOnIdle {
             assertEquals(1, closes)
             assertEquals(emptyList<Pair<Int, String>>(), mutations)
         }
     }
 
+    @Test fun pagerIndicatorDotFractionTracksContinuousScrollOffset() {
+        assertEquals(1f, resolvePagerIndicatorDotFraction(3, 0, 0f, 0), 0.001f)
+        assertEquals(0f, resolvePagerIndicatorDotFraction(3, 0, 0f, 1), 0.001f)
+        assertEquals(0.75f, resolvePagerIndicatorDotFraction(3, 0, 0.25f, 0), 0.001f)
+        assertEquals(0.25f, resolvePagerIndicatorDotFraction(3, 0, 0.25f, 1), 0.001f)
+        assertEquals(0.5f, resolvePagerIndicatorDotFraction(3, 0, 0.5f, 0), 0.001f)
+        assertEquals(0.5f, resolvePagerIndicatorDotFraction(3, 0, 0.5f, 1), 0.001f)
+        assertEquals(0f, resolvePagerIndicatorDotFraction(3, 0, 0.5f, 2), 0.001f)
+        assertEquals(1f, resolvePagerIndicatorDotFraction(3, 2, 0.4f, 2), 0.001f)
+    }
+
     private fun capturePreview() {
-        val directory = File(checkNotNull(System.getProperty("flaretune.screenshots.dir"))).apply { mkdirs() }
+        val dir = System.getProperty("flaretune.screenshots.dir") ?: return
+        val directory = File(dir).apply { mkdirs() }
         rule.runOnIdle {
             val view = WindowInspector.getGlobalWindowViews().last { it.isShown && it.width > 0 && it.height > 0 }
             val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
@@ -85,12 +106,16 @@ class LyricTimelineDialogTest {
 
     @Test fun conflictKeepsTheAdjustmentForReviewBeforeSavingTheFreshVersion() {
         show(conflictOnce = true)
-        rule.onNodeWithText("50 ms later").performClick()
+        rule.onNodeWithTag("lyric_timeline_later").performClick()
+        rule.onNodeWithText("50 ms later").assertIsDisplayed()
         rule.onNodeWithTag("lyric_timeline_save").performClick()
         rule.onNodeWithTag("lyric_timeline_save").assertIsNotEnabled()
-        rule.onNodeWithText("Try again").performScrollTo().performClick()
-        rule.onNodeWithText("0:02.050").performScrollTo().assertIsDisplayed()
-        rule.runOnIdle { assertEquals(listOf(50 to "version-1"), mutations) }
+        rule.onNodeWithTag("lyric_timeline_retry").performClick()
+        rule.onNodeWithText("50 ms later").assertIsDisplayed()
+        rule.runOnIdle {
+            assertEquals(listOf(50 to "version-1"), mutations)
+            assertEquals(50, previewDeltas.last())
+        }
         rule.onNodeWithTag("lyric_timeline_save").performClick()
         rule.runOnIdle {
             assertEquals(listOf(50 to "version-1", 50 to "version-2"), mutations)

@@ -71,9 +71,14 @@ class ClientApplication : Application() {
             // Register when the real application first needs a session, independently of any Activity.
             scope.launch { manager.invalidations.collect { if (manager.current == null) playbackRuntime.clear() } }
             scope.launch {
-                combine(manager.activeConnections, manager.verificationRequests, offlineMedia.networkAvailable) { active, request, connected ->
-                    Triple(active, request, connected)
-                }.collectLatest { (active, _, connected) ->
+                combine(
+                    manager.activeConnections,
+                    manager.verificationRequests,
+                    manager.verificationEpochs,
+                    offlineMedia.networkAvailable,
+                ) { active, _, _, connected ->
+                    active to connected
+                }.collectLatest { (active, connected) ->
                     if (active == null || !connected || active.auth.mustChangePassword) return@collectLatest
                     var wait = 5_000L
                     while (manager.current === active && active.network.isActive) {

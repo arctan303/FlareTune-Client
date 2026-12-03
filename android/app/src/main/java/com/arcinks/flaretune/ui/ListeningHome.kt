@@ -47,6 +47,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,6 +88,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -94,6 +96,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected as semanticSelected
 import androidx.compose.ui.semantics.semantics
@@ -102,18 +105,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
+import kotlin.math.abs
 import androidx.compose.ui.util.lerp
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import com.arcinks.flaretune.R
+import com.arcinks.flaretune.data.PlayedCollectionType
 import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.preferredArtistCover
+import com.arcinks.flaretune.model.validOpaqueEntityId
 import com.arcinks.flaretune.ui.theme.FlareTokens
 import kotlinx.coroutines.launch
-import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -171,9 +177,10 @@ internal fun HomeScreen(
             }
         }
         // Keep the mixed shelf stable while live history, favorites and search results change.
-        val continueListeningItems = remember(state.navigationIdentity, state.homeListeningSnapshotRevision, state.continueListeningSongs) {
+        val continueListeningItems = remember(state.navigationIdentity, state.homeListeningSnapshotRevision, state.continueListeningSongs, state.artistLinks) {
             buildContinueListeningCardItems(state)
         }
+        val continueArtistCovers = rememberArtistCoversById(state)
 
         PullToRefreshBox(
             isRefreshing = state.homeRefreshing,
@@ -338,8 +345,8 @@ internal fun HomeScreen(
                             )
                         }
                         HomeFeaturedPagerDots(
+                            pagerState = pagerState,
                             pageCount = heroCardSpecs.size,
-                            currentPage = pagerState.currentPage,
                             onSelectPage = { target -> scope.launch { pagerState.animateScrollToPage(target) } },
                         )
                     }
@@ -372,18 +379,16 @@ internal fun HomeScreen(
                     ShelfHeading(stringResource(R.string.ft_continue_listening))
                     ContinueListeningMixedShelf(
                         items = continueListeningItems,
+                        artistCovers = continueArtistCovers,
                         currentSongId = state.playback.current?.id,
                         loader = loader,
                         layout = continueShelfLayout,
-                        onPlaySong = { song, indexInContinue ->
-                            if (indexInContinue >= 0) {
-                                actions.playSongs(state.continueListeningSongs, indexInContinue)
-                            } else {
-                                actions.playSong(song)
-                            }
+                        onPlaySong = { indexInContinue ->
+                            actions.playSongs(state.continueListeningSongs, indexInContinue)
                         },
                         onOpenPlaylist = actions::openPlaylist,
                         onOpenArtist = actions::openArtist,
+                        onOpenAlbum = actions::openAlbum,
                     )
                 }
                 if (hasDiscoverySection) {
@@ -474,7 +479,6 @@ internal fun DiscoverScreen(
         ) {
             item(key = "discover-header") {
                 ShellTopHeaderRow(topInset = topInset, modifier = Modifier.padding(bottom = 2.dp)) {
-                    AccountAvatar(state, actions)
                     LanguageFilterRow(
                         selected = state.discoverLanguage,
                         tagPrefix = "discover_lang",
@@ -945,56 +949,71 @@ private data class HomeHeroCardSpec(
     val quickActionContentColor: Color? = null,
 )
 
-@Composable
-private fun HomeFeaturedPagerDots(
+internal fun resolvePagerIndicatorDotFraction(
     pageCount: Int,
     currentPage: Int,
+    currentPageOffsetFraction: Float,
+    index: Int,
+): Float {
+    if (pageCount <= 0) return 0f
+    val fractionalPage = (currentPage + currentPageOffsetFraction)
+        .coerceIn(0f, (pageCount - 1).coerceAtLeast(0).toFloat())
+    return (1f - abs(fractionalPage - index)).coerceIn(0f, 1f)
+}
+
+@Composable
+private fun HomeFeaturedPagerDots(
+    pagerState: PagerState,
+    pageCount: Int,
     onSelectPage: (Int) -> Unit,
 ) = PagerIndicatorDots(
+    pagerState = pagerState,
     pageCount = pageCount,
-    currentPage = currentPage,
     onSelectPage = onSelectPage,
     containerTag = "home_featured_dots",
     dotTagPrefix = "home_featured_dot_",
+    topPadding = 2.dp,
 )
 
 @Composable
 private fun PagerIndicatorDots(
+    pagerState: PagerState,
     pageCount: Int,
-    currentPage: Int,
     onSelectPage: (Int) -> Unit,
     containerTag: String,
     dotTagPrefix: String,
     topPadding: Dp = 0.dp,
 ) {
+    val activeColor = MaterialTheme.colorScheme.primary
+    val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
+    val currentPage = pagerState.currentPage
+    val pageOffsetFraction = pagerState.currentPageOffsetFraction
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = topPadding, bottom = 2.dp)
+            .padding(top = topPadding)
             .testTag(containerTag),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(pageCount) { index ->
-            val selected = currentPage == index
-            val dotWidth by animateDpAsState(
-                targetValue = if (selected) 18.dp else 6.dp,
-                label = "pager_dot_width",
+            val weight = resolvePagerIndicatorDotFraction(
+                pageCount = pageCount,
+                currentPage = currentPage,
+                currentPageOffsetFraction = pageOffsetFraction,
+                index = index,
             )
-            val dotColor by animateColorAsState(
-                targetValue = if (selected) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f)
-                },
-                label = "pager_dot_color",
-            )
+            val dotWidth = lerp(6.dp, 20.dp, weight)
+            val dotColor = lerp(inactiveColor, activeColor, weight)
             Box(
                 modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .widthIn(min = if (pageCount <= 6) 48.dp else 32.dp)
                     .clip(CircleShape)
-                    .clickable { onSelectPage(index) }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onSelectPage(index) }
+                    .semantics { semanticSelected = currentPage == index }
+                    .padding(horizontal = 3.dp, vertical = 10.dp)
                     .testTag("$dotTagPrefix$index"),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1248,7 +1267,7 @@ private fun HeroCardPhotoWallBackdrop(
                                 .background(Color(0xFF1E2631)),
                         ) {
                             if (loader != null) {
-                                AsyncImage(
+                                SessionArtwork(
                                     model = buildCoverImageRequest(LocalContext.current, url, ThumbArtworkPx, loader),
                                     imageLoader = loader,
                                     contentDescription = null,
@@ -1302,7 +1321,7 @@ private fun HeroCardCoverTile(
     ) {
         val coverReq = rememberCoverImageRequest(url, loader, tileSize)
         if (loader != null && coverReq != null) {
-            AsyncImage(
+            SessionArtwork(
                 model = coverReq,
                 imageLoader = loader,
                 contentDescription = null,
@@ -1482,25 +1501,20 @@ private sealed interface ContinueListeningCardItem {
         override val testTag: String = "home_continue_playlist_${playlist.id}"
     }
 
-    data class ArtistCard(val artist: Artist, val fallbackCoverUrl: String? = null) : ContinueListeningCardItem {
-        override val testTag: String = "home_continue_artist_${artist.name}"
+    data class ArtistCard(val artist: Artist) : ContinueListeningCardItem {
+        override val testTag: String = "home_continue_artist_${artist.id}"
+    }
+
+    data class AlbumCard(val album: Album) : ContinueListeningCardItem {
+        override val testTag: String = "home_continue_album_${album.id}"
     }
 }
 
 private fun buildContinueListeningCardItems(state: ClientUiState): List<ContinueListeningCardItem> {
     if (state.continueListeningSongs.isEmpty()) return emptyList()
 
-    val seenSongIds = HashSet<String>()
-    val songs = mutableListOf<ContinueListeningCardItem.SongCard>()
-    state.continueListeningSongs.forEachIndexed { index, song ->
-        if (songs.size < 18 && seenSongIds.add(song.id)) {
-            songs += ContinueListeningCardItem.SongCard(song, indexInContinue = index)
-        }
-    }
-    (state.playHistory + state.favoriteSongs).forEach { song ->
-        if (songs.size < 18 && song.canPlay && seenSongIds.add(song.id)) {
-            songs += ContinueListeningCardItem.SongCard(song, indexInContinue = -1)
-        }
+    val songs = state.continueListeningSongs.mapIndexed { index, song ->
+        ContinueListeningCardItem.SongCard(song, indexInContinue = index)
     }
 
     val playlists = state.playlists
@@ -1510,51 +1524,66 @@ private fun buildContinueListeningCardItems(state: ClientUiState): List<Continue
         .take(5)
         .map { ContinueListeningCardItem.PlaylistCard(it) }
 
-    val fallbackCoversByArtist = buildMap<String, String> {
-        (state.continueListeningSongs + state.playHistory + state.favoriteSongs + state.songs).forEach { song ->
-            val cover = song.coverUrl?.takeIf(String::isNotBlank) ?: return@forEach
-            val key = song.artist.trim().lowercase(Locale.ROOT)
-            if (key.isNotEmpty() && !containsKey(key)) put(key, cover)
-            song.artists.forEach { a ->
-                val aKey = a.name.trim().lowercase(Locale.ROOT)
-                if (aKey.isNotEmpty() && !containsKey(aKey)) put(aKey, cover)
-            }
-        }
-    }
-    val artistsByName = state.artists.associateBy { it.name.trim().lowercase(Locale.ROOT) }
-    val seenArtists = HashSet<String>()
+    val relatedTracks = state.continueListeningSongs + state.playHistory + state.favoriteSongs +
+        state.playStats?.songs.orEmpty().map { it.song }
+    val artistsById = state.artists.associateBy { it.id }
+    val coversByArtistId = relatedTracks.flatMap { song ->
+        val cover = song.coverUrl?.takeIf(String::isNotBlank) ?: return@flatMap emptyList()
+        (song.artists.mapNotNull { it.id } + listOfNotNull(song.artistId)).map { it to cover }
+    }.distinctBy { it.first }.toMap()
+    val artistGroups = mutableMapOf<String, Int>()
     val artists = mutableListOf<ContinueListeningCardItem.ArtistCard>()
     fun addArtistCandidate(artist: Artist) {
+        val id = artist.id?.takeIf { it.length <= 256 && validOpaqueEntityId(it) } ?: return
+        if (artist.name.isBlank()) return
+        val resolved = artistsById[id] ?: artist
+        val groupId = state.artistLinks[id] ?: id
+        val cover = resolved.preferredArtistCover() ?: artist.preferredArtistCover() ?: coversByArtistId[id]
+        val existingIndex = artistGroups[groupId]
+        if (existingIndex != null) {
+            val existing = artists[existingIndex].artist
+            if (existing.preferredArtistCover() == null && cover != null) {
+                artists[existingIndex] = ContinueListeningCardItem.ArtistCard(existing.copy(coverUrl = cover))
+            }
+            return
+        }
         if (artists.size >= 4) return
-        val normalized = artist.name.trim().lowercase(Locale.ROOT)
-        if (normalized.isEmpty() || !seenArtists.add(normalized)) return
-        val resolved = artistsByName[normalized] ?: artist
-        val fallbackCover = resolved.photoUrl?.takeIf(String::isNotBlank)
-            ?: resolved.coverUrl?.takeIf(String::isNotBlank)
-            ?: fallbackCoversByArtist[normalized]
-        artists += ContinueListeningCardItem.ArtistCard(resolved, fallbackCover)
+        artistGroups[groupId] = artists.size
+        artists += ContinueListeningCardItem.ArtistCard(resolved.copy(
+            coverUrl = cover,
+            source = resolved.source ?: artist.source,
+        ))
     }
 
-    state.recentSearches.asSequence()
-        .filter { it.type == "artist" && it.name.isNotBlank() }
-        .forEach { entity ->
-            addArtistCandidate(Artist(name = entity.name, id = entity.id.ifBlank { null }))
-        }
-    state.spotlightArtist?.let { spot ->
-        addArtistCandidate(Artist(name = spot.artist, songCount = spot.songCount, photoUrl = spot.photoUrl, coverUrl = spot.coverUrl))
+    state.visitedArtists.forEach { entry -> addArtistCandidate(entry.toArtist().copy(source = entry.source)) }
+    state.recentSearches.filter { it.type == "artist" && it.id != it.name }.forEach { entity ->
+        addArtistCandidate(Artist(name = entity.name, id = entity.id, source = entity.relations.source))
     }
-    val listeningArtistNames = (state.continueListeningSongs + state.playHistory)
-        .map { it.artist.trim().lowercase(Locale.ROOT) }
-        .filter { it.isNotEmpty() }
-        .toSet()
-    state.artists.filter { it.name.trim().lowercase(Locale.ROOT) in listeningArtistNames }.forEach(::addArtistCandidate)
+    relatedTracks.forEach { song ->
+        val primary = song.artists.firstOrNull { it.id != null && it.name.isNotBlank() }
+        addArtistCandidate(Artist(name = primary?.name ?: song.artist, id = primary?.id ?: song.artistId, source = song.source))
+    }
     state.artists.forEach(::addArtistCandidate)
-    (state.playStats?.songs?.map { it.song }.orEmpty() + state.playHistory + state.continueListeningSongs).forEach { song ->
-        val primary = song.artists.firstOrNull()
-        if (primary != null && primary.name.isNotBlank()) {
-            addArtistCandidate(Artist(name = primary.name, id = primary.id, coverUrl = song.coverUrl))
-        } else if (song.artist.isNotBlank()) {
-            addArtistCandidate(Artist(name = song.artist, id = song.artistId, coverUrl = song.coverUrl))
+
+    val albumsById = (state.albums + state.searchAlbums + state.artistAlbums).associateBy { it.id }
+    val seenAlbums = HashSet<String>()
+    val albums = mutableListOf<ContinueListeningCardItem.AlbumCard>()
+    fun addAlbumCandidate(album: Album) {
+        if (albums.size >= 4 || album.title.isBlank() || !validOpaqueEntityId(album.id) || !seenAlbums.add(album.id)) return
+        val resolved = albumsById[album.id] ?: album
+        albums += ContinueListeningCardItem.AlbumCard(resolved.copy(
+            coverUrl = resolved.coverUrl?.takeIf(String::isNotBlank) ?: album.coverUrl,
+            source = resolved.source ?: album.source,
+        ))
+    }
+    state.playedCollections.filter { it.type == PlayedCollectionType.ALBUM }.forEach { collection ->
+        addAlbumCandidate(Album(collection.id, collection.title, collection.subtitle, collection.coverUrl,
+            trackCount = collection.trackCount, source = collection.source))
+    }
+    relatedTracks.forEach { song ->
+        song.albumId?.let { id ->
+            addAlbumCandidate(Album(id, song.album, song.artist, song.coverUrl, knownTrackCount = null,
+                source = song.source, artistId = song.artistId))
         }
     }
 
@@ -1562,15 +1591,18 @@ private fun buildContinueListeningCardItems(state: ClientUiState): List<Continue
     var songCursor = 0
     var playlistCursor = 0
     var artistCursor = 0
+    var albumCursor = 0
 
-    // Interleave playlists and artists among songs, capping at 27 items (3 pages of 3x3 on phone)
-    while (result.size < 27 && (songCursor < songs.size || playlistCursor < playlists.size || artistCursor < artists.size)) {
+    // Interleave collections and artists among songs, capping at 27 items (3 pages of 3x3 on phone).
+    while (result.size < 27 && (songCursor < songs.size || playlistCursor < playlists.size ||
+            artistCursor < artists.size || albumCursor < albums.size)) {
         repeat(2) {
             if (result.size < 27 && songCursor < songs.size) result += songs[songCursor++]
         }
         if (result.size < 27 && playlistCursor < playlists.size) result += playlists[playlistCursor++]
         if (result.size < 27 && songCursor < songs.size) result += songs[songCursor++]
         if (result.size < 27 && artistCursor < artists.size) result += artists[artistCursor++]
+        if (result.size < 27 && albumCursor < albums.size) result += albums[albumCursor++]
     }
     return result
 }
@@ -1604,12 +1636,14 @@ private fun resolveContinueListeningShelfLayout(availableWidth: Dp): ContinueLis
 @Composable
 private fun ContinueListeningMixedShelf(
     items: List<ContinueListeningCardItem>,
+    artistCovers: Map<String, String>,
     currentSongId: String?,
     loader: ImageLoader?,
     layout: ContinueListeningShelfLayout,
-    onPlaySong: (Song, Int) -> Unit,
+    onPlaySong: (Int) -> Unit,
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onOpenArtist: (Artist) -> Unit,
+    onOpenAlbum: (Album) -> Unit,
 ) {
     val (cols, rows, pageMargin, spacing, itemWidth) = layout
     val itemsPerPage = cols * rows
@@ -1645,7 +1679,7 @@ private fun ContinueListeningMixedShelf(
                                         showChevron = false,
                                         highlighted = isCurrent,
                                         size = itemWidth,
-                                        onClick = { onPlaySong(item.song, item.indexInContinue) },
+                                        onClick = { onPlaySong(item.indexInContinue) },
                                         modifier = Modifier.testTag(item.testTag),
                                         artwork = {
                                             val songCoverReq = rememberCoverImageRequest(item.song.coverUrl, loader, itemWidth)
@@ -1657,7 +1691,7 @@ private fun ContinueListeningMixedShelf(
                                             ) {
                                                 Icon(ClientIcons.Music, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 if (loader != null && songCoverReq != null) {
-                                                    AsyncImage(
+                                                    SessionArtwork(
                                                         model = songCoverReq,
                                                         imageLoader = loader,
                                                         contentDescription = null,
@@ -1693,9 +1727,10 @@ private fun ContinueListeningMixedShelf(
                                 }
 
                                 is ContinueListeningCardItem.ArtistCard -> {
-                                    val artistCover = item.artist.photoUrl?.takeIf(String::isNotBlank)
-                                        ?: item.artist.coverUrl?.takeIf(String::isNotBlank)
-                                        ?: item.fallbackCoverUrl
+                                    val artist = item.artist.copy(coverUrl = item.artist.id?.let(artistCovers::get)
+                                        ?: item.artist.coverUrl)
+                                    val artistCover = rememberArtistPhoto(artist)?.url ?: artist.photoUrl?.takeIf(String::isNotBlank)
+                                        ?: artist.coverUrl?.takeIf(String::isNotBlank) ?: artist.thumbnailUrl?.takeIf(String::isNotBlank)
                                     ContinueListeningGridTile(
                                         title = item.artist.name,
                                         showChevron = true,
@@ -1720,7 +1755,7 @@ private fun ContinueListeningMixedShelf(
                                             ) {
                                                 Icon(ClientIcons.Artist, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                                 if (loader != null && artistCoverReq != null) {
-                                                    AsyncImage(
+                                                    SessionArtwork(
                                                         model = artistCoverReq,
                                                         imageLoader = loader,
                                                         contentDescription = null,
@@ -1732,6 +1767,20 @@ private fun ContinueListeningMixedShelf(
                                         },
                                     )
                                 }
+
+                                is ContinueListeningCardItem.AlbumCard -> {
+                                    ContinueListeningGridTile(
+                                        title = item.album.title,
+                                        showChevron = true,
+                                        highlighted = false,
+                                        size = itemWidth,
+                                        onClick = { onOpenAlbum(item.album) },
+                                        modifier = Modifier.testTag(item.testTag),
+                                        artwork = {
+                                            AlbumArtwork(item.album, loader, Modifier.fillMaxSize(), radius = 8.dp)
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -1740,12 +1789,12 @@ private fun ContinueListeningMixedShelf(
         }
         if (pages.size > 1) {
             PagerIndicatorDots(
+                pagerState = pagerState,
                 pageCount = pages.size,
-                currentPage = pagerState.currentPage,
                 onSelectPage = { target -> scope.launch { pagerState.animateScrollToPage(target) } },
                 containerTag = "home_continue_dots",
                 dotTagPrefix = "home_continue_dot_",
-                topPadding = 10.dp,
+                topPadding = 4.dp,
             )
         }
     }
@@ -1850,6 +1899,58 @@ internal fun ContinueListeningGridTile(
     }
 }
 
+@Composable
+internal fun ClickableSectionTitle(
+    title: String,
+    onClick: (() -> Unit)?,
+    tag: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val seeAllDesc = stringResource(R.string.ft_see_all)
+    if (onClick != null) {
+        val interaction = remember { MutableInteractionSource() }
+        Row(
+            modifier = modifier
+                .heightIn(min = FlareTokens.TouchTargetMin)
+                .flarePressScale(pressedScale = 0.98f, interactionSource = interaction)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .semantics { contentDescription = "$title, $seeAllDesc" }
+                .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 21.sp, fontWeight = FontWeight.Bold),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            Icon(
+                imageVector = ClientIcons.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+            )
+        }
+    } else {
+        Text(
+            text = title,
+            modifier = modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 21.sp, fontWeight = FontWeight.Bold),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ShelfHeading(
@@ -1859,7 +1960,7 @@ private fun ShelfHeading(
     playAll: (() -> Unit)? = null,
     playAllTag: String? = null,
 ) {
-    val stackActions = LocalDensity.current.fontScale >= 1.35f && (playAll != null || showAll != null)
+    val stackActions = LocalDensity.current.fontScale >= 1.35f && playAll != null
     val playAllButton: @Composable () -> Unit = {
         if (playAll != null) {
             TextButton(
@@ -1873,52 +1974,36 @@ private fun ShelfHeading(
             }
         }
     }
-    val showAllButton: @Composable () -> Unit = {
-        if (showAll != null) {
-            TextButton(
-                onClick = showAll,
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant),
-                modifier = (if (actionTag != null) Modifier.testTag(actionTag) else Modifier)
-                    .heightIn(min = 48.dp),
-            ) {
-                Text(stringResource(R.string.ft_show_all), style = MaterialTheme.typography.labelLarge)
-            }
-        }
-    }
     if (stackActions) {
         Column(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 14.dp, bottom = 4.dp),
         ) {
-            Text(
-                title,
-                Modifier.fillMaxWidth(),
-                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 21.sp, fontWeight = FontWeight.Bold),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
+            ClickableSectionTitle(
+                title = title,
+                onClick = showAll,
+                tag = actionTag,
             )
             FlowRow(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().padding(start = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 playAllButton()
-                showAllButton()
             }
         }
     } else {
         Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                title,
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 21.sp, fontWeight = FontWeight.Bold),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                ClickableSectionTitle(
+                    title = title,
+                    onClick = showAll,
+                    tag = actionTag,
+                )
+            }
             playAllButton()
-            showAllButton()
         }
     }
 }
@@ -1964,7 +2049,7 @@ private fun AlbumArtwork(album: Album, loader: ImageLoader?, modifier: Modifier,
     ) {
         Icon(ClientIcons.Music, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         if (loader != null && coverReq != null) {
-            AsyncImage(
+            SessionArtwork(
                 model = coverReq,
                 imageLoader = loader,
                 contentDescription = null,

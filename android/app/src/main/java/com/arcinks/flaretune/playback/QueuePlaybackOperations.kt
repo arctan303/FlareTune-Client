@@ -16,6 +16,28 @@ import com.arcinks.flaretune.ui.PlaybackSnapshot
 import org.json.JSONObject
 
 internal const val PLAYBACK_PLAY_SINGLE_NEXT = "com.arcinks.flaretune.PLAY_SINGLE_NEXT"
+internal const val PLAYBACK_NAVIGATE_TRACK = "com.arcinks.flaretune.NAVIGATE_TRACK"
+
+internal enum class PlaybackTrackNavigation { PREVIOUS, NEXT, SELECT }
+
+internal fun navigatePlaybackTrack(player: Player, navigation: PlaybackTrackNavigation, index: Int = -1, id: String? = null): Boolean {
+    when (navigation) {
+        PlaybackTrackNavigation.PREVIOUS -> {
+            if (player.currentMediaItem == null) return false
+            previousTrack(player)
+        }
+        PlaybackTrackNavigation.NEXT -> {
+            if (!player.hasNextMediaItem()) return false
+            player.seekToNextMediaItem()
+        }
+        PlaybackTrackNavigation.SELECT -> {
+            if (id == null || index !in 0 until player.mediaItemCount || player.getMediaItemAt(index).mediaId != id) return false
+            player.seekToDefaultPosition(index)
+            player.play()
+        }
+    }
+    return true
+}
 
 /** Track navigation deliberately does not use Media3's restart-current threshold. */
 internal fun previousTrack(player: Player) {

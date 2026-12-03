@@ -14,6 +14,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.view.drawToBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
@@ -33,9 +35,7 @@ class MainActivity : ComponentActivity() {
     private var appliedLanguageToken = -1L
     private var splashHandoff by mutableStateOf<SplashHandoffMetrics?>(null)
     private var systemSplashRemoved by mutableStateOf(true)
-    private var expectingColdOpenSplash = false
     private var composeSplashDrawn = false
-    private var composeSplashHandoffDrawn = false
     private var pendingSystemSplashRemoval: (() -> Unit)? = null
     private var systemSplashFallbackRunnable: Runnable? = null
 
@@ -55,9 +55,6 @@ class MainActivity : ComponentActivity() {
 
     private fun onComposeSplashFirstFrameDrawn(handoffApplied: Boolean) {
         composeSplashDrawn = true
-        if (handoffApplied) {
-            composeSplashHandoffDrawn = true
-        }
         val needsHandoffFrame = splashHandoff != null
         if (pendingSystemSplashRemoval != null && (!needsHandoffFrame || handoffApplied)) {
             scheduleSystemSplashRemoval()
@@ -67,7 +64,7 @@ class MainActivity : ComponentActivity() {
             systemSplashFallbackRunnable?.let { window.decorView.removeCallbacks(it) }
             val fallback = Runnable { removePendingSystemSplash() }
             systemSplashFallbackRunnable = fallback
-            window.decorView.postDelayed(fallback, 120L)
+            window.decorView.postDelayed(fallback, 96L)
         }
     }
 
@@ -77,37 +74,40 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val playColdOpenSplash = savedInstanceState == null
-        expectingColdOpenSplash = playColdOpenSplash
         val waitsForAndroid12Splash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && playColdOpenSplash
         systemSplashRemoved = !waitsForAndroid12Splash
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             splashScreen.setOnExitAnimationListener { splashView ->
+                if (systemSplashRemoved) {
+                    // A late platform callback must never change the size of an already visible emblem.
+                    splashView.remove()
+                    return@setOnExitAnimationListener
+                }
                 val iconView = splashView.iconView
                 val metrics = if (iconView != null && iconView.width > 0 && iconView.height > 0) {
                     val iconLoc = IntArray(2)
                     iconView.getLocationInWindow(iconLoc)
-                    val innerW = (iconView.width - iconView.paddingLeft - iconView.paddingRight)
-                        .coerceAtLeast(1)
-                    val innerH = (iconView.height - iconView.paddingTop - iconView.paddingBottom)
-                        .coerceAtLeast(1)
-                    val visualW = (innerW * iconView.scaleX).coerceAtLeast(1f)
-                    val visualH = (innerH * iconView.scaleY).coerceAtLeast(1f)
+                    val visualW = (iconView.width * iconView.scaleX).coerceAtLeast(1f)
+                    val visualH = (iconView.height * iconView.scaleY).coerceAtLeast(1f)
+                    // Drawing the icon view preserves the system drawable's actual insets and mask.
+                    val iconBitmap = if (iconView.width.toLong() * iconView.height <= 1_000_000L) {
+                        runCatching { iconView.drawToBitmap().asImageBitmap() }.getOrNull()
+                    } else {
+                        null
+                    }
                     SplashHandoffMetrics(
                         iconWidthPx = visualW.roundToInt(),
                         iconHeightPx = visualH.roundToInt(),
-                        centerXInWindow = iconLoc[0] + (iconView.width * iconView.scaleX) / 2f,
-                        centerYInWindow = iconLoc[1] + (iconView.height * iconView.scaleY) / 2f,
+                        centerXInWindow = iconLoc[0] + visualW / 2f,
+                        centerYInWindow = iconLoc[1] + visualH / 2f,
+                        iconBitmap = iconBitmap,
                     )
                 } else {
                     null
                 }
                 splashHandoff = metrics
                 pendingSystemSplashRemoval = { runCatching { splashView.remove() } }
-                if (!expectingColdOpenSplash) {
-                    scheduleSystemSplashRemoval()
-                } else if (metrics == null && composeSplashDrawn) {
-                    scheduleSystemSplashRemoval()
-                } else if (metrics != null && composeSplashHandoffDrawn) {
+                if (metrics == null && composeSplashDrawn) {
                     scheduleSystemSplashRemoval()
                 } else {
                     // Bounded safety net so the system splash view can never linger if Compose skips drawing.
@@ -119,12 +119,6 @@ class MainActivity : ComponentActivity() {
             }
         }
         super.onCreate(savedInstanceState)
-        if (waitsForAndroid12Splash) {
-            // Secondary safety net in case an OEM launcher or warm start skips OnExitAnimationListener.
-            val fallback = Runnable { removePendingSystemSplash() }
-            systemSplashFallbackRunnable = fallback
-            window.decorView.postDelayed(fallback, 200L)
-        }
         enableEdgeToEdge()
         val app = application as ClientApplication
         val factory = object : ViewModelProvider.Factory {

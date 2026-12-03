@@ -37,6 +37,7 @@ import java.util.Locale
 
 internal sealed interface SongMenuSource {
     data object Browse : SongMenuSource
+    data object Player : SongMenuSource
     data class Playlist(val id: String) : SongMenuSource
     data object History : SongMenuSource
     data class Queue(val index: Int, val orderedSongs: List<Song>) : SongMenuSource
@@ -72,6 +73,9 @@ internal data class ListeningInteractions(
 )
 internal val LocalListeningInteractions = staticCompositionLocalOf<ListeningInteractions?> { null }
 
+internal data class ArtistPhotoLookup(val owner: String, val online: Boolean, val actions: ClientActions)
+internal val LocalArtistPhotoLookup = compositionLocalOf<ArtistPhotoLookup?> { null }
+
 internal fun listeningArtistNames(raw: String): List<String> = raw
     .replace(Regex("\\s+(feat\\.?|ft\\.?|featuring|with|vs\\.?|v\\.s\\.?|x)\\s+", RegexOption.IGNORE_CASE), " / ")
     .replace(Regex("[&,;、•·\\\\|]"), " / ").split('/')
@@ -93,11 +97,14 @@ internal fun ListeningInteractionHost(
     actions: ClientActions,
     imageLoader: ImageLoader?,
     onNavigateToContent: () -> Unit = {},
+    onOpenLyricTimeline: ((Song) -> Unit)? = null,
+    onOpenLyricWorkbench: ((Song) -> Unit)? = null,
     onFeedback: (String) -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     var song by remember { mutableStateOf<SongMenuTarget?>(null) }
-    var timelineSong by remember(state.navigationIdentity, state.screen, state.playback.current?.id,
+    val owner = state.interactionOwner()
+    var lyricManagementSong by remember(owner, state.screen, state.playback.current?.id,
         state.playback.current?.recordingVersion) { mutableStateOf<Song?>(null) }
     var downloadToDelete by remember(state.navigationIdentity, state.screen) { mutableStateOf<String?>(null) }
     var targetSongs by remember { mutableStateOf<List<Song>?>(null) }
@@ -133,7 +140,6 @@ internal fun ListeningInteractionHost(
     val playlistOptionsDismiss = remember { FlareSheetDismissHandle() }
     val pickerDismiss = remember { FlareSheetDismissHandle() }
     val latestState by rememberUpdatedState(state)
-    val owner = state.interactionOwner()
 
     fun closeEditors() {
         song = null; targetSongs = null; playlistOptions = null; formOpen = false
@@ -317,21 +323,40 @@ internal fun ListeningInteractionHost(
             },
         )
     }
-    CompositionLocalProvider(LocalListeningInteractions provides interactions) { content() }
+    val artistPhotoLookup = remember(state.interactionOwner(), state.offline.connected, actions) {
+        ArtistPhotoLookup(state.interactionOwner(), state.offline.connected, actions)
+    }
+    CompositionLocalProvider(
+        LocalListeningInteractions provides interactions,
+        LocalArtistPhotoLookup provides artistPhotoLookup,
+    ) { content() }
     if (state.screen != ClientScreen.LIBRARY) return
 
-    timelineSong?.let { selected ->
-        val saved = stringResource(R.string.ft_timeline_saved)
-        val offlineError = stringResource(R.string.ft_timeline_saved_offline_error)
-        LyricTimelineDialog(
-            song = selected,
-            positionMs = state.playback.positionMs,
-            load = { actions.loadLyricTimeline(selected) },
-            save = { delta, etag -> actions.saveLyricTimeline(selected, delta, etag) },
-            onDismiss = { timelineSong = null },
-            onSaved = { result ->
-                timelineSong = null
-                onFeedback(if (result.offlineCopyUpdated) saved else offlineError)
+    lyricManagementSong?.let { selected ->
+        val latestSong by rememberUpdatedState(latestState.playback.current)
+        val refreshed = stringResource(R.string.ft_lyric_management_refreshed)
+        val replaced = stringResource(R.string.ft_lyric_management_replaced)
+        val offlineError = stringResource(R.string.ft_lyric_management_offline_error)
+        LyricManagementSheet(
+            online = state.offline.connected,
+            hasTiming = state.lyricState.songId == selected.id && state.lyricState.status == LyricStatus.READY &&
+                state.lyricState.syncMode in setOf("line", "word"),
+            refresh = { actions.refreshPublishedLyrics(selected) },
+            rescrape = { actions.rescrapeLyrics(selected) },
+            onAdjustTiming = {
+                lyricManagementSong = null
+                latestSong?.takeIf { it.id == selected.id && it.recordingVersion == selected.recordingVersion }
+                    ?.let { onOpenLyricTimeline?.invoke(it) }
+            },
+            onSearch = {
+                lyricManagementSong = null
+                latestSong?.takeIf { it.id == selected.id && it.recordingVersion == selected.recordingVersion }
+                    ?.let { onOpenLyricWorkbench?.invoke(it) }
+            },
+            onDismiss = { lyricManagementSong = null },
+            onComplete = { replacement, offlineCopyUpdated ->
+                lyricManagementSong = null
+                onFeedback(if (!offlineCopyUpdated) offlineError else if (replacement) replaced else refreshed)
             },
         )
     }
@@ -358,6 +383,9 @@ internal fun ListeningInteractionHost(
         )
         val relatedArtists = selected.relatedArtists().filter { it.id != null }
         val relatedAlbum = selected.relatedAlbum()
+        val current = state.playback.current
+        val isCurrentRecording = current?.id == selected.id && current.recordingVersion == selected.recordingVersion
+        val fromPlayer = target.source == SongMenuSource.Player
         val removeLabel = when (val source = target.source) {
             is SongMenuSource.Playlist -> R.string.ft_library_remove_song.takeIf {
                 state.canRemovePlaylistSong(source.id, selected.id)
@@ -368,7 +396,7 @@ internal fun ListeningInteractionHost(
             is SongMenuSource.Queue -> R.string.ft_queue_remove_song.takeIf {
                 state.playback.queue == source.orderedSongs && source.orderedSongs.getOrNull(source.index) == selected
             }
-            SongMenuSource.Browse -> null
+            SongMenuSource.Browse, SongMenuSource.Player -> null
         }
         val historyRemovedFeedback = stringResource(R.string.ft_feedback_history_removed)
         val isFavorite = selected.id in state.favoriteSongIds
@@ -433,14 +461,25 @@ internal fun ListeningInteractionHost(
                 }
             },
             onDismiss = { if (!state.libraryMutationBusy) song = null },
-            onAdjustTimeline = if (online && state.playback.current?.id == selected.id &&
+            onManageLyrics = if (fromPlayer && isCurrentRecording) {
+                {
+                    songActionsDismiss.dismiss {
+                        song = null
+                        lyricManagementSong = latestState.playback.current?.takeIf {
+                            it.id == selected.id && it.recordingVersion == selected.recordingVersion
+                        }
+                    }
+                }
+            } else null,
+            onAdjustTimeline = if (!fromPlayer && online && current?.id == selected.id &&
                 state.lyricState.songId == selected.id && state.lyricState.status == LyricStatus.READY &&
                 state.lyricState.syncMode in setOf("line", "word")
             ) {
                 {
                     songActionsDismiss.dismiss {
                         song = null
-                        timelineSong = latestState.playback.current?.takeIf { it.id == selected.id }
+                        latestState.playback.current?.takeIf { it.id == selected.id }
+                            ?.let { onOpenLyricTimeline?.invoke(it) }
                     }
                 }
             } else null,
@@ -461,7 +500,7 @@ internal fun ListeningInteractionHost(
                             is SongMenuSource.Queue -> if (latestState.playback.queue == source.orderedSongs) {
                                 actions.removeQueueItemIfUnchanged(source.index, source.orderedSongs)
                             }
-                            SongMenuSource.Browse -> Unit
+                            SongMenuSource.Browse, SongMenuSource.Player -> Unit
                         }
                     }
                 }
@@ -715,7 +754,12 @@ internal fun ListeningInteractionHost(
                         ListeningConfirmation.CLEAR_HISTORY -> { actions.clearHistory(); confirm = null }
                         ListeningConfirmation.CLEAR_QUEUE -> { actions.clearQueue(); confirm = null }
                     }
-                }) { Text(title) }
+                }) {
+                    InlineBusyButtonContent(
+                        busy = state.libraryMutationBusy,
+                        label = title,
+                    )
+                }
             },
         )
     }
@@ -737,7 +781,9 @@ internal fun ListeningInteractionHost(
             Spacer(Modifier.height(16.dp))
         }
     }
-    if (artistsOpen) ArtistBrowseSheet(state, actions, imageLoader) { artistsOpen = false }
+    if (artistsOpen) CompositionLocalProvider(LocalArtistPhotoLookup provides artistPhotoLookup) {
+        ArtistBrowseSheet(state, actions, imageLoader) { artistsOpen = false }
+    }
     if (albumsOpen) ListeningAlbumSearchSheet(state, actions, imageLoader) { albumsOpen = false }
 }
 

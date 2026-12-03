@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_lyric_management_title">가사 관리</string>
+    <string name="ft_lyric_management_refresh">가사 새로고침</string>
+    <string name="ft_lyric_management_rescrape">가사 다시 가져오기</string>
+    <string name="ft_lyric_management_confirm">곡에 맞는 가사를 다시 찾습니다. 알맞은 가사를 찾으면 서버에서 모두가 사용하는 가사가 바뀝니다.</string>
+    <string name="ft_lyric_management_rescraping">가사를 다시 찾는 중…</string>
+    <string name="ft_lyric_management_refreshed">가사를 새로고침했습니다</string>
+    <string name="ft_lyric_management_replaced">새 가사를 저장했습니다</string>
+    <string name="ft_lyric_management_offline_error">가사를 업데이트했습니다. 오프라인 사본은 업데이트하지 못했습니다.</string>
+    <string name="ft_lyric_management_no_match">알맞은 가사를 찾지 못했습니다. 기존 가사는 계속 사용할 수 있습니다.</string>
+    <string name="ft_lyric_management_changed">가사 또는 음원 버전이 변경되었습니다. 새로고침한 후 다시 시도하세요.</string>
+    <string name="ft_lyric_management_lookup_disabled">이 서버에서는 온라인 가사 검색이 비활성화되어 있습니다.</string>
+    <string name="ft_lyric_management_rescrape_failed">가사를 바꿀 수 없습니다. 다시 시도하세요.</string>
+</resources>

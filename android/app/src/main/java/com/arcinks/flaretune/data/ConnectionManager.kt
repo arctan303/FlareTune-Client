@@ -81,6 +81,8 @@ class ConnectionManager(
     private val verificationLock = Mutex()
     private val mutableVerificationRequests = MutableStateFlow<ActiveConnection?>(null)
     val verificationRequests = mutableVerificationRequests.asStateFlow()
+    private val mutableVerificationEpochs = MutableStateFlow(0L)
+    val verificationEpochs = mutableVerificationEpochs.asStateFlow()
     private val mutableActiveConnections = MutableStateFlow<ActiveConnection?>(null)
     val activeConnections = mutableActiveConnections.asStateFlow()
     @Volatile override var current: ActiveConnection? = null
@@ -124,6 +126,7 @@ class ConnectionManager(
             if (network.isActive && network in localRecovery) {
                 network.setOnlineVerified(false)
                 mutableVerificationRequests.value = old
+                mutableVerificationEpochs.value++
                 return
             }
             val key = SavedAccount.key(old.network.address.origin, old.auth.account.id)
@@ -341,12 +344,22 @@ class ConnectionManager(
         verificationLock.withLock { verifyCurrent(connection) }
     }
 
-    /** A transport failure on the current account asks the existing app-scoped loop to recheck it. */
+    /** An auth or session failure on the current account suspends online work and wakes the verification loop. */
     internal fun requestVerification(connection: ActiveConnection) {
         synchronized(lock) {
             if (current !== connection || !connection.network.isActive || connection.network !in localRecovery) return
             connection.network.setOnlineVerified(false)
             mutableVerificationRequests.value = connection
+            mutableVerificationEpochs.value++
+        }
+    }
+
+    /** A single browse/upstream failure asks the verification loop to probe without pre-emptively flipping the app offline. */
+    internal fun requestConnectivityRecheck(connection: ActiveConnection) {
+        synchronized(lock) {
+            if (current !== connection || !connection.network.isActive || connection.network !in localRecovery) return
+            mutableVerificationRequests.value = connection
+            mutableVerificationEpochs.value++
         }
     }
 

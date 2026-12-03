@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -105,6 +106,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -126,6 +128,25 @@ import kotlin.math.roundToInt
 import kotlin.math.sign
 
 private enum class PlayerPanel { NONE, PLAYER, QUEUE }
+
+internal val LocalArtworkConnectionVerified = compositionLocalOf { true }
+
+@Composable
+internal fun SessionArtwork(
+    model: Any?,
+    contentDescription: String?,
+    imageLoader: ImageLoader,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Fit,
+    onSuccess: ((AsyncImagePainter.State.Success) -> Unit)? = null,
+    onError: ((AsyncImagePainter.State.Error) -> Unit)? = null,
+) {
+    // An unchanged URL can have failed before the saved account was verified online.
+    key(LocalArtworkConnectionVerified.current) {
+        AsyncImage(model, contentDescription, imageLoader, modifier, onSuccess = onSuccess, onError = onError,
+            contentScale = contentScale)
+    }
+}
 
 @Composable
 private fun libraryRefreshMessage(feedback: LibraryRefreshFeedback): String {
@@ -163,6 +184,7 @@ fun ClientApp(
     CompositionLocalProvider(
         LocalPlaybackPositionMs provides positionMsFlow,
         LocalSleepTimer provides sleepTimerFlow,
+        LocalArtworkConnectionVerified provides state.offline.connected,
     ) {
         ClientAppContent(
             state = state,
@@ -192,6 +214,18 @@ private fun ClientAppContent(
     var splashNonceShown by rememberSaveable { mutableIntStateOf(state.splashNonce) }
     var splashDone by rememberSaveable { mutableStateOf(!playColdOpenSplash) }
     val splashVisible = !splashDone || state.splashNonce != splashNonceShown
+    var splashDestinationDrawn by remember(state.splashNonce, state.screen) { mutableStateOf(false) }
+    var firstScreenPresented by remember { mutableStateOf(!playColdOpenSplash) }
+    LaunchedEffect(splashVisible) {
+        if (splashVisible) {
+            firstScreenPresented = false
+        } else if (!firstScreenPresented) {
+            // Leave the first interactive frame to the destination before mounting the hidden player.
+            withFrameNanos { }
+            withFrameNanos { }
+            firstScreenPresented = true
+        }
+    }
     var lastObservedScreen by remember { mutableStateOf(state.screen) }
     val loginRevealAnim = remember { Animatable(1f) }
     val focusManager = LocalFocusManager.current
@@ -229,6 +263,18 @@ private fun ClientAppContent(
     var queueReturnPanel by rememberSaveable { mutableStateOf(PlayerPanel.NONE) }
     var panelIdentity by rememberSaveable { mutableStateOf<String?>(null) }
     var playerMobileLyricsMode by rememberSaveable { mutableStateOf(false) }
+    var lyricTimelineSong by remember(
+        state.navigationIdentity,
+        state.screen,
+        state.playback.current?.id,
+        state.playback.current?.recordingVersion,
+    ) { mutableStateOf<Song?>(null) }
+    var lyricWorkbenchSong by remember(
+        state.navigationIdentity,
+        state.screen,
+        state.playback.current?.id,
+        state.playback.current?.recordingVersion,
+    ) { mutableStateOf<Song?>(null) }
     LaunchedEffect(panel, state.screen) {
         if (panel != PlayerPanel.NONE || state.screen == ClientScreen.RESTORING) {
             focusManager.clearFocus(force = true)
@@ -306,7 +352,11 @@ private fun ClientAppContent(
         state.playback.current != null &&
         (panel == PlayerPanel.PLAYER || (panel == PlayerPanel.QUEUE && queueReturnPanel == PlayerPanel.PLAYER))
     val prewarmContext = LocalContext.current
-    val prewarmCoverUrl = if (state.screen == ClientScreen.LIBRARY && !splashVisible) state.playback.current?.coverUrl else null
+    val prewarmCoverUrl = if (state.screen == ClientScreen.LIBRARY && !splashVisible && firstScreenPresented) {
+        state.playback.current?.coverUrl
+    } else {
+        null
+    }
     LaunchedEffect(prewarmCoverUrl, imageLoader) {
         prewarmClassicPlayerBackdrop(prewarmContext, prewarmCoverUrl, imageLoader)
     }
@@ -472,6 +522,8 @@ private fun ClientAppContent(
         actions = actions,
         imageLoader = imageLoader,
         onNavigateToContent = {
+            lyricTimelineSong = null
+            lyricWorkbenchSong = null
             if (panel == PlayerPanel.QUEUE) {
                 queueDismissHandle.dismiss {
                     panel = PlayerPanel.NONE
@@ -480,6 +532,18 @@ private fun ClientAppContent(
             } else {
                 panel = PlayerPanel.NONE
             }
+        },
+        onOpenLyricTimeline = { target ->
+            lyricWorkbenchSong = null
+            lyricTimelineSong = target
+            panel = PlayerPanel.PLAYER
+            playerMobileLyricsMode = true
+        },
+        onOpenLyricWorkbench = { target ->
+            lyricTimelineSong = null
+            lyricWorkbenchSong = target
+            panel = PlayerPanel.PLAYER
+            playerMobileLyricsMode = true
         },
         onFeedback = showFeedback,
     ) {
@@ -499,8 +563,7 @@ private fun ClientAppContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        // Home stays completely static behind the expanding cold-open aperture (MP-5);
-                        // only interactive login -> library handoff applies the subtle scale-in reveal.
+                        // Keep home stationary under the cold-open fade. Only interactive login scales in.
                         val revealingFromLogin = !splashVisible && loginRevealAnim.value < 0.999f
                         if (revealingFromLogin) {
                             val t = loginRevealAnim.value.coerceIn(0f, 1f)
@@ -526,6 +589,17 @@ private fun ClientAppContent(
                     },
                     label = "root_screen_transition",
                 ) { screen ->
+                val trackFirstDraw = splashVisible && screen == state.screen && screen != ClientScreen.RESTORING
+                Box(
+                    Modifier.fillMaxSize().then(
+                        if (trackFirstDraw) Modifier.drawWithContent {
+                            drawContent()
+                            if (size.width > 0f && size.height > 0f && !splashDestinationDrawn) {
+                                splashDestinationDrawn = true
+                            }
+                        } else Modifier,
+                    ),
+                ) {
                 when (screen) {
                     ClientScreen.RESTORING -> RestoringScreen(suppressedBySplash = splashVisible)
                     ClientScreen.CONNECT -> ConnectionScreen(state, actions)
@@ -578,9 +652,9 @@ private fun ClientAppContent(
                     }
                 }
                 }
+                }
             }
             val activeSong = state.playback.current
-            val sheetPrewarmed = state.screen == ClientScreen.LIBRARY && activeSong != null && !splashVisible
             val sheetActive by remember(state.screen, activeSong != null, playerOverlayVisible, playerDragging) {
                 derivedStateOf {
                     state.screen == ClientScreen.LIBRARY &&
@@ -589,7 +663,7 @@ private fun ClientAppContent(
                 }
             }
 
-            if (sheetPrewarmed) {
+            if (state.screen == ClientScreen.LIBRARY && activeSong != null && !splashVisible && (firstScreenPresented || sheetActive)) {
                 BackHandler(enabled = panel == PlayerPanel.PLAYER) {
                     playerDragging = false
                     panel = PlayerPanel.NONE
@@ -651,19 +725,34 @@ private fun ClientAppContent(
                             }
                         },
                 ) {
+                    val timelineSavedText = stringResource(R.string.ft_timeline_saved)
+                    val timelineOfflineErrorText = stringResource(R.string.ft_timeline_saved_offline_error)
+                    val workbenchSavedText = stringResource(R.string.ft_lyric_management_replaced)
+                    val workbenchOfflineErrorText = stringResource(R.string.ft_lyric_management_offline_error)
+                    val lyricTimelineActive = lyricTimelineSong != null &&
+                        lyricTimelineSong?.id == activeSong.id &&
+                        lyricTimelineSong?.recordingVersion == activeSong.recordingVersion
+                    val lyricWorkbenchActive = lyricWorkbenchSong != null &&
+                        lyricWorkbenchSong?.id == activeSong.id &&
+                        lyricWorkbenchSong?.recordingVersion == activeSong.recordingVersion
                     NowPlayingScreen(
                         state = state.playback,
                         lyricState = state.lyricState,
                         translationEnabled = state.translationEnabled,
                         translationNotice = state.translationNotice,
                         keepScreenOnEnabled = state.keepScreenOnEnabled,
+                        online = state.offline.connected,
                         actions = actions,
                         imageLoader = imageLoader,
                         onQueue = {
+                            lyricTimelineSong = null
+                            lyricWorkbenchSong = null
                             queueReturnPanel = PlayerPanel.PLAYER
                             panel = PlayerPanel.QUEUE
                         },
                         onClose = {
+                            lyricTimelineSong = null
+                            lyricWorkbenchSong = null
                             playerDragging = false
                             panel = PlayerPanel.NONE
                             queueReturnPanel = PlayerPanel.NONE
@@ -678,6 +767,18 @@ private fun ClientAppContent(
                         mobileLyricsMode = playerMobileLyricsMode,
                         onMobileLyricsModeChange = { playerMobileLyricsMode = it },
                         sheetVisible = playerOverlayVisible,
+                        lyricTimelineActive = lyricTimelineActive,
+                        onDismissLyricTimeline = { lyricTimelineSong = null },
+                        onSavedLyricTimeline = { result ->
+                            lyricTimelineSong = null
+                            showFeedback(if (result.offlineCopyUpdated) timelineSavedText else timelineOfflineErrorText)
+                        },
+                        lyricWorkbenchActive = lyricWorkbenchActive,
+                        onDismissLyricWorkbench = { lyricWorkbenchSong = null },
+                        onSavedLyricWorkbench = { offlineCopyUpdated ->
+                            lyricWorkbenchSong = null
+                            showFeedback(if (offlineCopyUpdated) workbenchSavedText else workbenchOfflineErrorText)
+                        },
                     )
                 }
                 if (!isWideMode && sheetActive) {
@@ -808,6 +909,7 @@ private fun ClientAppContent(
                         ColdOpenSplashOverlay(
                             state = state,
                             handoff = if (state.splashNonce == 0) splashHandoff else null,
+                            destinationDrawn = splashDestinationDrawn,
                             systemSplashRemoved = if (state.splashNonce == 0) systemSplashRemoved else true,
                             onFirstFrameDrawn = if (state.splashNonce == 0) onSplashFirstFrameDrawn else { _ -> },
                             onFinished = {
@@ -1097,7 +1199,7 @@ internal fun Artwork(
                     imageLoader = loader,
                 )
             }
-            AsyncImage(
+            SessionArtwork(
                 model = request, imageLoader = loader, contentDescription = null,
                 contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
             )

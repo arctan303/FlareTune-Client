@@ -27,6 +27,7 @@ import com.arcinks.flaretune.model.AlbumDetail
 import com.arcinks.flaretune.model.ArtistDetail
 import com.arcinks.flaretune.model.LibraryItemKind
 import com.arcinks.flaretune.model.LyricDocument
+import com.arcinks.flaretune.model.LyricTranslationStatus
 import com.arcinks.flaretune.model.PlaylistDetail
 import com.arcinks.flaretune.model.PlaylistShelf
 import com.arcinks.flaretune.model.PlaylistSummary
@@ -75,9 +76,10 @@ class OfflineMediaRepository(context: Context) {
     }
     private val scheduler by lazy { context.getSystemService(JobScheduler::class.java) }
     private val jobComponent = ComponentName(context, OfflineDownloadJobService::class.java)
-    private val connectivity = MutableStateFlow(NetworkStatus(connected = false, wifi = false))
+    private val initialNetworkStatus = networkStatus(context.getSystemService(ConnectivityManager::class.java))
+    private val connectivity = MutableStateFlow(initialNetworkStatus)
     private val networkReady = CompletableDeferred<Unit>()
-    private val mutableNetworkAvailable = MutableStateFlow(false)
+    private val mutableNetworkAvailable = MutableStateFlow(initialNetworkStatus.connected)
     val networkAvailable = mutableNetworkAvailable.asStateFlow()
     private val mutableState = MutableStateFlow(emptyState())
     val state = mutableState.asStateFlow()
@@ -407,18 +409,25 @@ class OfflineMediaRepository(context: Context) {
     suspend fun saveCalibratedLyrics(connection: ActiveConnection, song: Song, document: LyricDocument) =
         withContext(Dispatchers.IO) {
             val active = capture(connection) ?: return@withContext
-            update(active) { index ->
+            val pendingRef = document.resultRef?.takeIf { document.translationState == LyricTranslationStatus.PENDING }
+            val changed = update(active) { index ->
                 val current = index.downloads[song.id] ?: return@update index
                 val cached = document.copy(resultRef = null, translationSupported = false)
                 val revised = when {
                     current.song.recordingVersion == song.recordingVersion -> current.copy(
-                        lyricsStatus = OfflineLyricsStatus.COMPLETE, lyricsReference = null, lyrics = cached,
+                        lyricsStatus = if (pendingRef != null) OfflineLyricsStatus.PENDING else OfflineLyricsStatus.COMPLETE,
+                        lyricsReference = pendingRef,
+                        lyrics = cached,
                     )
                     current.previousSong != null && current.previousSong.recordingVersion == song.recordingVersion ->
                         current.copy(previousLyrics = cached)
                     else -> return@update index
                 }
                 index.copy(downloads = index.downloads + (song.id to revised))
+            }
+            if (changed && pendingRef != null) {
+                kickWorker()
+                scheduleBackgroundIfNeeded()
             }
         }
 
@@ -1234,9 +1243,13 @@ class OfflineMediaRepository(context: Context) {
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = refresh()
         }
         runCatching {
-            manager?.registerNetworkCallback(
-                NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), callback,
-            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                manager?.registerDefaultNetworkCallback(callback)
+            } else {
+                manager?.registerNetworkCallback(
+                    NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), callback,
+                )
+            }
         }
         // A callback can arrive during registration. Sample on one IO coroutine so startup and callback reads stay ordered.
         updates.trySend(Unit)

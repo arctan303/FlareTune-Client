@@ -105,7 +105,7 @@
     <string name="ft_play_history">再生履歴</string>
     <string name="ft_album_categories">カテゴリ</string>
     <string name="ft_lyrics">歌詞</string>
-    <string name="ft_lyrics_unavailable">この曲の歌詞はまだ読み込まれていません。</string>
+    <string name="ft_lyrics_unavailable">歌詞がありません</string>
     <string name="ft_swipe_track_hint">スワイプで曲を切り替え</string>
     <string name="ft_tap_for_lyrics">カバーをタップして歌詞を表示</string>
     <string name="ft_custom_playlists">プレイリスト</string>
@@ -381,4 +381,16 @@
     <plurals name="ft_audio_seconds">
         <item quantity="other">%1$d 秒</item>
     </plurals>
+    <string name="ft_artist_merge">同じアーティストを統合</string>
+    <string name="ft_artist_merge_search">アーティスト名を検索</string>
+    <string name="ft_artist_merge_existing">統合済み</string>
+    <string name="ft_artist_merge_unlink">統合を解除</string>
+    <string name="ft_artist_merge_shared">この操作は、このインスタンスのすべてのユーザーに表示されるアーティストページに影響します。</string>
+    <string name="ft_artist_merge_apply">統合</string>
+    <string name="ft_artist_merge_none">一致する他のアーティストが見つかりません。</string>
+    <string name="ft_artist_merge_error">アーティストの統合情報を取得または変更できませんでした。</string>
+    <string name="ft_artist_merge_conflict">統合情報が更新されました。最新の結果を確認してやり直してください。</string>
+    <string name="ft_artist_merge_local">ローカルライブラリ</string>
+    <string name="ft_artist_merge_link_with">%1$s を %2$s と統合しますか？</string>
+    <string name="ft_artist_merge_unlink_from">%1$s を %2$s から分離しますか？</string>
 </resources>

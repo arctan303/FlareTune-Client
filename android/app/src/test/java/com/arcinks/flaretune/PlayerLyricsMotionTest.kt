@@ -3,13 +3,18 @@ package com.arcinks.flaretune
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import com.arcinks.flaretune.model.*
 import com.arcinks.flaretune.ui.*
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
@@ -91,6 +96,40 @@ class PlayerLyricsMotionTest {
         // Drain layout between frames so stagger delays (~50-150ms) + ~600ms springs reach equilibrium.
         repeat(((ms+15)/16).toInt()) { rule.mainClock.advanceTimeByFrame(); rule.waitForIdle() }
     }
+
+    @Test fun automaticCarouselHandoffKeepsTheIncomingArtworkMountedWhenItsSlideFinishes() {
+        val mounts = mutableMapOf<String, Int>()
+        var selected by mutableStateOf("outgoing")
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val carousel = rememberTrackCarouselController(selected, selected, pausedSwitchMotion = true)
+            TrackCarouselViewport(
+                controller = carousel,
+                songId = selected,
+                currentSlot = selected,
+                direction = 1,
+                previousPreviewSlot = null,
+                nextPreviewSlot = null,
+                slotKey = { it },
+                modifier = Modifier.size(280.dp),
+            ) { slot, _, _ ->
+                DisposableEffect(slot) {
+                    mounts[slot] = mounts.getOrDefault(slot, 0) + 1
+                    onDispose { }
+                }
+                Box(Modifier.size(120.dp).testTag(slot))
+            }
+        }
+        settle(64)
+        rule.runOnIdle { selected = "incoming" }
+        settle(120)
+        rule.onNodeWithTag("incoming").assertExists()
+        settle()
+        rule.onNodeWithTag("incoming").assertIsDisplayed()
+        rule.onNodeWithTag("outgoing").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(mapOf("outgoing" to 1, "incoming" to 1), mounts) }
+    }
+
     private fun activate(index: Int) { rule.runOnIdle { lyrics = lyrics.copy(activeLyricIndex=index) }; settle() }
     private fun assertFocused(index: Int) {
         val viewport = rule.onNodeWithTag("player_lyrics_list").fetchSemanticsNode().boundsInRoot

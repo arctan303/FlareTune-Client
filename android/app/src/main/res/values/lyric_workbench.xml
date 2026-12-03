@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_lyric_workbench_title">Lyric workbench</string>
+    <string name="ft_lyric_workbench_search">Search lyrics</string>
+    <string name="ft_lyric_workbench_preview">Lyric preview</string>
+    <string name="ft_lyric_workbench_song">Song title</string>
+    <string name="ft_lyric_workbench_searching">Searching…</string>
+    <string name="ft_lyric_workbench_checking">Checking candidate…</string>
+    <string name="ft_lyric_workbench_search_failed">Couldn’t search for lyrics.</string>
+    <string name="ft_lyric_workbench_partial">Some sources were unavailable. Results may be incomplete.</string>
+    <string name="ft_lyric_workbench_empty">No matching lyrics found.</string>
+    <string name="ft_lyric_workbench_unchecked">Unchecked</string>
+    <string name="ft_lyric_workbench_apply">Use these lyrics</string>
+    <string name="ft_lyric_workbench_apply_failed">Couldn’t save the selected lyrics. Try again.</string>
+    <string name="ft_lyric_workbench_gone">These lyrics are no longer available. Search again.</string>
+    <string name="ft_lyric_workbench_conflict">The recording or saved lyrics changed. Search again to review the latest version.</string>
+    <string name="ft_lyric_workbench_score">%1$d / 25 points</string>
+    <string name="ft_lyric_workbench_points">Recording %1$d · Timing %2$d · Translation +%3$d</string>
+    <string name="ft_lyric_workbench_ineligible">Excluded from automatic selection</string>
+    <string name="ft_lyric_workbench_drift">The timing drifts across the song.</string>
+    <string name="ft_lyric_workbench_mismatch">The recording does not match.</string>
+    <string name="ft_lyric_workbench_insufficient">There is insufficient evidence for automatic selection.</string>
+    <string name="ft_lyric_workbench_search_score">The score is based on the edited search terms.</string>
+    <string name="ft_lyric_workbench_word">Word-synced</string>
+    <string name="ft_lyric_workbench_line">Line-synced</string>
+    <string name="ft_lyric_workbench_plain">No timing</string>
+    <string name="ft_lyric_workbench_translation">Translation: %1$s</string>
+    <string name="ft_lyric_workbench_no_translation">No translation</string>
+    <string name="ft_lyric_workbench_unknown_translation">Translation language unknown</string>
+    <string name="ft_lyric_workbench_custom_source">Custom lyric source</string>
+    <string name="ft_lyric_workbench_check_more">Check more candidates</string>
+    <string name="ft_lyric_workbench_check_failed">Check failed</string>
+</resources>

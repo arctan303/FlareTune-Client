@@ -78,6 +78,38 @@ class SessionContractsTest {
         assertSame(connection, restored.current)
     }
 
+    @Test fun connectivityRecheckPreservesOnlineStateUntilProbeFailsAndAdvancesEpochOnRepeat() = runBlocking<Unit> {
+        val store = MemorySessions()
+        val origin = InstanceAddress.parse(server.url("/").toString()).origin
+        loginResponses()
+        manager(store).login(origin, "listener", "secret")
+        server.takeRequest(1, TimeUnit.SECONDS)
+        server.takeRequest(1, TimeUnit.SECONDS)
+
+        val restored = manager(store)
+        val connection = requireNotNull(restored.restoreLocal())
+        server.enqueue(response(sessionBody))
+        assertEquals(OfflineSessionVerification.VERIFIED, restored.verifyRestored(connection))
+        assertTrue(connection.network.onlineVerified.value)
+        server.takeRequest(1, TimeUnit.SECONDS)
+
+        val epochBefore = restored.verificationEpochs.value
+        restored.requestConnectivityRecheck(connection)
+        assertTrue(connection.network.onlineVerified.value)
+        assertSame(connection, restored.verificationRequests.value)
+        assertEquals(epochBefore + 1L, restored.verificationEpochs.value)
+
+        // Repeated recheck for the same connection still advances the epoch to wake any backoff sleep.
+        restored.requestConnectivityRecheck(connection)
+        assertTrue(connection.network.onlineVerified.value)
+        assertEquals(epochBefore + 2L, restored.verificationEpochs.value)
+
+        // A genuine session verification request (auth failure) still suspends online authority immediately.
+        restored.requestVerification(connection)
+        assertFalse(connection.network.onlineVerified.value)
+        assertEquals(epochBefore + 3L, restored.verificationEpochs.value)
+    }
+
     @Test fun onlyMatchingAccountProofSignalsCanRevokeLocalMedia() = runBlocking<Unit> {
         val store = MemorySessions()
         val origin = InstanceAddress.parse(server.url("/").toString()).origin
@@ -252,25 +284,29 @@ class SessionContractsTest {
         loginResponses()
         val connection = manager().login(server.url("/").toString(), "listener", "temporary")
         repeat(2) { server.takeRequest(5, TimeUnit.SECONDS) }
-        server.enqueue(response("""{"ok":true,"data":{"tracks":[{"id":"one","title":"Song","artist":"Artist","duration":12,"mediaUrl":"song.mp3","coverUrl":null},{"id":"unavailable","title":"Unavailable","mediaUrl":null}],"hasMore":true}}"""))
-        val page = connection.api.songs("", 50)
+        server.enqueue(response("""{"ok":true,"data":{"tracks":[{"id":"one","title":"Song","artist":"Artist","duration":12,"mediaUrl":"song.mp3","coverUrl":null},{"id":"unavailable","title":"Unavailable","mediaUrl":null}],"nextCursor":"catalog-page-3"}}"""))
+        val page = connection.api.songs("", 50, "all", "desc", cursor = "catalog-page-2")
         assertEquals(2, page.songs.size)
         assertEquals(server.url("/media/song.mp3").toString(), page.songs.first().audioUrl)
         assertNull(page.songs.first().coverUrl)
         assertFalse(page.songs.last().canPlay)
         assertEquals(100, page.nextOffset)
         assertTrue(page.hasMore)
+        assertEquals("catalog-page-3", page.nextCursor)
         val collection = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/tracks", collection.requestUrl!!.encodedPath)
-        assertEquals("2", collection.requestUrl!!.queryParameter("page"))
+        assertEquals("catalog-page-2", collection.requestUrl!!.queryParameter("cursor"))
+        assertNull(collection.requestUrl!!.queryParameter("page"))
         assertEquals("50", collection.requestUrl!!.queryParameter("limit"))
         assertEquals("account-one", collection.getHeader("X-FlareTune-Expected-Account"))
-        server.enqueue(response("""{"ok":true,"data":{"tracks":[],"hasMore":false}}"""))
-        connection.api.songs("a & 中文", 100)
+        server.enqueue(response("""{"ok":true,"data":{"tracks":[],"nextCursor":null}}"""))
+        val finalSearchPage = connection.api.songs("a & 中文", 100, "all", "desc", cursor = "search+page/3")
+        assertFalse(finalSearchPage.hasMore)
         val search = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/tracks/search", search.requestUrl!!.encodedPath)
         assertEquals("a & 中文", search.requestUrl!!.queryParameter("q"))
-        assertEquals("100", search.requestUrl!!.queryParameter("offset"))
+        assertEquals("search+page/3", search.requestUrl!!.queryParameter("cursor"))
+        assertNull(search.requestUrl!!.queryParameter("offset"))
     }
 
     @Test fun expiredSessionCannotRestoreButNetworkFailureKeepsOnlyEncryptedResumeMaterial() = runBlocking<Unit> {

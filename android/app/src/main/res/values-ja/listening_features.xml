@@ -39,7 +39,7 @@
     </plurals>
     <string name="ft_listening_song_actions">曲の操作</string>
     <string name="ft_listening_create_playlist">プレイリストを作成</string>
-    <string name="ft_listening_shelf_order">ライブラリの並べ替え</string>
+    <string name="ft_listening_shelf_order">並べ替え</string>
     <string name="ft_listening_order_conflict">リストが別の場所で変更されました。閉じて更新し、最新の順番を確認してから保存してください。</string>
     <string name="ft_listening_up">上へ移動</string>
     <string name="ft_listening_down">下へ移動</string>

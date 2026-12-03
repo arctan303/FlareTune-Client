@@ -4,10 +4,17 @@ import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.Paint
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -20,6 +27,7 @@ import com.arcinks.flaretune.ui.ClientActions
 import com.arcinks.flaretune.ui.ClientApp
 import com.arcinks.flaretune.ui.ClientScreen
 import com.arcinks.flaretune.ui.ClientUiState
+import com.arcinks.flaretune.ui.ColdOpenSplashOverlay
 import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.MainDestination
 import com.arcinks.flaretune.ui.SplashExitMath
@@ -64,7 +72,7 @@ class SplashMotionAndHandoffTest {
     @get:Rule
     val rule = createAndroidComposeRule<ComponentActivity>()
 
-    private fun drawDecorAndSampleCornerPixel(): Int {
+    private fun drawDecorAndSamplePixel(x: Int = 4, y: Int = 4): Int {
         var pixel = 0
         rule.runOnIdle {
             val decor = rule.activity.window.decorView
@@ -74,7 +82,7 @@ class SplashMotionAndHandoffTest {
                 Bitmap.Config.ARGB_8888,
             )
             decor.draw(Canvas(bmp))
-            pixel = bmp.getPixel(4, 4)
+            pixel = bmp.getPixel(x, y)
             bmp.recycle()
         }
         return pixel
@@ -114,6 +122,70 @@ class SplashMotionAndHandoffTest {
         val afterEnd = SplashExitMath.evaluate(progress = 1.5f)
         assertEquals(0f, afterEnd.scrimAlpha, 0.001f)
         assertEquals(0f, afterEnd.emblemAlpha, 0.001f)
+    }
+
+    @Test
+    fun coldSplashBreathUsesActualSystemArtworkWithoutMovingIt() {
+        val mask = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val paint = Paint().apply { color = AndroidColor.WHITE }
+        Canvas(mask).drawRect(8f, 12f, 28f, 32f, paint)
+        var systemSplashRemoved by mutableStateOf(false)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            FlareTuneTheme {
+                ColdOpenSplashOverlay(
+                    state = ClientUiState(screen = ClientScreen.RESTORING),
+                    handoff = SplashHandoffMetrics(100, 100, 170f, 230f, mask.asImageBitmap()),
+                    destinationDrawn = false,
+                    systemSplashRemoved = systemSplashRemoved,
+                    onFinished = {},
+                )
+            }
+        }
+
+        rule.mainClock.advanceTimeBy(96)
+        val first = AndroidColor.red(drawDecorAndSamplePixel(140, 200))
+        val nearbyScrim = drawDecorAndSamplePixel(150, 200)
+        assertTrue("The native mask must be painted at the measured placement", first > 230)
+        assertTrue(AndroidColor.red(nearbyScrim) < 30)
+
+        rule.runOnIdle { systemSplashRemoved = true }
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(640)
+        val breathing = AndroidColor.red(drawDecorAndSamplePixel(140, 200))
+        assertTrue("Loading dim should be subtle at the same coordinate ($first → $breathing)", breathing in 190 until first)
+        assertEquals(nearbyScrim, drawDecorAndSamplePixel(150, 200))
+    }
+
+    @Test
+    fun coldSplashDissolvesAfterDestinationDrawWithVisibleIntermediateFrame() {
+        var destinationDrawn by mutableStateOf(false)
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            FlareTuneTheme {
+                Box(Modifier.fillMaxSize().background(Color.Magenta)) {
+                    ColdOpenSplashOverlay(
+                        state = ClientUiState(screen = ClientScreen.LIBRARY),
+                        handoff = null,
+                        destinationDrawn = destinationDrawn,
+                        onFinished = {},
+                    )
+                }
+            }
+        }
+
+        rule.mainClock.advanceTimeBy(64)
+        val held = AndroidColor.red(drawDecorAndSamplePixel())
+        assertTrue("The first screen must still be covered", held < 30)
+        rule.runOnIdle { destinationDrawn = true }
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(144)
+        val mid = AndroidColor.red(drawDecorAndSamplePixel())
+        assertTrue("Both the scrim and the first screen must appear during the fade ($held → $mid)", mid in 70..245)
+        rule.mainClock.advanceTimeBy(160)
+        assertEquals(AndroidColor.MAGENTA, drawDecorAndSamplePixel())
     }
 
     @Test
@@ -269,7 +341,7 @@ class SplashMotionAndHandoffTest {
         // Frame 0 before OnExitAnimationListener: draws with null handoff & stays locked to system dark (#121212).
         rule.mainClock.advanceTimeBy(80)
         rule.waitForIdle()
-        val beforeRemovalPixel = drawDecorAndSampleCornerPixel()
+        val beforeRemovalPixel = drawDecorAndSamplePixel()
         assertEquals(listOf(false), drawnEvents)
         assertTrue(
             "Expected scrim to remain locked to system dark #121212 before systemSplashRemoved, got #${Integer.toHexString(beforeRemovalPixel)}",
@@ -287,8 +359,8 @@ class SplashMotionAndHandoffTest {
         }
         rule.mainClock.advanceTimeBy(32)
         rule.waitForIdle()
-        drawDecorAndSampleCornerPixel()
-        drawDecorAndSampleCornerPixel() // Second draw confirms deduplication.
+        drawDecorAndSamplePixel()
+        drawDecorAndSamplePixel() // Second draw confirms deduplication.
         assertEquals(listOf(false, true), drawnEvents)
 
         // System splash view is removed; 160ms bridge smoothly transitions scrim to App light (#FFFFFF).
@@ -302,7 +374,7 @@ class SplashMotionAndHandoffTest {
         }
         rule.mainClock.advanceTimeBy(200)
         rule.waitForIdle()
-        val bridgedPixel = drawDecorAndSampleCornerPixel()
+        val bridgedPixel = drawDecorAndSamplePixel()
         assertTrue(
             "Expected scrim to bridge to App light #FFFFFF after 160ms, got #${Integer.toHexString(bridgedPixel)}",
             AndroidColor.red(bridgedPixel) > 240 && AndroidColor.green(bridgedPixel) > 240,
@@ -311,7 +383,7 @@ class SplashMotionAndHandoffTest {
         // Advance into fade-out exit and verify Skia draw pass succeeds cleanly.
         rule.mainClock.advanceTimeBy(520)
         rule.waitForIdle()
-        drawDecorAndSampleCornerPixel()
+        drawDecorAndSamplePixel()
 
         rule.mainClock.advanceTimeBy(800)
         rule.waitForIdle()
@@ -342,7 +414,7 @@ class SplashMotionAndHandoffTest {
 
         rule.mainClock.advanceTimeBy(32)
         rule.waitForIdle()
-        val pixel = drawDecorAndSampleCornerPixel()
+        val pixel = drawDecorAndSamplePixel()
         assertTrue(
             "Expected account-switch splash to render App light theme immediately, got #${Integer.toHexString(pixel)}",
             AndroidColor.red(pixel) > 240 && AndroidColor.green(pixel) > 240,

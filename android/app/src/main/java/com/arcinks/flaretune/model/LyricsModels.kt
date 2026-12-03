@@ -35,6 +35,44 @@ data class LyricTimelineSave(val offlineCopyUpdated: Boolean)
 enum class LyricStatus { IDLE, LOADING, INSTRUMENTAL, READY, EMPTY, FAILED }
 enum class LyricTranslationStatus { IDLE, PENDING, READY, FAILED, UNAVAILABLE, NOT_NEEDED }
 
+data class LyricWorkspace(
+    val recordingVersion: String,
+    val revision: Long,
+    val etag: String?,
+    val document: LyricDocument,
+)
+
+data class LyricSearchQuery(val title: String, val artist: String)
+
+data class LyricCandidate(
+    val source: String,
+    val providerLyricId: String,
+    val title: String,
+    val artist: String,
+    val album: String? = null,
+)
+
+data class LyricCandidateSearchResult(
+    val candidates: List<LyricCandidate>,
+    val sourceNames: Map<String, String> = emptyMap(),
+    val partial: Boolean = false,
+)
+
+data class LyricCandidatePreview(
+    val lines: List<LyricLine>,
+    val syncMode: String,
+    val score: Int?,
+    val versionPoints: Int,
+    val syncPoints: Int,
+    val translationPoints: Int,
+    val versionEvidence: String,
+    val translationAvailable: Boolean,
+    val translationLanguage: String?,
+    val rankingUsesSearch: Boolean = false,
+    val durationDeltaSeconds: Double? = null,
+    val interludes: List<LyricInterlude> = emptyList(),
+)
+
 data class LyricDocument(
     val lines: List<LyricLine> = emptyList(),
     val instrumental: Boolean = false,

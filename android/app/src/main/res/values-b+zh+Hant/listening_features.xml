@@ -39,7 +39,7 @@
     </plurals>
     <string name="ft_listening_song_actions">歌曲操作</string>
     <string name="ft_listening_create_playlist">建立播放清單</string>
-    <string name="ft_listening_shelf_order">調整播放清單順序</string>
+    <string name="ft_listening_shelf_order">調整順序</string>
     <string name="ft_listening_order_conflict">此清單已在其他位置變更，請關閉、重新整理並確認最新順序後再儲存。</string>
     <string name="ft_listening_up">上移</string>
     <string name="ft_listening_down">下移</string>

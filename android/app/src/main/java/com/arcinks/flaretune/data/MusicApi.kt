@@ -21,6 +21,18 @@ interface MusicApi {
     fun translateLyrics(resultRef: String): LyricDocument = throw ApiFailure(Failure.REQUEST)
     fun translateLyrics(songId: String, resultRef: String): LyricDocument = translateLyrics(resultRef)
     fun lyricTimeline(songId: String): LyricTimeline = throw ApiFailure(Failure.REQUEST)
+    fun lyricWorkspace(songId: String): LyricWorkspace = throw ApiFailure(Failure.REQUEST)
+    fun rescrapeLyrics(songId: String, workspace: LyricWorkspace): LyricDocument = throw ApiFailure(Failure.REQUEST)
+    fun searchLyricCandidates(songId: String, query: LyricSearchQuery): LyricCandidateSearchResult =
+        throw ApiFailure(Failure.REQUEST)
+    fun inspectLyricCandidate(songId: String, query: LyricSearchQuery, candidate: LyricCandidate): LyricCandidatePreview =
+        throw ApiFailure(Failure.REQUEST)
+    fun inspectLyricCandidates(
+        songId: String, query: LyricSearchQuery, candidates: List<LyricCandidate>,
+    ): Map<LyricCandidate, Result<LyricCandidatePreview>> = throw ApiFailure(Failure.REQUEST)
+    fun applyLyricCandidate(
+        songId: String, workspace: LyricWorkspace, query: LyricSearchQuery, candidate: LyricCandidate,
+    ): LyricDocument = throw ApiFailure(Failure.REQUEST)
     fun saveLyricTimeline(songId: String, deltaMs: Int, etag: String): LyricTimeline =
         throw ApiFailure(Failure.REQUEST)
 
@@ -42,10 +54,16 @@ interface MusicApi {
     fun artists(query: String, offset: Int, language: String, cursor: String?): ArtistPage = artists(query, offset, language)
     fun artist(name: String, offset: Int = 0): ArtistDetail = throw ApiFailure(Failure.REQUEST)
     fun artist(id: String, offset: Int, cursor: String?): ArtistDetail = artist(id, offset)
+    fun artist(id: String, offset: Int, cursor: String?, visit: Boolean): ArtistDetail = artist(id, offset, cursor)
+    fun artistLinks(query: String = ""): ArtistLinkIndex = throw ApiFailure(Failure.REQUEST)
+    fun updateArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex =
+        throw ApiFailure(Failure.REQUEST)
     fun browseAlbums(query: String = "", offset: Int = 0, language: String = "all", artist: String? = null): AlbumPage = throw ApiFailure(Failure.REQUEST)
     fun browseAlbums(query: String, offset: Int, language: String, artist: String?, cursor: String?): AlbumPage =
         browseAlbums(query, offset, language, artist)
     fun artistPhotos(name: String): ArtistPhotos = throw ApiFailure(Failure.REQUEST)
+    fun artistPhotosById(id: String): ArtistPhotos = throw ApiFailure(Failure.REQUEST)
+    fun artistCoverById(id: String): String? = artist(id, 0, null).artist.coverUrl
     fun languageCounts(): Map<String, Int> = throw ApiFailure(Failure.REQUEST)
     fun languageCounts(includeUntagged: Boolean): Map<String, Int> = languageCounts()
     fun randomSongs(limit: Int = 20, exclude: List<String> = emptyList()): List<Song> = throw ApiFailure(Failure.REQUEST)

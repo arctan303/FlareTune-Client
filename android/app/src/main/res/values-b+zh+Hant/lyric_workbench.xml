@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_lyric_workbench_title">歌詞工作台</string>
+    <string name="ft_lyric_workbench_search">搜尋歌詞</string>
+    <string name="ft_lyric_workbench_preview">歌詞預覽</string>
+    <string name="ft_lyric_workbench_song">歌名</string>
+    <string name="ft_lyric_workbench_searching">正在搜尋…</string>
+    <string name="ft_lyric_workbench_checking">正在檢查候選…</string>
+    <string name="ft_lyric_workbench_search_failed">無法搜尋歌詞。</string>
+    <string name="ft_lyric_workbench_partial">部分來源無法使用，結果可能不完整。</string>
+    <string name="ft_lyric_workbench_empty">找不到符合的歌詞。</string>
+    <string name="ft_lyric_workbench_unchecked">待檢查</string>
+    <string name="ft_lyric_workbench_apply">使用這個版本</string>
+    <string name="ft_lyric_workbench_apply_failed">無法儲存選定的歌詞，請重試。</string>
+    <string name="ft_lyric_workbench_gone">這份歌詞已無法取得，請重新搜尋。</string>
+    <string name="ft_lyric_workbench_conflict">錄音或已儲存的歌詞已變更，請重新搜尋。</string>
+    <string name="ft_lyric_workbench_score">%1$d / 25 分</string>
+    <string name="ft_lyric_workbench_points">版本 %1$d · 時間軸 %2$d · 譯文 +%3$d</string>
+    <string name="ft_lyric_workbench_ineligible">不參與自動選擇</string>
+    <string name="ft_lyric_workbench_drift">時間軸在歌曲中逐漸偏離。</string>
+    <string name="ft_lyric_workbench_mismatch">錄音版本不符。</string>
+    <string name="ft_lyric_workbench_insufficient">缺少自動選擇所需的資訊。</string>
+    <string name="ft_lyric_workbench_search_score">評分參考修改後的搜尋詞。</string>
+    <string name="ft_lyric_workbench_word">逐字</string>
+    <string name="ft_lyric_workbench_line">逐行</string>
+    <string name="ft_lyric_workbench_plain">無時間軸</string>
+    <string name="ft_lyric_workbench_translation">%1$s譯文</string>
+    <string name="ft_lyric_workbench_no_translation">無譯文</string>
+    <string name="ft_lyric_workbench_unknown_translation">譯文語言不明</string>
+    <string name="ft_lyric_workbench_custom_source">自訂歌詞來源</string>
+    <string name="ft_lyric_workbench_check_more">繼續檢查</string>
+    <string name="ft_lyric_workbench_check_failed">檢查失敗</string>
+</resources>

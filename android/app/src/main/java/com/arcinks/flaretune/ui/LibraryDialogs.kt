@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import coil.ImageLoader
@@ -39,6 +40,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -62,9 +64,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import com.arcinks.flaretune.R
+import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.model.Album
+import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.PlaylistSong
 import com.arcinks.flaretune.model.PlaylistSummary
@@ -118,8 +124,11 @@ fun SongActionsSheet(
     online: Boolean = true,
     localPlayable: Boolean = song.canPlay,
     onAdjustTimeline: (() -> Unit)? = null,
+    onManageLyrics: (() -> Unit)? = null,
 ) {
     var showFavoriteGuidance by remember(song.id) { mutableStateOf(false) }
+    var pendingAction by remember(song.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(busy) { if (!busy) pendingAction = null }
     val subtitle = remember(song.artist, song.durationSeconds) {
         listOfNotNull(
             song.artist.takeIf { it.isNotBlank() },
@@ -187,9 +196,17 @@ fun SongActionsSheet(
                 icon = if (favorite) ClientIcons.StarFilled else ClientIcons.Star,
                 enabled = !busy,
                 selected = favorite,
+                loading = busy && pendingAction == "favorite",
                 stateText = stringResource(if (favorite) R.string.ft_library_unfavorite else R.string.ft_library_favorite),
                 tag = "song_action_favorite",
-                onClick = { if (online) onToggleFavorite() else showFavoriteGuidance = true },
+                onClick = {
+                    if (online) {
+                        pendingAction = "favorite"
+                        onToggleFavorite()
+                    } else {
+                        showFavoriteGuidance = true
+                    }
+                },
                 modifier = Modifier.weight(1f),
             )
         }
@@ -223,6 +240,9 @@ fun SongActionsSheet(
             }
         }
         LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && localPlayable, "song_action_enqueue", onEnqueue)
+        onManageLyrics?.let {
+            LibraryActionRow(R.string.ft_lyric_management_title, ClientIcons.Lyrics, !busy, "song_action_manage_lyrics", it)
+        }
         onAdjustTimeline?.let {
             LibraryActionRow(R.string.ft_timeline_title, ClientIcons.Lyrics, !busy, "song_action_lyric_timeline", it)
         }
@@ -282,17 +302,43 @@ fun SongActionsSheet(
                     ClientIcons.Download,
                     !busy,
                     "song_action_download",
-                    onDownload,
+                    {
+                        pendingAction = "download"
+                        onDownload()
+                    },
+                    loading = busy && pendingAction == "download",
                 )
             }
         }
         if (isDownloaded && onDeleteDownload != null) {
-            LibraryActionRow(R.string.ft_offline_delete_download, ClientIcons.Trash, !busy, "song_action_delete_download", onDeleteDownload, destructive = true)
+            LibraryActionRow(
+                R.string.ft_offline_delete_download,
+                ClientIcons.Trash,
+                !busy,
+                "song_action_delete_download",
+                {
+                    pendingAction = "delete_download"
+                    onDeleteDownload()
+                },
+                destructive = true,
+                loading = busy && pendingAction == "delete_download",
+            )
         }
         if (artistAvailable) LibraryActionRow(R.string.ft_library_view_artist, ClientIcons.Artist, !busy && online, "song_action_artist", onArtist)
         if (albumAvailable) LibraryActionRow(R.string.ft_library_view_album, ClientIcons.Disc, !busy && online, "song_action_album", onAlbum)
         if (removeLabel != null && onRemoveFromPlaylist != null) {
-            LibraryActionRow(removeLabel, ClientIcons.Trash, !busy, "song_action_remove", onRemoveFromPlaylist, destructive = true)
+            LibraryActionRow(
+                removeLabel,
+                ClientIcons.Trash,
+                !busy,
+                "song_action_remove",
+                {
+                    pendingAction = "remove"
+                    onRemoveFromPlaylist()
+                },
+                destructive = true,
+                loading = busy && pendingAction == "remove",
+            )
         }
         val context = LocalContext.current
         LibraryActionRow(
@@ -308,7 +354,6 @@ fun SongActionsSheet(
                 }
             },
         )
-        LibraryBusy(busy)
     }
 }
 
@@ -321,20 +366,24 @@ private fun SongQuickActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     selected: Boolean = false,
+    loading: Boolean = false,
     stateText: String? = null,
 ) {
     val tileShape = RoundedCornerShape(14.dp)
     val targetContainerColor = when {
+        loading -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
         !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
         selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
         else -> MaterialTheme.colorScheme.surfaceVariant
     }
     val targetIconTint = when {
+        loading -> MaterialTheme.colorScheme.primary
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
         selected -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurface
     }
     val targetLabelTint = when {
+        loading -> MaterialTheme.colorScheme.primary
         !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = .38f)
         selected -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurface
@@ -391,17 +440,25 @@ private fun SongQuickActionTile(
             modifier = Modifier.fillMaxWidth().height(56.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    icon,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .graphicsLayer {
-                            scaleX = starPulse.value
-                            scaleY = starPulse.value
-                        },
-                    tint = iconTint,
-                )
+                if (loading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        strokeWidth = 2.dp,
+                        color = iconTint,
+                    )
+                } else {
+                    Icon(
+                        icon,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .graphicsLayer {
+                                scaleX = starPulse.value
+                                scaleY = starPulse.value
+                            },
+                        tint = iconTint,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
@@ -477,7 +534,6 @@ fun PlaylistDraftDialog(
                         supportingText = { Text(stringResource(R.string.ft_library_character_count, descriptionCount, 300)) },
                         modifier = Modifier.fillMaxWidth().testTag("playlist_description"),
                     )
-                    LibraryBusy(busy)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_draft_cancel")) {
@@ -487,7 +543,12 @@ fun PlaylistDraftDialog(
                         enabled = !busy && !stale && valid,
                         onClick = { onSubmit(name.trim(), description.trim()) },
                         modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_draft_save"),
-                    ) { Text(stringResource(R.string.ft_library_save)) }
+                    ) {
+                        InlineBusyButtonContent(
+                            busy = busy,
+                            label = stringResource(R.string.ft_library_save),
+                        )
+                    }
                 }
             }
         }
@@ -578,12 +639,16 @@ fun PlaylistTargetSheet(
         TextButton(onClick = onCreate, enabled = !busy, modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_target_create")) {
             Text(stringResource(R.string.ft_library_create_playlist))
         }
-        LibraryBusy(busy)
         Button(
             enabled = !busy && !stale && valid,
             onClick = { onSubmit(pendingIds) },
             modifier = Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_target_submit"),
-        ) { Text(stringResource(R.string.ft_library_add_selected)) }
+        ) {
+            InlineBusyButtonContent(
+                busy = busy,
+                label = stringResource(R.string.ft_library_add_selected),
+            )
+        }
         LibraryCloseButton(!busy, "playlist_target_cancel", onDismiss)
     }
 }
@@ -766,7 +831,6 @@ private fun PlaylistOrderListContent(
                 }
             }
         }
-        if (busy) item(key = "order-busy") { LibraryBusy(busy) }
     }
 }
 
@@ -798,7 +862,12 @@ fun PlaylistOrderDialog(
                 enabled = controller.canEdit && controller.valid && controller.modified && controller.draggedId == null,
                 onClick = { onSubmit(controller.draft.map { it.song.id }) },
                 modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_save"),
-            ) { Text(stringResource(R.string.ft_library_save)) }
+            ) {
+                InlineBusyButtonContent(
+                    busy = busy,
+                    label = stringResource(R.string.ft_library_save),
+                )
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_cancel")) {
@@ -836,6 +905,8 @@ internal fun PlaylistActionsSheet(
     val subtitle = remember(playlist.songCount, playlist.description) {
         playlist.description.takeIf { it.isNotBlank() }
     }
+    var pendingAction by remember(playlist.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(busy) { if (!busy) pendingAction = null }
     LibrarySheet(busy, onDismiss, "playlist_actions_sheet", dismissHandle = dismissHandle) {
         Row(
             Modifier.fillMaxWidth().padding(bottom = FlareTokens.SpaceXs),
@@ -926,7 +997,17 @@ internal fun PlaylistActionsSheet(
             LibraryActionRow(R.string.ft_listening_add_songs, ClientIcons.Plus, !busy, "playlist_menu_add", onAddSongs)
         }
         onDownload?.let {
-            LibraryActionRow(R.string.ft_offline_download, ClientIcons.Download, canManageTracks && trackCount > 0, "playlist_menu_download", it)
+            LibraryActionRow(
+                R.string.ft_offline_download,
+                ClientIcons.Download,
+                canManageTracks && trackCount > 0,
+                "playlist_menu_download",
+                {
+                    pendingAction = "download"
+                    it()
+                },
+                loading = busy && pendingAction == "download",
+            )
         }
         LibraryActionRow(R.string.ft_multiselect_manage, ClientIcons.Check, canManageTracks && trackCount > 0, "playlist_menu_multiselect", onMultiSelect)
         LibraryActionRow(R.string.ft_listening_edit_order, ClientIcons.DragHandle, canManageTracks && trackCount > 1, "playlist_menu_order", onEditOrder)
@@ -939,14 +1020,34 @@ internal fun PlaylistActionsSheet(
                 LibraryActionRow(R.string.ft_listening_change_cover, ClientIcons.Background, !busy, "playlist_menu_cover", it)
             }
             onResetCover?.let {
-                LibraryActionRow(R.string.ft_listening_reset_cover, ClientIcons.Refresh, !busy, "playlist_menu_reset_cover", it)
+                LibraryActionRow(
+                    R.string.ft_listening_reset_cover,
+                    ClientIcons.Refresh,
+                    !busy,
+                    "playlist_menu_reset_cover",
+                    {
+                        pendingAction = "reset_cover"
+                        it()
+                    },
+                    loading = busy && pendingAction == "reset_cover",
+                )
             }
             onDelete?.let {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-                LibraryActionRow(R.string.ft_listening_delete_playlist, ClientIcons.Trash, !busy, "playlist_menu_delete", it, destructive = true)
+                LibraryActionRow(
+                    R.string.ft_listening_delete_playlist,
+                    ClientIcons.Trash,
+                    !busy,
+                    "playlist_menu_delete",
+                    {
+                        pendingAction = "delete"
+                        it()
+                    },
+                    destructive = true,
+                    loading = busy && pendingAction == "delete",
+                )
             }
         }
-        LibraryBusy(busy)
     }
 }
 
@@ -1063,6 +1164,120 @@ internal fun AlbumActionsSheet(
                 online && hasTracks,
                 "album_add_to_playlist",
                 onAddToPlaylist,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ArtistActionsSheet(
+    artist: Artist,
+    avatarUrl: String?,
+    hasSongs: Boolean,
+    loading: Boolean,
+    online: Boolean,
+    loader: ImageLoader?,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+    onEnqueue: () -> Unit,
+    onAddToPlaylist: (() -> Unit)?,
+    onDismiss: () -> Unit,
+    dismissHandle: FlareSheetDismissHandle? = null,
+    savedToLibrary: Boolean? = null,
+    saveToLibraryEnabled: Boolean = false,
+    onToggleLibrary: () -> Unit = {},
+    saveLibraryNotice: ClientNotice? = null,
+    onMergeArtist: (() -> Unit)? = null,
+) {
+    val canPlaySongs = hasSongs && !loading
+    LibrarySheet(false, onDismiss, "artist_actions_sheet", dismissHandle = dismissHandle) {
+        Row(
+            Modifier.fillMaxWidth().padding(bottom = FlareTokens.SpaceXs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
+        ) {
+            val avatarPx = with(LocalDensity.current) { 56.dp.roundToPx() }
+            val avatarReq = rememberCoverImageRequestPx(avatarUrl, loader, avatarPx)
+            Box(
+                Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (loader != null && avatarReq != null) {
+                    SessionArtwork(
+                        model = avatarReq,
+                        imageLoader = loader,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Icon(
+                        ClientIcons.Artist,
+                        contentDescription = null,
+                        modifier = Modifier.size(26.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    artist.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    stringResource(R.string.ft_artist_label),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            val sheetDismiss = LocalFlareSheetDismiss.current
+            ActionIcon(
+                icon = ClientIcons.Close,
+                description = stringResource(R.string.ft_close),
+                onClick = { sheetDismiss?.invoke(onDismiss) ?: onDismiss() },
+                modifier = Modifier.testTag("artist_actions_close"),
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        LibraryActionRow(R.string.ft_play, ClientIcons.Play, canPlaySongs, "artist_menu_play", onPlay)
+        LibraryActionRow(R.string.ft_quick_shuffle, ClientIcons.Shuffle, canPlaySongs, "artist_menu_shuffle", onShuffle)
+        LibraryActionRow(R.string.ft_listening_enqueue, ClientIcons.Queue, canPlaySongs, "artist_enqueue", onEnqueue)
+        if (onAddToPlaylist != null) {
+            LibraryActionRow(
+                R.string.ft_listening_add_to_playlist,
+                ClientIcons.PlaylistAdd,
+                online && canPlaySongs,
+                "artist_add_to_playlist",
+                onAddToPlaylist,
+            )
+        }
+        if (savedToLibrary != null) {
+            val label = if (savedToLibrary) R.string.ft_personal_library_remove else R.string.ft_personal_library_add
+            LibraryActionRow(
+                label,
+                if (savedToLibrary) ClientIcons.StarFilled else ClientIcons.Star,
+                saveToLibraryEnabled,
+                "artist_menu_toggle_library",
+                onToggleLibrary,
+            )
+            saveLibraryNotice?.let { Notice(it) }
+        }
+        if (onMergeArtist != null) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            LibraryActionRow(
+                R.string.ft_artist_merge,
+                ClientIcons.Merge,
+                online,
+                "artist_merge_action",
+                onMergeArtist,
             )
         }
     }
@@ -1224,8 +1439,122 @@ internal fun PlaylistOrderSheet(
                     enabled = controller.canEdit && controller.valid && controller.modified && controller.draggedId == null,
                     onClick = { onSubmit(controller.draft.map { it.song.id }) },
                     modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_save"),
-                ) { Text(stringResource(R.string.ft_library_save)) }
+                ) {
+                    InlineBusyButtonContent(
+                        busy = busy,
+                        label = stringResource(R.string.ft_library_save),
+                    )
+                }
             }
+        }
+    }
+}
+
+private enum class LyricManagementOperation { REFRESH, RESCRAPE }
+
+@Composable
+internal fun LyricManagementSheet(
+    online: Boolean,
+    hasTiming: Boolean,
+    refresh: suspend () -> Boolean,
+    rescrape: suspend () -> Boolean,
+    onAdjustTiming: () -> Unit,
+    onSearch: () -> Unit,
+    onDismiss: () -> Unit,
+    onComplete: (replaced: Boolean, offlineCopyUpdated: Boolean) -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var confirmingRescrape by remember { mutableStateOf(false) }
+    var working by remember { mutableStateOf<LyricManagementOperation?>(null) }
+    var errorMessage by remember { mutableStateOf<Int?>(null) }
+    val busy = working != null
+
+    LibrarySheet(busy, onDismiss, "lyric_management_sheet", blockDismissWhileBusy = true) {
+        val dismiss = LocalFlareSheetDismiss.current
+        fun execute(operation: LyricManagementOperation) {
+            if (working != null) return
+            working = operation
+            errorMessage = null
+            scope.launch {
+                val result = try {
+                    if (operation == LyricManagementOperation.RESCRAPE) rescrape() else refresh()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    errorMessage = when ((error as? ApiFailure)?.code) {
+                        "LYRIC_RESCRAPE_NOT_FOUND" -> R.string.ft_lyric_management_no_match
+                        "LYRIC_RESULT_CHANGED" -> R.string.ft_lyric_management_changed
+                        "LYRIC_ONLINE_DISABLED" -> R.string.ft_lyric_management_lookup_disabled
+                        else -> if (operation == LyricManagementOperation.RESCRAPE)
+                            R.string.ft_lyric_management_rescrape_failed else R.string.ft_timeline_load_failed
+                    }
+                    working = null
+                    return@launch
+                }
+                val complete = { onComplete(operation == LyricManagementOperation.RESCRAPE, result) }
+                dismiss?.invoke(complete) ?: complete()
+            }
+        }
+
+        Text(
+            stringResource(if (confirmingRescrape) R.string.ft_lyric_management_rescrape else R.string.ft_lyric_management_title),
+            style = MaterialTheme.typography.titleLarge,
+        )
+        if (confirmingRescrape) {
+            Text(stringResource(R.string.ft_lyric_management_confirm), style = MaterialTheme.typography.bodyMedium)
+            Button(
+                enabled = online && !busy,
+                onClick = { execute(LyricManagementOperation.RESCRAPE) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin).testTag("lyric_management_confirm"),
+            ) {
+                InlineBusyButtonContent(
+                    busy = working == LyricManagementOperation.RESCRAPE,
+                    label = stringResource(R.string.ft_lyric_management_rescrape),
+                    busyLabel = stringResource(R.string.ft_lyric_management_rescraping),
+                )
+            }
+        } else {
+            LibraryActionRow(
+                label = R.string.ft_lyric_management_refresh,
+                icon = ClientIcons.Refresh,
+                enabled = online && !busy,
+                tag = "lyric_management_refresh",
+                onClick = { execute(LyricManagementOperation.REFRESH) },
+                loading = working == LyricManagementOperation.REFRESH,
+                loadingLabel = R.string.ft_timeline_loading,
+            )
+            LibraryActionRow(R.string.ft_lyric_management_rescrape, ClientIcons.Sparkles, online && !busy, "lyric_management_rescrape", {
+                errorMessage = null
+                confirmingRescrape = true
+            })
+            LibraryActionRow(R.string.ft_timeline_title, ClientIcons.SleepTimer, online && hasTiming && !busy, "lyric_management_timeline", {
+                dismiss?.invoke(onAdjustTiming) ?: onAdjustTiming()
+            })
+            LibraryActionRow(R.string.ft_lyric_workbench_search, ClientIcons.Search, online && !busy, "lyric_management_search", {
+                dismiss?.invoke(onSearch) ?: onSearch()
+            })
+        }
+        val status = if (working == null) {
+            errorMessage ?: R.string.ft_offline_needs_network.takeUnless { online }
+        } else {
+            null
+        }
+        status?.let {
+            Text(
+                stringResource(it),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (errorMessage != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        if (confirmingRescrape) {
+            TextButton(
+                enabled = !busy,
+                onClick = { confirmingRescrape = false; errorMessage = null },
+                modifier = Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin),
+            ) { Text(stringResource(R.string.ft_cancel)) }
+        } else {
+            LibraryCloseButton(!busy, "lyric_management_close", onDismiss)
         }
     }
 }
@@ -1236,12 +1565,14 @@ private fun LibrarySheet(
     onDismiss: () -> Unit,
     tag: String,
     dismissHandle: FlareSheetDismissHandle? = null,
+    blockDismissWhileBusy: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     FlareModalSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         sheetGesturesEnabled = !busy,
         dismissHandle = dismissHandle,
+        blockDismiss = busy && blockDismissWhileBusy,
         modifier = Modifier.testTag(tag),
     ) {
         val absorbBottom = rememberAbsorbBottomOverscroll()
@@ -1262,6 +1593,8 @@ private fun LibraryActionRow(
     tag: String,
     onClick: () -> Unit,
     destructive: Boolean = false,
+    loading: Boolean = false,
+    loadingLabel: Int? = null,
 ) {
     val rowInteraction = remember { MutableInteractionSource() }
     Row(
@@ -1279,10 +1612,55 @@ private fun LibraryActionRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceBase),
     ) {
-        val baseColor = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
-        val color = baseColor.copy(alpha = if (enabled) 1f else .38f)
-        Icon(icon, null, Modifier.size(24.dp), tint = color)
-        Text(stringResource(label), style = MaterialTheme.typography.bodyLarge, color = color, modifier = Modifier.weight(1f))
+        val baseColor = when {
+            destructive -> MaterialTheme.colorScheme.error
+            loading -> MaterialTheme.colorScheme.primary
+            else -> MaterialTheme.colorScheme.onSurface
+        }
+        val color = baseColor.copy(alpha = if (enabled || loading) 1f else .38f)
+        if (loading) {
+            Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = color)
+            }
+        } else {
+            Icon(icon, null, Modifier.size(24.dp), tint = color)
+        }
+        Text(
+            text = stringResource(if (loading && loadingLabel != null) loadingLabel else label),
+            style = MaterialTheme.typography.bodyLarge,
+            color = color,
+            modifier = Modifier
+                .weight(1f)
+                .then(if (loading) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
+        )
+    }
+}
+
+@Composable
+internal fun InlineBusyButtonContent(
+    busy: Boolean,
+    label: String,
+    busyLabel: String = stringResource(R.string.ft_library_saving),
+    fontWeight: FontWeight? = null,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = if (busy) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+    ) {
+        if (busy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = LocalContentColor.current,
+            )
+        }
+        Text(
+            text = if (busy) busyLabel else label,
+            fontWeight = fontWeight,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1295,14 +1673,6 @@ private fun LibraryCloseButton(enabled: Boolean, tag: String, onClick: () -> Uni
         modifier = Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin).testTag(tag),
     ) {
         Text(stringResource(R.string.ft_library_cancel))
-    }
-}
-
-@Composable
-private fun LibraryBusy(busy: Boolean) {
-    if (busy) Row(Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceSm).testTag("library_busy"), horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd), verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-        Text(stringResource(R.string.ft_library_saving), modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     }
 }
 

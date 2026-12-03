@@ -85,12 +85,13 @@ class ClientUiTest {
 
     @Test fun libraryNavigationSearchAndRowsDispatchActualActions() {
         render(fixture(MainDestination.HOME))
+        rule.onNodeWithTag("account_menu").performClick()
+        rule.onNodeWithTag("account_refresh").performClick()
         rule.onNodeWithTag("home_all_songs").performScrollTo().performClick()
         rule.onNodeWithTag("song_track-0").performClick()
         rule.runOnIdle { assertEquals("track-0", actions.song?.id) }
         rule.onNodeWithTag("nav_search").performClick()
-        rule.onNodeWithTag("account_menu").performClick()
-        rule.onNodeWithTag("account_refresh").performClick()
+        rule.onNodeWithTag("account_menu").assertDoesNotExist()
         rule.onNodeWithTag("search_field").performTextInput("rain")
         rule.onNodeWithTag("search_submit").performClick()
         rule.runOnIdle {
@@ -318,12 +319,14 @@ class ClientUiTest {
         val density = rule.density.density
         assertTrue("Compact dock should flush to left/right/bottom edges", dockBounds.left <= 1f && kotlin.math.abs(dockBounds.right - rootBounds.right) <= 1f && kotlin.math.abs(dockBounds.bottom - rootBounds.bottom) <= 1f)
         assertTrue("Compact dock should keep enlarged balanced height (134..146dp), was ${dockBounds.height / density}dp", dockBounds.height / density in 134f..146f)
+        rule.onNodeWithTag("account_menu").assertIsEnabled()
         rule.onNodeWithTag("nav_discover").performClick()
         rule.onNodeWithTag("discover_page").assertExists()
         rule.onNodeWithTag("nav_search").performClick()
         rule.onNodeWithTag("search_field").assertIsDisplayed()
         rule.onNodeWithTag("nav_library").performClick()
-        rule.onNodeWithTag("account_menu").assertIsEnabled()
+        rule.onNodeWithTag("account_menu").assertDoesNotExist()
+        rule.onNodeWithTag("create_playlist").assertIsEnabled()
         rule.onNodeWithTag("library_tab_favorites").performClick()
         rule.runOnIdle { assertEquals(LibraryTab.FAVORITES, actions.tab) }
         rule.onNodeWithTag("library_tab_catalog").assertIsEnabled()
@@ -359,7 +362,7 @@ class ClientUiTest {
         rule.onNodeWithTag("home_album_shelf").assertDoesNotExist()
         rule.onNodeWithTag("nav_discover").performClick()
         rule.onNodeWithTag("discover_page").assertExists()
-        rule.onNodeWithTag("account_menu").assertIsDisplayed()
+        rule.onNodeWithTag("account_menu").assertDoesNotExist()
         rule.onNodeWithText("Chinese").assertExists()
         rule.onNodeWithText("Chinese (3)").assertDoesNotExist()
         rule.onNodeWithTag("discover_lang_zh").performClick()
@@ -368,11 +371,9 @@ class ClientUiTest {
         rule.onNodeWithTag("discover_feed").performTouchInput {
             swipeUp(startY = height * 0.75f, endY = height * 0.22f, durationMillis = 500)
         }
-        rule.onNodeWithTag("account_menu").assertIsNotDisplayed()
         rule.onNodeWithTag("discover_lang_zh").assertIsNotDisplayed()
 
         rule.onNodeWithTag("nav_discover").performClick()
-        rule.onNodeWithTag("account_menu").assertIsDisplayed()
         rule.onNodeWithTag("discover_lang_zh").assertIsDisplayed()
     }
 
@@ -611,11 +612,14 @@ class ClientUiTest {
             playlistShelf = PlaylistShelf(2, items = playlists.map { ShelfItem(it.id) }),
         ))
         val density = rule.density.density
-        val accountBounds = rule.onNodeWithTag("account_menu").fetchSemanticsNode().boundsInRoot
-        assertTrue("Top header must clear >=24dp safe inset, was ${accountBounds.top / density}dp", accountBounds.top / density >= 23.9f)
+        rule.onNodeWithTag("account_menu").assertDoesNotExist()
+        val headerBounds = rule.onNodeWithTag("library_header_pills").fetchSemanticsNode().boundsInRoot
+        assertTrue("Top header must clear >=24dp safe inset, was ${headerBounds.top / density}dp", headerBounds.top / density >= 23.9f)
         val rootBounds = rule.onNodeWithTag("library_page").fetchSemanticsNode().boundsInRoot
+        val createBounds = rule.onNodeWithTag("create_playlist").fetchSemanticsNode().boundsInRoot
         val favBounds = rule.onNodeWithTag("library_tab_favorites").fetchSemanticsNode().boundsInRoot
         val secondBounds = rule.onNodeWithTag("library_playlist_p1").fetchSemanticsNode().boundsInRoot
+        assertTrue("Narrow create-playlist ghost row should sit above favorites", favBounds.top >= createBounds.bottom - 1f)
         assertTrue("Narrow library rows should fill list width, was ${favBounds.width / rootBounds.width}", favBounds.width >= rootBounds.width * 0.85f)
         assertTrue("Narrow library rows should stack vertically", secondBounds.top >= favBounds.bottom - 1f && kotlin.math.abs(secondBounds.left - favBounds.left) <= 2f)
         screenshot("v2-library-narrow-list")
@@ -1013,9 +1017,8 @@ class ClientUiTest {
         assertEquals("track-0", actions.insertedNextSong?.id)
         assertNull(actions.playedList)
 
-        val seeAllLabel = rule.activity.getString(R.string.ft_see_all)
         val backLabel = rule.activity.getString(R.string.ft_back)
-        rule.onNodeWithText(seeAllLabel).performClick()
+        rule.onNodeWithTag("search_all_songs").performClick()
         rule.waitForIdle()
         rule.onNodeWithText(backLabel).assertExists()
 
