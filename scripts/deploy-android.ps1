@@ -39,9 +39,9 @@ if ($LASTEXITCODE -ne 0) {
     throw $failure
 }
 # Updating the same package preserves app data; restarting does reset the current in-memory screen/queue.
-& $adb @deviceArgs shell am force-stop com.arcinks.flaretune
+& $adb @deviceArgs shell am force-stop com.arcinks.flaretune.debug
 if ($LASTEXITCODE -ne 0) { throw 'Could not stop the previous app process.' }
-$targetActivity = if ($Preview) { "com.arcinks.flaretune/.preview.PreviewActivity" } else { "com.arcinks.flaretune/.MainActivity" }
+$targetActivity = if ($Preview) { "com.arcinks.flaretune.debug/com.arcinks.flaretune.preview.PreviewActivity" } else { "com.arcinks.flaretune.debug/com.arcinks.flaretune.MainActivity" }
 & $adb @deviceArgs shell am start -W -n $targetActivity
 if ($LASTEXITCODE -ne 0) { throw 'Could not launch FlareTune.' }
-Write-Output 'FlareTune updated. App data preserved; app process restarted.'
+Write-Output 'FlareTune Debug updated. App data preserved; app process restarted.'

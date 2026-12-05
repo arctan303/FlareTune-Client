@@ -123,10 +123,118 @@ class SearchRetryContractsTest {
         }
     }
 
+    @Test fun partialSongResultsAndFailedContinuationRetryTheSameOffsetAndRetainLoadedSongs() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val api = SearchApi()
+        val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
+        val connection = ActiveConnection(network, api, AuthSession(Account("account", "listener", "Listener"), "csrf", false))
+        val model = ClientViewModel(SearchConnections(connection), SearchPlayback(), dispatcher)
+        val first = Song("yt:12345678901", "First", audioUrl = "https://music.example/first", source = "youtube")
+        val second = Song("yt:09876543210", "Second", audioUrl = "https://music.example/second", source = "youtube")
+        try {
+            advanceUntilIdle()
+            model.navigate(MainDestination.SEARCH)
+            api.songPages[0] = SongPage(listOf(first), 20, true, partialSources = true, retryContinuation = true)
+            model.search("AI SCREAM!")
+            advanceUntilIdle()
+            assertEquals(listOf(first), model.state.value.songs)
+            assertEquals(ClientNotice.SOME_SOURCES_UNAVAILABLE, model.state.value.notice)
+            assertTrue(model.state.value.hasMore)
+
+            api.calls.clear()
+            api.failingCategory = "songs"
+            model.retrySearchSongs()
+            advanceUntilIdle()
+            assertEquals(listOf("songs:AI SCREAM!:20"), api.calls)
+            assertEquals(listOf(first), model.state.value.songs)
+            assertEquals(ClientNotice.REQUEST_FAILED, model.state.value.notice)
+            assertTrue(model.state.value.hasMore)
+
+            api.calls.clear()
+            api.failingCategory = null
+            api.songPages[20] = SongPage(listOf(first, second), 40, false)
+            model.retrySearchSongs()
+            advanceUntilIdle()
+            assertEquals(listOf("songs:AI SCREAM!:20"), api.calls)
+            assertEquals(listOf(first, second), model.state.value.songs)
+            assertNull(model.state.value.notice)
+            assertFalse(model.state.value.hasMore)
+
+            val local = Song("local-song", "Local result", audioUrl = "https://music.example/local")
+            api.songPages[0] = SongPage(listOf(local), 50, true, partialSources = true)
+            model.search("AI SCREAM!")
+            advanceUntilIdle()
+            assertEquals(listOf(local), model.state.value.songs)
+            assertEquals(ClientNotice.SOME_SOURCES_UNAVAILABLE, model.state.value.notice)
+
+            api.calls.clear()
+            api.songPages[0] = SongPage(listOf(first, local), 50, false)
+            model.retrySearchSongs()
+            advanceUntilIdle()
+            assertEquals(listOf("songs:AI SCREAM!:0"), api.calls)
+            assertEquals(listOf(first, local), model.state.value.songs)
+            assertNull(model.state.value.notice)
+        } finally {
+            model.viewModelScope.cancel()
+            network.retire()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun successfulLaterPageDoesNotDismissAnEarlierSourceGap() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val api = SearchApi()
+        val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
+        val connection = ActiveConnection(network, api, AuthSession(Account("account", "listener", "Listener"), "csrf", false))
+        val model = ClientViewModel(SearchConnections(connection), SearchPlayback(), dispatcher)
+        val first = Song("first", "First", audioUrl = "https://music.example/first")
+        val missing = Song("yt:12345678901", "Missing", audioUrl = "https://music.example/missing", source = "youtube")
+        val later = Song("later", "Later", audioUrl = "https://music.example/later")
+        try {
+            advanceUntilIdle()
+            model.navigate(MainDestination.SEARCH)
+            api.songPages[0] = SongPage(listOf(first), 50, true, partialSources = true)
+            api.songPages[50] = SongPage(listOf(later), 100, false)
+            model.search("query")
+            advanceUntilIdle()
+            model.loadMore()
+            advanceUntilIdle()
+            assertEquals(listOf(first, later), model.state.value.songs)
+            assertEquals(ClientNotice.SOME_SOURCES_UNAVAILABLE, model.state.value.notice)
+
+            api.calls.clear()
+            api.failingCategory = "songs"
+            model.retrySearchSongs()
+            advanceUntilIdle()
+            assertEquals(listOf("songs:query:0"), api.calls)
+            assertEquals(listOf(first, later), model.state.value.songs)
+
+            api.failingCategory = null
+            api.calls.clear()
+            api.songPages[0] = SongPage(listOf(first, missing), 20, true, partialSources = true, retryContinuation = true)
+            api.songPages[20] = SongPage(listOf(later), 70, false)
+            model.retrySearchSongs()
+            advanceUntilIdle()
+            assertEquals(ClientNotice.SOME_SOURCES_UNAVAILABLE, model.state.value.notice)
+            model.retrySearchSongs()
+            advanceUntilIdle()
+            assertEquals(listOf("songs:query:0", "songs:query:20"), api.calls)
+            assertEquals(listOf(first, missing, later), model.state.value.songs)
+            assertNull(model.state.value.notice)
+        } finally {
+            model.viewModelScope.cancel()
+            network.retire()
+            Dispatchers.resetMain()
+        }
+    }
+
     private class SearchApi : AccountApi {
         val calls = mutableListOf<String>()
         var failingCategory: String? = null
         var onSongs: (() -> Unit)? = null
+        val songPages = mutableMapOf<Int, SongPage>()
         private fun record(category: String, query: String, offset: Int) {
             calls += "$category:$query:$offset"
             if (failingCategory == category || failingCategory == "all") throw ApiFailure(Failure.REQUEST, 503, "service_unavailable")
@@ -134,7 +242,7 @@ class SearchRetryContractsTest {
         override fun songs(query: String, offset: Int): SongPage {
             record("songs", query, offset)
             onSongs?.invoke()
-            return SongPage(listOf(Song("song-$query", query, audioUrl = "https://music.example/media/song")), 20, false)
+            return songPages[offset] ?: SongPage(listOf(Song("song-$query", query, audioUrl = "https://music.example/media/song")), 20, false)
         }
         override fun artists(query: String, offset: Int, language: String): ArtistPage {
             record("artists", query, offset)
@@ -164,7 +272,6 @@ class SearchRetryContractsTest {
         override val imageLoader: ImageLoader? = null
         override suspend fun connect(connection: ActiveConnection) {}
         override fun play(songs: List<Song>, index: Int) {}
-        override fun setVolume(volume: Float) {}
         override fun togglePlay() {}
         override fun next() {}
         override fun previous() {}

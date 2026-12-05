@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_lyric_management_title">Manage lyrics</string>
+    <string name="ft_lyric_management_refresh">Refresh lyrics</string>
+    <string name="ft_lyric_management_rescrape">Fetch new lyrics</string>
+    <string name="ft_lyric_management_confirm">Search for a better match and replace the saved lyrics for everyone on this server if one is found.</string>
+    <string name="ft_lyric_management_rescraping">Looking for new lyrics…</string>
+    <string name="ft_lyric_management_refreshed">Lyrics refreshed</string>
+    <string name="ft_lyric_management_replaced">New lyrics saved</string>
+    <string name="ft_lyric_management_offline_error">Lyrics updated. The offline copy couldn’t be updated.</string>
+    <string name="ft_lyric_management_no_match">No suitable replacement lyrics were found. The saved lyrics are still available.</string>
+    <string name="ft_lyric_management_changed">These lyrics or the song’s recording version changed. Refresh the lyrics and try again.</string>
+    <string name="ft_lyric_management_lookup_disabled">Online lyric lookup is disabled on this server.</string>
+    <string name="ft_lyric_management_rescrape_failed">Couldn’t replace the lyrics. Try again.</string>
+</resources>

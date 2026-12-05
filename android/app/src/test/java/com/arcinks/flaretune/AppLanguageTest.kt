@@ -1,7 +1,9 @@
 package com.arcinks.flaretune
 
+import android.app.LocaleManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.LocaleList
 import com.arcinks.flaretune.data.AndroidAppLanguagePreferences
 import com.arcinks.flaretune.data.AppLanguage
 import com.arcinks.flaretune.data.AppLocale
@@ -14,8 +16,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class AppLanguageTest {
     private fun context(): Context = RuntimeEnvironment.getApplication()
 
@@ -113,5 +117,79 @@ class AppLanguageTest {
         AndroidAppLanguagePreferences(context).write(AppLanguage.SYSTEM)
         assertEquals(Locale.getDefault().language, AppLocale.current(context).language)
         assertNull(AppLocale.languageTag(context))
+    }
+
+    @Test
+    fun localizedAppNameResolvesAcrossAllFiveLocales() {
+        val context = context()
+        val expected = mapOf(
+            AppLanguage.EN to "FT Music",
+            AppLanguage.ZH_CN to "FT 音乐",
+            AppLanguage.ZH_HANT to "FT 音樂",
+            AppLanguage.JA to "FT 音楽",
+            AppLanguage.KO to "FT 뮤직",
+        )
+        for ((language, title) in expected) {
+            AndroidAppLanguagePreferences(context).write(language)
+            val wrapped = AppLocale.wrap(context)
+            assertEquals("app_name for $language", title, wrapped.getString(R.string.app_name))
+        }
+    }
+
+    @Test
+    fun fromLocaleListMapsSupportedLocalesAndFallsBackToSystem() {
+        assertEquals(AppLanguage.SYSTEM, AppLanguage.fromLocaleList(null))
+        assertEquals(AppLanguage.SYSTEM, AppLanguage.fromLocaleList(LocaleList.getEmptyLocaleList()))
+        assertEquals(AppLanguage.ZH_HANT, AppLanguage.fromLocaleList(LocaleList.forLanguageTags("zh-Hant")))
+        assertEquals(AppLanguage.ZH_HANT, AppLanguage.fromLocaleList(LocaleList.forLanguageTags("zh-TW")))
+        assertEquals(AppLanguage.ZH_HANT, AppLanguage.fromLocaleList(LocaleList.forLanguageTags("zh-HK")))
+        assertEquals(AppLanguage.ZH_HANT, AppLanguage.fromLocaleList(LocaleList.forLanguageTags("zh-MO")))
+        assertEquals(AppLanguage.ZH_CN, AppLanguage.fromLocaleList(LocaleList.forLanguageTags("zh-CN")))
+        assertEquals(AppLanguage.ZH_CN, AppLanguage.fromLocaleList(LocaleList.forLanguageTags("zh")))
+        assertEquals(AppLanguage.EN, AppLanguage.fromLocaleList(LocaleList.forLanguageTags("en-US")))
+        assertEquals(AppLanguage.JA, AppLanguage.fromLocaleList(LocaleList.forLanguageTags("ja-JP")))
+        assertEquals(AppLanguage.KO, AppLanguage.fromLocaleList(LocaleList.forLanguageTags("ko-KR")))
+        assertEquals(AppLanguage.SYSTEM, AppLanguage.fromLocaleList(LocaleList.forLanguageTags("fr")))
+    }
+
+    @Test
+    fun writeSyncsWithAndroid13LocaleManagerAndSyncWithSystemReconcilesBothWays() {
+        val context = context()
+        val prefs = context.getSharedPreferences("app_language_v1", Context.MODE_PRIVATE)
+        val localeManager = context.getSystemService(LocaleManager::class.java)
+        prefs.edit().clear().commit()
+        localeManager.applicationLocales = LocaleList.getEmptyLocaleList()
+
+        // 1) write(...) pushes to LocaleManager and records last_synced_system_locale.
+        AndroidAppLanguagePreferences(context).write(AppLanguage.JA)
+        assertEquals("ja", localeManager.applicationLocales.toLanguageTags())
+        assertEquals("ja", prefs.getString("last_synced_system_locale", null))
+
+        AndroidAppLanguagePreferences(context).write(AppLanguage.SYSTEM)
+        assertEquals("", localeManager.applicationLocales.toLanguageTags())
+        assertEquals("", prefs.getString("last_synced_system_locale", null))
+
+        // 2) First sync pushes pre-existing saved preference to LocaleManager.
+        prefs.edit().clear().putString("app_language", AppLanguage.ZH_HANT.id).commit()
+        localeManager.applicationLocales = LocaleList.getEmptyLocaleList()
+        AppLocale.syncWithSystem(context)
+        assertEquals("zh-Hant", localeManager.applicationLocales.toLanguageTags())
+        assertEquals("zh-Hant", prefs.getString("last_synced_system_locale", null))
+
+        // 3) Subsequent system App Languages change updates SharedPreferences.
+        localeManager.applicationLocales = LocaleList.forLanguageTags("zh-TW")
+        AppLocale.syncWithSystem(context)
+        assertEquals(AppLanguage.ZH_HANT, AndroidAppLanguagePreferences(context).read())
+        assertEquals("zh-TW", prefs.getString("last_synced_system_locale", null))
+
+        localeManager.applicationLocales = LocaleList.forLanguageTags("ko")
+        AppLocale.syncWithSystem(context)
+        assertEquals(AppLanguage.KO, AndroidAppLanguagePreferences(context).read())
+        assertEquals("ko", prefs.getString("last_synced_system_locale", null))
+
+        localeManager.applicationLocales = LocaleList.getEmptyLocaleList()
+        AppLocale.syncWithSystem(context)
+        assertEquals(AppLanguage.SYSTEM, AndroidAppLanguagePreferences(context).read())
+        assertEquals("", prefs.getString("last_synced_system_locale", null))
     }
 }

@@ -118,7 +118,6 @@ private val lifecycleActions = object : ClientActions {
     override fun loadMoreAlbums() {}
     override fun openAlbum(album: Album) {}
     override fun closeAlbum() {}
-    override fun setVolume(volume: Float) {}
     override fun login(instanceUrl: String, username: String, password: String) {}
     override fun changePassword(currentPassword: String, newPassword: String) {}
     override fun logout() {}

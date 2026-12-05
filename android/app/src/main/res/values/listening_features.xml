@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ft_artist_photo_credit">Photo by %1$s</string>
+    <string name="ft_artist_photo_original">Original on Wikimedia Commons</string>
+    <string name="ft_artist_photo_license">%1$s license</string>
     <string name="ft_listening_play_playlist">Play playlist</string>
     <string name="ft_listening_shuffle_playlist">Shuffle playlist</string>
     <string name="ft_listening_add_songs">Add songs</string>
@@ -25,6 +28,10 @@
         <item quantity="one">%1$d track</item>
         <item quantity="other">%1$d tracks</item>
     </plurals>
+    <plurals name="ft_listening_playlists_count">
+        <item quantity="one">%1$d playlist</item>
+        <item quantity="other">%1$d playlists</item>
+    </plurals>
     <string name="ft_listening_enqueue">Play later</string>
     <string name="ft_listening_add_to_playlist">Add to playlist</string>
     <string name="ft_listening_statistics">Listening statistics</string>
@@ -35,7 +42,7 @@
     </plurals>
     <string name="ft_listening_song_actions">Song actions</string>
     <string name="ft_listening_create_playlist">Create playlist</string>
-    <string name="ft_listening_shelf_order">Arrange library</string>
+    <string name="ft_listening_shelf_order">Reorder</string>
     <string name="ft_listening_order_conflict">This list changed elsewhere. Close, refresh and review the latest order before saving.</string>
     <string name="ft_listening_up">Up</string>
     <string name="ft_listening_down">Down</string>
@@ -55,6 +62,7 @@
     <string name="ft_listening_unfavorite">Remove favorite</string>
     <string name="ft_listening_playlist_limit">The limit of 50 playlists has been reached. Remove an unused playlist or choose an existing one.</string>
     <string name="ft_listening_playlist_song_limit">This playlist can hold up to 500 songs. Remove some songs before adding more.</string>
+    <string name="ft_listening_external_track_batch_limit">Add up to 6 unsaved external tracks at a time.</string>
     <string name="ft_listening_image_upload_limit">Too many cover uploads. Please try again later.</string>
     <string name="ft_listening_image_too_large">This image is too large. Choose a smaller image.</string>
     <string name="ft_sort_label">Sort</string>
@@ -85,16 +93,30 @@
     <string name="ft_batch_add_to_playlist">Add to playlist</string>
     <string name="ft_batch_favorite">Favorite</string>
     <string name="ft_batch_remove">Remove</string>
+    <string name="ft_batch_dock_enqueue">Enqueue</string>
+    <string name="ft_batch_dock_add_to_playlist">To playlist</string>
+    <string name="ft_batch_dock_remove_playlist">Remove</string>
+    <string name="ft_batch_dock_unfavorite">Unfavorite</string>
+    <string name="ft_batch_dock_remove_history">Delete</string>
     <plurals name="ft_listening_remove_songs_message">
         <item quantity="one">Remove %1$d selected track from this playlist?</item>
         <item quantity="other">Remove %1$d selected tracks from this playlist?</item>
+    </plurals>
+    <plurals name="ft_listening_remove_favorites_message">
+        <item quantity="one">Remove %1$d selected track from Favorites?</item>
+        <item quantity="other">Remove %1$d selected tracks from Favorites?</item>
     </plurals>
     <string name="ft_feedback_play_batch_next">Added to play next</string>
     <string name="ft_feedback_enqueued_batch">Added to queue</string>
     <string name="ft_feedback_favorited_batch">Added to favorites</string>
     <string name="ft_feedback_removed_playlist_songs">Removed from playlist</string>
+    <string name="ft_feedback_removed_favorites">Removed from favorites</string>
     <string name="ft_quick_play_all">Play all</string>
     <string name="ft_quick_shuffle">Shuffle</string>
     <string name="ft_quick_enqueue">Enqueue</string>
     <string name="ft_random_change_batch">Shuffle recommendations</string>
+    <string name="ft_availability_source_disabled">Source disabled</string>
+    <string name="ft_availability_auth_expired">Source authorization expired</string>
+    <string name="ft_availability_temporarily_unavailable">Temporarily unavailable</string>
+    <string name="ft_availability_deleted">Removed from source</string>
 </resources>

@@ -1,33 +1,84 @@
 package com.arcinks.flaretune.ui
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import com.arcinks.flaretune.ui.theme.floatingDockSurface
+
+internal enum class BatchRemoveMode { NONE, PLAYLIST, FAVORITE, HISTORY }
+
+internal data class DockMultiSelectAction(
+    val tag: String,
+    val label: String,
+    val icon: ImageVector,
+    val enabled: Boolean,
+    val destructive: Boolean = false,
+)
+
+internal data class DockMultiSelectConfig(
+    val ownerKey: String,
+    val actions: List<DockMultiSelectAction>,
+)
+
+@Stable
+internal class DockMultiSelectHost {
+    var activeConfig by mutableStateOf<DockMultiSelectConfig?>(null)
+        private set
+
+    private var activeDispatch: ((String) -> Unit)? = null
+
+    fun update(config: DockMultiSelectConfig, onAction: (String) -> Unit) {
+        activeDispatch = onAction
+        if (activeConfig != config) {
+            activeConfig = config
+        }
+    }
+
+    fun dispatch(tag: String) {
+        activeDispatch?.invoke(tag)
+    }
+
+    fun unregister(ownerKey: String) {
+        if (activeConfig?.ownerKey == ownerKey) {
+            activeConfig = null
+            activeDispatch = null
+        }
+    }
+
+    fun retainOwner(expectedOwnerKey: String?) {
+        val current = activeConfig?.ownerKey ?: return
+        if (current != expectedOwnerKey) {
+            activeConfig = null
+            activeDispatch = null
+        }
+    }
+}
+
+internal val LocalDockMultiSelectHost = staticCompositionLocalOf<DockMultiSelectHost?> { null }
 
 @Stable
 internal class SongMultiSelectState {
@@ -95,7 +146,8 @@ internal fun MultiSelectTopBar(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .heightIn(min = 58.dp)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -131,170 +183,215 @@ internal fun MultiSelectTopBar(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Registers batch song actions into [LocalDockMultiSelectHost] while multi-select is active,
+ * replacing the main navigation dock in-place without covering list content.
+ */
 @Composable
-internal fun BatchSongActionBar(
+internal fun BindBatchSongActions(
+    ownerKey: String,
     visible: Boolean,
     selectedSongs: List<Song>,
     state: ClientUiState,
     actions: ClientActions,
-    canRemoveFromPlaylist: Boolean = false,
-    bottomInset: Dp = 0.dp,
-    onBarHeightChanged: (Dp) -> Unit = {},
+    removeMode: BatchRemoveMode = BatchRemoveMode.NONE,
+    allowMetadataOnlyPlayback: Boolean = false,
+    playlistId: String? = null,
     onExitMultiSelect: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
+    val host = LocalDockMultiSelectHost.current
+    val active = visible && LocalSecondaryPageActive.current
     val interaction = LocalListeningInteractions.current
-    val density = LocalDensity.current
-    var pendingMutationVersion by remember { mutableStateOf<Long?>(null) }
+    var pendingHistoryMutationVersion by remember { mutableStateOf<Long?>(null) }
     val unavailableText = stringResource(R.string.ft_feedback_track_unavailable)
     val enqueueText = stringResource(R.string.ft_feedback_enqueued_batch)
+    val historyRemovedText = stringResource(R.string.ft_feedback_history_removed)
     val noticeErrorText = state.libraryMutationNotice?.let { stringResource(clientNoticeMessageRes(it)) }
 
     LaunchedEffect(state.libraryMutationVersion) {
-        val pending = pendingMutationVersion
+        val pending = pendingHistoryMutationVersion
         if (pending != null && state.libraryMutationVersion > pending) {
-            pendingMutationVersion = null
+            pendingHistoryMutationVersion = null
+            interaction?.feedback?.invoke(historyRemovedText)
             onExitMultiSelect()
         }
     }
-    LaunchedEffect(state.libraryMutationBusy, state.libraryMutationNotice, pendingMutationVersion) {
-        val pending = pendingMutationVersion
+    LaunchedEffect(state.libraryMutationBusy, state.libraryMutationNotice, pendingHistoryMutationVersion) {
+        val pending = pendingHistoryMutationVersion
         if (pending != null && !state.libraryMutationBusy && state.libraryMutationNotice != null) {
             noticeErrorText?.let { interaction?.feedback?.invoke(it) }
             actions.dismissLibraryMutationNotice()
-            pendingMutationVersion = null
+            pendingHistoryMutationVersion = null
         }
     }
-    LaunchedEffect(visible) {
-        if (!visible) {
-            pendingMutationVersion = null
-            onBarHeightChanged(0.dp)
-        }
+    LaunchedEffect(active) {
+        if (!active) pendingHistoryMutationVersion = null
     }
 
-    AnimatedVisibility(
-        visible = visible,
-        modifier = modifier.padding(bottom = bottomInset + 8.dp, start = 12.dp, end = 12.dp),
-        enter = fadeIn(tween(160)) + slideInVertically(tween(180)) { it / 2 },
-        exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 2 },
-    ) {
-        val hasSelection = selectedSongs.isNotEmpty()
-        val enabled = hasSelection && !state.libraryMutationBusy
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            tonalElevation = 8.dp,
-            shadowElevation = 10.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-            modifier = Modifier
-                .widthIn(max = 680.dp)
-                .fillMaxWidth()
-                .onSizeChanged { size ->
-                    onBarHeightChanged(with(density) { size.height.toDp() })
+    val enabled = selectedSongs.isNotEmpty() && !state.libraryMutationBusy
+    val playLabel = stringResource(R.string.ft_play)
+    val enqueueLabel = stringResource(R.string.ft_batch_dock_enqueue)
+    val playlistLabel = stringResource(R.string.ft_batch_dock_add_to_playlist)
+    val removeLabel = when (removeMode) {
+        BatchRemoveMode.NONE -> null
+        BatchRemoveMode.PLAYLIST -> stringResource(R.string.ft_batch_dock_remove_playlist)
+        BatchRemoveMode.FAVORITE -> stringResource(R.string.ft_batch_dock_unfavorite)
+        BatchRemoveMode.HISTORY -> stringResource(R.string.ft_batch_dock_remove_history)
+    }
+
+    val config = remember(ownerKey, enabled, playLabel, enqueueLabel, playlistLabel, removeLabel) {
+        val items = buildList {
+            add(DockMultiSelectAction("batch_action_play", playLabel, ClientIcons.Play, enabled))
+            add(DockMultiSelectAction("batch_action_enqueue", enqueueLabel, ClientIcons.Queue, enabled))
+            add(DockMultiSelectAction("batch_action_playlist", playlistLabel, ClientIcons.PlaylistAdd, enabled))
+            if (removeLabel != null) {
+                add(DockMultiSelectAction("batch_action_remove", removeLabel, ClientIcons.Trash, enabled, destructive = true))
+            }
+        }
+        DockMultiSelectConfig(ownerKey = ownerKey, actions = items)
+    }
+
+    val latestDispatch by rememberUpdatedState<(String) -> Unit> { tag ->
+        when (tag) {
+            "batch_action_play" -> {
+                val playable = if (allowMetadataOnlyPlayback) selectedSongs else selectedSongs.filter { it.canPlay }
+                if (playable.isEmpty()) {
+                    interaction?.feedback?.invoke(unavailableText)
+                } else {
+                    if (playlistId == null) actions.playSongs(playable, 0)
+                    else actions.playPlaylistSongs(playlistId, playable)
+                    onExitMultiSelect()
                 }
-                .testTag("batch_song_action_bar"),
-        ) {
-            FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                BatchBarChip(
-                    label = stringResource(R.string.ft_batch_play_next),
-                    icon = ClientIcons.Next,
-                    enabled = enabled,
-                    tag = "batch_action_play_next",
-                ) {
-                    val playable = selectedSongs.filter { it.canPlay }
-                    if (playable.isEmpty()) {
-                        interaction?.feedback?.invoke(unavailableText)
-                    } else {
-                        actions.playNextSongs(playable)
-                        onExitMultiSelect()
-                    }
-                }
-                BatchBarChip(
-                    label = stringResource(R.string.ft_batch_enqueue),
-                    icon = ClientIcons.Queue,
-                    enabled = enabled,
-                    tag = "batch_action_enqueue",
-                ) {
-                    val playable = selectedSongs.filter { it.canPlay }
-                    if (playable.isEmpty()) {
-                        interaction?.feedback?.invoke(unavailableText)
-                    } else {
+            }
+            "batch_action_enqueue" -> {
+                val playable = if (allowMetadataOnlyPlayback) selectedSongs else selectedSongs.filter { it.canPlay }
+                if (playable.isEmpty()) {
+                    interaction?.feedback?.invoke(unavailableText)
+                } else {
+                    if (playlistId == null) {
                         actions.enqueue(playable)
                         interaction?.feedback?.invoke(enqueueText)
-                        onExitMultiSelect()
+                    } else actions.enqueuePlaylistSongs(playlistId, playable)
+                    onExitMultiSelect()
+                }
+            }
+            "batch_action_playlist" -> {
+                interaction?.batchAddToPlaylists?.invoke(selectedSongs, onExitMultiSelect)
+            }
+            "batch_action_remove" -> {
+                when (removeMode) {
+                    BatchRemoveMode.PLAYLIST -> interaction?.removeSongsFromPlaylist?.invoke(selectedSongs, onExitMultiSelect)
+                    BatchRemoveMode.FAVORITE -> interaction?.removeSongsFromFavorites?.invoke(selectedSongs, onExitMultiSelect)
+                    BatchRemoveMode.HISTORY -> {
+                        val ids = selectedSongs.map { it.id }.distinct()
+                        if (ids.isNotEmpty()) {
+                            pendingHistoryMutationVersion = state.libraryMutationVersion
+                            actions.removeHistorySongs(ids)
+                        }
                     }
-                }
-                BatchBarChip(
-                    label = stringResource(R.string.ft_batch_add_to_playlist),
-                    icon = ClientIcons.PlaylistAdd,
-                    enabled = enabled,
-                    tag = "batch_action_playlist",
-                ) {
-                    interaction?.batchAddToPlaylists?.invoke(selectedSongs, onExitMultiSelect)
-                }
-                BatchBarChip(
-                    label = stringResource(R.string.ft_batch_favorite),
-                    icon = ClientIcons.Star,
-                    enabled = enabled,
-                    tag = "batch_action_favorite",
-                ) {
-                    pendingMutationVersion = state.libraryMutationVersion
-                    actions.addFavorites(selectedSongs)
-                }
-                if (canRemoveFromPlaylist) {
-                    BatchBarChip(
-                        label = stringResource(R.string.ft_batch_remove),
-                        icon = ClientIcons.Trash,
-                        enabled = enabled,
-                        destructive = true,
-                        tag = "batch_action_remove",
-                    ) {
-                        interaction?.removeSongsFromPlaylist?.invoke(selectedSongs, onExitMultiSelect)
-                    }
+                    BatchRemoveMode.NONE -> Unit
                 }
             }
         }
     }
+
+    SideEffect {
+        if (active) {
+            host?.update(config) { tag -> latestDispatch(tag) }
+        } else {
+            host?.unregister(ownerKey)
+        }
+    }
+
+    DisposableEffect(host, ownerKey) {
+        onDispose { host?.unregister(ownerKey) }
+    }
 }
 
 @Composable
-private fun BatchBarChip(
-    label: String,
-    icon: ImageVector,
-    enabled: Boolean,
-    tag: String,
-    destructive: Boolean = false,
-    onClick: () -> Unit,
+internal fun DockMultiSelectBar(
+    config: DockMultiSelectConfig,
+    onAction: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    dockHeight: Dp = FlareTokens.CompactNavHeight,
+    wideStyle: Boolean = false,
 ) {
-    val contentColor = when {
-        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-        destructive -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.onSurface
+    val containerModifier = if (wideStyle) {
+        modifier
+            .fillMaxWidth()
+            .height(dockHeight)
+            .floatingDockSurface(shape = RoundedCornerShape(22.dp), elevation = 14.dp)
+    } else {
+        modifier
+            .fillMaxWidth()
+            .height(dockHeight)
     }
-    OutlinedButton(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(
-            1.dp,
-            if (destructive && enabled) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-        ),
-        colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-        modifier = Modifier
-            .heightIn(min = FlareTokens.TouchTargetMin)
-            .testTag(tag),
+    Box(
+        containerModifier.testTag("batch_song_action_bar"),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, Modifier.size(18.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            Modifier.fillMaxSize().padding(
+                horizontal = if (wideStyle) 8.dp else 4.dp,
+                vertical = if (wideStyle) 4.dp else 2.dp,
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            config.actions.forEach { action ->
+                val targetTint = when {
+                    !action.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                    action.destructive -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                val tint by animateColorAsState(
+                    targetValue = targetTint,
+                    animationSpec = FlareMotion.fastTween(),
+                    label = "dock_multiselect_tint",
+                )
+                val itemInteraction = remember(action.tag) { MutableInteractionSource() }
+                Column(
+                    Modifier.weight(1f)
+                        .fillMaxHeight()
+                        .heightIn(min = FlareTokens.TouchTargetMin)
+                        .flarePressScale(
+                            enabled = action.enabled,
+                            pressedScale = 0.96f,
+                            interactionSource = itemInteraction,
+                        )
+                        .clip(RoundedCornerShape(if (wideStyle) 16.dp else 12.dp))
+                        .clickable(
+                            interactionSource = itemInteraction,
+                            indication = LocalIndication.current,
+                            enabled = action.enabled,
+                            role = Role.Button,
+                            onClick = { onAction(action.tag) },
+                        )
+                        .padding(horizontal = 4.dp, vertical = if (wideStyle) 4.dp else 2.dp)
+                        .testTag(action.tag),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        action.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(if (wideStyle) 24.dp else 22.dp),
+                        tint = tint,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        text = action.label,
+                        style = MaterialTheme.typography.labelMedium.let {
+                            if (wideStyle) it.copy(fontSize = 13.sp, lineHeight = 16.sp)
+                            else it.copy(fontSize = 12.sp, lineHeight = 15.sp)
+                        },
+                        fontWeight = FontWeight.Medium,
+                        color = tint,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
     }
 }

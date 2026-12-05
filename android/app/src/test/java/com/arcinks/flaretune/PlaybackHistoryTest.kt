@@ -389,6 +389,38 @@ class PlaybackHistoryTest {
         } finally { applicationScope.cancel() }
     }
 
+    @Test fun userBatchRemoveRemovesSelectedEntriesAtomicallyAndClearsWhenEmpty() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val applicationScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val store = InMemoryPlaybackHistoryStore()
+        val repository = PlaybackHistoryRepository(store, applicationScope, dispatcher)
+        try {
+            repository.bind(a)
+            repository.record(Song("one", "One", audioUrl = "private"), 10)
+            repository.record(Song("two", "Two", audioUrl = "private"), 20)
+            repository.record(Song("three", "Three", audioUrl = "private"), 30)
+            repository.record(Song("four", "Four", audioUrl = "private"), 40)
+            runCurrent()
+
+            val emptyOp = async { repository.removeAll(emptySet()) }
+            runCurrent()
+            assertTrue(emptyOp.await())
+            assertEquals(listOf("four", "three", "two", "one"), repository.state.value.map { it.id })
+
+            val batch = async { repository.removeAll(setOf("one", "three")) }
+            runCurrent()
+            assertTrue(batch.await())
+            assertEquals(listOf("four", "two"), repository.state.value.map { it.id })
+            assertEquals(listOf("four", "two"), store.read(a).map { it.id })
+
+            val removeRest = async { repository.removeAll(setOf("two", "four")) }
+            runCurrent()
+            assertTrue(removeRest.await())
+            assertTrue(repository.state.value.isEmpty())
+            assertTrue(store.read(a).isEmpty())
+        } finally { applicationScope.cancel() }
+    }
+
     @Test fun failedUserHistoryEditKeepsLastDurableStateAndReportsFailure() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val applicationScope = CoroutineScope(SupervisorJob() + dispatcher)

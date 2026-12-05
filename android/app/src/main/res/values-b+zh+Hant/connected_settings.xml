@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_settings_section_connections">連線與裝置</string>
+    <string name="ft_settings_section_site">站點管理</string>
+    <string name="ft_settings_change_password">變更密碼</string>
+    <string name="ft_settings_change_password_effect">變更密碼後，所有裝置都須重新登入，Subsonic 存取也會停用。</string>
+    <string name="ft_settings_current_password_incorrect">目前的密碼不正確。</string>
+    <string name="ft_settings_password_length">密碼至少需要 8 個字元，且不能超過 1024 位元組。</string>
+    <string name="ft_settings_password_reused">新密碼不可與目前的密碼相同。</string>
+    <string name="ft_settings_working">處理中…</string>
+    <string name="ft_settings_online_required">請先連線至目前的執行個體，再使用此設定。</string>
+    <string name="ft_settings_connection_expired">授權已失效，請在網頁版重新連線。</string>
+    <string name="ft_settings_connected">已連線</string>
+    <string name="ft_settings_disconnected">未連線</string>
+    <string name="ft_settings_xiaomi_speaker">小愛音箱</string>
+    <string name="ft_settings_no_speakers">找不到音箱。</string>
+    <string name="ft_settings_speaker_unsupported">目前不支援此型號。</string>
+    <string name="ft_settings_refresh_speakers">重新整理音箱清單</string>
+    <string name="ft_settings_open_connections_web">在網頁版管理連線</string>
+    <string name="ft_settings_status_on">已開啟</string>
+    <string name="ft_settings_status_off">已關閉</string>
+    <string name="ft_settings_online_lyrics">線上搜尋歌詞</string>
+    <string name="ft_settings_automatic_translation">自動補譯歌詞</string>
+    <string name="ft_settings_open_sources_web">在網頁版管理外部音源</string>
+    <string name="ft_settings_open_lyrics_web">在網頁版管理歌詞</string>
+    <string name="ft_settings_open_site_web">開啟網頁版站點設定</string>
+</resources>

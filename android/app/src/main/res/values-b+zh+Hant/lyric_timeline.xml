@@ -1,0 +1,19 @@
+<resources>
+    <string name="ft_timeline_title">調整歌詞時間</string>
+    <string name="ft_timeline_shared">儲存後會更新此執行個體中所有人看到的歌詞。</string>
+    <string name="ft_timeline_loading">正在讀取已儲存的歌詞…</string>
+    <string name="ft_timeline_unavailable">這首歌沒有可調整時間的已儲存歌詞。</string>
+    <string name="ft_timeline_load_failed">無法讀取已儲存的歌詞。</string>
+    <string name="ft_timeline_early_amount">提前 %1$d 毫秒</string>
+    <string name="ft_timeline_late_amount">延後 %1$d 毫秒</string>
+    <string name="ft_timeline_no_shift">未調整</string>
+    <string name="ft_timeline_earlier">提前 50 毫秒</string>
+    <string name="ft_timeline_later">延後 50 毫秒</string>
+    <string name="ft_timeline_bounds">調整後的時間超出允許範圍。</string>
+    <string name="ft_timeline_conflict">共用歌詞已更新。請重新讀取並確認調整後再儲存。</string>
+    <string name="ft_timeline_save_failed">無法儲存歌詞時間。</string>
+    <string name="ft_timeline_saving">正在儲存…</string>
+    <string name="ft_timeline_save">儲存</string>
+    <string name="ft_timeline_saved">已儲存歌詞時間</string>
+    <string name="ft_timeline_saved_offline_error">伺服器已儲存歌詞時間，這部裝置的離線歌詞更新失敗。</string>
+</resources>

@@ -1,11 +1,8 @@
 package com.arcinks.flaretune.ui
 
 import android.content.Context
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,7 +16,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -29,13 +25,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -44,40 +40,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
 import kotlin.math.abs
 import kotlin.math.roundToInt
-
-/**
- * Responsive 300ms standard deceleration curve for compact sheet open/close settle (YT Music style).
- */
-internal val PlayerSheetSettleTween = tween<Float>(
-    durationMillis = 300,
-    easing = FastOutSlowInEasing,
-)
-
-/**
- * Returns the exact 300ms [PlayerSheetSettleTween] for tap open/close and proportionally
- * shortens duration for partial drags or high-velocity flings so releases stay responsive.
- */
-internal fun compactPlayerSettleTween(
-    remainingFraction: Float,
-    initialVelocity: Float,
-) = if (abs(initialVelocity) <= 0.1f && remainingFraction >= 0.98f) {
-    PlayerSheetSettleTween
-} else {
-    val velocityFactor = 1f + abs(initialVelocity) * 0.14f
-    tween<Float>(
-        durationMillis = (300f * remainingFraction.coerceIn(0f, 1f) / velocityFactor)
-            .roundToInt()
-            .coerceIn(110, 300),
-        easing = FastOutSlowInEasing,
-    )
-}
 
 /**
  * Critically damped high-stiffness spring for YT-Music-style compact sheet open/close settle,
@@ -94,14 +62,6 @@ internal val CompactPlayerSettleSpring = spring<Float>(
 internal val WidePlayerSlideSpring = spring<Float>(
     dampingRatio = 0.94f,
     stiffness = 400f,
-)
-
-/**
- * Graceful spatial container spring for wide-screen tablet app-launch expansion & reversible collapse (~300ms).
- */
-internal val WidePlayerContainerSpring = spring<Float>(
-    dampingRatio = 0.90f,
-    stiffness = 380f,
 )
 
 /**
@@ -132,6 +92,34 @@ internal fun buildCoverImageRequest(
     imageLoader: ImageLoader?,
 ): ImageRequest =
     com.arcinks.flaretune.playback.buildCoverImageRequest(context, coverUrl, targetPx, imageLoader)
+
+@Composable
+internal fun rememberCoverImageRequest(
+    coverUrl: String?,
+    imageLoader: ImageLoader?,
+    targetDp: Dp,
+): ImageRequest? {
+    if (imageLoader == null || coverUrl.isNullOrBlank()) return null
+    val context = LocalContext.current
+    val targetPx = quantizeArtworkDecodePx(with(LocalDensity.current) { targetDp.roundToPx() })
+    return remember(context, coverUrl, targetPx, imageLoader) {
+        buildCoverImageRequest(context, coverUrl, targetPx, imageLoader)
+    }
+}
+
+@Composable
+internal fun rememberCoverImageRequestPx(
+    coverUrl: String?,
+    imageLoader: ImageLoader?,
+    targetPx: Int,
+): ImageRequest? {
+    if (imageLoader == null || coverUrl.isNullOrBlank()) return null
+    val context = LocalContext.current
+    val quantizedPx = quantizeArtworkDecodePx(targetPx)
+    return remember(context, coverUrl, quantizedPx, imageLoader) {
+        buildCoverImageRequest(context, coverUrl, quantizedPx, imageLoader)
+    }
+}
 
 private fun rectsDiffer(a: Rect?, b: Rect, tolerancePx: Float = 0.75f): Boolean {
     if (a == null) return true
@@ -390,52 +378,6 @@ internal fun computeWideWindowRect(
 }
 
 /**
- * Reusable Shape that clips the wide full-screen player container smoothly from the bottom-right
- * floating MiniPlayer card into the full tablet viewport (and reversibly back), with zero allocations.
- */
-internal class WideMorphingWindowShape(
-    private val registry: PlayerTransitionRegistry,
-    private val progress: () -> Float,
-) : Shape {
-    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val (rect, cornerPx) = computeWideWindowRect(size, density, registry, progress())
-        return Outline.Rounded(
-            RoundRect(
-                left = rect.left,
-                top = rect.top,
-                right = rect.right,
-                bottom = rect.bottom,
-                cornerRadius = CornerRadius(cornerPx, cornerPx),
-            ),
-        )
-    }
-}
-
-/**
- * Draws a crisp hairline border around the expanding/collapsing tablet window frame while in motion.
- */
-internal fun Modifier.wideMorphingFrameBorder(
-    registry: PlayerTransitionRegistry,
-    progress: () -> Float,
-    darkTheme: Boolean,
-): Modifier = drawWithContent {
-    drawContent()
-    val p = progress().coerceIn(0f, 1f)
-    if (p in 0.001f..0.998f) {
-        val (rect, cornerPx) = computeWideWindowRect(size, this, registry, p)
-        val borderColor = if (darkTheme) Color.White else Color.Black
-        val borderAlpha = (1f - p) * (if (darkTheme) 0.16f else 0.10f)
-        drawRoundRect(
-            color = borderColor.copy(alpha = borderAlpha),
-            topLeft = Offset(rect.left, rect.top),
-            size = Size((rect.width).coerceAtLeast(0f), (rect.height).coerceAtLeast(0f)),
-            cornerRadius = CornerRadius(cornerPx, cornerPx),
-            style = Stroke(width = 1.dp.toPx()),
-        )
-    }
-}
-
-/**
  * Pure GPU-layer staggered reveal for player secondary controls and lyrics, driven by
  * [expandProgress] without causing recomposition during drags or container transforms.
  * Starts fading/receding immediately from p=1.0 during close drags on both phone and tablet.
@@ -590,7 +532,7 @@ internal fun FlyingArtworkOverlay(
                     tint = Color.White.copy(alpha = 0.42f),
                 )
                 if (imageLoader != null && coverRequest != null) {
-                    AsyncImage(
+                    SessionArtwork(
                         model = coverRequest,
                         imageLoader = imageLoader,
                         contentDescription = null,

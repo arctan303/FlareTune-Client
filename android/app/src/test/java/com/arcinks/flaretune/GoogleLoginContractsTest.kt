@@ -1,5 +1,7 @@
 package com.arcinks.flaretune
 
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
@@ -38,6 +40,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -48,7 +51,7 @@ class GoogleLoginContractsTest {
     private lateinit var server: MockWebServer
     private lateinit var base: OkHttpClient
     private val token = "G".repeat(43)
-    private val sessionBody = """{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-google","user":{"accountId":"google-acc","username":"guser","displayName":"Google User"}}"""
+    private val sessionBody = """{"ok":true,"data":{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-google","user":{"accountId":"google-acc","username":"guser","displayName":"Google User"}}}"""
 
     @Before
     fun setup() {
@@ -89,15 +92,30 @@ class GoogleLoginContractsTest {
         assertEquals("music.example.com", uri.host)
         assertEquals("/auth/google/native/start", uri.path)
         assertEquals(challenge, uri.getQueryParameter("challenge"))
+        val hasDebugPackage = BuildConfig.APPLICATION_ID.endsWith(".debug")
+        assertEquals("android-debug".takeIf { hasDebugPackage }, uri.getQueryParameter("client"))
 
-        assertTrue(GoogleAuthPkce.isCallbackUri(Uri.parse("flaretune://auth/google/callback?code=abc")))
+        val scheme = if (hasDebugPackage) "flaretune-debug" else "flaretune"
+        val otherScheme = if (hasDebugPackage) "flaretune" else "flaretune-debug"
+        val registeredUri = Uri.parse("$scheme://auth/google/callback?code=abc")
+        val otherUri = Uri.parse("$otherScheme://auth/google/callback?code=abc")
+        assertTrue(GoogleAuthPkce.isCallbackUri(registeredUri))
+        assertFalse(GoogleAuthPkce.isCallbackUri(otherUri))
+        assertFalse(GoogleAuthPkce.isCallbackUri(Uri.parse("$scheme://auth:81/google/callback")))
         assertFalse(GoogleAuthPkce.isCallbackUri(Uri.parse("https://music.example.com/auth/google/callback")))
+        val context = RuntimeEnvironment.getApplication()
+        fun handlers(callback: Uri) = context.packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_VIEW, callback).addCategory(Intent.CATEGORY_BROWSABLE).setPackage(context.packageName),
+            PackageManager.MATCH_DEFAULT_ONLY,
+        ).map { it.activityInfo.name }
+        assertEquals(listOf(MainActivity::class.java.name), handlers(registeredUri))
+        assertTrue(handlers(otherUri).isEmpty())
     }
 
     @Test
     fun connectionManagerCheckInstanceAndGoogleExchangeSendExpectedProtocolAndSession() = runBlocking<Unit> {
-        server.enqueue(response("""{"state":"ready"}"""))
-        server.enqueue(response("""{"enabled":true,"nativeEnabled":true}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"enabled":true,"nativeEnabled":true}}"""))
         val store = MemorySessions()
         val manager = ConnectionManager(store, base)
         val ready = manager.checkInstance(server.url("/").toString())
@@ -110,9 +128,10 @@ class GoogleLoginContractsTest {
         val statusReq = server.takeRequest(5, TimeUnit.SECONDS)!!
         val googleReq = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/instance/status", statusReq.path)
-        assertEquals("/api/auth/google/status?client=android", googleReq.path)
+        val expectedClient = if (BuildConfig.APPLICATION_ID.endsWith(".debug")) "android-debug" else "android"
+        assertEquals("/api/auth/google/status?client=$expectedClient", googleReq.path)
 
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         server.enqueue(
             response(sessionBody).setHeader(
                 "Set-Cookie",
@@ -134,19 +153,24 @@ class GoogleLoginContractsTest {
 
     @Test
     fun optionalGoogleProbeFallsBackOn404And401AndRejects401Exchange() = runBlocking<Unit> {
-        server.enqueue(response("""{"error":"not_found"}""", code = 404))
+        server.enqueue(response("""{"ok":false,"error":"NOT_FOUND","message":"not found"}""", code = 404))
         val manager = ConnectionManager(MemorySessions(), base)
         val probe404 = manager.probeGoogleStatus(server.url("/").toString())
         assertFalse(probe404.googleEnabled)
         assertFalse(probe404.googleNativeEnabled)
 
-        server.enqueue(response("""{"error":"authentication_required"}""", code = 401))
+        server.enqueue(response("""{"ok":false,"error":"UNAUTHORIZED","message":"auth required"}""", code = 401))
         val probe401 = manager.probeGoogleStatus(server.url("/").toString())
         assertFalse(probe401.googleEnabled)
         assertFalse(probe401.googleNativeEnabled)
 
-        server.enqueue(response("""{"state":"ready"}"""))
-        server.enqueue(response("""{"error":"google_failed"}""", code = 401))
+        server.enqueue(response("""{"ok":true,"data":{"enabled":true}}"""))
+        val legacyHost = manager.probeGoogleStatus(server.url("/").toString())
+        assertTrue(legacyHost.googleEnabled)
+        assertFalse(legacyHost.googleNativeEnabled)
+
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(response("""{"ok":false,"error":"GOOGLE_FAILED","message":"google failed"}""", code = 401))
         val failure = try {
             manager.loginWithGoogle(server.url("/").toString(), "C".repeat(43), "V".repeat(43))
             null
@@ -161,14 +185,14 @@ class GoogleLoginContractsTest {
     fun optionalGoogleFailureDoesNotChangeReadinessAndPasswordStillAuthenticates() = runBlocking<Unit> {
         val manager = ConnectionManager(MemorySessions(), base)
         val address = server.url("/").toString()
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         manager.checkInstance(address)
         assertEquals(1, server.requestCount)
-        server.enqueue(response("""{"error":"service_unavailable"}""", 503))
+        server.enqueue(response("""{"ok":false,"error":"service_unavailable","message":"unavailable"}""", 503))
         assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) {
             runBlocking { manager.probeGoogleStatus(address) }
         }.failure)
-        server.enqueue(response("""{"state":"ready"}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
         server.enqueue(response(sessionBody).setHeader(
             "Set-Cookie", "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure; Max-Age=3600",
         ))
@@ -183,18 +207,18 @@ class GoogleLoginContractsTest {
         try {
             val api = FlareTuneApi(network)
             for (state in listOf("setup_required", "maintenance", "recovery_required")) {
-                server.enqueue(response("""{"state":"$state"}"""))
+                server.enqueue(response("""{"ok":true,"data":{"state":"$state"}}"""))
                 assertEquals(Failure.NOT_READY, assertThrows(ApiFailure::class.java) { api.checkReady() }.failure)
-                server.enqueue(response("""{"error":"$state"}""", 503))
+                server.enqueue(response("""{"ok":false,"error":"$state","message":"not ready"}""", 503))
                 assertEquals(Failure.NOT_READY, assertThrows(ApiFailure::class.java) { api.songs("query", 0) }.failure)
             }
-            server.enqueue(response("""{"state":"recovery_required"}""", 503))
+            server.enqueue(response("""{"ok":false,"error":"recovery_required","message":"recovery"}""", 503))
             assertEquals(Failure.NOT_READY, assertThrows(ApiFailure::class.java) { api.checkReady() }.failure)
-            for (body in listOf("{}", """{"state":"unexpected"}""", """{"state":null}""")) {
+            for (body in listOf("{}", """{"ok":true,"data":{}}""", """{"ok":true,"data":{"state":"unexpected"}}""", """{"ok":true,"data":{"state":null}}""")) {
                 server.enqueue(response(body))
                 assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.checkReady() }.failure)
             }
-            for (body in listOf("{}", """{"error":"service_unavailable"}""", """{"error":"untrusted_state"}""")) {
+            for (body in listOf("{}", """{"ok":false,"error":"service_unavailable"}""", """{"ok":false,"error":"untrusted_state"}""")) {
                 server.enqueue(response(body, 503))
                 assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.songs("query", 0) }.failure)
             }
@@ -504,7 +528,6 @@ class GoogleLoginContractsTest {
         override val imageLoader: ImageLoader? = null
         override suspend fun connect(connection: ActiveConnection) {}
         override fun play(songs: List<Song>, index: Int) {}
-        override fun setVolume(volume: Float) {}
         override fun togglePlay() {}
         override fun next() {}
         override fun previous() {}

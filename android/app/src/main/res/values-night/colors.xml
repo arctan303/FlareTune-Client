@@ -8,4 +8,5 @@
     <color name="accent_primary">#65D46E</color>
     <color name="accent_foreground">#07140B</color>
     <color name="outline_color">#3F3F46</color>
+    <color name="splash_brand_fg">#FAFAFA</color>
 </resources>

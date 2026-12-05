@@ -1,0 +1,850 @@
+package com.arcinks.flaretune
+
+import android.net.Uri
+import android.os.Looper
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.media3.common.C
+import androidx.media3.common.AdPlaybackState
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.DeviceInfo
+import androidx.media3.common.FlagSet
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
+import androidx.media3.common.audio.AudioProcessor.AudioFormat
+import androidx.media3.common.audio.AudioProcessor.StreamMetadata
+import androidx.media3.common.text.CueGroup
+import androidx.media3.common.util.Size
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import com.arcinks.flaretune.data.ActiveConnection
+import com.arcinks.flaretune.data.AccountApi
+import com.arcinks.flaretune.data.ApiFailure
+import com.arcinks.flaretune.data.Failure
+import com.arcinks.flaretune.data.FlareTuneApi
+import com.arcinks.flaretune.data.InstanceAddress
+import com.arcinks.flaretune.data.PLAYBACK_VERIFICATION_HEADER
+import com.arcinks.flaretune.data.SessionNetwork
+import com.arcinks.flaretune.model.Account
+import com.arcinks.flaretune.model.AuthSession
+import com.arcinks.flaretune.model.AvailabilityStatus
+import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.TrackAvailability
+import com.arcinks.flaretune.model.TrackCapabilities
+import com.arcinks.flaretune.offline.PendingPlaybackSourceException
+import com.arcinks.flaretune.playback.AudibleHandoff
+import com.arcinks.flaretune.playback.AudioEffectPreset
+import com.arcinks.flaretune.playback.AudioPlaybackSettings
+import com.arcinks.flaretune.playback.PlaybackAudioParameters
+import com.arcinks.flaretune.playback.PlaybackAudioProcessor
+import com.arcinks.flaretune.playback.PlaybackCrossfade
+import com.arcinks.flaretune.playback.PlaybackLane
+import com.arcinks.flaretune.playback.PlaybackRecovery
+import com.arcinks.flaretune.playback.PlaybackTrackNavigation
+import com.arcinks.flaretune.playback.PersistentTransportPlayer
+import com.arcinks.flaretune.playback.QualifiedListeningTracker
+import com.arcinks.flaretune.playback.crossfadeDurationMs
+import com.arcinks.flaretune.playback.crossfadeGains
+import com.arcinks.flaretune.playback.item
+import com.arcinks.flaretune.playback.navigatePlaybackTrack
+import com.arcinks.flaretune.playback.normalizationGain
+import com.arcinks.flaretune.playback.song
+import com.arcinks.flaretune.playback.toSingleNextBundle
+import com.arcinks.flaretune.playback.toSingleNextSong
+import com.arcinks.flaretune.ui.PlaybackSnapshot
+import com.arcinks.flaretune.ui.TrackCarouselController
+import com.arcinks.flaretune.ui.TrackDirectionTracker
+import java.io.IOException
+import java.lang.reflect.Proxy
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlin.math.abs
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class PlaybackRoadmapTest {
+    @Test fun soundAndVersionSurviveControllerAndSingleNextRoundTrips() {
+        val song = track("one").copy(
+            mediaType = "video",
+            recordingVersion = "v2:hash",
+            audioSizeBytes = 4096,
+            audioSha256 = "f".repeat(64),
+            trackGainDb = 2.0,
+            trackPeak = 0.92,
+            capabilities = TrackCapabilities(stream = true, seek = false, cacheable = true, offline = false),
+            availability = TrackAvailability(AvailabilityStatus.TEMPORARILY_UNAVAILABLE, "SOURCE_UNAVAILABLE"),
+            trackNumber = 3,
+            discNumber = 2,
+        )
+        assertEquals(song, song.item().song())
+        assertEquals(song, song.toSingleNextBundle().toSingleNextSong())
+        assertNull(track("old-server").item().song().trackGainDb)
+    }
+
+    @Test fun reconnectRestartsSameOccurrenceAtItsPositionAndPauseCancelsTheWait() = runTest {
+        var online = false
+        var current = true
+        val engine = TestEngine(listOf(track("a"), track("b")))
+        engine.playWhenReady = true
+        engine.position = 13_881L
+        val failures = mutableListOf<Song>()
+        val recovery = PlaybackRecovery(connection(), this, { online }, { current }, {}, { failures += it }, { _, _ -> })
+        recovery.attach(engine.player)
+        try {
+            engine.fail(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+            assertTrue(recovery.isWaitingForNetwork)
+            advanceTimeBy(2_000); runCurrent()
+            assertEquals(0, engine.prepares)
+            online = true
+            recovery.onConnectivityChanged()
+            advanceTimeBy(5); runCurrent()
+            assertEquals(1, engine.prepares)
+            assertEquals(13_881L, engine.position)
+            assertEquals(0, engine.index)
+            assertTrue(failures.isEmpty())
+
+            online = false
+            engine.fail(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+            engine.player.pause()
+            online = true
+            recovery.onConnectivityChanged()
+            advanceTimeBy(1_000); runCurrent()
+            assertEquals(1, engine.prepares)
+            assertFalse(recovery.isWaitingForNetwork)
+
+            engine.player.play()
+            online = false
+            engine.fail(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED)
+            current = false
+            online = true
+            recovery.onConnectivityChanged()
+            advanceTimeBy(5); runCurrent()
+            assertEquals(1, engine.prepares)
+        } finally { recovery.close() }
+    }
+
+    @Test fun failureBudgetCountsTwoRetriesPerOccurrenceAndExhaustsRepeatAll() = runTest {
+        val engine = TestEngine(listOf(track("a"), track("b")))
+        engine.repeatMode = Player.REPEAT_MODE_ALL
+        engine.playWhenReady = true
+        val exhausted = mutableListOf<String>()
+        val recovery = PlaybackRecovery(connection(), this, { true }, { true }, {}, { exhausted += it.id }, { _, _ -> })
+        recovery.attach(engine.player)
+        try {
+            repeat(6) {
+                engine.fail(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND)
+                advanceTimeBy(400); runCurrent()
+            }
+            assertEquals(listOf("a", "b"), exhausted)
+            assertEquals(5, engine.prepares) // Two retries each, plus the initial prepare of b.
+            assertEquals(1, engine.index)
+            assertFalse(engine.playWhenReady)
+        } finally { recovery.close() }
+    }
+
+    @Test fun pendingSongKeepsItsPositionAndQueueUntilVerifiedAndResolved() = runTest {
+        val video = track("yt:abcdefghijk").copy(source = "youtube", audioUrl = "https://flare.test/media/youtube/audio/abcdefghijk")
+        val pending = video.copy(audioUrl = "flaretune://pending/yt%3Aabcdefghijk")
+        val local = track("local")
+        var resolutions = 0
+        val connection = connection { id ->
+            assertEquals(video.id, id)
+            resolutions++
+            video
+        }
+        connection.network.setOnlineVerified(false)
+        val engine = TestEngine(listOf(pending, local)).apply { playWhenReady = true; position = 12_345L }
+        val recovery = PlaybackRecovery(connection, this, { connection.network.onlineVerified.value },
+            { connection.network.isActive }, {}, { fail("The queue must stay on the pending occurrence") },
+            { _, _ -> fail("A placeholder must become a resolved media item") }, StandardTestDispatcher(testScheduler))
+        recovery.attach(engine.player)
+        try {
+            engine.fail(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND, PendingPlaybackSourceException())
+            advanceTimeBy(5_000); runCurrent()
+            assertTrue(recovery.isWaitingForNetwork)
+            assertEquals(0, resolutions)
+            assertEquals(0, engine.prepares)
+            assertEquals(pending, engine.player.currentMediaItem!!.song())
+
+            connection.network.setOnlineVerified(true)
+            recovery.onConnectivityChanged()
+            advanceTimeBy(10); runCurrent()
+            assertFalse(recovery.isWaitingForNetwork)
+            assertEquals(1, resolutions)
+            assertEquals(1, engine.prepares)
+            assertTrue(engine.playWhenReady)
+            assertEquals(12_345L, engine.position)
+            assertEquals(0, engine.index)
+            assertEquals(video, engine.player.currentMediaItem!!.song())
+            assertEquals(local, engine.player.getMediaItemAt(1).song())
+        } finally { recovery.close() }
+    }
+
+    @Test fun unresolvedTrackReturning404ReportsFailureAndStopsAfterTwoRetries() = runTest {
+        val pending = track("opaque-track-id").copy(source = null, audioUrl = "flaretune://pending/opaque-track-id")
+        var resolutions = 0
+        val connection = connection {
+            resolutions++
+            throw ApiFailure(Failure.REQUEST, httpStatus = 404)
+        }
+        val engine = TestEngine(listOf(pending)).apply { playWhenReady = true }
+        val failed = mutableListOf<Song>()
+        val recovery = PlaybackRecovery(connection, this, { true }, { true }, {}, { failed += it },
+            { _, _ -> fail("No playable locator was supplied") }, StandardTestDispatcher(testScheduler))
+        recovery.attach(engine.player)
+        try {
+            repeat(3) {
+                engine.fail(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND, PendingPlaybackSourceException())
+                advanceTimeBy(400); runCurrent()
+            }
+            assertEquals(2, resolutions)
+            assertEquals(2, engine.prepares)
+            assertEquals(listOf(pending), failed)
+            assertFalse(engine.playWhenReady)
+            assertFalse(recovery.isWaitingForNetwork)
+        } finally { recovery.close() }
+    }
+
+    @Test fun genericHttp404OrSourceUnavailableResolvesAnySourceAndDisabledSkipsImmediately() = runTest {
+        val stale = track("track-kugou").copy(source = null, audioUrl = "https://flare.test/media/tracks/track-kugou")
+        val fresh = stale.copy(audioUrl = "https://flare.test/media/tracks/track-kugou?v=2")
+        val disabled = track("track-disabled").copy(source = "youtube")
+        var resolutions = 0
+        val connection = connection { id ->
+            resolutions++
+            when (id) {
+                stale.id -> fresh
+                disabled.id -> disabled.copy(availability = TrackAvailability(AvailabilityStatus.SOURCE_DISABLED, "SOURCE_DISABLED"))
+                else -> error("Unexpected id $id")
+            }
+        }
+        val engine = TestEngine(listOf(stale, disabled)).apply { playWhenReady = true; position = 4_000L }
+        val failed = mutableListOf<Song>()
+        val refreshedUrls = mutableListOf<Pair<String, String>>()
+        val recovery = PlaybackRecovery(connection, this, { true }, { true }, {}, { failed += it },
+            { original, updated -> refreshedUrls += original to updated }, StandardTestDispatcher(testScheduler))
+        recovery.attach(engine.player)
+        try {
+            engine.failHttp(404, emptyMap())
+            advanceTimeBy(400); runCurrent()
+            assertEquals(1, resolutions)
+            assertEquals(1, engine.prepares)
+            assertEquals(listOf(stale.audioUrl to fresh.audioUrl), refreshedUrls)
+            assertEquals(4_000L, engine.position)
+
+            engine.index = 1
+            engine.failHttp(503, emptyMap(), """{"ok":false,"error":"SOURCE_DISABLED","message":"disabled"}""".toByteArray())
+            advanceTimeBy(400); runCurrent()
+            assertEquals(1, resolutions)
+            assertEquals(1, engine.prepares)
+            assertEquals(listOf(disabled), failed)
+            assertFalse(engine.playWhenReady)
+        } finally { recovery.close() }
+    }
+
+    @Test fun firstParty401ResumesAtTheSamePositionOnceAfterVerification() = runTest {
+        val connection = connection()
+        val engine = TestEngine(listOf(track("a"), track("b")))
+        engine.playWhenReady = true
+        engine.position = 7_350L
+        val recovery = PlaybackRecovery(connection, this, { connection.network.onlineVerified.value },
+            { connection.network.isActive }, {}, { fail("An auth failure should not skip the queue") }, { _, _ -> })
+        recovery.attach(engine.player)
+        try {
+            connection.network.setOnlineVerified(false)
+            engine.failHttp(401, mapOf(PLAYBACK_VERIFICATION_HEADER to listOf("1")))
+            advanceTimeBy(1_000); runCurrent()
+            assertEquals(0, engine.prepares)
+            assertTrue(recovery.isWaitingForNetwork)
+
+            connection.network.setOnlineVerified(true)
+            recovery.onConnectivityChanged()
+            advanceTimeBy(10); runCurrent()
+            assertEquals(1, engine.prepares)
+            assertEquals(7_350L, engine.position)
+            assertEquals(0, engine.index)
+
+            connection.network.setOnlineVerified(false)
+            engine.failHttp(401, mapOf(PLAYBACK_VERIFICATION_HEADER to listOf("1")))
+            connection.network.setOnlineVerified(true)
+            recovery.onConnectivityChanged()
+            advanceTimeBy(1_000); runCurrent()
+            assertEquals(1, engine.prepares)
+            assertFalse(engine.playWhenReady)
+        } finally { recovery.close() }
+    }
+
+    @Test fun pending401DoesNotResumeAfterPauseOrRevocationAndOrdinary409Retries() = runTest {
+        val connection = connection()
+        val engine = TestEngine(listOf(track("a"), track("b")))
+        val recovery = PlaybackRecovery(connection, this, { connection.network.onlineVerified.value },
+            { connection.network.isActive }, {}, { fail("Unexpected skip") }, { _, _ -> })
+        recovery.attach(engine.player)
+        try {
+            engine.playWhenReady = true
+            connection.network.setOnlineVerified(false)
+            engine.failHttp(401, mapOf(PLAYBACK_VERIFICATION_HEADER to listOf("1")))
+            engine.player.pause()
+            connection.network.setOnlineVerified(true)
+            recovery.onConnectivityChanged()
+            advanceTimeBy(10); runCurrent()
+            assertEquals(0, engine.prepares)
+
+            engine.playWhenReady = true
+            engine.failHttp(409, emptyMap())
+            advanceTimeBy(400); runCurrent()
+            assertEquals(1, engine.prepares)
+
+            connection.network.setOnlineVerified(false)
+            engine.failHttp(401, mapOf(PLAYBACK_VERIFICATION_HEADER to listOf("1")))
+            connection.network.retire()
+            recovery.onConnectivityChanged()
+            advanceTimeBy(1_000); runCurrent()
+            assertEquals(1, engine.prepares)
+        } finally { recovery.close() }
+    }
+
+    @Test fun incomingTrackOnlyBecomesAuthoritativeAfterActuallyPlayingTheOverlap() {
+        val outgoing = TestEngine(listOf(track("a"), track("b")))
+        outgoing.playWhenReady = true
+        val incoming = TestEngine(emptyList())
+        var time = 0L
+        val handoffs = mutableListOf<AudibleHandoff>()
+        val first = PlaybackLane(outgoing.player, PlaybackAudioProcessor())
+        val standby = PlaybackLane(incoming.player, PlaybackAudioProcessor())
+        val fade = PlaybackCrossfade(first, { standby }, { time }, { true }) { lane, heard ->
+            assertSame(standby, lane)
+            handoffs += heard
+        }
+        fade.adopt(AudioPlaybackSettings(crossfadeEnabled = true))
+        try {
+            outgoing.position = 22_500
+            fade.tick()
+            assertEquals(1, incoming.prepares)
+            assertFalse(incoming.playWhenReady)
+            assertTrue(handoffs.isEmpty())
+
+            time = 2_500
+            outgoing.position = 25_000
+            fade.tick()
+            assertTrue(incoming.playWhenReady)
+            assertSame(first, fade.active)
+
+            time += 25
+            outgoing.position = 25_025
+            incoming.position = 25
+            fade.tick()
+            time += 2_475
+            outgoing.position = 27_500
+            incoming.position = 2_500
+            fade.tick()
+            assertTrue(first.transitionGain in 0.45f..0.58f)
+            assertTrue(standby.transitionGain in 0.45f..0.58f)
+            assertTrue(handoffs.isEmpty())
+
+            time += 2_460
+            outgoing.position = 29_960
+            incoming.position = 4_960
+            fade.tick()
+            assertSame(first, fade.active)
+            time += 40
+            outgoing.position = 30_000
+            incoming.position = 5_000
+            fade.tick()
+            assertSame(standby, fade.active)
+            assertTrue(outgoing.released)
+            assertEquals("b", handoffs.single().song.id)
+            assertEquals(5_000L, handoffs.single().positionMs)
+            assertEquals(5_000L, handoffs.single().audibleMs)
+        } finally { fade.close() }
+    }
+
+    @Test fun queueModeChangeAndIdentityRetirementDropTheStandby() {
+        val outgoing = TestEngine(listOf(track("a"), track("b")))
+        outgoing.playWhenReady = true
+        outgoing.position = 23_000
+        val standby = TestEngine(emptyList())
+        val next = TestEngine(emptyList())
+        val lanes = ArrayDeque(listOf(standby, next))
+        var current = true
+        val primaryLane = PlaybackLane(outgoing.player, PlaybackAudioProcessor())
+        val fade = PlaybackCrossfade(primaryLane, { PlaybackLane(lanes.removeFirst().player, PlaybackAudioProcessor()) }, { 0L },
+            { current }) { _, _ -> fail("Unexpected handoff") }
+        fade.adopt(AudioPlaybackSettings(crossfadeEnabled = true))
+        try {
+            fade.tick()
+            outgoing.player.repeatMode = Player.REPEAT_MODE_ALL
+            assertTrue(standby.released)
+            fade.tick()
+            assertFalse(next.released)
+            current = false
+            fade.tick()
+            assertTrue(next.released)
+            assertSame(primaryLane, fade.active)
+        } finally { fade.close() }
+    }
+
+    @Test fun manualTrackSwitchSeeksImmediatelyAndCancelsActiveNaturalCrossfade() {
+        val outgoing = TestEngine(listOf(track("a"), track("b")))
+        outgoing.playWhenReady = true
+        outgoing.position = 24_000L
+        val standby = TestEngine(emptyList())
+        var standbyCreations = 0
+        var time = 0L
+        val lane = PlaybackLane(outgoing.player, PlaybackAudioProcessor())
+        val transport = PersistentTransportPlayer(outgoing.player)
+        transport.setSystemMetadataTransform { item, base, _ ->
+            base.buildUpon().setTitle("lyrics:${item?.mediaId}").build()
+        }
+        val fade = PlaybackCrossfade(lane, {
+            standbyCreations++
+            PlaybackLane(standby.player, PlaybackAudioProcessor())
+        }, { time }, { true }) { next, _ -> transport.adoptPlayer(next.player) }
+        transport.crossfade = fade
+        try {
+            // Even when crossfade is enabled and a natural-boundary standby is prewarmed, manual skip is instant.
+            fade.adopt(AudioPlaybackSettings(crossfadeEnabled = true, crossfadeSeconds = 5))
+            fade.tick()
+            assertEquals(1, standbyCreations)
+            assertFalse(standby.released)
+
+            assertFalse(navigatePlaybackTrack(transport, PlaybackTrackNavigation.SELECT, 1, "stale"))
+            assertTrue(navigatePlaybackTrack(transport, PlaybackTrackNavigation.NEXT))
+            assertTrue(standby.released)
+            assertEquals(1, standbyCreations)
+            assertEquals("b", transport.currentMediaItem?.mediaId)
+            assertEquals("lyrics:b", transport.mediaMetadata.title)
+        } finally { fade.close() }
+    }
+
+    @Test fun manualSeekDoesNotPrepareStandbyWhenCrossfadeIsDisabled() {
+        val outgoing = TestEngine(listOf(track("a"), track("b"))).apply {
+            playWhenReady = true
+            position = 5_000L
+        }
+        val transport = PersistentTransportPlayer(outgoing.player)
+        val fade = PlaybackCrossfade(PlaybackLane(outgoing.player, PlaybackAudioProcessor()),
+            { error("Manual skip must not create a standby crossfade lane") }, { 0L }, { true }) { _, _ ->
+            fail("Manual skip must not trigger crossfade handoff")
+        }
+        transport.crossfade = fade
+        try {
+            transport.seekToNextMediaItem()
+            assertEquals("b", transport.currentMediaItem?.mediaId)
+            assertEquals("b", transport.mediaMetadata.title)
+            transport.seekToPreviousMediaItem()
+            assertEquals("a", transport.currentMediaItem?.mediaId)
+            assertEquals("a", transport.mediaMetadata.title)
+        } finally { fade.close() }
+    }
+
+    @Test fun releasedSwipeFinishesScrollingToNextCardBeforeTriggeringTrackSwitch() = runTest {
+        val clock = BroadcastFrameClock()
+        val controller = TrackCarouselController("a", "a",
+            CoroutineScope(backgroundScope.coroutineContext + clock), 8f, 0f)
+        controller.viewportWidthPx = 400
+        controller.startHorizontalDrag()
+        controller.dragHorizontalBy(-160f, canGoPrevious = false, canGoNext = true, edgeResistanceLimitPx = 24f)
+        var nextRequested = false
+        controller.finishHorizontalDrag(-180f, canGoPrevious = false, canGoNext = true,
+            isPreviousRestartOnly = false, commitDistancePx = 80f, flingVelocityPx = 700f,
+            directionTracker = TrackDirectionTracker(PlaybackSnapshot()), onCommitHaptic = {},
+            onNext = { nextRequested = true }, onPrevious = { fail("Unexpected previous") })
+
+        // Card starts gliding immediately instead of freezing mid-way; switch triggers once landed.
+        runCurrent()
+        assertFalse(nextRequested)
+        assertTrue(controller.dragOffset.isRunning)
+
+        var frameNs = 0L
+        repeat(30) {
+            frameNs += 16_000_000L
+            clock.sendFrame(frameNs)
+            runCurrent()
+        }
+        assertEquals(-400f, controller.dragOffset.value, 0.5f)
+        assertTrue(nextRequested)
+
+        // When the new song arrives after landing, pending slide is already at progress=1f (no jump or double slide).
+        val pending = requireNotNull(controller.buildPendingSlideIfNeeded("b", 1))
+        assertEquals(1f, pending.progress.value, 0.001f)
+
+        controller.runTrackSlide("b", "b", 1, animatorsEnabled = true)
+        assertEquals("b", controller.committedSongId)
+        assertNull(controller.activeSlide)
+        assertEquals(0f, controller.dragOffset.value, 0.01f)
+    }
+
+    @Test fun outgoingNetworkFailureCannotKeepTheManuallySelectedLocalTrackBuffering() = runTest {
+        val local = track("local-b").copy(audioUrl = "flaretune://audio/fixture/local-b")
+        val outgoing = TestEngine(listOf(track("a"), local)).apply { playWhenReady = true }
+        val transport = PersistentTransportPlayer(outgoing.player)
+        val recovery = PlaybackRecovery(connection(), this, { false }, { true }, transport::invalidateSystemMetadata,
+            { fail("A device disconnect should not skip tracks") }, { _, _ -> })
+        transport.recovery = recovery
+        recovery.attach(outgoing.player)
+        val fade = PlaybackCrossfade(PlaybackLane(outgoing.player, PlaybackAudioProcessor()),
+            { error("Manual skip must not create a standby lane") }, { 0L }, { true }) { _, _ -> fail("Unexpected handoff") }
+        transport.crossfade = fade
+        try {
+            transport.seekToNextMediaItem()
+            assertEquals("local-b", transport.currentMediaItem?.mediaId)
+            assertFalse(recovery.isWaitingForNetwork)
+            assertEquals(Player.STATE_READY, transport.playbackState)
+        } finally {
+            fade.close()
+            recovery.close()
+        }
+    }
+
+    @Test fun naturalBoundaryContinuesPrimaryQueueWhenMixedStandbyStartsBuffering() {
+        for (endReason in listOf(Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)) {
+            val next = track("b").copy(durationSeconds = 13.0)
+            val outgoing = TestEngine(listOf(track("a"), next)).apply { playWhenReady = true }
+            val standby = TestEngine(emptyList())
+            val outgoingLane = PlaybackLane(outgoing.player, PlaybackAudioProcessor())
+            val standbyLane = PlaybackLane(standby.player, PlaybackAudioProcessor())
+            var pending: AudibleHandoff? = null
+            val qualified = mutableListOf<Song>()
+            val tracker = QualifiedListeningTracker { qualified += it }
+            val fade = PlaybackCrossfade(outgoingLane, { standbyLane }, { 0L }, { true }, onAudibleFallback = { heard ->
+                assertNull(pending)
+                pending = heard
+            }) { _, _ ->
+                error("Buffering standby cannot take over")
+            }
+            outgoing.player.addListener(object : Player.Listener {
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    tracker.onMediaItemTransition()
+                    pending?.takeIf { it.song.id == mediaItem?.mediaId }?.let(tracker::seedAudibleHandoff)
+                    pending = null
+                }
+            })
+            try {
+                fade.adopt(AudioPlaybackSettings(crossfadeEnabled = true, crossfadeSeconds = 3))
+                outgoing.position = 26_000L
+                fade.tick()
+                outgoing.position = 27_000L
+                fade.tick()
+                outgoing.position = 29_100L
+                standby.position = 2_000L
+                fade.tick()
+                assertTrue(outgoing.player.pauseAtEndOfMediaItems)
+                assertTrue(standby.outputGain > 0f)
+                standby.playbackState = Player.STATE_BUFFERING
+
+                outgoing.position = 30_000L
+                outgoing.emitPause(endReason)
+
+                assertTrue(standby.released)
+                assertFalse(outgoing.player.pauseAtEndOfMediaItems)
+                assertEquals(1f, outgoing.outputGain, 0f)
+                val reachesBoundary = endReason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM
+                assertEquals(reachesBoundary, outgoing.playWhenReady)
+                assertEquals(if (reachesBoundary) 1 else 0, outgoing.index)
+                assertEquals(if (reachesBoundary) 2_000L else 30_000L, outgoing.position)
+                assertNull(pending)
+                if (reachesBoundary) {
+                    val listening = PlaybackSnapshot(current = next, playing = true, durationMs = 13_000L)
+                    for (position in 2_000L..6_000L step 1_000L) tracker.observe(listening.copy(positionMs = position))
+                    assertTrue(qualified.isEmpty())
+                    tracker.observe(listening.copy(positionMs = 6_500L))
+                    tracker.observe(listening.copy(positionMs = 7_000L))
+                    assertEquals(listOf(next), qualified)
+                }
+            } finally { fade.close() }
+        }
+    }
+
+    @Test fun learnedStartupLeadKeepsOneAndThreeSecondFadesAnchoredToTheNativeEnd() {
+        for (seconds in listOf(1, 3)) for (actualStartup in listOf(100L, 350L)) {
+            val outgoing = TestEngine(listOf(track("a"), track("b"))).apply { playWhenReady = true }
+            val standby = TestEngine(emptyList())
+            val outgoingLane = PlaybackLane(outgoing.player, PlaybackAudioProcessor())
+            val standbyLane = PlaybackLane(standby.player, PlaybackAudioProcessor())
+            val handoffs = mutableListOf<AudibleHandoff>()
+            var time = 0L
+            val fade = PlaybackCrossfade(outgoingLane, { standbyLane }, { time }, { true }) { _, heard -> handoffs += heard }
+            try {
+                fade.adopt(AudioPlaybackSettings(crossfadeEnabled = true, crossfadeSeconds = seconds))
+                fade.onIsPlayingChanged(true)
+                fade.observeOutputStart(outgoingLane, 250L)
+                val configured = seconds * 1_000L
+                val requestPosition = 30_000L - configured - 250L
+                outgoing.position = requestPosition - 1_000L
+                fade.tick()
+                outgoing.position = requestPosition - 1L
+                fade.tick()
+                assertFalse(standby.playWhenReady)
+                outgoing.position = requestPosition
+                time = 5_000L
+                fade.tick()
+                assertTrue(standby.playWhenReady)
+
+                outgoing.position = requestPosition + actualStartup + 12L
+                standby.position = 12L
+                time += actualStartup + 12L
+                fade.tick()
+
+                outgoing.position = 29_990L
+                standby.position = configured + 250L - actualStartup - 10L
+                fade.tick()
+                assertTrue(handoffs.isEmpty())
+                outgoing.position = 30_000L
+                standby.position += 10L
+                fade.tick()
+                assertEquals(configured + 250L - actualStartup, handoffs.single().audibleMs)
+            } finally { fade.close() }
+        }
+    }
+
+    @Test fun gainCapsTruePeakAndOtherEnvelopesComposeIndependently() {
+        val loud = track("loud").copy(trackGainDb = 8.0, trackPeak = 1.2)
+        assertEquals(0.98f / 1.2f, normalizationGain(loud, true), 0.0001f)
+        assertEquals(1f, normalizationGain(loud, false), 0f)
+        assertEquals(1f, normalizationGain(loud.copy(trackPeak = null), true), 0f)
+        val processor = PlaybackAudioProcessor().apply {
+            adoptRenderedSong(loud.copy(trackGainDb = -6.020599913279624))
+            configure(AudioFormat(48_000, 1, C.ENCODING_PCM_16BIT))
+            flush(StreamMetadata.DEFAULT)
+        }
+        val engine = TestEngine(listOf(loud))
+        PlaybackLane(engine.player, processor).apply {
+            transitionGain = 0.5f
+            apply(AudioPlaybackSettings(), sleepGain = 0.25f, focusGain = 0.4f)
+        }
+        assertArrayEquals(shortArrayOf(2_400, -2_400), processor.process(shortArrayOf(4_800, -4_800)))
+        assertEquals(.05f, engine.outputGain, .0001f)
+    }
+
+    @Test fun originalIsBitExactAndChangingPresetsSmoothsGainAndLimitsPeaks() {
+        val original = shortArrayOf(Short.MIN_VALUE, Short.MAX_VALUE, 70, -70)
+        val processor = PlaybackAudioProcessor().apply {
+            configure(AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT))
+            flush(StreamMetadata.DEFAULT)
+        }
+        assertArrayEquals(original, processor.process(original))
+        processor.parameters = PlaybackAudioParameters(preset = AudioEffectPreset.WIDE, strength = 1f)
+        val samples = ShortArray(4_096) { if (it % 2 == 0) 30_000 else -30_000 }
+        val result = processor.process(samples)
+        assertTrue(abs(result[0].toInt() - samples[0]) < 100)
+        assertTrue(abs(result[2_000].toInt()) > 30_000)
+        assertTrue(result.all { abs(it.toInt()) < Short.MAX_VALUE })
+    }
+
+    @Test fun repeatOneAndShortTracksOptOutAndOverlapKeepsPeakReserve() {
+        assertNull(crossfadeDurationMs(Player.REPEAT_MODE_ONE, 45_000L, 30_000L, 5_000L))
+        assertNull(crossfadeDurationMs(Player.REPEAT_MODE_OFF, 45_000L, 9_999L, 5_000L))
+        assertEquals(5_000L, crossfadeDurationMs(Player.REPEAT_MODE_OFF, 45_000L, 10_000L, 5_000L))
+        for (step in 0..100) {
+            val (old, next) = crossfadeGains(step / 100f)
+            assertTrue(old + next <= 1.00001f)
+            assertEquals(0.5f, old * old + next * next, 0.0001f)
+        }
+    }
+
+    @Test fun audibleIntroductionContributesToOneQualifiedEventWithoutCountingPreload() {
+        val song = track("next").copy(durationSeconds = 20.0)
+        val qualified = mutableListOf<Song>()
+        val tracker = QualifiedListeningTracker { qualified += it }
+        tracker.observe(PlaybackSnapshot(current = song, playing = false, durationMs = 20_000L))
+        assertTrue(qualified.isEmpty())
+
+        tracker.onMediaItemTransition()
+        tracker.seedAudibleHandoff(AudibleHandoff(song, positionMs = 4_060L, audibleMs = 4_000L))
+        tracker.onPositionDiscontinuity()
+        val snapshot = PlaybackSnapshot(current = song, playing = true, durationMs = 20_000L)
+        repeat(6) { tracker.observe(snapshot.copy(positionMs = 4_060L + 1_000L * it)) }
+        assertTrue(qualified.isEmpty())
+        tracker.observe(snapshot.copy(positionMs = 10_060L))
+        tracker.observe(snapshot.copy(positionMs = 11_060L))
+        assertEquals(listOf(song), qualified)
+    }
+
+    private fun connection(resolve: ((String) -> Song)? = null): ActiveConnection {
+        val network = SessionNetwork(InstanceAddress.parse("https://flare.test"))
+        val serviceApi = FlareTuneApi(network)
+        val api = if (resolve == null) serviceApi else object : AccountApi by serviceApi {
+            override fun song(id: String): Song = resolve(id)
+        }
+        return ActiveConnection(network, api, AuthSession(Account("account", "account", "Account"),
+            "csrf", mustChangePassword = false))
+    }
+
+    private fun track(id: String) = Song(id, id, durationSeconds = 30.0, audioUrl = "https://flare.test/media/audio/$id.mp3")
+
+    private fun PlaybackAudioProcessor.process(samples: ShortArray): ShortArray {
+        val input = ByteBuffer.allocateDirect(samples.size * 2).order(ByteOrder.nativeOrder())
+        samples.forEach(input::putShort)
+        input.flip()
+        queueInput(input)
+        val result = output.order(ByteOrder.nativeOrder())
+        return ShortArray(result.remaining() / 2) { result.short }
+    }
+
+    private class TestEngine(songs: List<Song>) {
+        private var items = songs.map(Song::item)
+        private val listeners = mutableListOf<Player.Listener>()
+        private var uids = items.map { Any() }
+        var outputGain = 1f
+        private var pausedAtEnd = false
+        var playWhenReady = false
+        var playbackState = Player.STATE_READY
+        var repeatMode = Player.REPEAT_MODE_OFF
+        var index = 0
+        var position = 0L
+        var prepares = 0
+        var released = false
+        private val timeline = object : Timeline() {
+            override fun getWindowCount() = items.size
+            override fun getPeriodCount() = items.size
+            override fun getUidOfPeriod(periodIndex: Int): Any = uids[periodIndex]
+            override fun getIndexOfPeriod(uid: Any) = uids.indexOf(uid)
+            override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean) =
+                period.set(null, uids[periodIndex], periodIndex, 30_000_000L, 0L, AdPlaybackState.NONE, false)
+            override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long) =
+                window.set(uids[windowIndex], items[windowIndex], null, C.TIME_UNSET, C.TIME_UNSET,
+                    C.TIME_UNSET, true, false, null, 0L, 30_000_000L, windowIndex, windowIndex, 0L)
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        val player = Proxy.newProxyInstance(ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java)) { _, method, args ->
+            when (method.name) {
+                "getApplicationLooper" -> Looper.getMainLooper()
+                "getCurrentTimeline" -> timeline
+                "getCurrentMediaItemIndex" -> index
+                "getCurrentMediaItem" -> items.getOrNull(index)
+                "getMediaItemCount" -> items.size
+                "getMediaItemAt" -> items[args[0] as Int]
+                "getNextMediaItemIndex" -> timeline.getNextWindowIndex(index, repeatMode, false)
+                "getPreviousMediaItemIndex" -> timeline.getPreviousWindowIndex(index, repeatMode, false)
+                "getCurrentPosition" -> position
+                "getContentPosition", "getBufferedPosition", "getContentBufferedPosition" -> position
+                "getTotalBufferedDuration" -> 0L
+                "getDuration" -> 30_000L
+                "getRepeatMode" -> repeatMode
+                "setRepeatMode" -> {
+                    val next = args[0] as Int
+                    if (next != repeatMode) {
+                        repeatMode = next
+                        listeners.toList().forEach { it.onRepeatModeChanged(next) }
+                    }
+                }
+                "getShuffleModeEnabled" -> false
+                "getAvailableCommands" -> Player.Commands.Builder().addAllCommands().build()
+                "getMediaMetadata" -> items.getOrNull(index)?.mediaMetadata ?: MediaMetadata.EMPTY
+                "getPlaylistMetadata" -> MediaMetadata.EMPTY
+                "getAudioAttributes" -> AudioAttributes.DEFAULT
+                "getAudioSessionId" -> C.AUDIO_SESSION_ID_UNSET
+                "getCurrentTracks" -> Tracks.EMPTY
+                "getCurrentCues" -> CueGroup.EMPTY_TIME_ZERO
+                "getDeviceInfo" -> DeviceInfo.UNKNOWN
+                "getDeviceVolume" -> 7
+                "getTrackSelectionParameters" -> TrackSelectionParameters.DEFAULT
+                "getSurfaceSize" -> Size(0, 0)
+                "getVideoSize" -> VideoSize.UNKNOWN
+                "getSeekBackIncrement", "getSeekForwardIncrement", "getMaxSeekToPreviousPosition" -> 0L
+                "getCurrentAdGroupIndex", "getCurrentAdIndexInAdGroup" -> C.INDEX_UNSET
+                "isDeviceMuted", "isPlayingAd", "isLoading" -> false
+                "isCommandAvailable" -> true
+                "getPlaybackSuppressionReason" -> Player.PLAYBACK_SUPPRESSION_REASON_NONE
+                "getPauseAtEndOfMediaItems" -> pausedAtEnd
+                "setPauseAtEndOfMediaItems" -> { pausedAtEnd = args[0] as Boolean }
+                "getVolume" -> outputGain
+                "setVolume" -> { outputGain = args[0] as Float }
+                "getPlaybackParameters" -> androidx.media3.common.PlaybackParameters.DEFAULT
+                "setPlaybackParameters", "setPreloadConfiguration" -> Unit
+                "setMediaItems" -> {
+                    items = args[0] as List<MediaItem>
+                    uids = items.map { Any() }
+                    index = args[1] as Int
+                    position = args[2] as Long
+                }
+                "replaceMediaItem" -> {
+                    val index = args[0] as Int
+                    items = items.toMutableList().apply { this[index] = args[1] as MediaItem }
+                    uids = uids.toMutableList().apply { this[index] = Any() }
+                    listeners.toList().forEach { it.onTimelineChanged(timeline, Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) }
+                }
+                "getPlaybackState" -> playbackState
+                "getPlayWhenReady" -> playWhenReady
+                "isPlaying" -> playWhenReady && playbackState == Player.STATE_READY
+                "play" -> { playWhenReady = true }
+                "setPlayWhenReady" -> {
+                    playWhenReady = args[0] as Boolean
+                    listeners.toList().forEach { it.onPlayWhenReadyChanged(playWhenReady, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) }
+                }
+                "pause" -> {
+                    playWhenReady = false
+                    listeners.toList().forEach { it.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) }
+                }
+                "getPlayerError" -> null
+                "prepare" -> { prepares++ }
+                "hasNextMediaItem" -> index + 1 in items.indices
+                "hasPreviousMediaItem" -> index - 1 in items.indices
+                "seekToNextMediaItem" -> if (index + 1 in items.indices) {
+                    index++
+                    position = 0L
+                    emitSeek()
+                }
+                "seekToPreviousMediaItem" -> if (index - 1 in items.indices) {
+                    index--
+                    position = 0L
+                    emitSeek()
+                }
+                "seekToDefaultPosition" -> { index = args[0] as Int; position = 0L }
+                "seekTo" -> {
+                    index = args[0] as Int
+                    position = args[1] as Long
+                    emitSeek()
+                }
+                "addListener" -> { listeners.add(args[0] as Player.Listener) }
+                "removeListener" -> { listeners.remove(args[0]) }
+                "release" -> { released = true }
+                else -> error("Unexpected call ${method.name}")
+            }
+        } as ExoPlayer
+
+        fun emitPause(reason: Int) {
+            playWhenReady = false
+            listeners.toList().forEach { it.onPlayWhenReadyChanged(false, reason) }
+        }
+
+        private fun emitSeek() {
+            val events = Player.Events(FlagSet.Builder().add(Player.EVENT_MEDIA_ITEM_TRANSITION)
+                .add(Player.EVENT_MEDIA_METADATA_CHANGED).build())
+            listeners.toList().forEach {
+                it.onMediaItemTransition(items.getOrNull(index), Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+                it.onEvents(player, events)
+            }
+        }
+
+        fun fail(code: Int, cause: IOException = IOException()) {
+            listeners.toList().forEach { it.onPlayerError(PlaybackException("Media failed", cause, code)) }
+        }
+
+        fun failHttp(status: Int, headers: Map<String, List<String>>, body: ByteArray = byteArrayOf()) {
+            val spec = DataSpec(Uri.parse(items[index].song().audioUrl))
+            val error = HttpDataSource.InvalidResponseCodeException(status, "Media failed", null, headers, spec, body)
+            listeners.toList().forEach { it.onPlayerError(PlaybackException("Media failed", error, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)) }
+        }
+    }
+}

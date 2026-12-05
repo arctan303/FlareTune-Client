@@ -105,7 +105,26 @@ data class AppUpdateRelease(
     val apkFileName: String?,
     val apkSizeBytes: Long,
     val apkSha256: String?,
-)
+    val supportsInAppDownload: Boolean = true,
+) {
+    internal fun notesFor(language: String?): String {
+        val headings = releaseNotesHeading.findAll(body).toList()
+        if (headings.isEmpty()) return body
+
+        val notes = headings.mapIndexed { index, heading ->
+            val end = headings.getOrNull(index + 1)?.range?.first ?: body.length
+            heading.groupValues[1] to body.substring(heading.range.last + 1, end).trim()
+        }.toMap()
+
+        val chinese = notes["中文更新日志"].orEmpty()
+        val english = notes["English release notes"].orEmpty()
+        return if (language == "zh") chinese.ifBlank { english } else english.ifBlank { chinese }
+    }
+
+    private companion object {
+        val releaseNotesHeading = Regex("(?m)^## (中文更新日志|English release notes)[ \\t]*\\r?$")
+    }
+}
 
 enum class AppUpdateError {
     NETWORK,
@@ -149,6 +168,7 @@ class GitHubAppUpdateRepository(
     private val extraTrustedHosts: Set<String> = emptySet(),
     private val archiveValidator: (File) -> Boolean = { true },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val supportsInAppDownload: Boolean = true,
 ) : AppUpdateRepository {
 
     // Never share FlareTune instance cookies, redirects, or auth headers with GitHub requests.
@@ -229,6 +249,7 @@ class GitHubAppUpdateRepository(
         release: AppUpdateRelease,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): File = withContext(ioDispatcher) {
+        if (!supportsInAppDownload) throw AppUpdateFailure(AppUpdateError.NO_APK_ASSET)
         val initialUrl = release.apkDownloadUrl?.toHttpUrlOrNull()
             ?.takeIf(::isTrustedDownloadUrl)
             ?: throw AppUpdateFailure(AppUpdateError.NO_APK_ASSET)
@@ -359,7 +380,7 @@ class GitHubAppUpdateRepository(
             val parsedVersion = AppVersion.parse(tagName) ?: continue
             val htmlUrl = obj.optNonNullString("html_url").takeIf(::isTrustedPageUrlString)
                 ?: DEFAULT_RELEASES_PAGE
-            val asset = pickApkAsset(obj.optJSONArray("assets"))
+            val asset = if (supportsInAppDownload) pickApkAsset(obj.optJSONArray("assets")) else null
             val cleanVersionName = tagName.removePrefix("v").removePrefix("V")
             val release = AppUpdateRelease(
                 tagName = tagName,
@@ -373,6 +394,7 @@ class GitHubAppUpdateRepository(
                 apkFileName = asset?.name,
                 apkSizeBytes = asset?.sizeBytes ?: 0L,
                 apkSha256 = asset?.sha256,
+                supportsInAppDownload = supportsInAppDownload,
             )
             results += parsedVersion to release
         }

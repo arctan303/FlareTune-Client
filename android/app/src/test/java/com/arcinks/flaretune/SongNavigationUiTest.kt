@@ -70,8 +70,8 @@ class SongNavigationUiTest {
         rule.onNodeWithTag("player_play").assertDoesNotExist()
     }
 
-    @Test fun missingExternalReferencesNeverOfferUnrelatedLocalDestinations() {
-        render(track.copy(albumId = null, artists = emptyList()), actions = noSongNavigationActions)
+    @Test fun missingReferencesOfferNoEntityNavigation() {
+        render(track.copy(artist = "", albumId = null, artists = emptyList()), actions = noSongNavigationActions)
         rule.onNodeWithTag("song_action_artist").assertDoesNotExist()
         rule.onNodeWithTag("song_action_album").assertDoesNotExist()
         rule.onNodeWithTag("song_action_favorite").assertExists()
@@ -95,7 +95,6 @@ private val noSongNavigationActions = object : ClientActions {
     override fun loadMoreAlbums() {}
     override fun openAlbum(album: Album) {}
     override fun closeAlbum() {}
-    override fun setVolume(volume: Float) {}
     override fun login(instanceUrl: String, username: String, password: String) {}
     override fun changePassword(currentPassword: String, newPassword: String) {}
     override fun logout() {}

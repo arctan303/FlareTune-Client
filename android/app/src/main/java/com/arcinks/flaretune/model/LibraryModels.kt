@@ -14,6 +14,20 @@ data class PlaylistSummary(
     val coverRevision: Long = 0,
 )
 
+/** Membership and the custom image slot have separate server revisions. */
+internal fun PlaylistSummary.mergeRevisions(incoming: PlaylistSummary): PlaylistSummary {
+    val members = if (incoming.revision >= revision) incoming else this
+    val cover = mergeCoverRevision(incoming)
+    return members.mergeCoverRevision(cover)
+}
+
+internal fun PlaylistSummary.mergeCoverRevision(incoming: PlaylistSummary): PlaylistSummary {
+    require(id == incoming.id)
+    return if (incoming.coverRevision >= coverRevision) {
+        copy(customCoverUrl = incoming.customCoverUrl, coverRevision = incoming.coverRevision)
+    } else this
+}
+
 data class PlaylistSong(val song: Song, val sortOrder: Int = 0, val addedAt: Long = 0) {
     val canPlay: Boolean get() = song.canPlay
 }

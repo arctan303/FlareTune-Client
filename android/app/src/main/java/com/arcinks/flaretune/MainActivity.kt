@@ -12,6 +12,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.view.drawToBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
@@ -21,22 +25,99 @@ import com.arcinks.flaretune.data.AppLocale
 import com.arcinks.flaretune.data.GoogleAuthPkce
 import com.arcinks.flaretune.playback.AndroidPlaybackGateway
 import com.arcinks.flaretune.ui.ClientApp
+import com.arcinks.flaretune.ui.SplashHandoffMetrics
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private lateinit var model: ClientViewModel
     // Baseline of the last applied language change, so recreation does not loop on configuration change.
     private var appliedLanguageToken = -1L
+    private var splashHandoff by mutableStateOf<SplashHandoffMetrics?>(null)
+    private var systemSplashRemoved by mutableStateOf(true)
+    private var composeSplashDrawn = false
+    private var pendingSystemSplashRemoval: (() -> Unit)? = null
+    private var systemSplashFallbackRunnable: Runnable? = null
+
+    private fun removePendingSystemSplash() {
+        systemSplashFallbackRunnable?.let { window.decorView.removeCallbacks(it) }
+        systemSplashFallbackRunnable = null
+        val removal = pendingSystemSplashRemoval
+        pendingSystemSplashRemoval = null
+        removal?.invoke()
+        systemSplashRemoved = true
+    }
+
+    private fun scheduleSystemSplashRemoval() {
+        if (pendingSystemSplashRemoval == null) return
+        window.decorView.postOnAnimation { removePendingSystemSplash() }
+    }
+
+    private fun onComposeSplashFirstFrameDrawn(handoffApplied: Boolean) {
+        composeSplashDrawn = true
+        val needsHandoffFrame = splashHandoff != null
+        if (pendingSystemSplashRemoval != null && (!needsHandoffFrame || handoffApplied)) {
+            scheduleSystemSplashRemoval()
+        } else if (!systemSplashRemoved && pendingSystemSplashRemoval == null) {
+            // Compose already drew frame 0; if the launcher/am-start skipped OnExitAnimationListener,
+            // release the handoff gate after a brief grace window instead of stalling cold open.
+            systemSplashFallbackRunnable?.let { window.decorView.removeCallbacks(it) }
+            val fallback = Runnable { removePendingSystemSplash() }
+            systemSplashFallbackRunnable = fallback
+            window.decorView.postDelayed(fallback, 96L)
+        }
+    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(AppLocale.wrap(newBase))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            splashScreen.setOnExitAnimationListener { splashView -> splashView.remove() }
-        }
         val playColdOpenSplash = savedInstanceState == null
+        val waitsForAndroid12Splash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && playColdOpenSplash
+        systemSplashRemoved = !waitsForAndroid12Splash
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashView ->
+                if (systemSplashRemoved) {
+                    // A late platform callback must never change the size of an already visible emblem.
+                    splashView.remove()
+                    return@setOnExitAnimationListener
+                }
+                val iconView = splashView.iconView
+                val metrics = if (iconView != null && iconView.width > 0 && iconView.height > 0) {
+                    val iconLoc = IntArray(2)
+                    iconView.getLocationInWindow(iconLoc)
+                    val visualW = (iconView.width * iconView.scaleX).coerceAtLeast(1f)
+                    val visualH = (iconView.height * iconView.scaleY).coerceAtLeast(1f)
+                    // Drawing the icon view preserves the system drawable's actual insets and mask.
+                    val iconBitmap = if (iconView.width.toLong() * iconView.height <= 1_000_000L) {
+                        runCatching { iconView.drawToBitmap().asImageBitmap() }.getOrNull()
+                    } else {
+                        null
+                    }
+                    SplashHandoffMetrics(
+                        iconWidthPx = visualW.roundToInt(),
+                        iconHeightPx = visualH.roundToInt(),
+                        centerXInWindow = iconLoc[0] + visualW / 2f,
+                        centerYInWindow = iconLoc[1] + visualH / 2f,
+                        iconBitmap = iconBitmap,
+                    )
+                } else {
+                    null
+                }
+                splashHandoff = metrics
+                pendingSystemSplashRemoval = { runCatching { splashView.remove() } }
+                if (metrics == null && composeSplashDrawn) {
+                    scheduleSystemSplashRemoval()
+                } else {
+                    // Bounded safety net so the system splash view can never linger if Compose skips drawing.
+                    systemSplashFallbackRunnable?.let { window.decorView.removeCallbacks(it) }
+                    val fallback = Runnable { removePendingSystemSplash() }
+                    systemSplashFallbackRunnable = fallback
+                    window.decorView.postDelayed(fallback, 200L)
+                }
+            }
+        }
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val app = application as ClientApplication
@@ -60,6 +141,9 @@ class MainActivity : ComponentActivity() {
                     appUpdateInstaller = app.appUpdateInstaller,
                     appVersionName = BuildConfig.VERSION_NAME,
                     appLanguagePreferences = app.appLanguagePreferences,
+                    offlineMedia = app.offlineMedia,
+                    hasCrashLogs = com.arcinks.flaretune.data.DiagnosticEvents::enabled,
+                    shareCrashLogs = app::shareCrashLogs,
                 ) as T
             }
         }
@@ -88,6 +172,9 @@ class MainActivity : ComponentActivity() {
                     positionMsFlow = model.playbackPositionMs,
                     sleepTimerFlow = model.sleepTimerFlow,
                     playColdOpenSplash = playColdOpenSplash,
+                    splashHandoff = splashHandoff,
+                    systemSplashRemoved = systemSplashRemoved,
+                    onSplashFirstFrameDrawn = ::onComposeSplashFirstFrameDrawn,
                 )
             }
         }
@@ -113,6 +200,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() { super.onStart(); model.setUiVisible(true) }
     override fun onStop() { model.setUiVisible(false); super.onStop() }
+    override fun onDestroy() {
+        removePendingSystemSplash()
+        super.onDestroy()
+    }
 
     private fun handleIncomingIntent(incoming: Intent?) {
         val data = incoming?.data ?: return

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ft_artist_photo_credit">撮影 %1$s</string>
+    <string name="ft_artist_photo_original">ウィキメディア・コモンズの元画像</string>
+    <string name="ft_artist_photo_license">%1$s ライセンス</string>
     <string name="ft_listening_play_playlist">プレイリストを再生</string>
     <string name="ft_listening_shuffle_playlist">プレイリストをシャッフル再生</string>
     <string name="ft_listening_add_songs">曲を追加</string>
@@ -24,6 +27,9 @@
     <plurals name="ft_listening_tracks_count">
         <item quantity="other">%1$d曲</item>
     </plurals>
+    <plurals name="ft_listening_playlists_count">
+        <item quantity="other">%1$d件のプレイリスト</item>
+    </plurals>
     <string name="ft_listening_enqueue">キューに追加</string>
     <string name="ft_listening_add_to_playlist">プレイリストに追加</string>
     <string name="ft_listening_statistics">再生統計</string>
@@ -33,7 +39,7 @@
     </plurals>
     <string name="ft_listening_song_actions">曲の操作</string>
     <string name="ft_listening_create_playlist">プレイリストを作成</string>
-    <string name="ft_listening_shelf_order">ライブラリの並べ替え</string>
+    <string name="ft_listening_shelf_order">並べ替え</string>
     <string name="ft_listening_order_conflict">リストが別の場所で変更されました。閉じて更新し、最新の順番を確認してから保存してください。</string>
     <string name="ft_listening_up">上へ移動</string>
     <string name="ft_listening_down">下へ移動</string>
@@ -53,6 +59,7 @@
     <string name="ft_listening_unfavorite">お気に入りから削除</string>
     <string name="ft_listening_playlist_limit">プレイリストの上限50件に達しました。使っていないプレイリストを削除するか、既存のプレイリストを選択してください。</string>
     <string name="ft_listening_playlist_song_limit">このプレイリストには最大500曲まで追加できます。曲を削除してから追加してください。</string>
+    <string name="ft_listening_external_track_batch_limit">未保存の外部ソースの曲は、一度に6曲まで追加できます。</string>
     <string name="ft_listening_image_upload_limit">カバーのアップロード回数が多すぎます。しばらくしてから再試行してください。</string>
     <string name="ft_listening_image_too_large">この画像は大きすぎます。小さい画像を選択してください。</string>
     <string name="ft_sort_label">並べ替え</string>
@@ -83,15 +90,28 @@
     <string name="ft_batch_add_to_playlist">プレイリストに追加</string>
     <string name="ft_batch_favorite">お気に入りに追加</string>
     <string name="ft_batch_remove">削除</string>
+    <string name="ft_batch_dock_enqueue">キュー追加</string>
+    <string name="ft_batch_dock_add_to_playlist">リスト追加</string>
+    <string name="ft_batch_dock_remove_playlist">リスト削除</string>
+    <string name="ft_batch_dock_unfavorite">お気に入り解除</string>
+    <string name="ft_batch_dock_remove_history">履歴から削除</string>
     <plurals name="ft_listening_remove_songs_message">
         <item quantity="other">選択した%1$d曲をこのプレイリストから削除しますか？</item>
+    </plurals>
+    <plurals name="ft_listening_remove_favorites_message">
+        <item quantity="other">選択した%1$d曲をお気に入りから削除しますか？</item>
     </plurals>
     <string name="ft_feedback_play_batch_next">次に再生する曲に追加しました</string>
     <string name="ft_feedback_enqueued_batch">キューに追加しました</string>
     <string name="ft_feedback_favorited_batch">お気に入りに追加しました</string>
     <string name="ft_feedback_removed_playlist_songs">プレイリストから削除しました</string>
+    <string name="ft_feedback_removed_favorites">お気に入りから削除しました</string>
     <string name="ft_quick_play_all">すべて再生</string>
     <string name="ft_quick_shuffle">シャッフル再生</string>
     <string name="ft_quick_enqueue">キューに追加</string>
     <string name="ft_random_change_batch">おすすめを入れ替える</string>
+    <string name="ft_availability_source_disabled">ソースが無効です</string>
+    <string name="ft_availability_auth_expired">ソース認証の有効期限切れ</string>
+    <string name="ft_availability_temporarily_unavailable">一時的に利用できません</string>
+    <string name="ft_availability_deleted">ソースから削除されました</string>
 </resources>

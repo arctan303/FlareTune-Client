@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_speaker_output_checking_checkpoint">前回のスピーカー出力を確認中…</string>
+    <string name="ft_speaker_output_arm_failed">スピーカーの状態を保存できませんでした。もう一度送信してください。</string>
+    <string name="ft_speaker_output_clearing_checkpoint">この端末に戻しています…</string>
+    <string name="ft_speaker_output_clear_failed">切り替えを保存できませんでした。もう一度お試しください。</string>
+    <string name="ft_speaker_output_stop_first">この端末で再生する前にスピーカーを停止してください。</string>
+    <string name="ft_speaker_output_manage">スピーカー出力</string>
+    <string name="ft_speaker_output_title">XiaoAi スピーカーで再生</string>
+    <string name="ft_speaker_output_one_song">この曲を最初から再生します。スピーカーの使用中、この端末は一時停止します。</string>
+    <string name="ft_speaker_output_unsupported">この曲は送信できません。このインスタンスのローカルライブラリにある MP3 に対応しています。</string>
+    <string name="ft_speaker_output_load_failed">スピーカーの一覧を取得できませんでした。</string>
+    <string name="ft_speaker_output_connect">「設定 → 接続とデバイス」で Xiaomi アカウントを連携してください。</string>
+    <string name="ft_speaker_output_no_devices">接続済みの対応スピーカーはありません。</string>
+    <string name="ft_speaker_output_unavailable">再生状態が変わりました。現在の曲からメニューを開き直してください。</string>
+    <string name="ft_speaker_output_rejected">スピーカーがリクエストを拒否しました。</string>
+    <string name="ft_speaker_output_starting">スピーカーに送信中…</string>
+    <string name="ft_speaker_output_started">スピーカーでの再生を確認しました。</string>
+    <string name="ft_speaker_output_start_unverified">スピーカーでの再生を確認できませんでした。この端末で再生する前にスピーカーを確認してください。</string>
+    <string name="ft_speaker_output_stop">スピーカーを停止してこの端末に戻す</string>
+    <string name="ft_speaker_output_stopping">スピーカーが停止したか確認中…</string>
+    <string name="ft_speaker_output_stop_unverified">スピーカーの停止を確認できませんでした。この端末に戻る前に、スピーカーを直接停止してください。</string>
+    <string name="ft_speaker_output_confirm_quiet">スピーカーを停止しました</string>
+    <string name="ft_speaker_output_local_paused">この端末は一時停止中です。再生ボタンで再開できます。</string>
+    <string name="ft_speaker_output_local_ticket_unknown">スピーカーは停止しましたが、ストリームが閉じたか確認できませんでした。この端末は一時停止中です。</string>
+</resources>

@@ -48,17 +48,17 @@ class AlbumContractsTest {
     }
 
     private fun response(body: JSONObject) = MockResponse().setHeader("Content-Type", "application/json").setBody(body.toString())
-    private fun envelope(data: JSONObject) = JSONObject().put("code", 200).put("data", data)
-    private fun card(id: String = albumId, cover: Any = "/media/night.jpg") = JSONObject()
+    private fun envelope(data: JSONObject) = JSONObject().put("ok", true).put("data", data)
+    private fun card(id: String = albumId, cover: Any = "/media/covers/night.jpg") = JSONObject()
         .put("id", id).put("title", "夜曲 ? #").put("artist", "A / B")
         .put("coverUrl", cover).put("trackCount", 2)
     private fun page(cards: JSONArray = JSONArray().put(card()), hasMore: Boolean = true) =
-        envelope(JSONObject().put("albums", cards).put("hasMore", hasMore).put("limit", 20))
+        envelope(JSONObject().put("albums", cards).apply { if (hasMore) put("nextCursor", "next-albums") }.put("limit", 20))
 
     private fun authenticatedApi(): FlareTuneApi {
-        server.enqueue(response(JSONObject().put("authenticated", true).put("mustChangePassword", false)
+        server.enqueue(response(envelope(JSONObject().put("authenticated", true).put("mustChangePassword", false)
             .put("csrfToken", "album-fixture-csrf").put("user", JSONObject()
-                .put("accountId", "album-account").put("username", "listener").put("displayName", "Listener")))
+                .put("accountId", "album-account").put("username", "listener").put("displayName", "Listener"))))
             .setHeader("Set-Cookie", "$SESSION_COOKIE_NAME=$token; Path=/; Secure; HttpOnly; Max-Age=3600"))
         return FlareTuneApi(network).also {
             it.login("listener", "fixture-password")
@@ -68,8 +68,8 @@ class AlbumContractsTest {
 
     @Test fun albumCardsUseRealPagingMetadataAndExistingAccountHeaders() {
         val api = authenticatedApi()
-        server.enqueue(response(page().put("data", page().getJSONObject("data").put("offset", 40))))
-        val result = api.albums(40)
+        server.enqueue(response(page()))
+        val result = api.albums(40, "all", "third-album-page")
         assertEquals(60, result.nextOffset)
         assertTrue(result.hasMore)
         assertFalse(result.capped)
@@ -78,11 +78,12 @@ class AlbumContractsTest {
         assertEquals("夜曲 ? #", album.title)
         assertEquals("A / B", album.artist)
         assertEquals(2, album.trackCount)
-        assertEquals(server.url("/media/night.jpg").toString(), album.coverUrl)
+        assertEquals(server.url("/media/covers/night.jpg").toString(), album.coverUrl)
         val request = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/albums", request.requestUrl!!.encodedPath)
         assertEquals("20", request.requestUrl!!.queryParameter("limit"))
-        assertEquals("40", request.requestUrl!!.queryParameter("offset"))
+        assertEquals("third-album-page", request.requestUrl!!.queryParameter("cursor"))
+        assertNull(request.requestUrl!!.queryParameter("offset"))
         // Albums accept an omitted language filter, including tracks without classification.
         assertNull(request.requestUrl!!.queryParameter("language"))
         assertEquals("album-account", request.getHeader("X-FlareTune-Expected-Account"))
@@ -93,11 +94,11 @@ class AlbumContractsTest {
     @Test fun albumDetailReadsAllTracksAndUsesAlbumArtworkWhenATrackHasNone() {
         val api = authenticatedApi()
         val first = JSONObject().put("id", "track-one").put("title", "First").put("artist", "A / B")
-            .put("album", "夜曲 ? #").put("audio_url", "night/first.flac")
-            .put("cover_url", JSONObject.NULL).put("duration", 245.25)
+            .put("album", "夜曲 ? #").put("mediaUrl", "night/first.flac")
+            .put("coverUrl", JSONObject.NULL).put("duration", 245.25)
         val second = JSONObject().put("id", "track-two").put("title", "Second").put("artist", "A")
-            .put("audio_url", "https://cdn.example/second.mp3").put("cover_url", "https://cdn.example/second.jpg")
-        server.enqueue(response(envelope(card().put("songs", JSONArray().put(first).put(second)))))
+            .put("mediaUrl", "https://cdn.example/second.mp3").put("coverUrl", "https://cdn.example/second.jpg")
+        server.enqueue(response(envelope(card().put("tracks", JSONArray().put(first).put(second)))))
         val detail = api.album(albumId)
         assertEquals(albumId, detail.album.id)
         assertEquals(listOf("track-one", "track-two"), detail.songs.map { it.id })
@@ -115,8 +116,7 @@ class AlbumContractsTest {
 
     @Test fun invalidAlbumIdsCannotEscapeTheAlbumPathOrSendAnyRequest() {
         val api = FlareTuneApi(network)
-        for (id in listOf("", ".", "..", "../auth/logout", "abc/def", "abc?query", "abc#fragment",
-            "https://other.example", "%2e%2e", "中文", " leading", "x".repeat(3201))) {
+        for (id in listOf("", " ", ".", "..", "../auth/logout", " leading", "trailing ", "bad\nid", "x".repeat(3201))) {
             assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.album(id) }.failure)
         }
         assertEquals(0, server.requestCount)
@@ -136,9 +136,10 @@ class AlbumContractsTest {
         val api = authenticatedApi()
         for (body in listOf(
             envelope(JSONObject()),
+            JSONObject().put("code", 200).put("data", JSONObject().put("albums", JSONArray())),
             JSONObject().put("code", 0).put("data", JSONObject().put("albums", JSONArray())),
             page(JSONArray().put(card().put("id", JSONObject.NULL))),
-            page(JSONArray().put(card().put("artist", JSONObject.NULL))))) {
+            page(JSONArray().put(card().put("title", JSONObject.NULL))))) {
             server.enqueue(response(body))
             assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.albums() }.failure)
         }

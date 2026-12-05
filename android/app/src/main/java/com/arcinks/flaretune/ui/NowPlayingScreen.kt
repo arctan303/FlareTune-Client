@@ -37,6 +37,8 @@ import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
@@ -50,8 +52,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.ScrollableDefaults
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
@@ -72,6 +74,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -118,6 +121,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
@@ -142,10 +146,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -154,6 +160,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -173,6 +180,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
@@ -180,7 +188,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.core.os.ConfigurationCompat
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.arcinks.flaretune.R
@@ -188,24 +195,31 @@ import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.LyricLine
 import com.arcinks.flaretune.model.LyricState
 import com.arcinks.flaretune.model.LyricStatus
+import com.arcinks.flaretune.model.LyricTimelineSave
 import com.arcinks.flaretune.model.LyricTranslationStatus
 import com.arcinks.flaretune.model.LyricWord
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -244,7 +258,7 @@ private fun resolveClassicPlayerMetrics(
         val rawLyricScale = (1.15f + (rawSpaceFactor - 1f) * 0.55f).coerceIn(1.12f, 1.48f)
         val lyricScale = 1f + (rawLyricScale - 1f) * fontHeadroom
         val controlScale = (1f + (rawLyricScale - 1f) * 0.36f).coerceIn(1f, 1.22f)
-        val controlsAllowance = (204.dp * controlScale) * safeFontScale
+        val controlsAllowance = (140.dp * controlScale) + (64.dp * controlScale * safeFontScale)
         val wideArtSize = minOf(
             screenMaxWidth * 0.34f,
             (bodyHeight - controlsAllowance).coerceAtLeast(160.dp),
@@ -332,6 +346,8 @@ internal fun resolveUnifiedTranslationButtonMode(lyricState: LyricState): Unifie
  * - Animated playing/paused cover scale & phone Song <-> Lyrics view toggle
  * - Streamlined dotless progress/volume tracks and 5-button transport row
  */
+private enum class PlayerBottomMode { TRANSPORT, LYRIC_TIMELINE, LYRIC_WORKBENCH }
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun NowPlayingScreen(
@@ -340,6 +356,7 @@ internal fun NowPlayingScreen(
     translationEnabled: Boolean = false,
     translationNotice: ClientNotice? = null,
     keepScreenOnEnabled: Boolean = true,
+    online: Boolean = true,
     actions: ClientActions,
     imageLoader: ImageLoader?,
     onClose: () -> Unit,
@@ -355,8 +372,68 @@ internal fun NowPlayingScreen(
     mobileLyricsMode: Boolean = false,
     onMobileLyricsModeChange: ((Boolean) -> Unit)? = null,
     sheetVisible: Boolean = true,
+    lyricTimelineActive: Boolean = false,
+    onDismissLyricTimeline: () -> Unit = {},
+    onSavedLyricTimeline: (LyricTimelineSave) -> Unit = {},
+    lyricWorkbenchActive: Boolean = false,
+    onDismissLyricWorkbench: () -> Unit = {},
+    onSavedLyricWorkbench: (Boolean) -> Unit = {},
 ) {
     val song = state.current ?: return
+    var lyricPreviewOffsetMs by remember(song.id, lyricTimelineActive) { mutableIntStateOf(0) }
+    val activePreviewOffsetMs = if (lyricTimelineActive) lyricPreviewOffsetMs else 0
+    var workbenchPreview by remember(song.id, lyricWorkbenchActive) {
+        mutableStateOf<LyricWorkbenchPreviewState>(LyricWorkbenchPreviewState.None)
+    }
+    val activeWorkbenchPreview = if (lyricWorkbenchActive) workbenchPreview else LyricWorkbenchPreviewState.None
+    var workbenchPreviewTranslationEnabled by remember(song.id, lyricWorkbenchActive) { mutableStateOf(true) }
+    val effectiveLyricState = when (val preview = activeWorkbenchPreview) {
+        LyricWorkbenchPreviewState.None -> lyricState
+        is LyricWorkbenchPreviewState.Loading -> LyricState(
+            songId = "${song.id}#wb:${preview.candidateKey}",
+            status = LyricStatus.LOADING,
+        )
+        is LyricWorkbenchPreviewState.Failed -> LyricState(
+            songId = "${song.id}#wb:${preview.candidateKey}",
+            status = LyricStatus.FAILED,
+        )
+        is LyricWorkbenchPreviewState.Ready -> LyricState(
+            songId = "${song.id}#wb:${preview.candidateKey}",
+            status = if (preview.preview.lines.isEmpty()) LyricStatus.EMPTY else LyricStatus.READY,
+            lines = preview.preview.lines,
+            activeLyricIndex = -1,
+            translationState = if (preview.preview.translationAvailable) {
+                LyricTranslationStatus.READY
+            } else {
+                LyricTranslationStatus.UNAVAILABLE
+            },
+            translationSupported = false,
+            syncMode = preview.preview.syncMode,
+            translationLanguage = preview.preview.translationLanguage,
+            translationTargetLanguage = lyricState.translationTargetLanguage,
+            interludes = preview.preview.interludes,
+        )
+    }
+    val isPreviewingCandidate = activeWorkbenchPreview is LyricWorkbenchPreviewState.Ready
+    val effectiveTranslationEnabled = if (isPreviewingCandidate) {
+        workbenchPreviewTranslationEnabled
+    } else {
+        translationEnabled
+    }
+    val effectiveTranslationNotice = if (activeWorkbenchPreview == LyricWorkbenchPreviewState.None) {
+        translationNotice
+    } else {
+        null
+    }
+    val effectiveOnRetryLyrics: () -> Unit = when (val preview = activeWorkbenchPreview) {
+        is LyricWorkbenchPreviewState.Failed -> preview.onRetry
+        else -> actions::retryLyrics
+    }
+    val effectiveOnSetTranslationEnabled: (Boolean) -> Unit = if (isPreviewingCandidate) {
+        { workbenchPreviewTranslationEnabled = it }
+    } else {
+        actions::setTranslationEnabled
+    }
     var fallbackMobilePane by rememberSaveable { mutableStateOf(ClassicMobilePane.SONG) }
     val mobilePane = if (onMobileLyricsModeChange != null) {
         if (mobileLyricsMode) ClassicMobilePane.LYRICS else ClassicMobilePane.SONG
@@ -377,6 +454,12 @@ internal fun NowPlayingScreen(
     val unifiedMode = onCollapseDragDelta != null && onCollapseDragEnd != null
     val isMotionActive by remember(unifiedMode, sheetVisible, expandProgress) {
         derivedStateOf { !unifiedMode || sheetVisible || expandProgress() > 0.001f }
+    }
+    // The hidden player can warm its controls and artwork without shaping lyrics for an invisible rail.
+    var wideLyricsMounted by remember { mutableStateOf(false) }
+    val mountWideLyrics = isMotionActive || wideLyricsMounted
+    LaunchedEffect(isMotionActive) {
+        if (isMotionActive) wideLyricsMounted = true
     }
     val keepAwake = sheetVisible && state.playing && keepScreenOnEnabled
     DisposableEffect(hostView, keepAwake) {
@@ -453,7 +536,7 @@ internal fun NowPlayingScreen(
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput || (!unifiedMode && closingSheet)) return Offset.Zero
                 if (unifiedMode) {
-                    if (nestedCollapseActive || latestExpandProgress() < 0.999f) {
+                    if (nestedCollapseActive || (latestExpandProgress() < 0.96f && (available.y > 0f || scrollState.value == 0))) {
                         if (!nestedCollapseActive) {
                             nestedCollapseActive = true
                             draggingDismiss = true
@@ -499,7 +582,7 @@ internal fun NowPlayingScreen(
 
             override suspend fun onPreFling(available: Velocity): Velocity {
                 if (unifiedMode) {
-                    if (nestedCollapseActive || latestExpandProgress() < 0.999f) {
+                    if (nestedCollapseActive || latestExpandProgress() < 0.96f) {
                         latestSettleSheet(available.y)
                         return available
                     }
@@ -536,29 +619,32 @@ internal fun NowPlayingScreen(
             .then(if (unifiedMode) Modifier else Modifier.graphicsLayer { translationY = dismissDragY.value })
             .then(if (isMotionActive) Modifier.testTag("full_player") else Modifier),
     ) {
-        Box(
-            Modifier.fillMaxSize().graphicsLayer {
-                alpha = if (!unifiedMode || isWideTransition) 1f else ((expandProgress() - 0.04f) / 0.24f).coerceIn(0f, 1f)
-            },
-        ) {
-            ClassicPlayerBackdrop(song, imageLoader, atmospheric)
-        }
+        // Layer solid mini-bar surface under the atmospheric backdrop through p = 0.22 so combined opacity is always 1.0 (zero bleed-through).
         if (unifiedMode && !isWideTransition) {
             val startSurface = transitionRegistry?.miniBarSurfaceColor ?: Color(0xFF232428)
             Box(
                 Modifier.fillMaxSize()
                     .graphicsLayer {
                         val p = expandProgress().coerceIn(0f, 1f)
-                        alpha = if (p <= 0.06f) {
+                        alpha = if (p <= 0.22f) {
                             1f
                         } else {
-                            (1f - (p - 0.06f) / 0.30f).coerceIn(0f, 1f)
+                            (1f - (p - 0.22f) / 0.10f).coerceIn(0f, 1f)
                         }
                     }
                     .background(startSurface),
             )
+        }
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                alpha = if (!unifiedMode || isWideTransition) 1f else (expandProgress() / 0.22f).coerceIn(0f, 1f)
+            },
+        ) {
+            ClassicPlayerBackdrop(song, imageLoader, atmospheric)
+        }
+        if (unifiedMode && !isWideTransition) {
             val peekVisible by remember(unifiedMode, sheetVisible, expandProgress) {
-                derivedStateOf { isMotionActive && expandProgress() < 0.32f }
+                derivedStateOf { isMotionActive && expandProgress() < 0.34f }
             }
             if (peekVisible) {
                 MiniPlayerTransitionStrip(
@@ -566,7 +652,6 @@ internal fun NowPlayingScreen(
                     state = state,
                     lyricState = lyricState,
                     translationEnabled = translationEnabled,
-                    isWideTransition = false,
                     transitionRegistry = transitionRegistry,
                     expandProgress = expandProgress,
                 )
@@ -579,7 +664,12 @@ internal fun NowPlayingScreen(
             val screenMaxWidth = maxWidth
             val screenMaxHeight = maxHeight
             val twoColumns = screenMaxWidth >= 1000.dp || (screenMaxWidth >= 600.dp && screenMaxWidth > screenMaxHeight * 1.1f)
-            BackHandler(enabled = sheetVisible && !twoColumns && mobilePane == ClassicMobilePane.LYRICS) {
+            LaunchedEffect(lyricTimelineActive, twoColumns) {
+                if (lyricTimelineActive && !twoColumns) {
+                    setMobilePane(ClassicMobilePane.LYRICS)
+                }
+            }
+            BackHandler(enabled = sheetVisible && !lyricTimelineActive && !twoColumns && mobilePane == ClassicMobilePane.LYRICS) {
                 setMobilePane(ClassicMobilePane.SONG)
             }
             val bodyHeight = (screenMaxHeight - ClassicDragHeaderHeight).coerceAtLeast(0.dp)
@@ -629,6 +719,9 @@ internal fun NowPlayingScreen(
                         artSize,
                         (240.dp * metrics.controlScale).coerceAtMost(innerWidth * 0.42f),
                     )
+                    val isWideExpanded by remember(unifiedMode, expandProgress) {
+                        derivedStateOf { !unifiedMode || expandProgress() >= 0.999f }
+                    }
                     // Single-pass layout measures the left cover+controls rail first so the right lyrics rail
                     // matches its exact height and bottom baseline with zero deferred resize pass.
                     Layout(
@@ -655,7 +748,7 @@ internal fun NowPlayingScreen(
                                         sheetTranslationY = sheetTranslationY,
                                         unifiedMode = unifiedMode,
                                         modeKey = "wide",
-                                        swipeEnabled = sheetVisible && (!unifiedMode || expandProgress() >= 0.999f),
+                                        swipeEnabled = sheetVisible && isWideExpanded,
                                         modifier = Modifier.fillMaxWidth(),
                                     )
                                     Spacer(Modifier.height(20.dp * metrics.controlScale))
@@ -675,27 +768,29 @@ internal fun NowPlayingScreen(
                                 }
                             },
                             {
-                                ClassicLyricsViewport(
+                                if (mountWideLyrics) ClassicLyricsViewport(
                                     song = song,
-                                    lyricState = lyricState,
-                                    translationEnabled = translationEnabled,
-                                    translationNotice = translationNotice,
+                                    lyricState = effectiveLyricState,
+                                    translationEnabled = effectiveTranslationEnabled,
+                                    translationNotice = effectiveTranslationNotice,
                                     playbackPositionMs = state.positionMs,
                                     playing = state.playing && isMotionActive,
                                     buffering = state.buffering,
                                     twoColumns = true,
                                     onSeekTo = actions::seekTo,
-                                    onRetry = actions::retryLyrics,
-                                    onSetTranslationEnabled = actions::setTranslationEnabled,
+                                    onRetry = effectiveOnRetryLyrics,
+                                    onSetTranslationEnabled = effectiveOnSetTranslationEnabled,
                                     onTranslate = actions::requestLyricTranslation,
                                     trackDirection = trackDirection,
                                     lyricScale = metrics.lyricScale,
                                     controlScale = metrics.controlScale,
+                                    previewOffsetMs = activePreviewOffsetMs,
+                                    computeActiveFromPosition = isPreviewingCandidate,
                                     modifier = Modifier
                                         .widthIn(max = (artSize * 1.38f).coerceAtLeast(440.dp))
                                         .fillMaxWidth()
                                         .fillMaxHeight(),
-                                )
+                                ) else Spacer(Modifier.fillMaxSize())
                             },
                         ),
                     ) { measurables, constraints ->
@@ -730,9 +825,14 @@ internal fun NowPlayingScreen(
                         }
                     }
                 } else {
-                    val translationMode = resolveUnifiedTranslationButtonMode(lyricState)
+                    val translationMode = resolveUnifiedTranslationButtonMode(effectiveLyricState)
                     val useCompactTransport = bodyHeight < 400.dp
                     val stageMinCompactHeight = 260.dp
+                    val bottomMode = when {
+                        lyricWorkbenchActive -> PlayerBottomMode.LYRIC_WORKBENCH
+                        lyricTimelineActive -> PlayerBottomMode.LYRIC_TIMELINE
+                        else -> PlayerBottomMode.TRANSPORT
+                    }
                     Layout(
                         modifier = Modifier.width(metrics.contentWidth),
                         contents = listOf(
@@ -751,15 +851,17 @@ internal fun NowPlayingScreen(
                                         if (pane == ClassicMobilePane.LYRICS) {
                                             ClassicMobileLyricsStage(
                                                 song = song,
-                                                lyricState = lyricState,
-                                                translationEnabled = translationEnabled,
-                                                translationNotice = translationNotice,
+                                                lyricState = effectiveLyricState,
+                                                translationEnabled = effectiveTranslationEnabled,
+                                                translationNotice = effectiveTranslationNotice,
                                                 translationMode = translationMode,
                                                 playbackPositionMs = state.positionMs,
                                                 playing = state.playing && isMotionActive,
                                                 buffering = state.buffering,
                                                 imageLoader = imageLoader,
                                                 actions = actions,
+                                                onRetryLyrics = effectiveOnRetryLyrics,
+                                                onSetTranslationEnabled = effectiveOnSetTranslationEnabled,
                                                 onBackToArtwork = { setMobilePane(ClassicMobilePane.SONG) },
                                                 sharedTransitionScope = sharedScope,
                                                 animatedVisibilityScope = animatedScope,
@@ -772,6 +874,8 @@ internal fun NowPlayingScreen(
                                                 lyricScale = metrics.lyricScale,
                                                 controlScale = metrics.controlScale,
                                                 interactionEnabled = sheetVisible,
+                                                previewOffsetMs = activePreviewOffsetMs,
+                                                computeActiveFromPosition = isPreviewingCandidate,
                                             )
                                         } else {
                                             ClassicMobileSongStage(
@@ -796,15 +900,58 @@ internal fun NowPlayingScreen(
                                 }
                             },
                             {
-                                ClassicPlayerTransportPanel(
-                                    state = state,
-                                    actions = actions,
-                                    onQueue = onQueue,
-                                    compactVertical = useCompactTransport,
-                                    controlScale = metrics.controlScale,
-                                    onTrackDirectionHint = directionTracker::notifyDirection,
-                                    modifier = Modifier.fillMaxWidth().then(revealModifier),
-                                )
+                                AnimatedContent(
+                                    targetState = bottomMode,
+                                    transitionSpec = {
+                                        (fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 3 }) togetherWith
+                                            (fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 3 })
+                                    },
+                                    label = "classic_mobile_bottom_slot",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (lyricWorkbenchActive) Modifier.imePadding() else Modifier)
+                                        .then(revealModifier),
+                                ) { mode ->
+                                    when (mode) {
+                                        PlayerBottomMode.LYRIC_WORKBENCH -> {
+                                            LyricWorkbenchBar(
+                                                song = song,
+                                                online = online,
+                                                playing = state.playing || state.buffering,
+                                                onTogglePlay = actions::togglePlay,
+                                                actions = actions,
+                                                onPreviewStateChange = { workbenchPreview = it },
+                                                onDismiss = onDismissLyricWorkbench,
+                                                onSaved = onSavedLyricWorkbench,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        PlayerBottomMode.LYRIC_TIMELINE -> {
+                                            LyricTimelineBar(
+                                                song = song,
+                                                playing = state.playing || state.buffering,
+                                                onTogglePlay = actions::togglePlay,
+                                                load = { actions.loadLyricTimeline(song) },
+                                                save = { delta, etag -> actions.saveLyricTimeline(song, delta, etag) },
+                                                onPreviewDeltaChange = { lyricPreviewOffsetMs = it },
+                                                onDismiss = onDismissLyricTimeline,
+                                                onSaved = onSavedLyricTimeline,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                        PlayerBottomMode.TRANSPORT -> {
+                                            ClassicPlayerTransportPanel(
+                                                state = state,
+                                                actions = actions,
+                                                onQueue = onQueue,
+                                                compactVertical = useCompactTransport,
+                                                controlScale = metrics.controlScale,
+                                                onTrackDirectionHint = directionTracker::notifyDirection,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
                             },
                         ),
                     ) { measurables, constraints ->
@@ -827,6 +974,47 @@ internal fun NowPlayingScreen(
                     }
                 }
             }
+            AnimatedVisibility(
+                visible = twoColumns && lyricTimelineActive,
+                enter = slideInVertically(tween(240, easing = FlareMotion.StandardDecelerate)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { it } + fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                label = "wide_lyric_timeline_bar",
+            ) {
+                LyricTimelineBar(
+                    song = song,
+                    playing = state.playing || state.buffering,
+                    onTogglePlay = actions::togglePlay,
+                    load = { actions.loadLyricTimeline(song) },
+                    save = { delta, etag -> actions.saveLyricTimeline(song, delta, etag) },
+                    onPreviewDeltaChange = { lyricPreviewOffsetMs = it },
+                    onDismiss = onDismissLyricTimeline,
+                    onSaved = onSavedLyricTimeline,
+                )
+            }
+            AnimatedVisibility(
+                visible = twoColumns && lyricWorkbenchActive,
+                enter = slideInVertically(tween(240, easing = FlareMotion.StandardDecelerate)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { it } + fadeOut(tween(140)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .imePadding()
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                label = "wide_lyric_workbench_bar",
+            ) {
+                LyricWorkbenchBar(
+                    song = song,
+                    online = online,
+                    playing = state.playing || state.buffering,
+                    onTogglePlay = actions::togglePlay,
+                    actions = actions,
+                    onPreviewStateChange = { workbenchPreview = it },
+                    onDismiss = onDismissLyricWorkbench,
+                    onSaved = onSavedLyricWorkbench,
+                )
+            }
         }
     }
 }
@@ -844,6 +1032,8 @@ private fun ClassicMobileLyricsStage(
     buffering: Boolean,
     imageLoader: ImageLoader?,
     actions: ClientActions,
+    onRetryLyrics: () -> Unit = actions::retryLyrics,
+    onSetTranslationEnabled: (Boolean) -> Unit = actions::setTranslationEnabled,
     onBackToArtwork: () -> Unit,
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
@@ -856,6 +1046,8 @@ private fun ClassicMobileLyricsStage(
     lyricScale: Float = 1f,
     controlScale: Float = 1f,
     interactionEnabled: Boolean = true,
+    previewOffsetMs: Int = 0,
+    computeActiveFromPosition: Boolean = false,
 ) {
     Column(Modifier.fillMaxSize()) {
         ClassicLyricsTopRow(
@@ -865,7 +1057,7 @@ private fun ClassicMobileLyricsStage(
             translationMode = translationMode,
             translationEnabled = translationEnabled,
             targetLanguage = lyricState.translationTargetLanguage,
-            onSetTranslationEnabled = actions::setTranslationEnabled,
+            onSetTranslationEnabled = onSetTranslationEnabled,
             onTranslate = actions::requestLyricTranslation,
             trackDirection = trackDirection,
             sharedTransitionScope = sharedTransitionScope,
@@ -888,13 +1080,15 @@ private fun ClassicMobileLyricsStage(
             buffering = buffering,
             twoColumns = false,
             onSeekTo = actions::seekTo,
-            onRetry = actions::retryLyrics,
-            onSetTranslationEnabled = actions::setTranslationEnabled,
+            onRetry = onRetryLyrics,
+            onSetTranslationEnabled = onSetTranslationEnabled,
             onTranslate = actions::requestLyricTranslation,
             showInlineTranslationToggle = false,
             trackDirection = trackDirection,
             lyricScale = lyricScale,
             controlScale = controlScale,
+            previewOffsetMs = previewOffsetMs,
+            computeActiveFromPosition = computeActiveFromPosition,
             modifier = Modifier.weight(1f).fillMaxWidth().then(revealModifier),
         )
     }
@@ -920,13 +1114,16 @@ private fun ClassicMobileSongStage(
     interactionEnabled: Boolean = true,
 ) {
     val song = state.current ?: return
+    val isMobileExpanded by remember(unifiedMode, expandProgress) {
+        derivedStateOf { !unifiedMode || expandProgress() >= 0.999f }
+    }
     Column(Modifier.fillMaxSize().padding(top = 4.dp)) {
         BoxWithConstraints(
             Modifier.weight(1f).fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            val minArt = minOf(maxWidth, 136.dp)
-            val artSize = minOf(maxWidth, maxHeight.coerceAtLeast(minArt))
+            val minArt = minOf(maxWidth, maxHeight, 136.dp)
+            val artSize = minOf(maxWidth, maxHeight).coerceAtLeast(minArt)
             ClassicArtworkCarousel(
                 state = state,
                 actions = actions,
@@ -942,12 +1139,20 @@ private fun ClassicMobileSongStage(
                 sheetTranslationY = sheetTranslationY,
                 unifiedMode = unifiedMode,
                 modeKey = "mobile_song",
-                swipeEnabled = interactionEnabled && (!unifiedMode || expandProgress() >= 0.999f),
+                swipeEnabled = interactionEnabled && isMobileExpanded,
                 modifier = Modifier.fillMaxSize(),
             )
         }
         Spacer(Modifier.height(10.dp * controlScale))
-        Box(revealModifier) {
+        val metadataFollowModifier = with(animatedVisibilityScope) {
+            Modifier.animateEnterExit(
+                enter = slideInVertically(tween(260, easing = FlareMotion.StandardDecelerate)) { -(it * 0.28f).roundToInt() } +
+                    fadeIn(tween(220, easing = FlareMotion.StandardDecelerate)),
+                exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { -(it * 0.22f).roundToInt() } +
+                    fadeOut(tween(150)),
+            )
+        }
+        Box(revealModifier.then(metadataFollowModifier)) {
             ClassicSongMetadataRow(
                 song = song,
                 showLyricsButton = true,
@@ -1002,19 +1207,25 @@ private fun ClassicDragHandleHeader(
             },
         contentAlignment = Alignment.Center,
     ) {
-        // Compact 48dp x 36dp collapse target with crisp 36dp x 4dp capsule pill (modeled after Musiver).
+        // Full 48dp x 48dp invisible collapse target with crisp 36dp x 4dp capsule pill inside 36dp visual header.
         Box(
-            Modifier.size(width = 48.dp, height = ClassicDragHeaderHeight)
+            Modifier.requiredSize(48.dp)
                 .clip(CircleShape)
                 .then(if (closeClickable) Modifier.clickable(onClick = onClose) else Modifier)
                 .testTag("player_close")
                 .semantics { contentDescription = closeDescription },
             contentAlignment = Alignment.Center,
         ) {
+            val handleAlpha by animateFloatAsState(
+                targetValue = if (dragging) 0.72f else 0.42f,
+                animationSpec = tween(150, easing = FlareMotion.StandardDecelerate),
+                label = "drag_handle_alpha",
+            )
             Box(
                 Modifier.size(width = 36.dp, height = 4.dp)
+                    .graphicsLayer { alpha = handleAlpha }
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = if (dragging) 0.72f else 0.42f)),
+                    .background(Color.White),
             )
         }
     }
@@ -1074,6 +1285,7 @@ private fun ClassicArtworkCarousel(
         direction = trackDirection,
         previousPreviewSlot = prevPreview,
         nextPreviewSlot = nextPreview,
+        slotKey = { it.id },
         modifier = modifier.horizontalTrackSwipe(
             enabled = swipeEnabled,
             controller = carouselController,
@@ -1086,17 +1298,21 @@ private fun ClassicArtworkCarousel(
             onPrevious = actions::previous,
         ),
         clipVerticalAllowance = 36.dp,
-        clipHorizontalAllowance = if (modeKey == "mobile_song") 32.dp else 12.dp,
+        clipHorizontalAllowance = if (modeKey == "mobile_song") 32.dp else 28.dp,
         clipWhenIdle = false,
         contentAlignment = Alignment.Center,
     ) { slotSong, isActiveSlot, isPreviewSlot ->
-        val hasActiveSlide = carouselController.activeSlide != null ||
-            carouselController.committedSongId != song.id
-        val pausedSwitchHold = carouselController.pauseHoldForSlot(
-            hasActiveSlide = hasActiveSlide,
-            isActiveSlot = isActiveSlot,
-            isPreviewSlot = isPreviewSlot,
-        )
+        val pausedSwitchHoldProvider = remember(carouselController, song.id, isActiveSlot, isPreviewSlot) {
+            {
+                val hasActiveSlide = carouselController.activeSlide != null ||
+                    carouselController.committedSongId != song.id
+                carouselController.pauseHoldForSlot(
+                    hasActiveSlide = hasActiveSlide,
+                    isActiveSlot = isActiveSlot,
+                    isPreviewSlot = isPreviewSlot,
+                )
+            }
+        }
         key(slotSong.id) {
             ClassicArtwork(
                 song = slotSong,
@@ -1104,7 +1320,7 @@ private fun ClassicArtworkCarousel(
                 playing = state.playing,
                 buffering = state.buffering,
                 modifier = Modifier.size(artSize),
-                pausedSwitchHold = pausedSwitchHold,
+                pausedSwitchHold = pausedSwitchHoldProvider,
                 onClick = if (isActiveSlot) onClick else null,
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = animatedVisibilityScope,
@@ -1119,6 +1335,11 @@ private fun ClassicArtworkCarousel(
     }
 }
 
+private val ClassicArtworkShape = RoundedCornerShape(FlareTokens.RadiusLg)
+private val ClassicArtworkPlaceholderBrush = Brush.linearGradient(
+    listOf(Color(0xFF1F2229), Color(0xFF14161B)),
+)
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun ClassicArtwork(
@@ -1127,7 +1348,7 @@ private fun ClassicArtwork(
     playing: Boolean,
     buffering: Boolean,
     modifier: Modifier = Modifier,
-    pausedSwitchHold: Float = 0f,
+    pausedSwitchHold: () -> Float = { 0f },
     onClick: (() -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
@@ -1139,24 +1360,31 @@ private fun ClassicArtwork(
     isPrimarySlot: Boolean = true,
 ) {
     val activePlaying = playing || buffering
-    val restingScale by animateFloatAsState(
-        targetValue = if (activePlaying) CLASSIC_PLAYING_ARTWORK_SCALE else CLASSIC_PAUSED_ARTWORK_SCALE,
+    val targetRestScale = if (activePlaying) CLASSIC_PLAYING_ARTWORK_SCALE else CLASSIC_PAUSED_ARTWORK_SCALE
+    val restingScaleState = animateFloatAsState(
+        targetValue = targetRestScale,
         animationSpec = if (activePlaying) {
-            spring(dampingRatio = 0.76f, stiffness = Spring.StiffnessLow)
+            spring(dampingRatio = 0.78f, stiffness = 220f)
         } else {
-            tween(durationMillis = 320, easing = FastOutSlowInEasing)
+            spring(dampingRatio = 0.90f, stiffness = 260f)
         },
         label = "classic_cover_scale",
     )
-    val restingAlpha by animateFloatAsState(
+    val restingAlphaState = animateFloatAsState(
         targetValue = if (activePlaying) CLASSIC_PLAYING_ARTWORK_ALPHA else CLASSIC_PAUSED_ARTWORK_ALPHA,
         animationSpec = tween(durationMillis = 300),
         label = "classic_cover_alpha",
     )
-    val clampedHold = pausedSwitchHold.coerceIn(0f, 1f)
-    val scale = lerp(restingScale, CLASSIC_PAUSED_ARTWORK_SCALE, clampedHold)
-    val alpha = lerp(restingAlpha, minOf(restingAlpha, CLASSIC_SWITCH_PAUSED_ALPHA), clampedHold)
-    val shape = RoundedCornerShape(FlareTokens.RadiusLg)
+    fun resolveScale(): Float {
+        val clampedHold = pausedSwitchHold().coerceIn(0f, 1f)
+        return lerp(restingScaleState.value, CLASSIC_PAUSED_ARTWORK_SCALE, clampedHold)
+    }
+    fun resolveAlpha(): Float {
+        val clampedHold = pausedSwitchHold().coerceIn(0f, 1f)
+        val restingAlpha = restingAlphaState.value
+        return lerp(restingAlpha, minOf(restingAlpha, CLASSIC_SWITCH_PAUSED_ALPHA), clampedHold)
+    }
+    val shape = ClassicArtworkShape
     val context = LocalContext.current
     val coverUrl = song.coverUrl
     val artworkRequest = remember(context, coverUrl, imageLoader) {
@@ -1168,41 +1396,71 @@ private fun ClassicArtwork(
             imageLoader = imageLoader,
         )
     }
+    val latestCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val latestExpandProgress by rememberUpdatedState(expandProgress)
+    val latestSheetTranslationY by rememberUpdatedState(sheetTranslationY)
+    val latestPausedSwitchHold by rememberUpdatedState(pausedSwitchHold)
+    LaunchedEffect(transitionRegistry, isPrimarySlot, modeKey) {
+        if (!isPrimarySlot || transitionRegistry == null) return@LaunchedEffect
+        snapshotFlow {
+            restingScaleState.value to restingAlphaState.value
+        }.collect { (restScale, restAlpha) ->
+            // Skip mid-swipe updates so horizontal drag translationX never pollutes resting fullArtworkBounds.
+            if (latestPausedSwitchHold() > 0.001f) return@collect
+            val coords = latestCoordsRef[0]?.takeIf { it.isAttached } ?: return@collect
+            transitionRegistry.updateFullArtwork(
+                coords = coords,
+                cornerDp = FlareTokens.RadiusLg,
+                scale = restScale,
+                alpha = restAlpha,
+                expandProgress = latestExpandProgress(),
+                sheetTranslationY = latestSheetTranslationY(),
+                modeKey = modeKey,
+            )
+        }
+    }
     val sharedModifier = if (isPrimarySlot && sharedTransitionScope != null && animatedVisibilityScope != null) {
         with(sharedTransitionScope) {
             Modifier.sharedElement(
                 sharedContentState = rememberSharedContentState(key = "classic_album_artwork_${song.id}"),
                 animatedVisibilityScope = animatedVisibilityScope,
                 boundsTransform = { _, _ -> spring(dampingRatio = 0.86f, stiffness = 360f) },
+                clipInOverlayDuringTransition = OverlayClip(shape),
             )
         }
     } else {
         Modifier
     }
+    // Outer Box stays at full artSize for PlayerTransitionRegistry while the inner sharedElement Box is laid out
+    // at targetRestScale (0.96f playing / 0.80f paused) so SharedTransition Lookahead bounds match visual size
+    // with zero jump; outer graphicsLayer applies only the transient animation ratio (1.0f at rest).
     Box(
         modifier
-            .then(sharedModifier)
             .then(if (isPrimarySlot) Modifier.testTag("player_artwork") else Modifier)
             .then(
                 if (isPrimarySlot) {
                     Modifier.onGloballyPositioned { coords ->
-                        transitionRegistry?.updateFullArtwork(
-                            coords = coords,
-                            cornerDp = FlareTokens.RadiusLg,
-                            scale = scale,
-                            alpha = alpha,
-                            expandProgress = expandProgress(),
-                            sheetTranslationY = sheetTranslationY(),
-                            modeKey = modeKey,
-                        )
+                        latestCoordsRef[0] = coords
+                        if (latestPausedSwitchHold() <= 0.001f) {
+                            transitionRegistry?.updateFullArtwork(
+                                coords = coords,
+                                cornerDp = FlareTokens.RadiusLg,
+                                scale = resolveScale(),
+                                alpha = resolveAlpha(),
+                                expandProgress = expandProgress(),
+                                sheetTranslationY = sheetTranslationY(),
+                                modeKey = modeKey,
+                            )
+                        }
                     }
                 } else {
                     Modifier
                 },
             )
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val ratio = (resolveScale() / targetRestScale).coerceAtLeast(0.01f)
+                scaleX = ratio
+                scaleY = ratio
                 this.alpha = if (
                     modeKey != "wide" &&
                     isPrimarySlot &&
@@ -1210,32 +1468,34 @@ private fun ClassicArtwork(
                 ) {
                     0f
                 } else {
-                    alpha
+                    resolveAlpha()
                 }
-            }
-            .shadow(24.dp, shape, ambientColor = Color.Black.copy(alpha = 0.6f), spotColor = Color.Black.copy(alpha = 0.7f))
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF1F2229), Color(0xFF14161B)),
-                ),
-            )
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .border(1.dp, Color.White.copy(alpha = 0.10f), shape),
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            ClientIcons.Music, null, Modifier.fillMaxSize(0.24f),
-            tint = Color.White.copy(alpha = 0.42f),
-        )
-        if (imageLoader != null && artworkRequest != null) {
-            AsyncImage(
-                model = artworkRequest,
-                imageLoader = imageLoader,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+        Box(
+            Modifier.fillMaxSize(targetRestScale)
+                .then(sharedModifier)
+                .shadow(24.dp, shape, ambientColor = Color.Black.copy(alpha = 0.6f), spotColor = Color.Black.copy(alpha = 0.7f))
+                .clip(shape)
+                .background(ClassicArtworkPlaceholderBrush)
+                .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                .border(1.dp, Color.White.copy(alpha = 0.10f), shape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                ClientIcons.Music, null, Modifier.fillMaxSize(0.24f),
+                tint = Color.White.copy(alpha = 0.42f),
             )
+            if (imageLoader != null && artworkRequest != null) {
+                SessionArtwork(
+                    model = artworkRequest,
+                    imageLoader = imageLoader,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
@@ -1273,6 +1533,19 @@ private fun ClassicLyricsTopRow(
                 sharedContentState = rememberSharedContentState(key = "classic_album_artwork_${song.id}"),
                 animatedVisibilityScope = animatedVisibilityScope,
                 boundsTransform = { _, _ -> spring(dampingRatio = 0.86f, stiffness = 360f) },
+                clipInOverlayDuringTransition = OverlayClip(thumbShape),
+            )
+        }
+    } else {
+        Modifier
+    }
+    val metadataFollowModifier = if (animatedVisibilityScope != null) {
+        with(animatedVisibilityScope) {
+            Modifier.animateEnterExit(
+                enter = slideInVertically(tween(260, easing = FlareMotion.StandardDecelerate)) { (it * 0.28f).roundToInt() } +
+                    fadeIn(tween(220, easing = FlareMotion.StandardDecelerate)),
+                exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { (it * 0.22f).roundToInt() } +
+                    fadeOut(tween(150)),
             )
         }
     } else {
@@ -1323,8 +1596,10 @@ private fun ClassicLyricsTopRow(
                         if (!animatorsEnabled) {
                             fadeIn(snap()) togetherWith fadeOut(snap())
                         } else {
-                            (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { dir * it } + fadeIn(tween(200))) togetherWith
-                                (slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -dir * it } + fadeOut(tween(180)))
+                            (slideInHorizontally(tween(280, easing = FlareMotion.StandardDecelerate)) { dir * it } +
+                                fadeIn(tween(220, easing = FlareMotion.StandardDecelerate))) togetherWith
+                                (slideOutHorizontally(tween(240, easing = FlareMotion.StandardDecelerate)) { -dir * it } +
+                                    fadeOut(tween(180)))
                         }
                     },
                     label = "lyrics_top_thumb",
@@ -1342,7 +1617,7 @@ private fun ClassicLyricsTopRow(
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Icon(ClientIcons.Music, null, Modifier.size(20.dp * controlScale), tint = FlareTokens.ClassicSubtitle)
                         if (imageLoader != null && thumbRequest != null) {
-                            AsyncImage(
+                            SessionArtwork(
                                 model = thumbRequest,
                                 imageLoader = imageLoader,
                                 contentDescription = null,
@@ -1356,7 +1631,14 @@ private fun ClassicLyricsTopRow(
             AnimatedTrackMetadata(
                 song = song,
                 direction = trackDirection,
-                modifier = Modifier.weight(1f).clipToBounds().then(revealModifier),
+                enterDurationMillis = 280,
+                enterFadeDurationMillis = 220,
+                enterDelayMillis = 0,
+                exitDurationMillis = 240,
+                exitFadeDurationMillis = 180,
+                enterEasing = FlareMotion.StandardDecelerate,
+                exitEasing = FlareMotion.StandardDecelerate,
+                modifier = Modifier.weight(1f).clipToBounds().then(revealModifier).then(metadataFollowModifier),
             ) { displaySong ->
                 Column(Modifier.fillMaxWidth()) {
                     MarqueeFadedText(
@@ -1384,10 +1666,25 @@ private fun ClassicLyricsTopRow(
                 }
             }
         }
+        var lastVisibleMode by remember { mutableStateOf<UnifiedTranslationButtonMode?>(null) }
         if (translationMode != UnifiedTranslationButtonMode.HIDDEN) {
+            lastVisibleMode = translationMode
+        }
+        AnimatedVisibility(
+            visible = translationMode != UnifiedTranslationButtonMode.HIDDEN,
+            enter = fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
+                scaleIn(tween(200, easing = FlareMotion.StandardDecelerate), initialScale = 0.85f),
+            exit = fadeOut(tween(150)) + scaleOut(tween(160), targetScale = 0.85f),
+            label = "lyrics_top_translate_visibility",
+        ) {
+            val activeMode = if (translationMode != UnifiedTranslationButtonMode.HIDDEN) {
+                translationMode
+            } else {
+                lastVisibleMode ?: UnifiedTranslationButtonMode.HIDDEN
+            }
             Box(revealModifier) {
                 ClassicTranslationButton(
-                    mode = translationMode,
+                    mode = activeMode,
                     translationEnabled = translationEnabled,
                     targetLanguage = targetLanguage,
                     onToggleDisplay = { onSetTranslationEnabled(!translationEnabled) },
@@ -1400,6 +1697,7 @@ private fun ClassicLyricsTopRow(
                 )
             }
         }
+        Spacer(Modifier.width(4.dp * controlScale))
         Box(revealModifier) {
             PlayerMoreMenu(song = song, controlScale = controlScale, interactionEnabled = interactionEnabled)
         }
@@ -1431,6 +1729,8 @@ private fun ClassicLyricsViewport(
     trackDirection: Int = 1,
     lyricScale: Float = 1f,
     controlScale: Float = 1f,
+    previewOffsetMs: Int = 0,
+    computeActiveFromPosition: Boolean = false,
 ) {
     val context = LocalContext.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
@@ -1462,13 +1762,13 @@ private fun ClassicLyricsViewport(
                         fadeIn(snap()) togetherWith fadeOut(snap())
                     } else {
                         val enter = slideInHorizontally(
-                            animationSpec = tween(durationMillis = 280, delayMillis = 20, easing = FastOutSlowInEasing),
+                            animationSpec = tween(durationMillis = 280, easing = FlareMotion.StandardDecelerate),
                         ) { width -> dir * (width * 0.22f).roundToInt() } +
-                            fadeIn(tween(durationMillis = 240, delayMillis = 20))
+                            fadeIn(tween(durationMillis = 220, easing = FlareMotion.StandardDecelerate))
                         val exit = slideOutHorizontally(
-                            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                            animationSpec = tween(durationMillis = 240, easing = FlareMotion.StandardDecelerate),
                         ) { width -> -dir * (width * 0.22f).roundToInt() } +
-                            fadeOut(tween(durationMillis = 160))
+                            fadeOut(tween(durationMillis = 180))
                         enter togetherWith exit
                     }
                 },
@@ -1492,27 +1792,45 @@ private fun ClassicLyricsViewport(
                     lineSpacingPx = lineSpacingPx,
                     fallbackHeightPx = fallbackHeightPx,
                     lyricScale = lyricScale,
+                    previewOffsetMs = if (scene.trackKey == currentTrackKey) previewOffsetMs else 0,
+                    computeActiveFromPosition = computeActiveFromPosition && scene.trackKey == currentTrackKey,
                 )
             }
         }
 
         // Unified bottom-left lyric translation control (for two-column view) or storage error notice.
-        if (showBottomTranslationButton || translationNotice != null) {
-            val stripModifier = if (twoColumns) {
-                Modifier.fillMaxWidth().height(ClassicTransportHeight * controlScale).padding(start = 4.dp)
-            } else {
-                Modifier.fillMaxWidth().heightIn(min = (48.dp * controlScale).coerceAtLeast(48.dp))
-                    .padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
-            }
+        var lastVisibleBottomMode by remember { mutableStateOf<UnifiedTranslationButtonMode?>(null) }
+        if (translationMode != UnifiedTranslationButtonMode.HIDDEN) {
+            lastVisibleBottomMode = translationMode
+        }
+        val showBottomStrip = showBottomTranslationButton || translationNotice != null
+        val stripModifier = if (twoColumns) {
+            Modifier.fillMaxWidth().height(ClassicTransportHeight * controlScale).padding(start = 4.dp)
+        } else {
+            Modifier.fillMaxWidth().heightIn(min = (48.dp * controlScale).coerceAtLeast(48.dp))
+                .padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
+        }
+        if (twoColumns) {
             Box(stripModifier, contentAlignment = Alignment.CenterStart) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (showBottomTranslationButton) {
+                    AnimatedVisibility(
+                        visible = showBottomTranslationButton,
+                        enter = fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
+                            scaleIn(tween(200, easing = FlareMotion.StandardDecelerate), initialScale = 0.85f),
+                        exit = fadeOut(tween(150)) + scaleOut(tween(160), targetScale = 0.85f),
+                        label = "wide_translate_visibility",
+                    ) {
+                        val activeMode = if (translationMode != UnifiedTranslationButtonMode.HIDDEN) {
+                            translationMode
+                        } else {
+                            lastVisibleBottomMode ?: UnifiedTranslationButtonMode.HIDDEN
+                        }
                         ClassicTranslationButton(
-                            mode = translationMode,
+                            mode = activeMode,
                             translationEnabled = translationEnabled,
                             targetLanguage = lyricState.translationTargetLanguage,
                             onToggleDisplay = { onSetTranslationEnabled(!translationEnabled) },
@@ -1523,21 +1841,73 @@ private fun ClassicLyricsViewport(
                             controlScale = controlScale,
                         )
                     }
-                    if (translationNotice != null) {
+                    AnimatedVisibility(
+                        visible = translationNotice != null,
+                        enter = fadeIn(tween(180)),
+                        exit = fadeOut(tween(150)),
+                        modifier = Modifier.weight(1f),
+                        label = "wide_translate_notice_visibility",
+                    ) {
                         Text(
                             text = stringResource(R.string.ft_notice_storage_failed),
                             style = MaterialTheme.typography.labelSmall,
                             color = FlareTokens.ClassicVibrantSecondary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
                         )
+                    }
+                }
+            }
+        } else {
+            AnimatedVisibility(
+                visible = showBottomStrip,
+                enter = fadeIn(tween(180)) + expandVertically(tween(200, easing = FlareMotion.StandardDecelerate)),
+                exit = fadeOut(tween(150)) + shrinkVertically(tween(180, easing = FlareMotion.StandardDecelerate)),
+                label = "mobile_translate_strip_visibility",
+            ) {
+                Box(stripModifier, contentAlignment = Alignment.CenterStart) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (showBottomTranslationButton) {
+                            ClassicTranslationButton(
+                                mode = translationMode,
+                                translationEnabled = translationEnabled,
+                                targetLanguage = lyricState.translationTargetLanguage,
+                                onToggleDisplay = { onSetTranslationEnabled(!translationEnabled) },
+                                onRequestOrRetry = {
+                                    if (!translationEnabled) onSetTranslationEnabled(true)
+                                    onTranslate()
+                                },
+                                controlScale = controlScale,
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = translationNotice != null,
+                            enter = fadeIn(tween(180)),
+                            exit = fadeOut(tween(150)),
+                            modifier = Modifier.weight(1f),
+                            label = "mobile_translate_notice_visibility",
+                        ) {
+                            Text(
+                                text = stringResource(R.string.ft_notice_storage_failed),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = FlareTokens.ClassicVibrantSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
         }
     }
 }
+
+private enum class LyricsContentBucket { LOADING, INSTRUMENTAL, FAILED, READY_LINES, EMPTY }
+private enum class InterludeExitMode { NATURAL, INTERRUPTED }
 
 @Composable
 private fun ClassicLyricsSceneContent(
@@ -1558,15 +1928,29 @@ private fun ClassicLyricsSceneContent(
     lineSpacingPx: Float,
     fallbackHeightPx: Float,
     lyricScale: Float,
+    previewOffsetMs: Int = 0,
+    computeActiveFromPosition: Boolean = false,
 ) {
     val song = scene.song
     val lyricState = scene.lyricState
     val controller = remember(scene.trackKey) { LyricsSpringLayoutController() }
     val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val horizontalPivotX = if (isRtl) 1f else 0f
     var userScrolling by remember(scene.trackKey) { mutableStateOf(false) }
+    var pendingSeekTargetIdx by remember(scene.trackKey) { mutableStateOf<Int?>(null) }
+    var lastBrowseScrollOffsetPx by remember(scene.trackKey) { mutableFloatStateOf(0f) }
     val interactionSource = remember(scene.trackKey) { MutableInteractionSource() }
     var scrollGeneration by remember(scene.trackKey) { mutableIntStateOf(0) }
-    val livePositionMsState = rememberPlaybackPositionMsState(playbackPositionMs)
+    val rawLivePositionMsState = rememberPlaybackPositionMsState(playbackPositionMs)
+    val livePositionMsState = remember(rawLivePositionMsState, previewOffsetMs) {
+        if (previewOffsetMs == 0) {
+            rawLivePositionMsState
+        } else {
+            derivedStateOf { (rawLivePositionMsState.value - previewOffsetMs).coerceAtLeast(0L) }
+        }
+    }
+    val shiftedBasePositionMs = (playbackPositionMs - previewOffsetMs).coerceAtLeast(0L)
 
     class AnchorSnapshot(var key: Any? = null, var baselineY: Float? = null, var slotIdx: Int = 0)
     class SceneTracker(
@@ -1592,6 +1976,42 @@ private fun ClassicLyricsSceneContent(
         controller.applyScrollDelta(delta)
     }
 
+    val activeIdx by remember(
+        lyricState.status,
+        lyricState.lines,
+        lyricState.activeLyricIndex,
+        previewOffsetMs,
+        computeActiveFromPosition,
+        livePositionMsState,
+    ) {
+        derivedStateOf {
+            if ((previewOffsetMs != 0 || computeActiveFromPosition) &&
+                lyricState.status == LyricStatus.READY &&
+                lyricState.lines.isNotEmpty()
+            ) {
+                val sec = livePositionMsState.value / 1000.0
+                lyricState.lines.indexOfLast { line ->
+                    val t = line.timeSeconds
+                    t != null && t <= sec
+                }
+            } else {
+                lyricState.activeLyricIndex
+            }
+        }
+    }
+    LaunchedEffect(activeIdx, pendingSeekTargetIdx) {
+        val target = pendingSeekTargetIdx ?: return@LaunchedEffect
+        if (activeIdx == target) {
+            pendingSeekTargetIdx = null
+            return@LaunchedEffect
+        }
+        delay(900L)
+        if (pendingSeekTargetIdx == target) {
+            pendingSeekTargetIdx = null
+        }
+    }
+    val effectiveActiveIdx = pendingSeekTargetIdx?.takeIf { it in lyricState.lines.indices } ?: activeIdx
+
     // Programmatic layout solves must never start the user's browsing pause or cancel themselves.
     LaunchedEffect(interactionSource, scrollableState) {
         var resume: Job? = null
@@ -1600,6 +2020,7 @@ private fun ClassicLyricsSceneContent(
                 is DragInteraction.Start -> {
                     resume?.cancel()
                     scrollGeneration++
+                    pendingSeekTargetIdx = null
                     if (!userScrolling) {
                         sceneTracker.dragAnchorIdx = anchorSnapshot.slotIdx
                         controller.snapScrollToCurrentAnchor(
@@ -1616,6 +2037,7 @@ private fun ClassicLyricsSceneContent(
                         snapshotFlow { scrollableState.isScrollInProgress }.first { !it }
                         delay(LyricMotionSpecs.USER_SCROLL_DEBOUNCE_MS)
                         if (scrollGeneration == gen) {
+                            lastBrowseScrollOffsetPx = controller.currentScrollOffset()
                             sceneTracker.dragAnchorIdx = -1
                             controller.resetScrollOffset()
                             userScrolling = false
@@ -1626,24 +2048,25 @@ private fun ClassicLyricsSceneContent(
         }
     }
 
-    val activeIdx = lyricState.activeLyricIndex
     val hasIntroInterlude by remember(
         lyricState.status,
         lyricState.lines,
-        activeIdx,
+        lyricState.interludes,
+        effectiveActiveIdx,
         userScrolling,
         lyricState.syncMode,
         livePositionMsState,
     ) {
         derivedStateOf {
-            if (lyricState.status == LyricStatus.READY && lyricState.lines.isNotEmpty() && activeIdx <= 0) {
+            if (lyricState.status == LyricStatus.READY && lyricState.lines.isNotEmpty() && effectiveActiveIdx <= 0) {
                 computeInterludeUiState(
                     currentTimeSeconds = livePositionMsState.value / 1000.0,
                     lines = lyricState.lines,
-                    activeIndex = activeIdx,
+                    activeIndex = effectiveActiveIdx,
                     lineIndex = 0,
                     userScrolling = userScrolling,
                     syncMode = lyricState.syncMode,
+                    interludes = lyricState.interludes,
                 ).let { it.isInterlude && it.window.kind == InterludeKind.INTRO }
             } else {
                 false
@@ -1651,17 +2074,30 @@ private fun ClassicLyricsSceneContent(
         }
     }
 
+    val contentBucket = when (lyricState.status) {
+        LyricStatus.LOADING -> LyricsContentBucket.LOADING
+        LyricStatus.INSTRUMENTAL -> LyricsContentBucket.INSTRUMENTAL
+        LyricStatus.FAILED -> LyricsContentBucket.FAILED
+        LyricStatus.READY -> if (lyricState.lines.isNotEmpty()) LyricsContentBucket.READY_LINES else LyricsContentBucket.EMPTY
+        else -> LyricsContentBucket.EMPTY
+    }
+
     Box(
         Modifier.fillMaxSize(),
         contentAlignment = if (twoColumns) Alignment.CenterStart else Alignment.Center,
     ) {
-        when (lyricState.status) {
-                LyricStatus.LOADING -> {
+        Crossfade(
+            targetState = contentBucket,
+            animationSpec = if (animatorsEnabled) tween(200, easing = FlareMotion.StandardDecelerate) else snap(),
+            label = "lyrics_status_crossfade",
+        ) { bucket ->
+            when (bucket) {
+                LyricsContentBucket.LOADING -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp, color = FlareTokens.ClassicVibrantPrimary)
                     }
                 }
-                LyricStatus.INSTRUMENTAL -> {
+                LyricsContentBucket.INSTRUMENTAL -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Text(
                             stringResource(R.string.ft_instrumental_lyrics),
@@ -1673,29 +2109,49 @@ private fun ClassicLyricsSceneContent(
                         )
                     }
                 }
-                LyricStatus.FAILED -> {
+                LyricsContentBucket.FAILED -> {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(
                             Modifier.padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(18.dp),
                         ) {
                             Text(
                                 stringResource(R.string.ft_lyrics_failed),
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = FlareTokens.ClassicVibrantSecondary,
+                                style = MaterialTheme.typography.titleLarge.copy(fontSize = if (twoColumns) 24.sp else 20.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = FlareTokens.ClassicVibrantPrimary,
                                 textAlign = TextAlign.Center,
                             )
-                            TextButton(
-                                onClick = onRetry,
-                                colors = ButtonDefaults.textButtonColors(contentColor = FlareTokens.ClassicIconActive),
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.14f))
+                                    .border(0.8.dp, Color.White.copy(alpha = 0.22f), CircleShape)
+                                    .clickable(role = Role.Button, onClick = onRetry)
+                                    .padding(horizontal = 22.dp, vertical = 12.dp)
+                                    .then(if (isPrimaryScene) Modifier.testTag("player_lyrics_retry") else Modifier),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text(stringResource(R.string.ft_retry))
+                                Icon(
+                                    ClientIcons.Refresh,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = FlareTokens.ClassicVibrantPrimary,
+                                )
+                                Text(
+                                    stringResource(R.string.ft_retry),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = FlareTokens.ClassicVibrantPrimary,
+                                )
                             }
                         }
                     }
                 }
-                LyricStatus.READY -> if (lyricState.lines.isNotEmpty()) {
+                LyricsContentBucket.READY_LINES -> if (lyricState.lines.isNotEmpty()) {
                     // Keep lyrics scroll gestures self-contained so scrolling lyrics does not pull the sheet.
                     val absorbLyricsOverscroll = remember {
                         object : NestedScrollConnection {
@@ -1715,14 +2171,14 @@ private fun ClassicLyricsSceneContent(
                             }
                         }
                     }
-                    val presentations = remember(activeIdx, lines.size, userScrolling, hasIntroInterlude) {
+                    val presentations = remember(effectiveActiveIdx, lines.size, userScrolling, hasIntroInterlude) {
                         ArrayList<LyricLinePresentation>(totalSlots).apply {
-                            val effectiveActiveIndex = if (activeIdx < 0 && hasIntroInterlude) 0 else activeIdx
+                            val resolvedActive = if (effectiveActiveIdx < 0 && hasIntroInterlude) 0 else effectiveActiveIdx
                             for (index in lines.indices) {
                                 add(
                                     resolveLyricPresentation(
                                         index = index,
-                                        activeIndex = effectiveActiveIndex,
+                                        activeIndex = resolvedActive,
                                         lineCount = lines.size,
                                         userScrolling = userScrolling,
                                     ),
@@ -1732,9 +2188,6 @@ private fun ClassicLyricsSceneContent(
                     }
                     val pushYPxList = remember(presentations, density) {
                         presentations.map { with(density) { it.verticalOffset.toPx() } }
-                    }
-                    val blurPxList = remember(presentations, density) {
-                        presentations.map { with(density) { it.blurRadius.toPx() } }
                     }
                     val topEdgeFadePx = remember(density, lyricScale) {
                         with(density) { (24.dp * lyricScale).toPx() }
@@ -1775,8 +2228,8 @@ private fun ClassicLyricsSceneContent(
                             controller.invalidateHeights()
                         }
 
-                        val playbackAnchorIdx = if (activeIdx >= 0) {
-                            activeIdx.coerceIn(0, totalSlots - 1)
+                        val playbackAnchorIdx = if (effectiveActiveIdx >= 0) {
+                            effectiveActiveIdx.coerceIn(0, totalSlots - 1)
                         } else {
                             0
                         }
@@ -1814,16 +2267,22 @@ private fun ClassicLyricsSceneContent(
                             val measurables = subcompose(key) {
                                 val lineIndex = slotIndex
                                 val line = lines[lineIndex]
-                                val isActive = lineIndex == activeIdx
-                                val isInterludeCandidate = isActive || (lineIndex == 0 && activeIdx <= 0)
-                                val interludeWindow by remember(isInterludeCandidate, lines, activeIdx, lineIndex, userScrolling, lyricState.syncMode) {
+                                val isActive = lineIndex == effectiveActiveIdx
+                                val isInterludeCandidate = isActive || (lineIndex == 0 && effectiveActiveIdx <= 0)
+                                val interludeWindow by remember(
+                                    isInterludeCandidate, lines, effectiveActiveIdx, lineIndex, userScrolling,
+                                    lyricState.syncMode, lyricState.interludes,
+                                ) {
                                     derivedStateOf {
                                         if (!isInterludeCandidate || userScrolling) {
                                             null
                                         } else {
                                             val sec = livePositionMsState.value / 1000.0
                                             val validTime = if (sec.isFinite() && sec >= 0.0) sec else 0.0
-                                            val w = resolveInterludeWindow(validTime, lines, activeIdx, lineIndex, lyricState.syncMode)
+                                            val w = resolveInterludeWindow(
+                                                validTime, lines, effectiveActiveIdx, lineIndex,
+                                                lyricState.syncMode, lyricState.interludes,
+                                            )
                                             val start = w.startSeconds
                                             val end = w.endSeconds
                                             if (w.active && start != null && end != null && validTime >= start && validTime < end) {
@@ -1833,6 +2292,26 @@ private fun ClassicLyricsSceneContent(
                                             }
                                         }
                                     }
+                                }
+                                var lastActiveWindow by remember(key) { mutableStateOf<InterludeWindow?>(null) }
+                                val lastInWindowSecRef = remember(key) { DoubleArray(1) }
+                                var exitMode by remember(key) { mutableStateOf(InterludeExitMode.NATURAL) }
+                                if (interludeWindow != null) {
+                                    lastActiveWindow = interludeWindow
+                                    lastInWindowSecRef[0] = livePositionMsState.value / 1000.0
+                                } else if (lastActiveWindow != null) {
+                                    val endSec = lastActiveWindow?.endSeconds
+                                    val nowSec = livePositionMsState.value / 1000.0
+                                    val natural = !userScrolling &&
+                                        playing &&
+                                        !buffering &&
+                                        isInterludeCandidate &&
+                                        pendingSeekTargetIdx == null &&
+                                        endSec != null &&
+                                        nowSec >= endSec - 0.02 &&
+                                        nowSec <= endSec + 1.0
+                                    exitMode = if (natural) InterludeExitMode.NATURAL else InterludeExitMode.INTERRUPTED
+                                    lastActiveWindow = null
                                 }
                                 val isInterlude = interludeWindow != null
                                 val interludeTransition = updateTransition(
@@ -1844,6 +2323,8 @@ private fun ClassicLyricsSceneContent(
                                         when {
                                             !animatorsEnabled -> snap()
                                             targetState -> tween(durationMillis = 450, easing = InterludeHostEasing)
+                                            exitMode == InterludeExitMode.INTERRUPTED ->
+                                                tween(durationMillis = 140, easing = FlareMotion.StandardDecelerate)
                                             else -> keyframes {
                                                 durationMillis = 850
                                                 1f at 0
@@ -1863,6 +2344,8 @@ private fun ClassicLyricsSceneContent(
                                                 0.94f at 0
                                                 1f at 450 using InterludeHostEasing
                                             }
+                                            exitMode == InterludeExitMode.INTERRUPTED ->
+                                                tween(durationMillis = 140, easing = FlareMotion.StandardDecelerate)
                                             else -> keyframes {
                                                 durationMillis = 850
                                                 1f at 0
@@ -1878,6 +2361,8 @@ private fun ClassicLyricsSceneContent(
                                         when {
                                             !animatorsEnabled -> snap()
                                             targetState -> tween(durationMillis = 450, easing = InterludeHostEasing)
+                                            exitMode == InterludeExitMode.INTERRUPTED ->
+                                                tween(durationMillis = 140, easing = FlareMotion.StandardDecelerate)
                                             else -> keyframes {
                                                 durationMillis = 850
                                                 0f at 0
@@ -1899,16 +2384,23 @@ private fun ClassicLyricsSceneContent(
                                     line.timeSeconds?.let { sec ->
                                         Modifier.clickable {
                                             scrollGeneration++
+                                            lastBrowseScrollOffsetPx = controller.currentScrollOffset()
                                             sceneTracker.dragAnchorIdx = -1
+                                            if (lineIndex != activeIdx) {
+                                                pendingSeekTargetIdx = lineIndex
+                                            } else {
+                                                pendingSeekTargetIdx = null
+                                            }
                                             controller.resetScrollOffset()
                                             userScrolling = false
-                                            onSeekTo((sec * 1000.0).toLong().coerceAtLeast(0L))
+                                            onSeekTo(((sec * 1000.0).toLong() + previewOffsetMs).coerceAtLeast(0L))
                                         }
                                     } ?: Modifier
                                 } else {
                                     Modifier
                                 }
 
+                                val edgeFadeBrushCache = remember(key) { LyricsRowEdgeFadeCache() }
                                 Box(
                                     Modifier.fillMaxWidth()
                                         .graphicsLayer {
@@ -1947,7 +2439,7 @@ private fun ClassicLyricsSceneContent(
                                             val scale = liveState.displayScale.coerceAtLeast(0.01f)
                                             val scaledH = rawH * scale
                                             val viewTop = liveY + (rawH - scaledH) * 0.5f
-                                            val stops = computeLyricsRowEdgeFadeStops(
+                                            val brush = edgeFadeBrushCache.resolveBrush(
                                                 viewTop = viewTop,
                                                 scaledHeight = scaledH,
                                                 containerHeight = viewH,
@@ -1956,17 +2448,13 @@ private fun ClassicLyricsSceneContent(
                                                 isFocusedActiveLine = isActive && !userScrolling,
                                             ) ?: return@drawWithContent
                                             drawRect(
-                                                brush = Brush.verticalGradient(
-                                                    colorStops = Array(stops.size) { idx ->
-                                                        stops[idx].first to Color.Black.copy(alpha = stops[idx].second)
-                                                    },
-                                                ),
+                                                brush = brush,
                                                 blendMode = BlendMode.DstIn,
                                             )
                                         }
                                         .padding(start = 4.dp, end = 8.dp)
                                         .then(if (isPrimaryScene) Modifier.testTag("player_lyric_$lineIndex") else Modifier)
-                                        .semantics { selected = isActive || (lineIndex == 0 && activeIdx < 0 && isInterlude) }
+                                        .semantics { selected = isActive || (lineIndex == 0 && effectiveActiveIdx < 0 && isInterlude) }
                                         .then(clickableModifier),
                                 ) {
                                     Column(
@@ -1978,7 +2466,7 @@ private fun ClassicLyricsSceneContent(
                                                 val scale = 1f - 0.03f * hidden
                                                 scaleX = scale
                                                 scaleY = scale
-                                                transformOrigin = TransformOrigin(0f, 0.5f)
+                                                transformOrigin = TransformOrigin(horizontalPivotX, 0.5f)
                                             }
                                             .padding(vertical = 4.dp),
                                     ) {
@@ -1993,7 +2481,7 @@ private fun ClassicLyricsSceneContent(
                                         if (wordSynced) {
                                             KaraokeLyricText(
                                                 line = line,
-                                                basePositionMs = playbackPositionMs,
+                                                basePositionMs = shiftedBasePositionMs,
                                                 playing = playing && !buffering,
                                                 fontSize = primarySize,
                                                 lineHeight = primaryLineHeight,
@@ -2014,26 +2502,43 @@ private fun ClassicLyricsSceneContent(
                                         }
 
                                         val translation = if (translationEnabled) line.translation?.trim().orEmpty() else ""
+                                        var retainedTranslation by remember(key) { mutableStateOf(translation) }
                                         if (translation.isNotBlank()) {
-                                            Text(
-                                                text = translation,
-                                                style = MaterialTheme.typography.titleMedium.copy(
-                                                    fontSize = secondarySize,
-                                                    lineHeight = secondaryLineHeight,
-                                                    fontWeight = FontWeight.Normal,
-                                                    shadow = primaryShadow,
-                                                ),
-                                                color = if (isActive) Color(0xCCFFFFFF) else Color(0x8CFFFFFF),
-                                                modifier = Modifier.padding(top = 5.dp),
-                                            )
+                                            retainedTranslation = translation
+                                        }
+                                        AnimatedVisibility(
+                                            visible = translation.isNotBlank(),
+                                            enter = fadeIn(tween(200, easing = FlareMotion.StandardDecelerate)) +
+                                                expandVertically(tween(240, easing = FlareMotion.StandardDecelerate)),
+                                            exit = fadeOut(tween(150)) +
+                                                shrinkVertically(tween(200, easing = FlareMotion.StandardDecelerate)),
+                                            label = "lyric_inline_translation",
+                                        ) {
+                                            val displayTranslation = translation.ifBlank { retainedTranslation }
+                                            if (displayTranslation.isNotBlank()) {
+                                                Text(
+                                                    text = displayTranslation,
+                                                    style = MaterialTheme.typography.titleMedium.copy(
+                                                        fontSize = secondarySize,
+                                                        lineHeight = secondaryLineHeight,
+                                                        fontWeight = FontWeight.Normal,
+                                                        shadow = primaryShadow,
+                                                    ),
+                                                    color = if (isActive) Color(0xCCFFFFFF) else Color(0x8CFFFFFF),
+                                                    modifier = Modifier.padding(top = 5.dp),
+                                                )
+                                            }
                                         }
                                     }
 
                                     retainedWindow?.let { activeWindow ->
                                         if (isInterlude || dotsAlpha > 0.01f) {
-                                            val displayInterlude = remember(activeWindow, isInterlude) {
+                                            val displayInterlude = remember(activeWindow, isInterlude, exitMode) {
                                                 if (isInterlude) {
                                                     InterludeUiState(isInterlude = true, window = activeWindow)
+                                                } else if (exitMode == InterludeExitMode.INTERRUPTED) {
+                                                    val snapshot = interludeUiFromWindow(lastInWindowSecRef[0], activeWindow)
+                                                    snapshot.copy(isInterlude = true, window = activeWindow)
                                                 } else {
                                                     InterludeUiState(
                                                         isInterlude = true,
@@ -2049,13 +2554,13 @@ private fun ClassicLyricsSceneContent(
                                                         alpha = dotsAlpha.coerceIn(0f, 1f)
                                                         scaleX = dotsScale
                                                         scaleY = dotsScale
-                                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                                        transformOrigin = TransformOrigin(horizontalPivotX, 0.5f)
                                                     },
                                                 contentAlignment = Alignment.CenterStart,
                                             ) {
                                                 InterludeDotsRow(
                                                     interludeState = displayInterlude,
-                                                    playbackPositionMs = playbackPositionMs,
+                                                    playbackPositionMs = shiftedBasePositionMs,
                                                     active = isInterlude && playing && !buffering,
                                                     lyricScale = lyricScale,
                                                     interactive = isInterlude,
@@ -2126,26 +2631,27 @@ private fun ClassicLyricsSceneContent(
                             )
                             controller.updateScrollLimits(limits)
 
+                            val exitingUserScroll = sceneTracker.userScrolling && !userScrolling
                             val scene = when {
-                                userScrolling -> LyricsMotionScene.INSTANT
+                                userScrolling -> LyricsMotionScene.USER_SCROLL
                                 sceneTracker.widthPx != 0 && (
                                     sceneTracker.widthPx != viewportWidth ||
                                         sceneTracker.heightPx != viewportHeight ||
                                         sceneTracker.translation != translationEnabled
                                     ) -> LyricsMotionScene.CONTAINER_RESIZE
-                                sceneTracker.userScrolling && !userScrolling -> LyricsMotionScene.CONTAINER_RESIZE
+                                exitingUserScroll -> LyricsMotionScene.RETURN_SCROLL
                                 sceneTracker.activeIdx == Int.MIN_VALUE -> LyricsMotionScene.INSTANT
-                                sceneTracker.activeIdx != activeIdx -> {
+                                sceneTracker.activeIdx != effectiveActiveIdx -> {
                                     val jump = if (
                                         sceneTracker.activeIdx < 0 &&
-                                        activeIdx in 0..2 &&
-                                        (sceneTracker.hadIntro || activeIdx <= 1)
+                                        effectiveActiveIdx in 0..2 &&
+                                        (sceneTracker.hadIntro || effectiveActiveIdx <= 1)
                                     ) {
-                                        activeIdx - sceneTracker.activeIdx
-                                    } else if (sceneTracker.activeIdx < 0 || activeIdx < 0) {
+                                        effectiveActiveIdx - sceneTracker.activeIdx
+                                    } else if (sceneTracker.activeIdx < 0 || effectiveActiveIdx < 0) {
                                         Int.MAX_VALUE
                                     } else {
-                                        kotlin.math.abs(activeIdx - sceneTracker.activeIdx)
+                                        kotlin.math.abs(effectiveActiveIdx - sceneTracker.activeIdx)
                                     }
                                     if (jump in 1..4) LyricsMotionScene.LINE_ADVANCE else LyricsMotionScene.INSTANT
                                 }
@@ -2161,13 +2667,27 @@ private fun ClassicLyricsSceneContent(
                                 lineSpacing = lineSpacingPx,
                                 staggerEnabled = staggerEnabled,
                             )
+                            val returnScrollTweenSpec = if (scene == LyricsMotionScene.RETURN_SCROLL) {
+                                val anchorKey = slotKeys[anchorIdx]
+                                val anchorTargetY = finalTargets[anchorIdx].y
+                                val liveAnchorY = controller.visualStateFor(anchorKey)?.displayY
+                                val returnDistance = if (liveAnchorY != null) {
+                                    val rowDelta = abs(liveAnchorY - anchorTargetY)
+                                    if (pendingSeekTargetIdx == null) maxOf(rowDelta, abs(lastBrowseScrollOffsetPx)) else rowDelta
+                                } else {
+                                    abs(lastBrowseScrollOffsetPx)
+                                }
+                                LyricMotionSpecs.returnScrollTween(returnDistance, containerHeight)
+                            } else {
+                                null
+                            }
 
                             anchorSnapshot.key = slotKeys[anchorIdx]
                             anchorSnapshot.baselineY =
                                 containerHeight * LyricMotionSpecs.ALIGN_POSITION - finalItems[anchorIdx].height / 2f
                             anchorSnapshot.slotIdx = anchorIdx
 
-                            sceneTracker.activeIdx = activeIdx
+                            sceneTracker.activeIdx = effectiveActiveIdx
                             sceneTracker.hadIntro = hasIntroInterlude
                             sceneTracker.translation = translationEnabled
                             sceneTracker.widthPx = viewportWidth
@@ -2179,14 +2699,15 @@ private fun ClassicLyricsSceneContent(
                                 targets = finalTargets,
                                 presentations = presentations,
                                 pushYPxList = pushYPxList,
-                                blurPxList = blurPxList,
                                 scene = scene,
                                 animatorsEnabled = animatorsEnabled,
                                 visibleIndices = measuredPlaceables.keys,
+                                returnScrollTweenSpec = returnScrollTweenSpec,
                             )
                         }
 
                         layout(viewportWidth, viewportHeight) {
+                            val rowPivotX = if (layoutDirection == LayoutDirection.Rtl) 1f else 0f
                             measuredPlaceables.forEach { (slotIndex, placeable) ->
                                 val key = slotKeys[slotIndex]
                                 val rowState = controller.visualStateFor(key)
@@ -2201,7 +2722,7 @@ private fun ClassicLyricsSceneContent(
                                         scaleX = liveState.displayScale
                                         scaleY = liveState.displayScale
                                         alpha = liveState.displayOpacity
-                                        transformOrigin = TransformOrigin(0f, 0.5f)
+                                        transformOrigin = TransformOrigin(rowPivotX, 0.5f)
                                     } else {
                                         translationY = subPixelY
                                     }
@@ -2211,14 +2732,15 @@ private fun ClassicLyricsSceneContent(
                     }
                 } else {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        ClassicLyricsEmptyPlaceholder(song)
+                        ClassicLyricsEmptyPlaceholder(twoColumns)
                     }
                 }
-                else -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    ClassicLyricsEmptyPlaceholder(song)
+                LyricsContentBucket.EMPTY -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    ClassicLyricsEmptyPlaceholder(twoColumns)
                 }
             }
         }
+    }
 }
 
 internal fun computeKaraokeFocusCharOffset(words: List<LyricWord>, currentSec: Double): Float {
@@ -2234,6 +2756,59 @@ internal fun computeKaraokeFocusCharOffset(words: List<LyricWord>, currentSec: D
         cursor += len
     }
     return cursor.toFloat()
+}
+
+private class LyricsRowEdgeFadeCache {
+    private var lastViewTop = Float.NaN
+    private var lastScaledHeight = Float.NaN
+    private var lastContainerHeight = Float.NaN
+    private var lastTopFadePx = Float.NaN
+    private var lastBottomFadePx = Float.NaN
+    private var lastFocused = false
+    private var cachedBrush: Brush? = null
+
+    fun resolveBrush(
+        viewTop: Float,
+        scaledHeight: Float,
+        containerHeight: Float,
+        topFadePx: Float,
+        bottomFadePx: Float,
+        isFocusedActiveLine: Boolean,
+    ): Brush? {
+        if (
+            !lastViewTop.isNaN() &&
+            kotlin.math.abs(viewTop - lastViewTop) < 0.25f &&
+            kotlin.math.abs(scaledHeight - lastScaledHeight) < 0.25f &&
+            containerHeight == lastContainerHeight &&
+            topFadePx == lastTopFadePx &&
+            bottomFadePx == lastBottomFadePx &&
+            isFocusedActiveLine == lastFocused
+        ) {
+            return cachedBrush
+        }
+        lastViewTop = viewTop
+        lastScaledHeight = scaledHeight
+        lastContainerHeight = containerHeight
+        lastTopFadePx = topFadePx
+        lastBottomFadePx = bottomFadePx
+        lastFocused = isFocusedActiveLine
+        val stops = computeLyricsRowEdgeFadeStops(
+            viewTop = viewTop,
+            scaledHeight = scaledHeight,
+            containerHeight = containerHeight,
+            topFadePx = topFadePx,
+            bottomFadePx = bottomFadePx,
+            isFocusedActiveLine = isFocusedActiveLine,
+        )
+        cachedBrush = stops?.let {
+            Brush.verticalGradient(
+                colorStops = Array(it.size) { idx ->
+                    it[idx].first to Color.Black.copy(alpha = it[idx].second)
+                },
+            )
+        }
+        return cachedBrush
+    }
 }
 
 @Composable
@@ -2257,40 +2832,47 @@ internal fun KaraokeLyricText(
     val fullText = remember(line) {
         if (line.words.isNotEmpty()) line.words.joinToString(separator = "") { it.text } else line.text
     }
+    val latestBasePositionMs by rememberUpdatedState(basePositionMs)
     val displayPosMsState = remember(line) { mutableLongStateOf(positionMsState?.value ?: basePositionMs) }
     val endMs = remember(line) {
         ((line.endTimeSeconds ?: line.words.lastOrNull()?.endTimeSeconds ?: 0.0) * 1000.0).toLong() + 300L
     }
-    LaunchedEffect(line, basePositionMs, playing, positionMsState) {
-        var anchorPos = positionMsState?.value ?: basePositionMs
+    LaunchedEffect(line, playing, positionMsState) {
+        var anchorPos = positionMsState?.value ?: latestBasePositionMs
         displayPosMsState.longValue = anchorPos
         if (!playing) {
-            if (positionMsState != null) {
-                snapshotFlow { positionMsState.value }.collect { latest ->
-                    displayPosMsState.longValue = latest
-                }
+            snapshotFlow { positionMsState?.value ?: latestBasePositionMs }.collect { latest ->
+                displayPosMsState.longValue = latest
             }
             return@LaunchedEffect
         }
-        var startWall = SystemClock.uptimeMillis()
-        while (isActive && displayPosMsState.longValue < endMs) {
-            withFrameNanos {
-                val external = positionMsState?.value
-                if (external != null && kotlin.math.abs(external - displayPosMsState.longValue) > 350L) {
-                    anchorPos = external
-                    startWall = SystemClock.uptimeMillis()
+        while (isActive) {
+            var startWall = SystemClock.uptimeMillis()
+            while (isActive && displayPosMsState.longValue < endMs) {
+                withFrameNanos {
+                    val external = positionMsState?.value ?: latestBasePositionMs
+                    if (kotlin.math.abs(external - displayPosMsState.longValue) > 350L) {
+                        anchorPos = external
+                        startWall = SystemClock.uptimeMillis()
+                    }
+                    displayPosMsState.longValue = anchorPos + (SystemClock.uptimeMillis() - startWall)
                 }
-                displayPosMsState.longValue = anchorPos + (SystemClock.uptimeMillis() - startWall)
             }
+            if (!isActive) break
+            val rewound = snapshotFlow { positionMsState?.value ?: latestBasePositionMs }.first { it < endMs }
+            anchorPos = rewound
+            displayPosMsState.longValue = rewound
         }
     }
 
-    val textStyle = MaterialTheme.typography.headlineSmall.copy(
+    val baseTextStyle = MaterialTheme.typography.headlineSmall.copy(
         fontSize = fontSize,
         lineHeight = lineHeight,
         fontWeight = fontWeight,
         shadow = shadow,
     )
+    // Keep shadow strictly on the unclipped unsung base layer so sweeping never double-renders or slices blur edges.
+    val sungTextStyle = baseTextStyle.copy(shadow = null)
     var textLayout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
 
     // Draw-layer word-by-word sweep: overlays a static sung Text above a static unsung Text
@@ -2312,12 +2894,15 @@ internal fun KaraokeLyricText(
         val lowIdx = floor(focusChar).toInt().coerceIn(0, totalChars)
         val highIdx = ceil(focusChar).toInt().coerceIn(0, totalChars)
         val activeVisualLine = layout.getLineForOffset(lowIdx).coerceIn(0, layout.lineCount - 1)
-        for (l in 0 until activeVisualLine) {
+        val horizPad = 12f
+        val topPad = 12f
+        val bottomPad = 14f
+        if (activeVisualLine > 0) {
             clipRect(
-                left = -4f,
-                top = layout.getLineTop(l),
-                right = size.width + 4f,
-                bottom = layout.getLineBottom(l),
+                left = -horizPad,
+                top = layout.getLineTop(0) - topPad,
+                right = size.width + horizPad,
+                bottom = layout.getLineBottom(activeVisualLine - 1),
             ) {
                 this@drawWithContent.drawContent()
             }
@@ -2334,14 +2919,15 @@ internal fun KaraokeLyricText(
             lineRight
         }
         val sweepX = lowX + (highX - lowX) * (focusChar - lowIdx)
-        val lineTop = layout.getLineTop(activeVisualLine)
-        val lineBottom = layout.getLineBottom(activeVisualLine)
+        val lineTop = layout.getLineTop(activeVisualLine) - if (activeVisualLine == 0) topPad else 0f
+        val lineBottom = layout.getLineBottom(activeVisualLine) +
+            if (activeVisualLine == layout.lineCount - 1) bottomPad else 0f
         if (isRtl) {
-            clipRect(left = sweepX, top = lineTop, right = size.width + 4f, bottom = lineBottom) {
+            clipRect(left = sweepX, top = lineTop, right = size.width + horizPad, bottom = lineBottom) {
                 this@drawWithContent.drawContent()
             }
         } else {
-            clipRect(left = -4f, top = lineTop, right = sweepX, bottom = lineBottom) {
+            clipRect(left = -horizPad, top = lineTop, right = sweepX, bottom = lineBottom) {
                 this@drawWithContent.drawContent()
             }
         }
@@ -2351,7 +2937,7 @@ internal fun KaraokeLyricText(
         Box(modifier) {
             Text(
                 text = fullText,
-                style = textStyle,
+                style = baseTextStyle,
                 color = unsungColor,
                 maxLines = maxLines,
                 overflow = overflow,
@@ -2360,7 +2946,7 @@ internal fun KaraokeLyricText(
             )
             Text(
                 text = fullText,
-                style = textStyle,
+                style = sungTextStyle,
                 color = sungColor,
                 maxLines = maxLines,
                 overflow = overflow,
@@ -2436,7 +3022,7 @@ internal fun KaraokeLyricText(
             ) {
                 Text(
                     text = fullText,
-                    style = textStyle,
+                    style = baseTextStyle,
                     color = unsungColor,
                     maxLines = 1,
                     softWrap = false,
@@ -2444,7 +3030,7 @@ internal fun KaraokeLyricText(
                 )
                 Text(
                     text = fullText,
-                    style = textStyle,
+                    style = sungTextStyle,
                     color = sungColor,
                     maxLines = 1,
                     softWrap = false,
@@ -2503,38 +3089,53 @@ private fun InterludeDotsRow(
     val window = interludeState.window
     val startMs = remember(window) { ((window.startSeconds ?: 0.0) * 1000.0).toLong() }
     val endMs = remember(window) { ((window.endSeconds ?: 0.0) * 1000.0).toLong() }
-    var displayPosMs by remember(window) { mutableLongStateOf(positionMsState?.value ?: playbackPositionMs) }
+    val latestPlaybackPositionMs by rememberUpdatedState(playbackPositionMs)
+    val displayPosMsState = remember(window) { mutableLongStateOf(positionMsState?.value ?: playbackPositionMs) }
 
-    LaunchedEffect(window, playbackPositionMs, active, animatorsEnabled, positionMsState) {
-        var anchorPos = positionMsState?.value ?: playbackPositionMs
-        displayPosMs = anchorPos
-        if (!active || !animatorsEnabled || !window.active || anchorPos >= endMs) {
-            if (positionMsState != null && window.active) {
-                snapshotFlow { positionMsState.value }.collect { latest ->
-                    displayPosMs = latest.coerceAtMost(endMs)
+    LaunchedEffect(window, active, animatorsEnabled, positionMsState) {
+        var anchorPos = positionMsState?.value ?: latestPlaybackPositionMs
+        displayPosMsState.longValue = anchorPos.coerceAtMost(endMs)
+        if (!active || !animatorsEnabled || !window.active) {
+            if (window.active) {
+                snapshotFlow { positionMsState?.value ?: latestPlaybackPositionMs }.collect { latest ->
+                    displayPosMsState.longValue = latest.coerceAtMost(endMs)
                 }
             }
             return@LaunchedEffect
         }
-        var startWall = SystemClock.uptimeMillis()
-        while (isActive && displayPosMs < endMs) {
-            withFrameNanos {
-                val external = positionMsState?.value
-                if (external != null && kotlin.math.abs(external - displayPosMs) > 350L) {
-                    anchorPos = external
-                    startWall = SystemClock.uptimeMillis()
+        while (isActive) {
+            var startWall = SystemClock.uptimeMillis()
+            while (isActive && displayPosMsState.longValue < endMs) {
+                withFrameNanos {
+                    val external = positionMsState?.value ?: latestPlaybackPositionMs
+                    if (kotlin.math.abs(external - displayPosMsState.longValue) > 350L) {
+                        anchorPos = external
+                        startWall = SystemClock.uptimeMillis()
+                    }
+                    displayPosMsState.longValue = (anchorPos + (SystemClock.uptimeMillis() - startWall)).coerceAtMost(endMs)
                 }
-                displayPosMs = (anchorPos + (SystemClock.uptimeMillis() - startWall)).coerceAtMost(endMs)
             }
+            if (!isActive) break
+            val rewound = snapshotFlow { positionMsState?.value ?: latestPlaybackPositionMs }.first { it < endMs }
+            anchorPos = rewound
+            displayPosMsState.longValue = rewound.coerceAtMost(endMs)
         }
     }
 
-    val liveState = remember(displayPosMs, interludeState, active) {
-        if (!active && interludeState.dotStates.all { it == InterludeDotFillState.COMPLETE }) {
-            interludeState
-        } else {
-            val computed = interludeUiFromWindow(displayPosMs / 1000.0, window)
-            if (computed.isInterlude) computed else interludeState
+    val holdSnapshot = !interactive || (!active && interludeState.dotStates.all { it == InterludeDotFillState.COMPLETE })
+    val dotTargetsSec = remember(window, interludeState) {
+        interludeUiFromWindow((window.startSeconds ?: 0.0), window).dotTimesSeconds
+            ?: interludeState.dotTimesSeconds
+    }
+    // Only recomposes semantics at the 3 discrete stage boundaries, never per frame.
+    val semanticStage by remember(window, holdSnapshot, interludeState) {
+        derivedStateOf {
+            if (holdSnapshot) {
+                interludeState.stage
+            } else {
+                val computed = interludeUiFromWindow(displayPosMsState.longValue / 1000.0, window)
+                if (computed.isInterlude) computed.stage else interludeState.stage
+            }
         }
     }
 
@@ -2547,62 +3148,50 @@ private fun InterludeDotsRow(
     val breatheCycles = remember(breatheSpanMs) {
         max(1, (breatheSpanMs / 4000.0).roundToInt())
     }
-    val rowBreathScale = if (active && animatorsEnabled && window.active) {
-        val elapsedMs = (displayPosMs - startMs).coerceAtLeast(0L)
-        if (elapsedMs < breatheSpanMs) {
-            val cycleMs = breatheSpanMs.toFloat() / breatheCycles
-            val u = ((elapsedMs % cycleMs) / cycleMs).coerceIn(0f, 1f)
-            val swell = sin(PI * u).toFloat().coerceIn(0f, 1f).pow(1.6f)
-            1f + 0.16f * swell
-        } else {
-            1f
-        }
-    } else {
-        1f
-    }
 
     val dotSize = 14.dp * lyricScale
-    val containerLabel = stringResource(R.string.ft_interlude_progress, liveState.stage)
-    val dotLabels = listOf(
-        stringResource(R.string.ft_interlude_dot_stage_1),
-        stringResource(R.string.ft_interlude_dot_stage_2),
-        stringResource(R.string.ft_interlude_dot_stage_3),
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val rowPivotX = if (isRtl) 1f else 0f
+    val breathAmplitude by animateFloatAsState(
+        targetValue = if (active && animatorsEnabled && window.active) 1f else 0f,
+        animationSpec = if (animatorsEnabled) tween(220, easing = FlareMotion.StandardDecelerate) else snap(),
+        label = "interlude_breath_amplitude",
     )
+    val containerLabel = stringResource(R.string.ft_interlude_progress, semanticStage)
+    val dotLabel0 = stringResource(R.string.ft_interlude_dot_stage_1)
+    val dotLabel1 = stringResource(R.string.ft_interlude_dot_stage_2)
+    val dotLabel2 = stringResource(R.string.ft_interlude_dot_stage_3)
+    val dotLabels = remember(dotLabel0, dotLabel1, dotLabel2) { listOf(dotLabel0, dotLabel1, dotLabel2) }
 
     Row(
         Modifier.padding(vertical = 6.dp)
             .graphicsLayer {
+                val amp = breathAmplitude
+                val rowBreathScale = if (amp > 0.001f && window.active) {
+                    val elapsedMs = (displayPosMsState.longValue - startMs).coerceAtLeast(0L)
+                    if (elapsedMs < breatheSpanMs) {
+                        val cycleMs = breatheSpanMs.toFloat() / breatheCycles
+                        val u = ((elapsedMs % cycleMs) / cycleMs).coerceIn(0f, 1f)
+                        val swell = sin(PI * u).toFloat().coerceIn(0f, 1f).pow(1.6f)
+                        1f + 0.16f * swell * amp
+                    } else {
+                        1f
+                    }
+                } else {
+                    1f
+                }
                 scaleX = rowBreathScale
                 scaleY = rowBreathScale
-                transformOrigin = TransformOrigin(0f, 0.5f)
+                transformOrigin = TransformOrigin(rowPivotX, 0.5f)
             }
             .then(if (interactive) Modifier.testTag("player_interlude_dots") else Modifier)
             .semantics { if (interactive) contentDescription = containerLabel },
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(26.dp * lyricScale),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         repeat(3) { index ->
-            val dotState = liveState.dotStates.getOrElse(index) { InterludeDotFillState.PENDING }
-            val dotFill = liveState.dotFills.getOrElse(index) { 0f }.coerceIn(0f, 1f)
-            val easedFill = InterludeDotFillEasing.transform(dotFill)
-            val targetSec = liveState.dotTimesSeconds?.getOrNull(index)
-
-            // Keep ringed dot aesthetic while adopting Apple's smooth fill curve without 1s per-dot flicker.
-            val fillAlpha = when (dotState) {
-                InterludeDotFillState.PENDING -> 0.06f
-                InterludeDotFillState.FILLING -> 0.24f + 0.76f * easedFill
-                InterludeDotFillState.COMPLETE -> 1.0f
-            }
-            val borderAlpha = when (dotState) {
-                InterludeDotFillState.PENDING -> 0.30f
-                InterludeDotFillState.FILLING -> 0.50f + 0.46f * easedFill
-                InterludeDotFillState.COMPLETE -> 0.96f
-            }
-            val glowAlpha = when (dotState) {
-                InterludeDotFillState.PENDING -> 0f
-                InterludeDotFillState.FILLING -> 0.26f * easedFill
-                InterludeDotFillState.COMPLETE -> 0.32f
-            }
+            val targetSec = dotTargetsSec?.getOrNull(index)
+            val dotCompleted = semanticStage > index
 
             Box(
                 Modifier.size(dotSize),
@@ -2611,24 +3200,65 @@ private fun InterludeDotsRow(
                 Box(
                     Modifier.requiredSize(38.dp)
                         .then(if (interactive) Modifier.testTag("interlude_dot_$index") else Modifier)
-                        .drawBehind {
-                            if (glowAlpha > 0.01f) {
-                                val dotRadiusPx = dotSize.toPx() * 0.5f
-                                val haloRadius = dotRadiusPx * if (dotState == InterludeDotFillState.COMPLETE) {
-                                    1.58f
+                        .drawWithCache {
+                            val dotRadiusPx = dotSize.toPx() * 0.5f
+                            val borderStrokePx = 1.25.dp.toPx()
+                            val borderRadiusPx = (dotRadiusPx - borderStrokePx * 0.5f).coerceAtLeast(0f)
+                            val borderStroke = androidx.compose.ui.graphics.drawscope.Stroke(width = borderStrokePx)
+                            val maxHaloRadius = dotRadiusPx * 1.58f
+                            val dotCenter = Offset(size.width * 0.5f, size.height * 0.5f)
+                            val haloBrush = Brush.radialGradient(
+                                0f to Color.White,
+                                0.52f to Color.White.copy(alpha = 0.35f),
+                                1f to Color.Transparent,
+                                center = dotCenter,
+                                radius = maxHaloRadius,
+                            )
+                            onDrawBehind {
+                                val live = if (holdSnapshot) {
+                                    interludeState
                                 } else {
-                                    1.36f + 0.22f * easedFill
+                                    val computed = interludeUiFromWindow(displayPosMsState.longValue / 1000.0, window)
+                                    if (computed.isInterlude) computed else interludeState
+                                }
+                                val dotState = live.dotStates.getOrElse(index) { InterludeDotFillState.PENDING }
+                                val dotFill = live.dotFills.getOrElse(index) { 0f }.coerceIn(0f, 1f)
+                                val easedFill = InterludeDotFillEasing.transform(dotFill)
+                                val fillAlpha = when (dotState) {
+                                    InterludeDotFillState.PENDING -> 0.06f
+                                    InterludeDotFillState.FILLING -> 0.24f + 0.76f * easedFill
+                                    InterludeDotFillState.COMPLETE -> 1.0f
+                                }
+                                val borderAlpha = when (dotState) {
+                                    InterludeDotFillState.PENDING -> 0.30f
+                                    InterludeDotFillState.FILLING -> 0.50f + 0.46f * easedFill
+                                    InterludeDotFillState.COMPLETE -> 0.96f
+                                }
+                                val glowAlpha = when (dotState) {
+                                    InterludeDotFillState.PENDING -> 0f
+                                    InterludeDotFillState.FILLING -> 0.26f * easedFill
+                                    InterludeDotFillState.COMPLETE -> 0.32f
+                                }
+                                if (glowAlpha > 0.01f) {
+                                    val haloRadius = dotRadiusPx * if (dotState == InterludeDotFillState.COMPLETE) {
+                                        1.58f
+                                    } else {
+                                        1.36f + 0.22f * easedFill
+                                    }
+                                    drawCircle(
+                                        brush = haloBrush,
+                                        radius = haloRadius,
+                                        alpha = glowAlpha,
+                                    )
                                 }
                                 drawCircle(
-                                    brush = Brush.radialGradient(
-                                        colors = listOf(
-                                            Color.White.copy(alpha = glowAlpha),
-                                            Color.White.copy(alpha = glowAlpha * 0.35f),
-                                            Color.White.copy(alpha = 0f),
-                                        ),
-                                        radius = haloRadius,
-                                    ),
-                                    radius = haloRadius,
+                                    color = Color.White.copy(alpha = fillAlpha),
+                                    radius = dotRadiusPx,
+                                )
+                                drawCircle(
+                                    color = Color.White.copy(alpha = borderAlpha),
+                                    radius = borderRadiusPx,
+                                    style = borderStroke,
                                 )
                             }
                         }
@@ -2643,18 +3273,10 @@ private fun InterludeDotsRow(
                         .semantics {
                             if (interactive) {
                                 contentDescription = dotLabels[index]
-                                selected = dotState == InterludeDotFillState.COMPLETE
+                                selected = dotCompleted
                             }
                         },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        Modifier.size(dotSize)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = fillAlpha))
-                            .border(1.25.dp, Color.White.copy(alpha = borderAlpha), CircleShape),
-                    )
-                }
+                )
             }
         }
     }
@@ -2691,7 +3313,12 @@ private fun ClassicTranslationButton(
         UnifiedTranslationButtonMode.TOGGLE -> stringResource(R.string.ft_translate_lyrics)
         UnifiedTranslationButtonMode.HIDDEN -> ""
     }
-    val breatheProgress = if (mode == UnifiedTranslationButtonMode.LOADING) {
+    val breatheWeight by animateFloatAsState(
+        targetValue = if (mode == UnifiedTranslationButtonMode.LOADING) 1f else 0f,
+        animationSpec = tween(220, easing = FlareMotion.StandardDecelerate),
+        label = "translationLoadingBreatheWeight",
+    )
+    val breatheProgress = if (mode == UnifiedTranslationButtonMode.LOADING || breatheWeight > 0.001f) {
         val transition = rememberInfiniteTransition(label = "translationLoadingBreathe")
         transition.animateFloat(
             initialValue = 0f,
@@ -2705,14 +3332,14 @@ private fun ClassicTranslationButton(
     } else {
         1f
     }
-    val iconModifier = if (mode == UnifiedTranslationButtonMode.LOADING) {
-        val breatheAlpha = 0.36f + 0.58f * breatheProgress
-        val breatheScale = 0.94f + 0.06f * breatheProgress
+    val iconModifier = if (breatheWeight > 0.001f) {
         Modifier
             .graphicsLayer {
-                alpha = breatheAlpha
-                scaleX = breatheScale
-                scaleY = breatheScale
+                val w = breatheWeight
+                alpha = lerp(1f, 0.36f + 0.58f * breatheProgress, w)
+                val s = lerp(1f, 0.94f + 0.06f * breatheProgress, w)
+                scaleX = s
+                scaleY = s
             }
             .testTag("player_translate_button")
     } else {
@@ -2747,20 +3374,30 @@ private fun ClassicTranslationButton(
             buttonSize = buttonSize,
             modifier = iconModifier,
         )
-        if (mode == UnifiedTranslationButtonMode.FAILED_RETRY || mode == UnifiedTranslationButtonMode.FAILED_READONLY) {
+        AnimatedVisibility(
+            visible = mode == UnifiedTranslationButtonMode.FAILED_RETRY || mode == UnifiedTranslationButtonMode.FAILED_READONLY,
+            enter = fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
+                scaleIn(tween(200, easing = FlareMotion.StandardDecelerate), initialScale = 0.7f),
+            exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.7f),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 7.dp * controlScale, end = 7.dp * controlScale),
+            label = "translate_failed_badge_visibility",
+        ) {
             TranslationFailedExclamationBadge(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 7.dp, end = 7.dp)
-                    .testTag("player_translate_failed_badge"),
+                badgeSize = 10.dp * controlScale,
+                modifier = Modifier.testTag("player_translate_failed_badge"),
             )
         }
     }
 }
 
 @Composable
-private fun TranslationFailedExclamationBadge(modifier: Modifier = Modifier) {
-    Canvas(modifier.size(10.dp)) {
+private fun TranslationFailedExclamationBadge(
+    badgeSize: Dp = 10.dp,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier.size(badgeSize)) {
         val radius = size.minDimension * 0.5f
         val cx = size.width * 0.5f
         drawCircle(
@@ -2789,35 +3426,15 @@ private fun TranslationFailedExclamationBadge(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun ClassicLyricsEmptyPlaceholder(song: Song) {
-    Column(
-        Modifier.padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Icon(ClientIcons.Lyrics, null, Modifier.size(28.dp), tint = FlareTokens.ClassicVibrantSecondary)
-        Text(
-            stringResource(R.string.ft_lyrics),
-            style = MaterialTheme.typography.titleMedium,
-            color = FlareTokens.ClassicVibrantPrimary,
-        )
-        Text(
-            stringResource(R.string.ft_lyrics_unavailable),
-            style = MaterialTheme.typography.bodyMedium,
-            color = FlareTokens.ClassicVibrantSecondary,
-            textAlign = TextAlign.Center,
-        )
-        if (song.album.isNotBlank()) {
-            Text(
-                "${song.title} · ${song.album}",
-                style = MaterialTheme.typography.labelMedium,
-                color = FlareTokens.ClassicVibrantTertiary,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
+private fun ClassicLyricsEmptyPlaceholder(twoColumns: Boolean) {
+    Text(
+        stringResource(R.string.ft_lyrics_unavailable),
+        style = MaterialTheme.typography.titleLarge.copy(fontSize = if (twoColumns) 24.sp else 20.sp),
+        fontWeight = FontWeight.SemiBold,
+        color = FlareTokens.ClassicVibrantPrimary,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.padding(24.dp),
+    )
 }
 
 @Composable
@@ -2895,18 +3512,26 @@ private fun ClassicPlayerTransportPanel(
     val duration = state.durationMs.coerceAtLeast(0)
 
     Column(modifier) {
-        if (state.failed) {
-            Text(
-                stringResource(R.string.ft_playback_error),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color(0xFFFCA5A5),
-                modifier = Modifier.padding(top = 10.dp),
-            )
-            TextButton(
-                onClick = actions::retryPlayback,
-                colors = ButtonDefaults.textButtonColors(contentColor = FlareTokens.ClassicIconActive),
-                modifier = Modifier.heightIn(min = 48.dp).testTag("playback_retry"),
-            ) { Text(stringResource(R.string.ft_retry)) }
+        AnimatedVisibility(
+            visible = state.failed,
+            enter = fadeIn(tween(200, easing = FlareMotion.StandardDecelerate)) +
+                expandVertically(tween(220, easing = FlareMotion.StandardDecelerate)),
+            exit = fadeOut(tween(150)) + shrinkVertically(tween(180, easing = FlareMotion.StandardDecelerate)),
+            label = "playback_error_banner",
+        ) {
+            Column {
+                Text(
+                    stringResource(R.string.ft_playback_error),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFFCA5A5),
+                    modifier = Modifier.padding(top = 10.dp),
+                )
+                TextButton(
+                    onClick = actions::retryPlayback,
+                    colors = ButtonDefaults.textButtonColors(contentColor = FlareTokens.ClassicIconActive),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("playback_retry"),
+                ) { Text(stringResource(R.string.ft_retry)) }
+            }
         }
 
         ClassicPlayerTimelineRow(
@@ -2941,23 +3566,43 @@ private fun ClassicPlayerTimelineRow(
 ) {
     var dragging by remember(songId) { mutableStateOf<Float?>(null) }
     var pendingSeekMs by remember(songId) { mutableStateOf<Long?>(null) }
-    val livePositionMs by rememberPlaybackPositionMsState(positionMs)
+    var pendingSeekOriginMs by remember(songId) { mutableLongStateOf(0L) }
+    var pendingSeekNonce by remember(songId) { mutableIntStateOf(0) }
+    val livePositionMsState = rememberPlaybackPositionMsState(positionMs)
     LaunchedEffect(duration) {
         if (duration <= 0) {
             dragging = null
             pendingSeekMs = null
         }
     }
-    LaunchedEffect(pendingSeekMs) {
+    LaunchedEffect(pendingSeekMs, pendingSeekNonce) {
         val target = pendingSeekMs ?: return@LaunchedEffect
-        withTimeoutOrNull(1200L) {
-            snapshotFlow { livePositionMs }.first { kotlin.math.abs(it - target) <= 750L }
+        val origin = pendingSeekOriginMs
+        val delta = abs(origin - target)
+        val shortSeek = delta <= 750L
+        val shortTolerance = minOf(180L, (delta / 2L).coerceAtLeast(60L))
+        withTimeoutOrNull(if (shortSeek) 650L else 1200L) {
+            snapshotFlow { livePositionMsState.value }.first { live ->
+                if (shortSeek) {
+                    live != origin && abs(live - target) <= shortTolerance
+                } else {
+                    abs(live - target) <= 750L
+                }
+            }
         }
         if (pendingSeekMs == target) {
             pendingSeekMs = null
         }
     }
-    val position = (dragging?.toLong() ?: pendingSeekMs ?: livePositionMs).coerceIn(0, duration)
+    val displaySec by remember(songId, duration, livePositionMsState) {
+        derivedStateOf {
+            val pos = (dragging?.toLong() ?: pendingSeekMs ?: livePositionMsState.value).coerceIn(0, duration)
+            pos / 1000L
+        }
+    }
+    val valueProvider = remember(songId, duration, livePositionMsState) {
+        { (dragging?.toLong() ?: pendingSeekMs ?: livePositionMsState.value).coerceIn(0, duration).toFloat() }
+    }
     // Inline left-time / streamlined dotless track / right-time matching web classic-controls__timeline
     val timeStyle = MaterialTheme.typography.labelMedium.copy(
         fontSize = 12.sp * controlScale,
@@ -2969,19 +3614,22 @@ private fun ClassicPlayerTimelineRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp * controlScale),
     ) {
-        Text(playerTime(position), style = timeStyle, color = FlareTokens.ClassicTime)
+        Text(playerTime(displaySec * 1000L), style = timeStyle, color = FlareTokens.ClassicTime)
         StreamlinedTrackBar(
-            value = position.toFloat(),
+            valueProvider = valueProvider,
             range = 0f..duration.coerceAtLeast(1).toFloat(),
             enabled = duration > 0,
             description = stringResource(R.string.ft_seek_position),
             onChange = { dragging = it },
             onFinished = { target ->
                 val clamped = target.toLong().coerceIn(0, duration)
+                pendingSeekOriginMs = livePositionMsState.value
                 pendingSeekMs = clamped
+                pendingSeekNonce++
                 dragging = null
                 onSeekTo(clamped)
             },
+            onCancel = { dragging = null },
             controlScale = controlScale,
             modifier = Modifier.weight(1f).testTag("player_seek"),
         )
@@ -3094,12 +3742,6 @@ private fun ClassicTransportRow(
     val nextMode = nextPlaybackMode(mode)
     val modeDescription = stringResource(playbackModeLabelRes(mode))
     val nextModeDescription = stringResource(playbackModeLabelRes(nextMode))
-    val modeIcon = when (mode) {
-        ClassicPlaybackMode.SEQUENCE -> ClientIcons.Sequence
-        ClassicPlaybackMode.LOOP -> ClientIcons.Repeat
-        ClassicPlaybackMode.SINGLE -> ClientIcons.RepeatOne
-        ClassicPlaybackMode.RANDOM -> ClientIcons.Shuffle
-    }
 
     val rowHeight = if (compact) ClassicCompactTransportHeight else ClassicTransportHeight * controlScale
     val playButtonSize = if (compact) 56.dp else (64.dp * controlScale).coerceAtLeast(56.dp)
@@ -3115,6 +3757,17 @@ private fun ClassicTransportRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val modeActive = mode != ClassicPlaybackMode.SEQUENCE
+        val modeTint by animateColorAsState(
+            targetValue = if (modeActive) FlareTokens.ClassicIconActive else FlareTokens.ClassicIcon,
+            animationSpec = tween(180, easing = FlareMotion.StandardDecelerate),
+            label = "player_mode_tint",
+        )
+        val modeDotProgress by animateFloatAsState(
+            targetValue = if (modeActive) 1f else 0f,
+            animationSpec = spring(dampingRatio = 0.75f, stiffness = 460f),
+            label = "player_mode_dot",
+        )
         EdgeSlotIconButton(
             slotWidth = edgeSlotWidth,
             slotHeight = edgeTouchSize,
@@ -3125,17 +3778,45 @@ private fun ClassicTransportRow(
                 listeningInteractions?.feedback?.invoke(nextModeDescription)
             },
             contentDescription = modeDescription,
-            selected = mode != ClassicPlaybackMode.SEQUENCE,
+            selected = modeActive,
             modifier = Modifier.testTag("player_mode")
                 .semantics {
                     stateDescription = modeDescription
                     contentDescription = modeDescription
                 },
         ) {
-            Icon(
-                modeIcon, null, Modifier.size(sideIconSize),
-                tint = if (mode != ClassicPlaybackMode.SEQUENCE) FlareTokens.ClassicIconActive else FlareTokens.ClassicIcon,
-            )
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                AnimatedContent(
+                    targetState = mode,
+                    transitionSpec = {
+                        (scaleIn(spring(dampingRatio = 0.74f, stiffness = 500f), initialScale = 0.76f) +
+                            fadeIn(tween(150))) togetherWith
+                            (scaleOut(tween(120), targetScale = 0.82f) + fadeOut(tween(120)))
+                    },
+                    label = "player_mode_icon",
+                ) { currentMode ->
+                    val icon = when (currentMode) {
+                        ClassicPlaybackMode.SEQUENCE -> ClientIcons.Sequence
+                        ClassicPlaybackMode.LOOP -> ClientIcons.Repeat
+                        ClassicPlaybackMode.SINGLE -> ClientIcons.RepeatOne
+                        ClassicPlaybackMode.RANDOM -> ClientIcons.Shuffle
+                    }
+                    Icon(icon, null, Modifier.size(sideIconSize), tint = modeTint)
+                }
+                if (modeDotProgress > 0.01f) {
+                    Box(
+                        Modifier.align(Alignment.BottomCenter)
+                            .padding(bottom = 6.dp)
+                            .graphicsLayer {
+                                alpha = modeDotProgress
+                                scaleX = modeDotProgress
+                                scaleY = modeDotProgress
+                            }
+                            .size(4.dp)
+                            .background(FlareTokens.ClassicIconActive, CircleShape),
+                    )
+                }
+            }
         }
         val livePositionMsState = rememberPlaybackPositionMsState(state.positionMs)
         val pastRestartThreshold by remember(livePositionMsState) {
@@ -3155,28 +3836,51 @@ private fun ClassicTransportRow(
             modifier = Modifier.testTag("player_previous"),
         )
         // Web classic player: pure solid rounded play/pause glyph without heavy circular background
+        val playInteraction = remember { MutableInteractionSource() }
+        val activePlayGlyphSize by animateDpAsState(
+            targetValue = if (state.buffering) (28.dp * controlScale) else playIconSize,
+            animationSpec = tween(180, easing = FlareMotion.StandardDecelerate),
+            label = "player_play_glyph_size",
+        )
         IconButton(
             onClick = actions::togglePlay,
-            modifier = Modifier.size(playButtonSize).testTag("player_play")
+            interactionSource = playInteraction,
+            modifier = Modifier
+                .size(playButtonSize)
+                .flarePressScale(interactionSource = playInteraction, pressedScale = 0.90f)
+                .testTag("player_play")
                 .semantics { stateDescription = playState },
         ) {
-            if (state.buffering) {
-                Box(contentAlignment = Alignment.Center) {
+            Box(contentAlignment = Alignment.Center) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = state.buffering,
+                    enter = fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
+                        scaleIn(tween(200, easing = FlareMotion.StandardDecelerate), initialScale = 0.84f),
+                    exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.88f),
+                    label = "player_buffering_ring",
+                ) {
                     CircularProgressIndicator(
-                        Modifier.size(44.dp * controlScale), strokeWidth = 2.dp,
+                        Modifier.size(44.dp * controlScale),
+                        strokeWidth = 2.dp,
                         color = Color.White.copy(alpha = 0.45f),
                     )
+                }
+                AnimatedContent(
+                    targetState = playing,
+                    transitionSpec = {
+                        (scaleIn(tween(180, easing = FlareMotion.StandardDecelerate), initialScale = 0.80f) +
+                            fadeIn(tween(160))) togetherWith
+                            (scaleOut(tween(130), targetScale = 0.82f) + fadeOut(tween(120)))
+                    },
+                    label = "player_play_pause_glyph",
+                ) { isPlaying ->
                     Icon(
-                        ClientIcons.Pause, stringResource(R.string.ft_pause),
-                        modifier = Modifier.size(28.dp * controlScale), tint = FlareTokens.ClassicPlayGlyph,
+                        if (isPlaying) ClientIcons.Pause else ClientIcons.Play,
+                        stringResource(if (isPlaying) R.string.ft_pause else R.string.ft_play),
+                        modifier = Modifier.size(activePlayGlyphSize),
+                        tint = FlareTokens.ClassicPlayGlyph,
                     )
                 }
-            } else {
-                Icon(
-                    if (playing) ClientIcons.Pause else ClientIcons.Play,
-                    stringResource(if (playing) R.string.ft_pause else R.string.ft_play),
-                    modifier = Modifier.size(playIconSize), tint = FlareTokens.ClassicPlayGlyph,
-                )
             }
         }
         ClassicGlyphButton(
@@ -3221,7 +3925,7 @@ private fun PlayerMoreMenu(
         slotHeight = touchSize,
         touchSize = touchSize,
         enabled = interactionEnabled && listeningInteractions != null,
-        onClick = { listeningInteractions?.song(song) },
+        onClick = { listeningInteractions?.songInContext?.invoke(song, SongMenuSource.Player) },
         contentDescription = stringResource(R.string.ft_listening_song_actions),
         modifier = Modifier.testTag("player_more"),
     ) {
@@ -3249,6 +3953,7 @@ private fun EdgeSlotIconButton(
     selected: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = Modifier.size(width = slotWidth, height = slotHeight),
         contentAlignment = Alignment.Center,
@@ -3256,8 +3961,11 @@ private fun EdgeSlotIconButton(
         Box(
             modifier = modifier
                 .requiredSize(touchSize)
+                .flarePressScale(enabled = enabled, pressedScale = 0.92f, interactionSource = interactionSource)
                 .clip(CircleShape)
                 .clickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.foundation.LocalIndication.current,
                     enabled = enabled,
                     role = Role.Button,
                     onClickLabel = contentDescription,
@@ -3284,40 +3992,64 @@ private fun ClassicGlyphButton(
     iconSize: Dp = 22.dp,
     buttonSize: Dp = 48.dp,
 ) {
-    val contentTint = when {
-        !enabled -> Color.White.copy(alpha = 0.25f)
-        selected -> FlareTokens.ClassicIconActive
-        else -> FlareTokens.ClassicIcon
-    }
+    val contentTint by animateColorAsState(
+        targetValue = when {
+            !enabled -> Color.White.copy(alpha = 0.25f)
+            selected -> FlareTokens.ClassicIconActive
+            else -> FlareTokens.ClassicIcon
+        },
+        animationSpec = tween(180, easing = FlareMotion.StandardDecelerate),
+        label = "classic_glyph_tint",
+    )
+    val selectedDotProgress by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = 460f),
+        label = "classic_glyph_dot",
+    )
     if (!interactive) {
         Box(
             modifier = modifier.size(buttonSize).semantics { this.selected = selected },
             contentAlignment = Alignment.Center,
         ) {
             Icon(icon, description, Modifier.size(iconSize), tint = contentTint)
-            if (selected) {
+            if (selectedDotProgress > 0.01f) {
                 Box(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp)
+                        .graphicsLayer {
+                            alpha = selectedDotProgress
+                            scaleX = selectedDotProgress
+                            scaleY = selectedDotProgress
+                        }
                         .size(4.dp).background(FlareTokens.ClassicIconActive, CircleShape),
                 )
             }
         }
         return
     }
+    val interactionSource = remember { MutableInteractionSource() }
     IconButton(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.size(buttonSize).semantics { this.selected = selected },
+        interactionSource = interactionSource,
+        modifier = modifier
+            .size(buttonSize)
+            .flarePressScale(enabled = enabled, pressedScale = 0.92f, interactionSource = interactionSource)
+            .semantics { this.selected = selected },
         colors = IconButtonDefaults.iconButtonColors(
-            contentColor = if (selected) FlareTokens.ClassicIconActive else FlareTokens.ClassicIcon,
+            contentColor = contentTint,
             disabledContentColor = Color.White.copy(alpha = 0.25f),
         ),
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Icon(icon, description, Modifier.size(iconSize))
-            if (selected) {
+            if (selectedDotProgress > 0.01f) {
                 Box(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 7.dp)
+                        .graphicsLayer {
+                            alpha = selectedDotProgress
+                            scaleX = selectedDotProgress
+                            scaleY = selectedDotProgress
+                        }
                         .size(4.dp).background(FlareTokens.ClassicIconActive, CircleShape),
                 )
             }
@@ -3327,34 +4059,42 @@ private fun ClassicGlyphButton(
 
 /**
  * Streamlined dotless track bar modeled after Apple Music classic controls:
- * 6dp resting height -> 9dp while scrubbing (proportionally scaled on larger screens),
+ * 6dp resting height -> 9dp immediately on touch-down & while scrubbing (proportionally scaled),
  * 48dp touch height, full semantics SetProgress support.
  */
 @Composable
 private fun StreamlinedTrackBar(
-    value: Float,
+    valueProvider: () -> Float,
     range: ClosedFloatingPointRange<Float>,
     enabled: Boolean,
     description: String,
     onChange: (Float) -> Unit,
     onFinished: (Float) -> Unit,
+    onCancel: () -> Unit = {},
     modifier: Modifier = Modifier,
     controlScale: Float = 1f,
 ) {
     val span = (range.endInclusive - range.start).coerceAtLeast(1e-4f)
-    val clamped = value.coerceIn(range.start, range.endInclusive)
-    val fraction = ((clamped - range.start) / span).coerceIn(0f, 1f)
     var trackWidthPx by remember { mutableFloatStateOf(1f) }
-    var activeDrag by remember { mutableStateOf(false) }
-    var latestValue by remember { mutableFloatStateOf(clamped) }
+    var activePress by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
     val restingHeight = 6.dp * controlScale
     val dragHeight = 9.dp * controlScale
-    val trackHeight by animateDpAsState(if (activeDrag) dragHeight else restingHeight, tween(160), label = "track_height")
+    val trackHeight by animateDpAsState(
+        targetValue = if (activePress) dragHeight else restingHeight,
+        animationSpec = tween(150, easing = FlareMotion.StandardDecelerate),
+        label = "track_height",
+    )
+    val latestRange by rememberUpdatedState(range)
+    val latestOnChange by rememberUpdatedState(onChange)
+    val latestOnFinished by rememberUpdatedState(onFinished)
+    val latestOnCancel by rememberUpdatedState(onCancel)
 
     fun valueForOffset(x: Float): Float {
+        val currentRange = latestRange
+        val currentSpan = (currentRange.endInclusive - currentRange.start).coerceAtLeast(1e-4f)
         val ratio = (x / trackWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-        return range.start + ratio * span
+        return currentRange.start + ratio * currentSpan
     }
 
     Box(
@@ -3373,38 +4113,64 @@ private fun StreamlinedTrackBar(
             }
             .then(
                 if (enabled) {
-                    Modifier
-                        .pointerInput(range) {
-                            detectTapGestures { offset ->
-                                val next = valueForOffset(offset.x)
-                                onChange(next)
-                                onFinished(next)
+                    Modifier.pointerInput(Unit) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startPos = down.position
+                            var dragging = false
+                            var finished = false
+                            var lastValue = valueForOffset(startPos.x)
+                            activePress = true
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        activePress = false
+                                        finished = true
+                                        if (dragging) {
+                                            change.consume()
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            latestOnFinished(lastValue)
+                                        } else if (!change.isConsumed) {
+                                            change.consume()
+                                            val tapValue = valueForOffset(change.position.x)
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            latestOnChange(tapValue)
+                                            latestOnFinished(tapValue)
+                                        }
+                                        break
+                                    }
+                                    val totalDx = change.position.x - startPos.x
+                                    val totalDy = change.position.y - startPos.y
+                                    if (!dragging) {
+                                        if (hypot(totalDx, totalDy) > touchSlop) {
+                                            if (abs(totalDx) >= abs(totalDy)) {
+                                                dragging = true
+                                                change.consume()
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                lastValue = valueForOffset(change.position.x)
+                                                latestOnChange(lastValue)
+                                            } else {
+                                                activePress = false
+                                                break
+                                            }
+                                        }
+                                    } else {
+                                        change.consume()
+                                        lastValue = valueForOffset(change.position.x)
+                                        latestOnChange(lastValue)
+                                    }
+                                }
+                            } finally {
+                                activePress = false
+                                if (dragging && !finished) {
+                                    latestOnCancel()
+                                }
                             }
                         }
-                        .pointerInput(range) {
-                            detectHorizontalDragGestures(
-                                onDragStart = { offset ->
-                                    activeDrag = true
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    latestValue = valueForOffset(offset.x)
-                                    onChange(latestValue)
-                                },
-                                onHorizontalDrag = { change, _ ->
-                                    change.consume()
-                                    latestValue = valueForOffset(change.position.x)
-                                    onChange(latestValue)
-                                },
-                                onDragEnd = {
-                                    activeDrag = false
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onFinished(latestValue)
-                                },
-                                onDragCancel = {
-                                    activeDrag = false
-                                    onFinished(latestValue)
-                                },
-                            )
-                        }
+                    }
                 } else Modifier,
             ),
         contentAlignment = Alignment.Center,
@@ -3412,6 +4178,8 @@ private fun StreamlinedTrackBar(
         val activeColor = if (enabled) FlareTokens.ClassicTrackActive else FlareTokens.ClassicTrackActive.copy(alpha = 0.35f)
         Box(
             Modifier.fillMaxWidth().height(trackHeight).drawBehind {
+                val clamped = valueProvider().coerceIn(range.start, range.endInclusive)
+                val fraction = ((clamped - range.start) / span).coerceIn(0f, 1f)
                 val radius = size.height / 2f
                 val corner = CornerRadius(radius, radius)
                 drawRoundRect(
@@ -3689,6 +4457,10 @@ private object PreblurredCoverCache {
     fun put(key: String, bmp: ImageBitmap) = synchronized(cache) { cache.put(key, bmp) }
 }
 
+private val PreblurredCoverInFlight = ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
+
+private fun preblurredCoverKey(cover: String, targetSize: Int, radius: Int) = "$cover|$targetSize|$radius"
+
 internal suspend fun loadPreblurredCoverBitmap(
     context: Context,
     coverUrl: String?,
@@ -3698,25 +4470,45 @@ internal suspend fun loadPreblurredCoverBitmap(
 ): ImageBitmap? {
     val cover = coverUrl?.trim().orEmpty()
     if (cover.isBlank() || imageLoader == null) return null
-    val cacheKey = "$cover|$targetSize|$radius"
-    PreblurredCoverCache.get(cacheKey)?.let { return it }
-    return try {
-        val request = ImageRequest.Builder(context)
-            .data(cover)
-            .size(targetSize)
-            .allowHardware(false)
-            .build()
-        val result = imageLoader.execute(request)
-        val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return null
-        val out = withContext(Dispatchers.Default) {
-            stackBlurScaledCover(bmp, targetSize = targetSize, radius = radius).asImageBitmap()
+    val cacheKey = preblurredCoverKey(cover, targetSize, radius)
+    while (true) {
+        PreblurredCoverCache.get(cacheKey)?.let { return it }
+        val created = CompletableDeferred<ImageBitmap?>()
+        val existing = PreblurredCoverInFlight.putIfAbsent(cacheKey, created)
+        if (existing != null) {
+            try {
+                return existing.await()
+            } catch (_: CancellationException) {
+                // Only rethrow if THIS waiter was cancelled; if the leader was cancelled, loop to take over.
+                currentCoroutineContext().ensureActive()
+                continue
+            }
         }
-        PreblurredCoverCache.put(cacheKey, out)
-        out
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Throwable) {
-        null
+        val loaded = try {
+            val request = ImageRequest.Builder(context)
+                .data(cover)
+                .size(targetSize)
+                .allowHardware(false)
+                .build()
+            val result = imageLoader.execute(request)
+            val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap
+            if (bmp != null) {
+                withContext(Dispatchers.Default) {
+                    stackBlurScaledCover(bmp, targetSize = targetSize, radius = radius).asImageBitmap()
+                }.also { PreblurredCoverCache.put(cacheKey, it) }
+            } else {
+                null
+            }
+        } catch (cancelled: CancellationException) {
+            PreblurredCoverInFlight.remove(cacheKey, created)
+            created.cancel(cancelled)
+            throw cancelled
+        } catch (_: Throwable) {
+            null
+        }
+        PreblurredCoverInFlight.remove(cacheKey, created)
+        created.complete(loaded)
+        return loaded
     }
 }
 
@@ -3730,7 +4522,12 @@ internal fun PreblurredCoverBackdrop(
     radius: Int = 10,
 ) {
     val context = LocalContext.current
-    val blurred by produceState<ImageBitmap?>(null, coverUrl, imageLoader, targetSize, radius) {
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
+    val blurred by produceState(
+        initialValue = if (imageLoader == null || coverUrl.isNullOrBlank()) null
+        else PreblurredCoverCache.get(preblurredCoverKey(coverUrl.trim(), targetSize, radius)),
+        coverUrl, imageLoader, targetSize, radius,
+    ) {
         value = loadPreblurredCoverBitmap(
             context = context,
             coverUrl = coverUrl,
@@ -3739,15 +4536,22 @@ internal fun PreblurredCoverBackdrop(
             radius = radius,
         )
     }
-    blurred?.let { bmp ->
-        Image(
-            bitmap = bmp,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            filterQuality = FilterQuality.Medium,
-            alpha = alpha,
-            modifier = modifier,
-        )
+    Crossfade(
+        targetState = blurred,
+        animationSpec = if (animatorsEnabled) tween(280, easing = FlareMotion.StandardDecelerate) else snap(),
+        modifier = modifier,
+        label = "preblurred_cover_backdrop",
+    ) { bmp ->
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.Medium,
+                alpha = alpha,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 
@@ -3758,11 +4562,42 @@ private data class CachedClassicBackdrop(
 
 private object ClassicBackdropCache {
     private val cache = LruCache<String, CachedClassicBackdrop>(8)
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<CachedClassicBackdrop?>>()
+
     fun get(coverUrl: String): CachedClassicBackdrop? =
         if (coverUrl.isBlank()) null else synchronized(cache) { cache.get(coverUrl) }
 
     fun put(coverUrl: String, entry: CachedClassicBackdrop) {
         if (coverUrl.isNotBlank()) synchronized(cache) { cache.put(coverUrl, entry) }
+    }
+
+    suspend fun getOrLoad(coverUrl: String, loader: suspend () -> CachedClassicBackdrop?): CachedClassicBackdrop? {
+        if (coverUrl.isBlank()) return null
+        while (true) {
+            get(coverUrl)?.let { return it }
+            val created = CompletableDeferred<CachedClassicBackdrop?>()
+            val existing = inFlight.putIfAbsent(coverUrl, created)
+            if (existing != null) {
+                try {
+                    return existing.await()
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    continue
+                }
+            }
+            val result = try {
+                loader()?.also { put(coverUrl, it) }
+            } catch (cancelled: CancellationException) {
+                inFlight.remove(coverUrl, created)
+                created.cancel(cancelled)
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            }
+            inFlight.remove(coverUrl, created)
+            created.complete(result)
+            return result
+        }
     }
 }
 
@@ -3781,93 +4616,113 @@ internal suspend fun prewarmClassicPlayerBackdrop(
             imageLoader = imageLoader,
         ),
     )
-    if (ClassicBackdropCache.get(cover) != null) return
-    try {
+    ClassicBackdropCache.getOrLoad(cover) {
         val request = ImageRequest.Builder(context)
             .data(cover)
             .size(96)
             .allowHardware(false)
             .build()
         val result = imageLoader.execute(request)
-        val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return
+        val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return@getOrLoad null
         val extracted = extractBackdropPalette(bmp)
         val blurred = createBlurredBackdropBitmap(bmp, extracted)
-        ClassicBackdropCache.put(
-            cover,
-            CachedClassicBackdrop(extracted, BackdropArtworkState(cover, blurred)),
-        )
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Throwable) {
+        CachedClassicBackdrop(extracted, BackdropArtworkState(cover, blurred))
     }
 }
+
+private data class RenderedClassicBackdrop(
+    val atmospheric: Boolean,
+    val palette: ClassicBackdropPalette,
+    val artwork: BackdropArtworkState,
+)
 
 @Composable
 private fun ClassicPlayerBackdrop(song: Song, imageLoader: ImageLoader?, atmospheric: Boolean) {
     val context = LocalContext.current
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
     val coverKey = song.coverUrl.orEmpty()
     val cachedInitial = remember(coverKey, atmospheric, imageLoader) {
         if (atmospheric && imageLoader != null) ClassicBackdropCache.get(coverKey) else null
     }
-    var palette by remember(coverKey) { mutableStateOf(cachedInitial?.palette ?: ClassicBackdropPalette.Default) }
-    var backdropArtwork by remember(coverKey) {
-        mutableStateOf(cachedInitial?.artwork ?: BackdropArtworkState("", null))
+    // Retain the previous song's baked bitmap across uncached track changes until the new bitmap
+    // finishes baking, producing a single clean crossfade instead of fading through a gray frame.
+    var rendered by remember {
+        mutableStateOf(
+            RenderedClassicBackdrop(
+                atmospheric = atmospheric,
+                palette = cachedInitial?.palette ?: ClassicBackdropPalette.Default,
+                artwork = cachedInitial?.artwork ?: BackdropArtworkState("", null),
+            ),
+        )
     }
 
     LaunchedEffect(song.id, coverKey, atmospheric, imageLoader) {
         if (!atmospheric || imageLoader == null || coverKey.isBlank()) {
-            palette = ClassicBackdropPalette.Default
-            backdropArtwork = BackdropArtworkState("", null)
+            rendered = RenderedClassicBackdrop(
+                atmospheric = false,
+                palette = ClassicBackdropPalette.Default,
+                artwork = BackdropArtworkState("", null),
+            )
             return@LaunchedEffect
         }
         ClassicBackdropCache.get(coverKey)?.let { cached ->
-            palette = cached.palette
-            backdropArtwork = cached.artwork
+            rendered = RenderedClassicBackdrop(
+                atmospheric = true,
+                palette = cached.palette,
+                artwork = cached.artwork,
+            )
             return@LaunchedEffect
         }
         prewarmClassicPlayerBackdrop(context, coverKey, imageLoader)
         val loaded = ClassicBackdropCache.get(coverKey)
-        if (loaded != null) {
-            palette = loaded.palette
-            backdropArtwork = loaded.artwork
+        rendered = if (loaded != null) {
+            RenderedClassicBackdrop(
+                atmospheric = true,
+                palette = loaded.palette,
+                artwork = loaded.artwork,
+            )
         } else {
-            palette = ClassicBackdropPalette.Default
-            backdropArtwork = BackdropArtworkState("", null)
+            RenderedClassicBackdrop(
+                atmospheric = true,
+                palette = ClassicBackdropPalette.Default,
+                artwork = BackdropArtworkState("", null),
+            )
         }
     }
 
-    val base = if (atmospheric) FlareTokens.ClassicFallbackBase else FlareTokens.ClassicSolidBase
+    val base by animateColorAsState(
+        targetValue = if (atmospheric) FlareTokens.ClassicFallbackBase else FlareTokens.ClassicSolidBase,
+        animationSpec = if (animatorsEnabled) tween(420, easing = FlareMotion.StandardDecelerate) else snap(),
+        label = "backdrop_base_color",
+    )
     Box(Modifier.fillMaxSize().clipToBounds().background(base)) {
-        if (atmospheric) {
-            if (backdropArtwork.imageBitmap == null) {
+        Crossfade(
+            targetState = rendered,
+            animationSpec = if (animatorsEnabled) tween(600, easing = FlareMotion.StandardDecelerate) else snap(),
+            label = "backdrop_cover_crossfade",
+        ) { state ->
+            if (!state.atmospheric) {
+                Box(Modifier.fillMaxSize().background(FlareTokens.ClassicSolidBase))
+            } else if (state.artwork.imageBitmap != null) {
+                Image(
+                    bitmap = state.artwork.imageBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.Medium,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
                 Box(
                     Modifier.fillMaxSize().background(
                         Brush.linearGradient(
                             listOf(
-                                palette.dominant.copy(alpha = 0.85f),
-                                palette.secondary.copy(alpha = 0.65f),
-                                palette.deep,
+                                state.palette.dominant.copy(alpha = 0.85f),
+                                state.palette.secondary.copy(alpha = 0.65f),
+                                state.palette.deep,
                             ),
                         ),
                     ),
                 )
-            }
-            if (imageLoader != null) {
-                Crossfade(
-                    targetState = backdropArtwork,
-                    animationSpec = tween(700),
-                    label = "backdrop_cover_crossfade",
-                ) { art ->
-                    if (art.imageBitmap != null) {
-                        Image(
-                            bitmap = art.imageBitmap,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            filterQuality = FilterQuality.Medium,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
             }
         }
     }
@@ -3879,7 +4734,6 @@ private fun MiniPlayerTransitionStrip(
     state: PlaybackSnapshot,
     lyricState: LyricState,
     translationEnabled: Boolean,
-    isWideTransition: Boolean,
     transitionRegistry: PlayerTransitionRegistry?,
     expandProgress: () -> Float,
 ) {
@@ -3887,28 +4741,9 @@ private fun MiniPlayerTransitionStrip(
     val dark = isFlareDarkTheme()
     val barBounds = transitionRegistry?.miniBarBounds
     val barHeightDp = with(density) {
-        (barBounds?.height ?: (if (isWideTransition) FlareTokens.WideDockHeight.toPx() else FlareTokens.CompactMiniPlayerHeight.toPx()))
+        (barBounds?.height ?: FlareTokens.CompactMiniPlayerHeight.toPx())
             .coerceAtLeast(48.dp.toPx())
             .toDp()
-    }
-    val barWidthModifier = if (isWideTransition && barBounds != null) {
-        Modifier.width(with(density) { barBounds.width.coerceAtLeast(1f).toDp() })
-    } else {
-        Modifier.fillMaxWidth()
-    }
-    val positionedModifier = if (isWideTransition && transitionRegistry != null) {
-        val rootIntSize = transitionRegistry.rootSize
-        Modifier.offset {
-            val p = expandProgress().coerceIn(0f, 1f)
-            val rootSize = Size(
-                rootIntSize.width.toFloat().coerceAtLeast(1f),
-                rootIntSize.height.toFloat().coerceAtLeast(1f),
-            )
-            val (rect, _) = computeWideWindowRect(rootSize, density, transitionRegistry, p)
-            IntOffset(rect.left.roundToInt(), rect.top.roundToInt())
-        }
-    } else {
-        Modifier
     }
     val lyricTarget = resolveMiniPlayerLyricTarget(
         song = song,
@@ -3916,18 +4751,18 @@ private fun MiniPlayerTransitionStrip(
         lyricState = lyricState,
         translationEnabled = translationEnabled,
     )
-    val startGapDp = if (isWideTransition) 50.dp + 14.dp else 44.dp + 10.dp
-    val playTouchSize = if (isWideTransition) 52.dp else 48.dp
+    val startGapDp = 44.dp + 10.dp
+    val playTouchSize = 48.dp
 
     Box(
-        positionedModifier
-            .then(barWidthModifier)
+        Modifier
+            .fillMaxWidth()
             .height(barHeightDp)
             .clipToBounds()
             .testTag("player_mini_transition_strip"),
     ) {
         Row(
-            Modifier.fillMaxSize().padding(start = 12.dp, end = if (isWideTransition) 8.dp else 6.dp),
+            Modifier.fillMaxSize().padding(start = 12.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Spacer(Modifier.width(startGapDp))
@@ -3937,13 +4772,13 @@ private fun MiniPlayerTransitionStrip(
                 playing = state.playing,
                 buffering = state.buffering,
                 miniPlayerActive = false,
-                wideStyle = isWideTransition,
+                wideStyle = false,
                 dark = dark,
                 modifier = Modifier
                     .weight(1f)
                     .graphicsLayer {
                         val p = expandProgress().coerceIn(0f, 1f)
-                        val fadeP = (p / 0.30f).coerceIn(0f, 1f)
+                        val fadeP = ((p - 0.08f) / 0.24f).coerceIn(0f, 1f)
                         alpha = 1f - fadeP
                         translationY = 22.dp.toPx() * fadeP
                     },
@@ -3953,18 +4788,26 @@ private fun MiniPlayerTransitionStrip(
                     .size(playTouchSize)
                     .graphicsLayer {
                         val p = expandProgress().coerceIn(0f, 1f)
-                        val fadeP = (p / 0.30f).coerceIn(0f, 1f)
+                        val fadeP = ((p - 0.08f) / 0.24f).coerceIn(0f, 1f)
                         alpha = 1f - fadeP
                         translationY = 22.dp.toPx() * fadeP
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = if (state.playing || state.buffering) ClientIcons.Pause else ClientIcons.Play,
-                    contentDescription = null,
-                    modifier = Modifier.size(24.dp),
-                    tint = MaterialTheme.colorScheme.onSurface,
-                )
+                if (state.buffering) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (state.playing) ClientIcons.Pause else ClientIcons.Play,
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
         MiniPlayerProgressBar(
@@ -3978,7 +4821,7 @@ private fun MiniPlayerTransitionStrip(
                 .height(2.dp)
                 .graphicsLayer {
                     val p = expandProgress().coerceIn(0f, 1f)
-                    alpha = (1f - (p / 0.24f).coerceIn(0f, 1f))
+                    alpha = 1f - ((p - 0.08f) / 0.20f).coerceIn(0f, 1f)
                 },
         )
     }

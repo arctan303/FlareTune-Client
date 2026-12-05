@@ -1,5 +1,6 @@
 param(
-    [switch]$Lint
+    [switch]$Lint,
+    [switch]$Optimized
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,6 +20,9 @@ if (-not $env:JAVA_HOME -or -not (Test-Path -LiteralPath (Join-Path $env:JAVA_HO
 }
 
 $buildArguments = @('--project-dir', $androidRoot, '--console=plain', ':app:assembleDebug')
+if ($Optimized) {
+    $buildArguments += '-Pflaretune.optimizeDebug=true'
+}
 if ($Lint) {
     $buildArguments += ':app:lintDebug'
 }

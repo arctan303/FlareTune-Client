@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_library_refresh_running">새로고침 중…</string>
+    <string name="ft_library_refresh_done">새로고침 완료</string>
+    <string name="ft_library_refresh_offline">기기 데이터를 새로고침했습니다. 서버와는 동기화하지 못했습니다.</string>
+    <string name="ft_library_refresh_local_incomplete">기기 데이터를 모두 새로고침하지 못했습니다. 서버와는 동기화하지 못했습니다.</string>
+    <string name="ft_library_refresh_partial">일부 항목을 새로고침하지 못했습니다: %1$s</string>
+    <string name="ft_library_refresh_local">기기 데이터</string>
+    <string name="ft_library_refresh_playlists">재생목록 및 즐겨찾기</string>
+    <string name="ft_library_refresh_catalog">음악 카탈로그</string>
+    <string name="ft_library_refresh_detail">현재 상세 정보</string>
+    <string name="ft_library_refresh_listening">청취 기록 및 통계</string>
+    <string name="ft_library_refresh_offline_playlists">오프라인 재생목록</string>
+    <string name="ft_library_refresh_audio_versions">다운로드한 음원 버전</string>
+</resources>

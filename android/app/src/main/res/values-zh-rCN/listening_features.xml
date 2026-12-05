@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="ft_artist_photo_credit">摄影署名 %1$s</string>
+    <string name="ft_artist_photo_original">Wikimedia Commons 原图</string>
+    <string name="ft_artist_photo_license">%1$s 许可</string>
     <string name="ft_listening_play_playlist">播放歌单</string>
     <string name="ft_listening_shuffle_playlist">随机播放歌单</string>
     <string name="ft_listening_add_songs">添加歌曲</string>
@@ -24,6 +27,9 @@
     <plurals name="ft_listening_tracks_count">
         <item quantity="other">%1$d 首歌曲</item>
     </plurals>
+    <plurals name="ft_listening_playlists_count">
+        <item quantity="other">%1$d 个歌单</item>
+    </plurals>
     <string name="ft_listening_enqueue">加入队尾</string>
     <string name="ft_listening_add_to_playlist">加入歌单</string>
     <string name="ft_listening_statistics">收听统计</string>
@@ -33,7 +39,7 @@
     </plurals>
     <string name="ft_listening_song_actions">歌曲操作</string>
     <string name="ft_listening_create_playlist">创建歌单</string>
-    <string name="ft_listening_shelf_order">调整歌单库顺序</string>
+    <string name="ft_listening_shelf_order">调整顺序</string>
     <string name="ft_listening_order_conflict">列表已在其他位置更改，请关闭、刷新并查看最新顺序后再编辑。</string>
     <string name="ft_listening_up">上移</string>
     <string name="ft_listening_down">下移</string>
@@ -53,6 +59,7 @@
     <string name="ft_listening_unfavorite">取消收藏</string>
     <string name="ft_listening_playlist_limit">已达到50个歌单上限，请删除不再使用的歌单，或选择现有歌单。</string>
     <string name="ft_listening_playlist_song_limit">每个歌单最多500首，请移除部分歌曲后再添加。</string>
+    <string name="ft_listening_external_track_batch_limit">尚未保存的外部歌曲，请每次最多添加 6 首。</string>
     <string name="ft_listening_image_upload_limit">封面上传次数过多，请稍后再试。</string>
     <string name="ft_listening_image_too_large">这张图片过大，请换一张较小的图片。</string>
     <string name="ft_sort_label">排序</string>
@@ -83,15 +90,28 @@
     <string name="ft_batch_add_to_playlist">加入歌单</string>
     <string name="ft_batch_favorite">收藏</string>
     <string name="ft_batch_remove">移出歌单</string>
+    <string name="ft_batch_dock_enqueue">加入队列</string>
+    <string name="ft_batch_dock_add_to_playlist">加入歌单</string>
+    <string name="ft_batch_dock_remove_playlist">移出歌单</string>
+    <string name="ft_batch_dock_unfavorite">取消收藏</string>
+    <string name="ft_batch_dock_remove_history">移除记录</string>
     <plurals name="ft_listening_remove_songs_message">
         <item quantity="other">确定从此歌单移除所选 %1$d 首歌曲？</item>
+    </plurals>
+    <plurals name="ft_listening_remove_favorites_message">
+        <item quantity="other">确定将所选 %1$d 首歌曲移出我的收藏？</item>
     </plurals>
     <string name="ft_feedback_play_batch_next">已添加到下一首播放</string>
     <string name="ft_feedback_enqueued_batch">已加入播放队列</string>
     <string name="ft_feedback_favorited_batch">已批量添加到收藏</string>
     <string name="ft_feedback_removed_playlist_songs">已从歌单移除</string>
+    <string name="ft_feedback_removed_favorites">已移出我的收藏</string>
     <string name="ft_quick_play_all">播放全部</string>
     <string name="ft_quick_shuffle">随机播放</string>
     <string name="ft_quick_enqueue">加入队列</string>
     <string name="ft_random_change_batch">换一批</string>
+    <string name="ft_availability_source_disabled">音源已停用</string>
+    <string name="ft_availability_auth_expired">音源授权已过期</string>
+    <string name="ft_availability_temporarily_unavailable">音源暂时不可用</string>
+    <string name="ft_availability_deleted">已从音源移除</string>
 </resources>

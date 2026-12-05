@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_mixed_personal_library">资料库</string>
+    <string name="ft_personal_library_add">加入资料库</string>
+    <string name="ft_personal_library_remove">从资料库移除</string>
+    <string name="ft_personal_library_recently_added">最近加入</string>
+    <string name="ft_personal_library_empty">这里还没有已保存的专辑、歌手或歌单。</string>
+    <string name="ft_personal_library_drag_item">拖动 %1$s 调整顺序</string>
+</resources>

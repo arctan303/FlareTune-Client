@@ -3,14 +3,17 @@ package com.arcinks.flaretune.ui
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -27,11 +30,11 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import com.arcinks.flaretune.playback.buildCoverImageRequest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -40,15 +43,39 @@ import kotlinx.coroutines.withContext
 internal val WideMiniPlayerFallbackTone = Color(0xFF333740)
 private val WideMiniPlayerInk = Color(0xFF13151B)
 
-internal fun Modifier.wideMiniPlayerBackdrop(tone: State<Color>): Modifier = drawWithCache {
-    val leftToRight = layoutDirection == LayoutDirection.Ltr
-    val edge = tone.value
-    val brush = Brush.linearGradient(
-        colors = listOf(edge, lerp(WideMiniPlayerInk, edge, 0.7f)),
-        start = Offset(if (leftToRight) 0f else size.width, 0f),
-        end = Offset(if (leftToRight) size.width else 0f, size.height * 0.32f),
-    )
-    onDrawBehind { drawRect(brush) }
+@Composable
+internal fun rememberWideMiniPlayerBackdrop(tone: Color): Modifier {
+    val progress = remember { Animatable(1f) }
+    val tones = remember { mutableStateOf(tone to tone) }
+    LaunchedEffect(tone) {
+        val (from, to) = tones.value
+        if (tone == to) return@LaunchedEffect
+        val displayedTone = lerp(from, to, progress.value)
+        progress.snapTo(0f)
+        tones.value = displayedTone to tone
+        progress.animateTo(1f, tween(360))
+    }
+    return remember {
+        Modifier.drawWithCache {
+            val leftToRight = layoutDirection == LayoutDirection.Ltr
+            val start = Offset(if (leftToRight) 0f else size.width, 0f)
+            val end = Offset(if (leftToRight) size.width else 0f, size.height * 0.32f)
+            fun brush(edge: Color) = Brush.linearGradient(
+                colors = listOf(edge, lerp(WideMiniPlayerInk, edge, 0.7f)),
+                start = start,
+                end = end,
+            )
+            // The two shaders stay cached while the tint animates. Each tick only redraws.
+            val (from, to) = tones.value
+            val toBrush = brush(to)
+            val fromBrush = if (from == to) toBrush else brush(from)
+            onDrawBehind {
+                val fraction = progress.value
+                if (fraction < 1f) drawRect(fromBrush)
+                if (fraction > 0f) drawRect(toBrush, alpha = fraction)
+            }
+        }
+    }
 }
 
 @Composable
@@ -62,6 +89,7 @@ internal fun WideMiniPlayerArtwork(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val reportTone by rememberUpdatedState(onCoverTone)
     val toneKnown by rememberUpdatedState(cachedTone != null)
     val targetPx = quantizeArtworkDecodePx(with(LocalDensity.current) { artworkSize.roundToPx() })
@@ -90,10 +118,12 @@ internal fun WideMiniPlayerArtwork(
     ) {
         Icon(ClientIcons.Music, contentDescription = null, modifier = Modifier.size(26.dp), tint = Color.White.copy(alpha = 0.72f))
         if (loader != null && !coverUrl.isNullOrBlank()) {
-            val request = remember(context, coverUrl, targetPx, loader) {
-                buildCoverImageRequest(context, coverUrl, targetPx, loader, allowHardware = false)
+            val allowHardwareForLoad = remember(coverUrl) { cachedTone != null }
+            val request = remember(context, coverUrl, targetPx, loader, allowHardwareForLoad) {
+                // SessionArtwork already animates the first loaded frame.
+                buildCoverImageRequest(context, coverUrl, targetPx, loader, allowHardware = allowHardwareForLoad)
             }
-            AsyncImage(
+            SessionArtwork(
                 model = request,
                 imageLoader = loader,
                 contentDescription = null,
@@ -103,7 +133,9 @@ internal fun WideMiniPlayerArtwork(
                     if (!toneKnown) {
                         val bitmap = (result.result.drawable as? BitmapDrawable)?.bitmap
                         scope.launch {
-                            val tone = withContext(Dispatchers.Default) { bitmap?.let(::sampleWideMiniPlayerTone) }
+                            val tone = withContext(Dispatchers.Default) {
+                                bitmap?.let { sampleWideMiniPlayerTone(it, isRtl = isRtl) }
+                            }
                             reportTone(coverUrl, tone)
                         }
                     }
@@ -114,7 +146,7 @@ internal fun WideMiniPlayerArtwork(
     }
 }
 
-internal fun sampleWideMiniPlayerTone(bitmap: Bitmap): Color? {
+internal fun sampleWideMiniPlayerTone(bitmap: Bitmap, isRtl: Boolean = false): Color? {
     if (bitmap.isRecycled || (Build.VERSION.SDK_INT >= 26 && bitmap.config == Bitmap.Config.HARDWARE)) return null
     val side = minOf(bitmap.width, bitmap.height)
     val left = (bitmap.width - side) / 2
@@ -126,10 +158,15 @@ internal fun sampleWideMiniPlayerTone(bitmap: Bitmap): Color? {
     var blueSum = 0f
     var weightSum = 0f
     for (row in 0 until rows) {
-        val y = top + (side * (row + 0.5f) / rows).toInt()
+        val y = top + (side * (row + 0.5f) / rows).toInt().coerceIn(0, side - 1)
         for (column in 0 until columns) {
-            // Sample the visible square, focusing on the part that meets the player background.
-            val x = left + (side * (0.24f + 0.76f * (column + 0.5f) / columns)).toInt()
+            // Sample the visible square, focusing on the edge that meets the player background (right in LTR, left in RTL).
+            val xFraction = if (isRtl) {
+                0.76f * (column + 0.5f) / columns
+            } else {
+                0.24f + 0.76f * (column + 0.5f) / columns
+            }
+            val x = left + (side * xFraction).toInt().coerceIn(0, side - 1)
             val pixel = bitmap.getPixel(x, y)
             if (pixel ushr 24 < 128) continue
             val red = pixel ushr 16 and 255

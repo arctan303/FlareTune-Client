@@ -2,11 +2,11 @@ package com.arcinks.flaretune.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -19,21 +19,16 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,53 +36,70 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.graphics.lerp as lerpColor
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.util.lerp
+import androidx.core.content.ContextCompat
 import com.arcinks.flaretune.R
-import kotlinx.coroutines.coroutineScope
+import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.roundToInt
-import kotlin.math.sin
 
 internal val FlareBrandTeal = Color(0xFF079B84)
 internal val FlareBrandBlue = Color(0xFF2287B4)
 internal val FlareBrandIndigo = Color(0xFF506FD7)
 internal val FlareBrandGradientColors = listOf(FlareBrandTeal, FlareBrandBlue, FlareBrandIndigo)
+
+internal val SplashBrandWhite = Color(0xFFFAFAFA)
+internal val SplashBrandCharcoal = Color(0xFF18181B)
+
+internal const val SPLASH_THEME_BRIDGE_MS = 160
+internal const val SPLASH_ENTER_MS = 150
+internal const val SPLASH_EXIT_MS = 580
+private const val SPLASH_REDUCED_MOTION_EXIT_MS = 160
+private const val SPLASH_COLD_HANDOFF_GRACE_MS = 90L
+private const val SPLASH_RESTORING_LABEL_DELAY_MS = 240L
+private const val SPLASH_DESTINATION_DRAW_TIMEOUT_MS = 160L
+private const val SPLASH_SETTLE_MAX_FRAMES = 4
+private const val SPLASH_CLEAN_FRAME_MAX_NS = 34_000_000L
+private const val SPLASH_SETTLE_BUDGET_NS = 120_000_000L
+private const val SPLASH_BREATH_HALF_CYCLE_MS = 700
+private const val SPLASH_EMBLEM_LIFT_DP = 40f
+private const val SPLASH_HOME_LIFT_DP = 36f
 
 private data class CubicSegment(
     val x0: Float,
@@ -100,7 +112,7 @@ private data class CubicSegment(
     val y1: Float,
 )
 
-// C1 geometric refinement in a 64x64 viewBox (matched to launcher & splash seed).
+// C1 geometric refinement in a 64x64 viewBox (retained for LoginAvatarBadge empty-username glyph).
 private val Wave4Segments = listOf(
     CubicSegment(9f, 35.5f, 12.5f, 28.5f, 15.5f, 20f, 22.5f, 20f),
     CubicSegment(22.5f, 20f, 26.75f, 20f, 29.375f, 26f, 32f, 32f),
@@ -108,89 +120,51 @@ private val Wave4Segments = listOf(
     CubicSegment(41.5f, 44f, 48.5f, 44f, 51.5f, 35.5f, 55f, 28.5f),
 )
 
-private fun buildCircle4Segments(
-    cx: Float = 32f,
-    cy: Float = 32f,
-    radius: Float = 18f,
-    startDeg: Float = 125f,
-): List<CubicSegment> {
-    val k = 0.5522847f * radius
-    val segs = ArrayList<CubicSegment>(4)
-    for (i in 0 until 4) {
-        val a0 = ((startDeg + i * 90f) * PI / 180.0).toFloat()
-        val a1 = ((startDeg + (i + 1) * 90f) * PI / 180.0).toFloat()
-        val cos0 = cos(a0)
-        val sin0 = sin(a0)
-        val cos1 = cos(a1)
-        val sin1 = sin(a1)
-        val x0 = cx + radius * cos0
-        val y0 = cy + radius * sin0
-        val x1 = cx + radius * cos1
-        val y1 = cy + radius * sin1
-        segs += CubicSegment(
-            x0 = x0,
-            y0 = y0,
-            cx1 = x0 - k * sin0,
-            cy1 = y0 + k * cos0,
-            cx2 = x1 + k * sin1,
-            cy2 = y1 - k * cos1,
-            x1 = x1,
-            y1 = y1,
-        )
-    }
-    return segs
-}
-
-private val Circle4Segments = buildCircle4Segments()
-
-private fun lerpSegment(a: CubicSegment, b: CubicSegment, t: Float): CubicSegment = CubicSegment(
-    x0 = lerp(a.x0, b.x0, t),
-    y0 = lerp(a.y0, b.y0, t),
-    cx1 = lerp(a.cx1, b.cx1, t),
-    cy1 = lerp(a.cy1, b.cy1, t),
-    cx2 = lerp(a.cx2, b.cx2, t),
-    cy2 = lerp(a.cy2, b.cy2, t),
-    x1 = lerp(a.x1, b.x1, t),
-    y1 = lerp(a.y1, b.y1, t),
+/**
+ * Exact Android 12+ system SplashScreen icon view geometry so the Compose splash overlay
+ * takes over pixel-for-pixel at the exact same location and size without any visual jump.
+ */
+@Immutable
+data class SplashHandoffMetrics(
+    val iconWidthPx: Int,
+    val iconHeightPx: Int,
+    val centerXInWindow: Float,
+    val centerYInWindow: Float,
+    val iconBitmap: ImageBitmap? = null,
 )
 
 /**
- * Tracks root-relative bounds of the login and home avatar anchors so cold-open splash
- * and login-success handoff land precisely without visual duplication.
+ * Hardware-composited lift-curtain exit snapshot (Scheme D) for cold-open and account-switch splash:
+ * the emblem floats upward and softens away while the scrim clears and the destination lifts into place.
  */
-@Stable
-internal class AvatarAnchorRegistry {
-    var rootOrigin by mutableStateOf(Offset.Zero)
-    var loginAvatarBounds by mutableStateOf<Rect?>(null)
-    var lastLoginAvatarBounds by mutableStateOf<Rect?>(null)
-    var lastLoginInitial by mutableStateOf("")
-    var homeAvatarBounds by mutableStateOf<Rect?>(null)
-    var hideLoginAvatar by mutableStateOf(false)
-    var hideHomeAvatar by mutableStateOf(false)
+@Immutable
+internal data class SplashExitFrame(
+    val scrimAlpha: Float,
+    val emblemAlpha: Float,
+    val emblemScale: Float = 1f,
+    val emblemTranslationYDp: Float = 0f,
+    val homeTranslationYDp: Float = 0f,
+    val homeAlpha: Float = 1f,
+)
 
-    fun toRootLocalRect(coords: LayoutCoordinates): Rect {
-        val raw = coords.boundsInRoot()
-        val origin = rootOrigin
-        return Rect(
-            left = raw.left - origin.x,
-            top = raw.top - origin.y,
-            right = raw.right - origin.x,
-            bottom = raw.bottom - origin.y,
+internal object SplashExitMath {
+    fun evaluate(progress: Float): SplashExitFrame {
+        val t = progress.coerceIn(0f, 1f)
+        val emblemT = (t / 0.60f).coerceIn(0f, 1f)
+        val scrimT = ((t - 0.08f) / 0.66f).coerceIn(0f, 1f)
+        val homeT = ((t - 0.10f) / 0.90f).coerceIn(0f, 1f)
+        val easedEmblem = FastOutSlowInEasing.transform(emblemT)
+        val easedScrim = FastOutSlowInEasing.transform(scrimT)
+        val easedHome = FlareMotion.EmphasizedDecelerate.transform(homeT)
+        return SplashExitFrame(
+            scrimAlpha = (1f - easedScrim).coerceIn(0f, 1f),
+            emblemAlpha = (1f - easedEmblem).coerceIn(0f, 1f),
+            emblemScale = 1f - 0.10f * easedEmblem,
+            emblemTranslationYDp = -SPLASH_EMBLEM_LIFT_DP * easedEmblem,
+            homeTranslationYDp = SPLASH_HOME_LIFT_DP * (1f - easedHome),
+            homeAlpha = (0.12f + 0.88f * (easedHome * 1.2f).coerceIn(0f, 1f)).coerceIn(0f, 1f),
         )
     }
-}
-
-internal val LocalAvatarAnchorRegistry = compositionLocalOf<AvatarAnchorRegistry?> { null }
-
-@Composable
-internal fun rememberAvatarAnchorRegistry(): AvatarAnchorRegistry = remember { AvatarAnchorRegistry() }
-
-@Composable
-internal fun ProvideAvatarAnchorRegistry(
-    registry: AvatarAnchorRegistry,
-    content: @Composable () -> Unit,
-) {
-    CompositionLocalProvider(LocalAvatarAnchorRegistry provides registry, content = content)
 }
 
 /**
@@ -234,152 +208,8 @@ internal fun FlareFlowWaveMark(
     }
 }
 
-private class MorphDrawCache {
-    var cachedSize: Size = Size.Unspecified
-    var waveBrush: Brush? = null
-    var morphBrush: Brush? = null
-}
-
 /**
- * Renders either the symmetrical center-outward C1 wave unfurl or the 4-segment wave-to-circle morph.
- * Progress lambdas are read exclusively during draw/layer passes to avoid per-frame recomposition.
- */
-@Composable
-private fun FlareMorphCanvas(
-    drawProgress: () -> Float,
-    morphProgress: () -> Float,
-    fillProgress: () -> Float,
-    fillColor: Color,
-    initial: String,
-    initialColor: Color,
-    strokeFraction: Float = 7.4f / 64f,
-    modifier: Modifier = Modifier,
-) {
-    val pathMeasureLeft = remember { PathMeasure() }
-    val pathMeasureRight = remember { PathMeasure() }
-    val leftFull = remember { Path() }
-    val rightFull = remember { Path() }
-    val leftPartial = remember { Path() }
-    val rightPartial = remember { Path() }
-    val morphedPath = remember { Path() }
-    val drawCache = remember { MorphDrawCache() }
-
-    Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val scale = size.minDimension / 64f
-            val ox = (size.width - 64f * scale) / 2f
-            val oy = (size.height - 64f * scale) / 2f
-            fun px(x: Float) = ox + x * scale
-            fun py(y: Float) = oy + y * scale
-
-            if (drawCache.cachedSize != size) {
-                drawCache.cachedSize = size
-                val s1 = Wave4Segments[1]
-                val s0 = Wave4Segments[0]
-                leftFull.reset()
-                leftFull.moveTo(px(s1.x1), py(s1.y1))
-                leftFull.cubicTo(px(s1.cx2), py(s1.cy2), px(s1.cx1), py(s1.cy1), px(s1.x0), py(s1.y0))
-                leftFull.cubicTo(px(s0.cx2), py(s0.cy2), px(s0.cx1), py(s0.cy1), px(s0.x0), py(s0.y0))
-
-                val s2 = Wave4Segments[2]
-                val s3 = Wave4Segments[3]
-                rightFull.reset()
-                rightFull.moveTo(px(s2.x0), py(s2.y0))
-                rightFull.cubicTo(px(s2.cx1), py(s2.cy1), px(s2.cx2), py(s2.cy2), px(s2.x1), py(s2.y1))
-                rightFull.cubicTo(px(s3.cx1), py(s3.cy1), px(s3.cx2), py(s3.cy2), px(s3.x1), py(s3.y1))
-
-                pathMeasureLeft.setPath(leftFull, false)
-                pathMeasureRight.setPath(rightFull, false)
-                drawCache.waveBrush = Brush.linearGradient(
-                    colors = FlareBrandGradientColors,
-                    start = Offset(px(9f), py(36f)),
-                    end = Offset(px(55f), py(28f)),
-                )
-                drawCache.morphBrush = Brush.linearGradient(
-                    colors = FlareBrandGradientColors,
-                    start = Offset(px(14f), py(18f)),
-                    end = Offset(px(50f), py(46f)),
-                )
-            }
-
-            val m = morphProgress().coerceIn(0f, 1f)
-            val fill = fillProgress().coerceIn(0f, 1f)
-            val center = Offset(px(32f), py(32f))
-            val circleRadiusPx = 18f * scale
-            val strokePx = lerp(64f * strokeFraction * scale, 3.2f * scale, m)
-
-            // Interior circle fill emerging cleanly near the end of the morph.
-            if (fill > 0.01f) {
-                drawCircle(
-                    color = fillColor,
-                    radius = circleRadiusPx * lerp(0.86f, 1f, fill),
-                    center = center,
-                    alpha = fill,
-                )
-            }
-
-            if (m <= 0.001f) {
-                val p = drawProgress().coerceIn(0f, 1f)
-                if (p > 0.005f) {
-                    leftPartial.reset()
-                    rightPartial.reset()
-                    pathMeasureLeft.getSegment(0f, pathMeasureLeft.length * p, leftPartial, true)
-                    pathMeasureRight.getSegment(0f, pathMeasureRight.length * p, rightPartial, true)
-                    val brush = drawCache.waveBrush ?: return@Canvas
-                    val style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    drawPath(leftPartial, brush = brush, style = style)
-                    drawPath(rightPartial, brush = brush, style = style)
-                }
-            } else {
-                morphedPath.reset()
-                val first = lerpSegment(Wave4Segments[0], Circle4Segments[0], m)
-                morphedPath.moveTo(px(first.x0), py(first.y0))
-                for (i in 0 until 4) {
-                    val seg = lerpSegment(Wave4Segments[i], Circle4Segments[i], m)
-                    morphedPath.cubicTo(
-                        px(seg.cx1),
-                        py(seg.cy1),
-                        px(seg.cx2),
-                        py(seg.cy2),
-                        px(seg.x1),
-                        py(seg.y1),
-                    )
-                }
-                if (m > 0.96f) morphedPath.close()
-                val ringAlpha = (1f - fill * 0.72f).coerceIn(0.28f, 1f)
-                val brush = drawCache.morphBrush ?: return@Canvas
-                drawPath(
-                    path = morphedPath,
-                    brush = brush,
-                    alpha = ringAlpha,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                )
-            }
-        }
-
-        val contentModifier = Modifier.graphicsLayer {
-            alpha = ((fillProgress() - 0.15f) / 0.85f).coerceIn(0f, 1f)
-        }
-        if (initial.isNotBlank()) {
-            Text(
-                text = initial,
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = initialColor,
-                modifier = contentModifier,
-            )
-        } else {
-            FlareFlowWaveMark(
-                modifier = contentModifier.fillMaxSize(0.32f),
-                colors = listOf(initialColor, initialColor),
-            )
-        }
-    }
-}
-
-/**
- * Interactive login avatar badge that catches the cold-open landing and anchors the
- * handoff flight to the Home screen's AccountAvatar upon sign-in.
+ * Login header avatar badge with subtle acoustic halo and animated initial symbol.
  */
 @Composable
 internal fun LoginAvatarBadge(
@@ -388,7 +218,6 @@ internal fun LoginAvatarBadge(
     size: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val registry = LocalAvatarAnchorRegistry.current
     val initial = remember(username) { username.trim().take(1).uppercase(Locale.ROOT) }
     val pulseTransition = rememberInfiniteTransition(label = "login_avatar_busy")
     val pulse by pulseTransition.animateFloat(
@@ -401,12 +230,7 @@ internal fun LoginAvatarBadge(
         label = "login_avatar_ring_scale",
     )
 
-    val hidden = registry?.hideLoginAvatar == true
     val ringSize = size + 10.dp
-
-    DisposableEffect(registry) {
-        onDispose { registry?.loginAvatarBounds = null }
-    }
 
     Box(
         modifier = modifier
@@ -414,7 +238,6 @@ internal fun LoginAvatarBadge(
             .testTag("login_avatar_badge"),
         contentAlignment = Alignment.Center,
     ) {
-        // Subtle ambient acoustic halo when busy connecting or empty.
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -422,7 +245,7 @@ internal fun LoginAvatarBadge(
                     val s = if (busy) pulse else 1f
                     scaleX = s
                     scaleY = s
-                    alpha = if (hidden) 0f else if (busy) 0.88f else 0.48f
+                    alpha = if (busy) 0.88f else 0.48f
                 },
         ) {
             val stroke = 2.dp.toPx()
@@ -436,15 +259,6 @@ internal fun LoginAvatarBadge(
         Box(
             modifier = Modifier
                 .size(size)
-                .onGloballyPositioned { coords ->
-                    if (registry != null) {
-                        val rect = registry.toRootLocalRect(coords)
-                        registry.loginAvatarBounds = rect
-                        registry.lastLoginAvatarBounds = rect
-                        registry.lastLoginInitial = initial
-                    }
-                }
-                .graphicsLayer { alpha = if (hidden) 0f else 1f }
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.primary),
             contentAlignment = Alignment.Center,
@@ -479,330 +293,314 @@ internal fun LoginAvatarBadge(
 }
 
 /**
- * Full-screen cold-open splash overlay:
- * 1) Center micro-glow seed unfurls the symmetrical C1 wave + wordmark.
- * 2) Holds gently if session restoration (`ClientScreen.RESTORING`) is still running.
- * 3) Curls C1 wave via 4-segment Bezier morph into a circular badge and docks into the
- *    live destination avatar (`LoginAvatarBadge` on CONNECT or `AccountAvatar` on LIBRARY).
+ * Lightweight hardware-composited cold-open & account-switch splash overlay:
+ * 1) Pixel-locked handoff from Android 12+ using its icon pixels and placement,
+ *    with system-removal synchronized 160ms system-theme -> App-theme color bridge.
+ * 2) For account switches (`splashNonce > 0`), softly fades in (`150ms`) and reveals
+ *    `R.string.ft_restoring` below the emblem if restoration exceeds `240ms`.
+ *    Cold launches can breathe softly while waiting, without changing the emblem bounds.
+ * 3) Reveals the destination after its first draw and a bounded wait for a stable frame.
  */
 @Composable
 internal fun ColdOpenSplashOverlay(
     state: ClientUiState,
-    registry: AvatarAnchorRegistry,
+    handoff: SplashHandoffMetrics?,
+    destinationDrawn: Boolean,
+    systemSplashRemoved: Boolean = true,
+    onFirstFrameDrawn: (Boolean) -> Unit = {},
+    exitProgressAnim: Animatable<Float, *> = remember { Animatable(0f) },
     onFinished: () -> Unit,
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current
-    val drawAnim = remember { Animatable(0f) }
-    val seedGlowAnim = remember { Animatable(0f) }
-    val wordmarkAlpha = remember { Animatable(0f) }
-    val morphAnim = remember { Animatable(0f) }
-    val fillAnim = remember { Animatable(0f) }
-    val flyAnim = remember { Animatable(0f) }
-    val scrimAlpha = remember { Animatable(1f) }
-    val breatheAnim = remember { Animatable(1f) }
+    val hostView = LocalView.current
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
 
-    var activeDestination by remember { mutableStateOf(state.screen) }
-    activeDestination = state.screen
-    val latestDestination by rememberUpdatedState(state.screen)
+    val isColdOpen = state.splashNonce == 0
+    val targetDark = isFlareDarkTheme()
+    val targetScrimColor = MaterialTheme.colorScheme.background
+    val targetEmblemColor = if (targetDark) SplashBrandWhite else SplashBrandCharcoal
+
+    // Cold-open frame 0 matches Android's system splash resources to avoid any light/dark flash
+    // when the user forces an in-app theme different from the system theme.
+    val initialScrimColor = remember(isColdOpen, context) {
+        if (isColdOpen) {
+            runCatching { Color(ContextCompat.getColor(context, R.color.page_background)) }
+                .getOrDefault(targetScrimColor)
+        } else {
+            targetScrimColor
+        }
+    }
+    val initialEmblemColor = remember(isColdOpen, context) {
+        if (isColdOpen) {
+            runCatching { Color(ContextCompat.getColor(context, R.color.splash_brand_fg)) }
+                .getOrDefault(targetEmblemColor)
+        } else {
+            targetEmblemColor
+        }
+    }
+
+    var bridgeFromScrim by remember { mutableStateOf(initialScrimColor) }
+    var bridgeToScrim by remember { mutableStateOf(initialScrimColor) }
+    var bridgeFromEmblem by remember { mutableStateOf(initialEmblemColor) }
+    var bridgeToEmblem by remember { mutableStateOf(initialEmblemColor) }
+    val themeBridgeAnim = remember { Animatable(1f) }
+    val handoffGateReleased = !isColdOpen || systemSplashRemoved
+    val graceUntil = remember(isColdOpen, handoffGateReleased) {
+        if (isColdOpen && handoffGateReleased) {
+            android.os.SystemClock.uptimeMillis() + SPLASH_COLD_HANDOFF_GRACE_MS
+        } else 0L
+    }
+
+    val enterAnim = remember(isColdOpen, animatorsEnabled) {
+        Animatable(if (!isColdOpen && animatorsEnabled) 0f else 1f)
+    }
+    val exitAnim = exitProgressAnim
+    val loadingEmblemAlpha = remember { Animatable(1f) }
+    var showRestoringLabel by remember { mutableStateOf(false) }
+
+    val latestHandoffGateReleased by rememberUpdatedState(handoffGateReleased)
+    val latestGraceUntil by rememberUpdatedState(graceUntil)
+    val latestScreen by rememberUpdatedState(state.screen)
+    val latestDestinationDrawn by rememberUpdatedState(destinationDrawn)
+    val latestOnFirstFrameDrawn by rememberUpdatedState(onFirstFrameDrawn)
     val latestOnFinished by rememberUpdatedState(onFinished)
 
-    var targetRect by remember { mutableStateOf<Rect?>(null) }
+    // Synchronous initial window origin avoids a 1-frame jump in split-screen / freeform windows.
+    var rootWindowOrigin by remember(hostView) {
+        val loc = IntArray(2)
+        hostView.getLocationInWindow(loc)
+        mutableStateOf(Offset(loc[0].toFloat(), loc[1].toFloat()))
+    }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            registry.hideLoginAvatar = false
-            registry.hideHomeAvatar = false
+    val notifiedDraws = remember { BooleanArray(2) }
+
+    // Reactive cross-theme color bridge: stays locked to exact system splash colors until the
+    // Android 12+ SplashScreenView is removed, then smoothly bridges in 160ms
+    // and also smoothly handles any late themeMode changes.
+    LaunchedEffect(isColdOpen, handoffGateReleased, targetScrimColor, targetEmblemColor) {
+        if (isColdOpen && !handoffGateReleased) return@LaunchedEffect
+        if (bridgeToScrim == targetScrimColor && bridgeToEmblem == targetEmblemColor) return@LaunchedEffect
+        val currentT = themeBridgeAnim.value.coerceIn(0f, 1f)
+        bridgeFromScrim = lerpColor(bridgeFromScrim, bridgeToScrim, currentT)
+        bridgeFromEmblem = lerpColor(bridgeFromEmblem, bridgeToEmblem, currentT)
+        bridgeToScrim = targetScrimColor
+        bridgeToEmblem = targetEmblemColor
+        themeBridgeAnim.snapTo(0f)
+        themeBridgeAnim.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = SPLASH_THEME_BRIDGE_MS,
+                easing = FlareMotion.StandardDecelerate,
+            ),
+        )
+    }
+
+    LaunchedEffect(isColdOpen, state.screen) {
+        if (!isColdOpen && state.screen == ClientScreen.RESTORING) {
+            delay(SPLASH_RESTORING_LABEL_DELAY_MS)
+            showRestoringLabel = true
+        }
+    }
+
+    LaunchedEffect(isColdOpen, handoffGateReleased, state.screen, animatorsEnabled) {
+        if (!isColdOpen || !handoffGateReleased || state.screen != ClientScreen.RESTORING || !animatorsEnabled) {
+            return@LaunchedEffect
+        }
+        val spec = tween<Float>(SPLASH_BREATH_HALF_CYCLE_MS, easing = FastOutSlowInEasing)
+        while (true) {
+            // Avoid spinning if the system turns animation duration to zero mid-restore.
+            withFrameNanos { }
+            loadingEmblemAlpha.animateTo(0.86f, spec)
+            loadingEmblemAlpha.animateTo(1f, spec)
         }
     }
 
     LaunchedEffect(Unit) {
         try {
-            // Act 1 (~340ms): Center seed bloom -> symmetrical C1 wave draw + subtle wordmark.
-            seedGlowAnim.snapTo(1f)
-            coroutineScope {
-                launch { seedGlowAnim.animateTo(0f, tween(280, easing = LinearEasing)) }
-                launch { drawAnim.animateTo(1f, tween(340, easing = FastOutSlowInEasing)) }
+            // Frame 0 draws pixel-locked system splash geometry & colors before any clock advances.
+            withFrameNanos { }
+
+            val enterJob = if (!isColdOpen && animatorsEnabled) {
                 launch {
-                    delay(110)
-                    wordmarkAlpha.animateTo(1f, tween(210, easing = FastOutSlowInEasing))
+                    enterAnim.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(
+                            durationMillis = SPLASH_ENTER_MS,
+                            easing = FlareMotion.StandardDecelerate,
+                        ),
+                    )
                 }
+            } else {
+                null
             }
 
-            // Hold calmly while initial session restore finishes; exits immediately once screen changes.
-            if (latestDestination == ClientScreen.RESTORING) {
-                coroutineScope {
-                    val breatheJob = launch {
-                        while (true) {
-                            breatheAnim.animateTo(1.035f, tween(420, easing = FastOutSlowInEasing))
-                            breatheAnim.animateTo(0.985f, tween(420, easing = FastOutSlowInEasing))
+            snapshotFlow { latestHandoffGateReleased && latestScreen != ClientScreen.RESTORING }.first { it }
+            enterJob?.join()
+
+            // Wait for real pixels beneath the scrim, with a fallback for interrupted drawing.
+            withTimeoutOrNull(SPLASH_DESTINATION_DRAW_TIMEOUT_MS) {
+                snapshotFlow { latestDestinationDrawn }.first { it }
+            }
+
+            // Bounded settle barrier: let a heavy first-frame layout/compose spike finish before
+            // starting the exit tween so 1-2 dropped frames never swallow the entire dissolve.
+            if (animatorsEnabled) {
+                var settleStartNanos = 0L
+                var prevFrameNanos = 0L
+                var frames = 0
+                while (frames < SPLASH_SETTLE_MAX_FRAMES) {
+                    var settled = false
+                    withFrameNanos { frameNanos ->
+                        if (settleStartNanos == 0L) {
+                            settleStartNanos = frameNanos
+                        } else {
+                            val dt = frameNanos - prevFrameNanos
+                            if (dt in 1L..SPLASH_CLEAN_FRAME_MAX_NS || frameNanos - settleStartNanos >= SPLASH_SETTLE_BUDGET_NS) {
+                                settled = true
+                            }
                         }
+                        prevFrameNanos = frameNanos
+                        frames++
                     }
-                    snapshotFlow { latestDestination }.first { it != ClientScreen.RESTORING }
-                    breatheJob.cancel()
-                }
-                breatheAnim.animateTo(1f, tween(90))
-            }
-
-            // Act 2 (~280ms): Wordmark fades cleanly while 4-segment wave curls into circular badge + fills.
-            coroutineScope {
-                launch { wordmarkAlpha.animateTo(0f, tween(100, easing = FastOutSlowInEasing)) }
-                launch { morphAnim.animateTo(1f, tween(280, easing = CubicBezierEasing(0.32f, 0f, 0.24f, 1f))) }
-                launch {
-                    delay(130)
-                    fillAnim.animateTo(1f, tween(150, easing = FastOutSlowInEasing))
+                    if (settled) break
                 }
             }
 
-            // Wait up to 3 layout frames so destination anchor bounds are measured.
-            var frameWait = 0
-            while (targetRect == null && frameWait < 3) {
-                val measured = when (latestDestination) {
-                    ClientScreen.CONNECT -> registry.loginAvatarBounds
-                    ClientScreen.LIBRARY -> registry.homeAvatarBounds
-                    else -> null
-                }
-                if (measured != null) {
-                    targetRect = measured
-                    break
-                }
-                withFrameNanos { }
-                frameWait++
+            // Count time already spent drawing the destination toward the launcher grace window.
+            if (isColdOpen && animatorsEnabled && handoff != null) {
+                delay((latestGraceUntil - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0L))
             }
 
-            if (latestDestination == ClientScreen.CONNECT) {
-                registry.hideLoginAvatar = true
-            } else if (latestDestination == ClientScreen.LIBRARY) {
-                registry.hideHomeAvatar = true
-            }
-
-            // Act 3 (~320ms): Reveal underlying destination while flying badge straight into its anchor slot.
-            coroutineScope {
-                launch { scrimAlpha.animateTo(0f, tween(200, easing = FastOutSlowInEasing)) }
-                launch { flyAnim.animateTo(1f, tween(320, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) }
-            }
+            exitAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = if (animatorsEnabled) SPLASH_EXIT_MS else SPLASH_REDUCED_MOTION_EXIT_MS,
+                    easing = LinearEasing,
+                ),
+            )
         } finally {
-            registry.hideLoginAvatar = false
-            registry.hideHomeAvatar = false
             latestOnFinished()
         }
     }
 
-    val initial = when (activeDestination) {
-        ClientScreen.LIBRARY -> state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
-            .take(1).uppercase(Locale.ROOT)
-        ClientScreen.CONNECT -> state.username.trim().take(1).uppercase(Locale.ROOT)
-        else -> ""
-    }
-
-    val scrimColor = MaterialTheme.colorScheme.background
-    val startCanvasDp = 104.dp
-    val startCanvasSizePx = with(density) { startCanvasDp.toPx() }
-    // In a 64x64 normalized canvas, Circle4 has diameter 36/64 = 0.5625 of the canvas box.
-    val startCircleDiameterPx = startCanvasSizePx * (36f / 64f)
-    val wordmarkOffsetPx = with(density) { 8.dp.toPx() }
+    // Android's icon box without an icon background is 300dp.
+    val fallbackEmblemBasePx = with(density) { (if (isColdOpen) 300.dp else 240.dp).toPx() }
+    val blockUnderlyingInput by remember { derivedStateOf { exitAnim.value < 0.08f } }
+    val showEmblem = !isColdOpen || handoff != null || handoffGateReleased
+    val restoringLabelAlpha by animateFloatAsState(
+        targetValue = if (!isColdOpen && showRestoringLabel) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (animatorsEnabled) 180 else 0,
+            easing = FlareMotion.StandardDecelerate,
+        ),
+        label = "splash_restoring_label_alpha",
+    )
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .then(
+                if (blockUnderlyingInput) {
+                    Modifier.pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent().changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                } else {
+                    Modifier
+                },
+            )
+            .onGloballyPositioned { coords ->
+                rootWindowOrigin = coords.positionInWindow()
+            }
+            .drawWithContent {
+                drawContent()
+                if (size.width > 0f && size.height > 0f) {
+                    val handoffApplied = handoff != null
+                    val slot = if (handoffApplied) 1 else 0
+                    if (!notifiedDraws[slot]) {
+                        notifiedDraws[slot] = true
+                        latestOnFirstFrameDrawn(handoffApplied)
+                    }
+                }
+            }
             .testTag("cold_open_splash")
             .clearAndSetSemantics { },
     ) {
-        val rootW = constraints.maxWidth.toFloat()
-        val rootH = constraints.maxHeight.toFloat()
-        val fallbackTargetSizePx = with(density) {
-            if (activeDestination == ClientScreen.CONNECT) 56.dp.toPx() else 34.dp.toPx()
-        }
-        val fallbackTarget = remember(rootW, rootH, activeDestination, fallbackTargetSizePx, density) {
-            Rect(
-                left = if (activeDestination == ClientScreen.CONNECT) rootW / 2f - fallbackTargetSizePx / 2f else with(density) { 20.dp.toPx() },
-                top = if (activeDestination == ClientScreen.CONNECT) rootH * 0.25f else with(density) { 18.dp.toPx() },
-                right = if (activeDestination == ClientScreen.CONNECT) rootW / 2f + fallbackTargetSizePx / 2f else with(density) { (20.dp + 34.dp).toPx() },
-                bottom = if (activeDestination == ClientScreen.CONNECT) rootH * 0.25f + fallbackTargetSizePx else with(density) { (18.dp + 34.dp).toPx() },
-            )
-        }
-
-        // Backdrop scrim fades away cleanly as Act 3 begins without per-frame recomposition.
+        // 1) Pure RenderNode scrim layer.
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .graphicsLayer {
+                    val enterAlpha = enterAnim.value.coerceIn(0f, 1f)
+                    val exitFrame = SplashExitMath.evaluate(exitAnim.value)
+                    alpha = enterAlpha * exitFrame.scrimAlpha
+                }
                 .drawBehind {
-                    val a = scrimAlpha.value.coerceIn(0f, 1f)
-                    if (a > 0.005f) drawRect(scrimColor, alpha = a)
+                    val bridgeT = themeBridgeAnim.value.coerceIn(0f, 1f)
+                    drawRect(color = lerpColor(bridgeFromScrim, bridgeToScrim, bridgeT))
                 },
         )
 
-        // Center seed bloom halo during Act 1 start.
-        Canvas(Modifier.fillMaxSize()) {
-            val seed = seedGlowAnim.value
-            if (seed > 0.01f && morphAnim.value < 0.01f) {
-                val haloAlpha = seed * 0.34f
-                val cx = rootW / 2f
-                val cy = rootH / 2f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(FlareBrandTeal.copy(alpha = haloAlpha), Color.Transparent),
-                        center = Offset(cx, cy),
-                        radius = 42.dp.toPx(),
-                    ),
-                    radius = 42.dp.toPx(),
-                    center = Offset(cx, cy),
-                )
-                drawCircle(
-                    color = FlareBrandBlue.copy(alpha = seed),
-                    radius = lerp(4.dp.toPx(), 1.5.dp.toPx(), drawAnim.value),
-                    center = Offset(cx, cy),
-                )
-            }
-        }
+        // 2) Keep the system emblem fixed independently of the loading and exit fades.
+        if (showEmblem) {
+            val rootW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val rootH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            val fallbackEmblemPx = minOf(fallbackEmblemBasePx, minOf(rootW, rootH) * 0.80f)
+                .coerceAtLeast(1f)
+            val emblemWidthPx = handoff?.iconWidthPx?.takeIf { it > 0 }?.toFloat() ?: fallbackEmblemPx
+            val emblemHeightPx = handoff?.iconHeightPx?.takeIf { it > 0 }?.toFloat() ?: fallbackEmblemPx
+            val emblemCenterX = handoff?.let { it.centerXInWindow - rootWindowOrigin.x } ?: (rootW / 2f)
+            val emblemCenterY = handoff?.let { it.centerYInWindow - rootWindowOrigin.y } ?: (rootH / 2f)
+            val emblemWidthDp = with(density) { emblemWidthPx.toDp() }
+            val emblemHeightDp = with(density) { emblemHeightPx.toDp() }
+            val bridgeT = themeBridgeAnim.value.coerceIn(0f, 1f)
+            val emblemColor = lerpColor(bridgeFromEmblem, bridgeToEmblem, bridgeT)
+            val systemPainter = remember(handoff?.iconBitmap) { handoff?.iconBitmap?.let { BitmapPainter(it) } }
+            val emblemPainter = systemPainter ?: painterResource(R.drawable.ic_splash_brand)
 
-        // Flying / morphing emblem positioned and scaled purely on GPU via graphicsLayer.
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .size(startCanvasDp)
-                .graphicsLayer {
-                    val t = flyAnim.value
-                    val resolvedTarget = targetRect ?: fallbackTarget
-                    val curCenterX = lerp(rootW / 2f, resolvedTarget.center.x, t)
-                    val curCenterY = lerp(rootH / 2f, resolvedTarget.center.y, t)
-                    val targetScale = resolvedTarget.width.coerceAtLeast(1f) / startCircleDiameterPx.coerceAtLeast(1f)
-                    val s = lerp(1f, targetScale, t) * breatheAnim.value
-                    translationX = curCenterX - size.width / 2f
-                    translationY = curCenterY - size.height / 2f
-                    scaleX = s
-                    scaleY = s
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            FlareMorphCanvas(
-                drawProgress = { drawAnim.value },
-                morphProgress = { morphAnim.value },
-                fillProgress = { fillAnim.value },
-                fillColor = MaterialTheme.colorScheme.primary,
-                initial = initial,
-                initialColor = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-
-        // Soft status text during restoring without repeating the brand title.
-        if (state.screen == ClientScreen.RESTORING) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .offset(y = 52.dp)
+                    .align(AbsoluteAlignment.TopLeft)
+                    .size(width = emblemWidthDp, height = emblemHeightDp)
                     .graphicsLayer {
-                        val a = wordmarkAlpha.value.coerceIn(0f, 1f)
-                        alpha = a
-                        translationY = (1f - a) * wordmarkOffsetPx
+                        val exitFrame = SplashExitMath.evaluate(exitAnim.value)
+                        translationX = emblemCenterX - emblemWidthPx / 2f
+                        val liftPx = if (animatorsEnabled) exitFrame.emblemTranslationYDp * this.density else 0f
+                        translationY = emblemCenterY - emblemHeightPx / 2f + liftPx
+                        if (animatorsEnabled && exitAnim.value > 0f) {
+                            scaleX = exitFrame.emblemScale
+                            scaleY = exitFrame.emblemScale
+                        }
+                    }
+                    .drawBehind {
+                        val enterAlpha = enterAnim.value.coerceIn(0f, 1f)
+                        val exitFrame = SplashExitMath.evaluate(exitAnim.value)
+                        val opacity = enterAlpha * loadingEmblemAlpha.value * exitFrame.emblemAlpha
+                        val paintSize = if (systemPainter != null) size else Size(size.minDimension, size.minDimension)
+                        translate((size.width - paintSize.width) / 2f, (size.height - paintSize.height) / 2f) {
+                            with(emblemPainter) { draw(paintSize, opacity, ColorFilter.tint(emblemColor)) }
+                        }
                     },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
+            )
+
+            if (!isColdOpen && restoringLabelAlpha > 0f) {
+                val labelTopPx = emblemCenterY + emblemHeightPx * 0.34f
                 Text(
                     text = stringResource(R.string.ft_restoring),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-/**
- * Second-stage avatar relay when signing in succeeds (`ClientScreen.CONNECT` -> `ClientScreen.LIBRARY`):
- * flies the circular avatar badge along a smooth curved arc from its login position directly into
- * Home's top-left `AccountAvatar`.
- */
-@Composable
-internal fun AvatarRelayOverlay(
-    fromRect: Rect,
-    initial: String,
-    registry: AvatarAnchorRegistry,
-    onFinished: () -> Unit,
-) {
-    val density = LocalDensity.current
-    val progress = remember { Animatable(0f) }
-    var targetRect by remember { mutableStateOf(registry.homeAvatarBounds) }
-    val latestOnFinished by rememberUpdatedState(onFinished)
-
-    DisposableEffect(Unit) {
-        onDispose { registry.hideHomeAvatar = false }
-    }
-
-    LaunchedEffect(fromRect) {
-        registry.hideHomeAvatar = true
-        try {
-            var frameWait = 0
-            while (targetRect == null && frameWait < 4) {
-                val measured = registry.homeAvatarBounds
-                if (measured != null) {
-                    targetRect = measured
-                    break
-                }
-                withFrameNanos { }
-                frameWait++
-            }
-            if (targetRect == null) return@LaunchedEffect
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(360, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
-            )
-        } finally {
-            registry.hideHomeAvatar = false
-            latestOnFinished()
-        }
-    }
-
-    val toRect = targetRect ?: return
-    val p0 = fromRect.center
-    val p2 = toRect.center
-    val arcLiftPx = with(density) { 38.dp.toPx() }.coerceAtMost(hypot(p2.x - p0.x, p2.y - p0.y) * 0.18f)
-    val ctrl = Offset(
-        x = (p0.x + p2.x) * 0.5f,
-        y = minOf(p0.y, p2.y) - arcLiftPx,
-    )
-    val fromWidth = fromRect.width.coerceAtLeast(1f)
-    val targetScale = toRect.width.coerceAtLeast(1f) / fromWidth
-    val startSizeDp = with(density) { fromWidth.toDp() }
-    val startFontSp = with(density) { (fromWidth * 0.46f).toSp() }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("avatar_relay_overlay")
-            .clearAndSetSemantics { },
-    ) {
-        val badgeColor = MaterialTheme.colorScheme.primary
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .size(startSizeDp)
-                .graphicsLayer {
-                    val t = progress.value
-                    val oneMinusT = 1f - t
-                    val cx = oneMinusT * oneMinusT * p0.x + 2f * oneMinusT * t * ctrl.x + t * t * p2.x
-                    val cy = oneMinusT * oneMinusT * p0.y + 2f * oneMinusT * t * ctrl.y + t * t * p2.y
-                    val s = lerp(1f, targetScale, t)
-                    translationX = cx - size.width / 2f
-                    translationY = cy - size.height / 2f
-                    scaleX = s
-                    scaleY = s
-                }
-                .clip(CircleShape)
-                .background(badgeColor),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (initial.isNotBlank()) {
-                Text(
-                    text = initial,
-                    fontSize = startFontSp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-            } else {
-                FlareFlowWaveMark(
-                    modifier = Modifier.fillMaxSize(0.58f),
-                    colors = listOf(MaterialTheme.colorScheme.onPrimary, MaterialTheme.colorScheme.onPrimary),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = emblemColor.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 24.dp)
+                        .graphicsLayer {
+                            val exitFrame = SplashExitMath.evaluate(exitAnim.value)
+                            translationY = labelTopPx
+                            alpha = restoringLabelAlpha * exitFrame.emblemAlpha
+                        },
                 )
             }
         }

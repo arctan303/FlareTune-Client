@@ -10,13 +10,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.map
 
 interface PlaybackGateway {
     val state: StateFlow<PlaybackSnapshot>
+    val speakerPlayback: SpeakerPlaybackController? get() = null
     val positionMsFlow: Flow<Long> get() = state.map { it.positionMs }.distinctUntilChanged()
     val sleepTimerFlow: StateFlow<SleepTimerState> get() = inactiveSleepTimer
     val sharedLyricsCoordinator: LyricsCoordinator? get() = null
+    val trackFailureEvents: Flow<Song> get() = emptyFlow()
+    val audioSettings: StateFlow<AudioPlaybackSettings> get() = defaultAudioSettings
+    fun setAudioSettings(settings: AudioPlaybackSettings) {}
     fun setBluetoothLyricsMode(mode: BluetoothLyricsMode) {}
     fun setSleepTimer(minutes: Int) {}
     fun setSleepTimerEndOfTrack() {}
@@ -25,6 +30,7 @@ interface PlaybackGateway {
     }
     fun cancelSleepTimer() {}
     val imageLoader: ImageLoader?
+    fun prepareSession(connection: ActiveConnection) {}
     suspend fun connect(connection: ActiveConnection)
     fun play(songs: List<Song>, index: Int)
     fun play(songs: List<Song>, index: Int, shuffle: Boolean) {
@@ -37,7 +43,6 @@ interface PlaybackGateway {
     }
     fun enqueue(songs: List<Song>, next: Boolean = false) {}
     fun clearQueue() {}
-    fun setVolume(volume: Float)
     fun togglePlay()
     fun next()
     fun previous()
@@ -76,3 +81,4 @@ interface PlaybackGateway {
 }
 
 private val inactiveSleepTimer: StateFlow<SleepTimerState> = MutableStateFlow(SleepTimerState())
+private val defaultAudioSettings: StateFlow<AudioPlaybackSettings> = MutableStateFlow(AudioPlaybackSettings())

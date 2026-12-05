@@ -33,8 +33,8 @@ class HostMusicApiContractsTest {
         base = OkHttpClient.Builder().sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager).build()
         network = SessionNetwork(InstanceAddress.parse(server.url("/").toString()), baseClient = base)
         api = FlareTuneApi(network)
-        server.enqueue(response(JSONObject().put("authenticated", true).put("csrfToken", "host-csrf").put("mustChangePassword", false)
-            .put("user", JSONObject().put("accountId", "host-account").put("username", "listener")))
+        server.enqueue(response(member(JSONObject().put("authenticated", true).put("csrfToken", "host-csrf").put("mustChangePassword", false)
+            .put("user", JSONObject().put("accountId", "host-account").put("username", "listener"))))
             .setHeader("Set-Cookie", "$SESSION_COOKIE_NAME=$cookie; Path=/; Secure; HttpOnly; Max-Age=3600"))
         api.login("listener", "fixture-only"); take()
     }    @After fun teardown() { network.retire(); server.shutdown(); base.dispatcher.executorService.shutdownNow(); base.connectionPool.evictAll() }
@@ -42,7 +42,7 @@ class HostMusicApiContractsTest {
     private fun enqueue(body: JSONObject, status: Int = 200) { server.enqueue(response(body, status)) }
     private fun take(): RecordedRequest = server.takeRequest(5, TimeUnit.SECONDS)!!
     private fun member(data: JSONObject) = JSONObject().put("ok", true).put("data", data)
-    private fun catalog(data: Any) = JSONObject().put("code", 200).put("data", data)
+    private fun catalog(data: Any) = JSONObject().put("ok", true).put("data", data)
     private fun shelf(revision: Int = 1, ids: List<String> = listOf("favorite-real", "p")) = JSONObject().put("revision", revision).put("updatedAt", 1000)
         .put("items", JSONArray(ids.map { JSONObject().put("kind", "member").put("id", it) }))
     private fun summary(id: String = "p", kind: String = "regular", revision: Int = 3) = JSONObject().put("id", id).put("source", "member")
@@ -50,9 +50,11 @@ class HostMusicApiContractsTest {
         .put("revision", revision).put("previewCovers", JSONArray()).put("customCoverUrl", JSONObject.NULL).put("coverRevision", 9)
         .put("createdAt", 1000).put("updatedAt", 2000)
     private fun song(id: String, playable: Boolean = true, order: Int = 0) = JSONObject().put("id", id).put("title", id).put("artist", "Singer").put("album", "Album")
-        .put("duration", 30.25).put("audio_url", if (playable) "/media/$id.mp3" else JSONObject.NULL).put("cover_url", JSONObject.NULL)
+        .put("duration", 30.25).put("mediaUrl", if (playable) "/media/tracks/$id" else JSONObject.NULL).put("coverUrl", JSONObject.NULL)
         .put("language", "en").put("sortOrder", order).put("addedAt", 1000L + order)
-    private fun detail(id: String = "p", kind: String = "regular") = summary(id, kind).put("songs", JSONArray()
+        .put("capabilities", JSONObject().put("stream", playable).put("seek", true).put("cacheable", playable).put("offline", playable))
+        .put("availability", JSONObject().put("status", if (playable) "available" else "temporarily_unavailable"))
+    private fun detail(id: String = "p", kind: String = "regular") = summary(id, kind).put("tracks", JSONArray()
         .put(song("missing-audio", false, 0)).put(song("playable", true, 1)))
     private fun write(outcome: String = "applied", playlist: JSONObject = summary()) = member(JSONObject().put("outcome", outcome).put("playlist", playlist))
     private fun assertWrite(request: RecordedRequest, method: String, path: String) {
@@ -69,15 +71,50 @@ class HostMusicApiContractsTest {
         var request = take(); assertWrite(request, "POST", "/api/account/playlists")
         val create = JSONObject(request.body.readUtf8())
         assertEquals("Commute", create.getString("name")); assertEquals("Notes", create.getString("description"))
-        assertEquals("stable-create-key", create.getString("idempotencyKey")); assertEquals(listOf("a"), create.getJSONArray("songIds").strings())
+        assertEquals("stable-create-key", create.getString("idempotencyKey")); assertEquals(listOf("a"), create.getJSONArray("trackIds").strings())
         enqueue(write("noop"))
         assertEquals("noop", api.updatePlaylist("p", 3, description = "Updated").outcome)
-        request = take(); assertWrite(request, "PUT", "/api/account/playlists/p")
+        request = take(); assertWrite(request, "PATCH", "/api/account/playlists/p")
         val update = JSONObject(request.body.readUtf8()); assertEquals(3L, update.getLong("expectedRevision")); assertFalse(update.has("name"))
         enqueue(member(JSONObject().put("outcome", "applied").put("deletedPlaylistId", "p").put("shelf", shelf(2, listOf("favorite-real")))))
         assertEquals("p", api.deletePlaylist("p", 3).deletedPlaylistId)
         request = take(); assertWrite(request, "DELETE", "/api/account/playlists/p")
         assertEquals(setOf("expectedRevision"), JSONObject(request.body.readUtf8()).keys().asSequence().toSet())
+    }
+
+    @Test fun reducedCatalogAndAccountSyncUseOnlyTheExpectedNetworkContracts() {
+        enqueue(member(JSONObject().put("tracks", JSONArray().put(song("without-language").put("language", JSONObject.NULL)))))
+        assertEquals("without-language", api.recentLibrarySongs().songs.single().id)
+        assertEquals("/api/tracks?sort=recently_added&limit=16", take().path)
+
+        enqueue(member(JSONObject().put("tracks", JSONArray())))
+        api.songs("", 0, "all")
+        assertNull(take().requestUrl!!.queryParameter("language"))
+        enqueue(member(JSONObject().put("tracks", JSONArray())))
+        api.songs("", 0, "other")
+        assertEquals("other", take().requestUrl!!.queryParameter("language"))
+
+        enqueue(member(JSONObject().put("catalogRevision", 12).put("libraryRevision", 7)))
+        assertEquals(AccountSyncState(12, 7), api.syncState())
+        val sync = take()
+        assertEquals("/api/account/sync-state", sync.path)
+        assertEquals("host-account", sync.getHeader("X-FlareTune-Expected-Account"))
+
+        enqueue(member(JSONObject().put("revision", 1).put("links", JSONObject().put("art_a", "art_b"))))
+        assertEquals(mapOf("art_a" to "art_b"), api.artistLinkMap().links)
+        assertEquals("/api/artists/links?includeCandidates=0", take().path)
+    }
+
+    @Test fun d1QuotaDefersFurtherRequestsWithoutRetiringTheSession() {
+        server.enqueue(response(JSONObject().put("error", "D1_READ_QUOTA_EXCEEDED"), 503).setHeader("Retry-After", "120"))
+        val first = assertThrows(ApiFailure::class.java) { api.syncState() }
+        assertTrue(first.isD1QuotaExceeded)
+        assertTrue(requireNotNull(first.retryAfterMs) in 115_000L..120_000L)
+        take()
+        val second = assertThrows(ApiFailure::class.java) { api.recentLibrarySongs() }
+        assertTrue(second.isD1QuotaExceeded)
+        assertTrue(network.isActive)
+        assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
     }
 
     @Test fun completeMembersSurviveMissingAudioAndReplacementNeverDropsTheirIds() {
@@ -89,12 +126,14 @@ class HostMusicApiContractsTest {
         enqueue(write(playlist = detail()))
         val replaced = api.replacePlaylistSongs("p", loaded.entries.map { it.song.id }.reversed(), 3)
         assertNotNull(replaced.detail)
-        var request = take(); assertWrite(request, "PUT", "/api/account/playlists/p/songs")
-        assertEquals(listOf("playable", "missing-audio"), JSONObject(request.body.readUtf8()).getJSONArray("songIds").strings())
+        var request = take(); assertWrite(request, "PUT", "/api/account/playlists/p/items")
+        assertEquals(listOf("playable", "missing-audio"), JSONObject(request.body.readUtf8()).getJSONArray("trackIds").strings())
         enqueue(write("noop", detail()))
         api.removePlaylistSong("p", "missing-audio", 3)
-        request = take(); assertWrite(request, "DELETE", "/api/account/playlists/p/songs/missing-audio")
-        assertEquals(3, JSONObject(request.body.readUtf8()).getInt("expectedRevision"))
+        request = take(); assertWrite(request, "DELETE", "/api/account/playlists/p/items")
+        val removeBody = JSONObject(request.body.readUtf8())
+        assertEquals(3, removeBody.getInt("expectedRevision"))
+        assertEquals(listOf("missing-audio"), removeBody.getJSONArray("trackIds").strings())
     }
 
     @Test fun favoriteMembershipIsTwoModernReadsAndIncludesUnplayableMembers() {
@@ -107,42 +146,144 @@ class HostMusicApiContractsTest {
         assertEquals("/api/account/playlists/favorite-real", take().path)
     }
 
+    @Test fun partialPrivateLibraryPayloadsCannotConfirmDeletesOrEmptyCollections() {
+        enqueue(member(JSONObject().put("playlists", JSONArray())))
+        assertEquals(emptyList<PlaylistSummary>(), api.playlists())
+        take()
+        enqueue(member(JSONObject().put("playlist", summary().put("tracks", JSONArray().put(song("only-page"))).put("hasMore", true))))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.playlist("p") }.failure)
+        take()
+        enqueue(member(JSONObject().put("revision", 4).put("items", JSONArray()).put("partial", true)))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.personalLibrary() }.failure)
+        take()
+
+        enqueue(member(JSONObject().put("playlists", JSONArray())))
+        assertEquals(emptyList<PlaylistSummary>(), api.playlists())
+        take()
+        enqueue(member(JSONObject().put("revision", 5).put("items", JSONArray())))
+        assertEquals(PersonalLibrary(5, emptyList()), api.personalLibrary())
+        take()
+    }
+
     @Test fun partialAppendRemainsTypedAndAllFiftyTargetsAreSupported() {
-        enqueue(member(JSONObject().put("outcome", "partial").put("results", JSONArray()
-            .put(JSONObject().put("playlistId", "p").put("outcome", "applied").put("addedSongIds", JSONArray().put("s")).put("noopSongIds", JSONArray()).put("revision", 4))
-            .put(JSONObject().put("playlistId", "favorite-real").put("outcome", "failed").put("addedSongIds", JSONArray()).put("noopSongIds", JSONArray()).put("revision", 8).put("error", "REVISION_CONFLICT")))
-            .put("affectedPlaylistIds", JSONArray().put("p"))))
+        enqueue(member(JSONObject().put("outcome", "applied").put("addedTrackIds", JSONArray().put("s"))
+            .put("noopTrackIds", JSONArray()).put("revision", 4)))
+        enqueue(JSONObject().put("ok", false).put("error", "REVISION_CONFLICT").put("message", "conflict")
+            .put("details", JSONObject().put("playlist", summary("favorite-real", "favorite", revision = 8))), 409)
         val result = api.addPlaylistSongs(listOf(PlaylistTarget("p", 3), PlaylistTarget("favorite-real", 7)), listOf("s"))
         assertEquals("partial", result.outcome); assertEquals("REVISION_CONFLICT", result.results.last().error)
-        val request = take(); assertWrite(request, "POST", "/api/account/playlist-songs")
-        assertEquals(7, JSONObject(request.body.readUtf8()).getJSONArray("targets").getJSONObject(1).getInt("expectedRevision"))
+        assertEquals(8L, result.results.last().revision)
+        val firstReq = take(); assertWrite(firstReq, "POST", "/api/account/playlists/p/items")
+        assertEquals(3, JSONObject(firstReq.body.readUtf8()).getInt("expectedRevision"))
+        val secondReq = take(); assertWrite(secondReq, "POST", "/api/account/playlists/favorite-real/items")
+        assertEquals(7, JSONObject(secondReq.body.readUtf8()).getInt("expectedRevision"))
         val targets = (0 until 50).map { PlaylistTarget("p-$it", 0) }
-        enqueue(member(JSONObject().put("outcome", "noop").put("results", JSONArray(targets.map { JSONObject().put("playlistId", it.playlistId)
-            .put("outcome", "noop").put("addedSongIds", JSONArray()).put("noopSongIds", JSONArray().put("s")).put("revision", 0) })).put("affectedPlaylistIds", JSONArray())))
-        assertEquals(50, api.addPlaylistSongs(targets, listOf("s")).results.size); take()
+        targets.forEach { _ ->
+            enqueue(member(JSONObject().put("outcome", "noop").put("addedTrackIds", JSONArray())
+                .put("noopTrackIds", JSONArray().put("s")).put("revision", 0)))
+        }
+        assertEquals(50, api.addPlaylistSongs(targets, listOf("s")).results.size)
+        repeat(50) { take() }
     }
 
     @Test fun conflictSnapshotsMissingIdsAndFavoriteRestrictionsKeepHttpCodesWithoutLoggingOut() {
-        enqueue(JSONObject().put("ok", false).put("error", "REVISION_CONFLICT").put("data", JSONObject().put("playlist", summary(revision = 8)).put("shelf", shelf(5))), 409)
+        enqueue(JSONObject().put("ok", false).put("error", "REVISION_CONFLICT").put("message", "conflict")
+            .put("details", JSONObject().put("playlist", summary(revision = 8)).put("shelf", shelf(5))), 409)
         val conflict = assertThrows(ApiFailure::class.java) { api.updatePlaylist("p", 3, name = "New") }
         assertEquals(409, conflict.httpStatus); assertEquals("REVISION_CONFLICT", conflict.code)
         assertEquals(8L, conflict.details!!.playlist!!.revision); assertEquals(5L, conflict.details!!.shelf!!.revision); take()
-        enqueue(JSONObject().put("ok", false).put("error", "SONG_NOT_FOUND").put("data", JSONObject().put("missingSongIds", JSONArray().put("gone"))), 404)
+        enqueue(JSONObject().put("ok", false).put("error", "SONG_NOT_FOUND").put("message", "missing")
+            .put("details", JSONObject().put("missingTrackIds", JSONArray().put("gone"))), 404)
         assertEquals(listOf("gone"), assertThrows(ApiFailure::class.java) { api.replacePlaylistSongs("p", listOf("gone"), 3) }.details!!.missingSongIds); take()
-        enqueue(JSONObject().put("ok", false).put("error", "FAVORITE_DELETE_FORBIDDEN"), 409)
+        enqueue(JSONObject().put("ok", false).put("error", "FAVORITE_DELETE_FORBIDDEN").put("message", "forbidden"), 409)
         assertEquals("FAVORITE_DELETE_FORBIDDEN", assertThrows(ApiFailure::class.java) { api.deletePlaylist("favorite-real", 3) }.code)
         assertTrue(network.isActive)
     }
 
     @Test fun shelfUsesItsOwnRevisionAndFullOrderedMemberPermutation() {
-        enqueue(member(JSONObject().put("shelf", shelf())))
-        assertEquals(1L, api.playlistShelf().revision); take()
-        enqueue(member(JSONObject().put("outcome", "applied").put("shelf", shelf(2, listOf("p", "favorite-real")))))
+        val libraryItems = JSONArray()
+            .put(JSONObject().put("kind", "playlist").put("id", "favorite-real"))
+            .put(JSONObject().put("kind", "playlist").put("id", "p"))
+        enqueue(member(JSONObject().put("revision", 1).put("items", libraryItems)))
+        assertEquals(1L, api.playlistShelf().revision); assertEquals("/api/account/library", take().path)
+        enqueue(member(JSONObject().put("revision", 1).put("items", libraryItems)))
+        val reordered = JSONArray()
+            .put(JSONObject().put("kind", "playlist").put("id", "p"))
+            .put(JSONObject().put("kind", "playlist").put("id", "favorite-real"))
+        enqueue(member(JSONObject().put("revision", 2).put("items", reordered)))
         val result = api.updatePlaylistShelf(listOf(ShelfItem("p"), ShelfItem("favorite-real")), 1)
         assertEquals(listOf("p", "favorite-real"), result.shelf.items.map { it.id })
-        val request = take(); assertWrite(request, "PUT", "/api/account/playlist-shelf")
+        assertEquals("/api/account/library", take().path)
+        val request = take(); assertWrite(request, "PUT", "/api/account/library")
         val body = JSONObject(request.body.readUtf8()); assertEquals(1, body.getInt("expectedRevision"))
-        assertEquals("member", body.getJSONArray("items").getJSONObject(0).getString("kind"))
+        assertEquals("playlist", body.getJSONArray("items").getJSONObject(0).getString("kind"))
+    }
+
+    private fun libraryEntry(ref: LibraryItemRef, title: String = ref.id) = JSONObject()
+        .put("kind", ref.kind.wire).put("id", ref.id)
+        .apply { ref.source?.let { put("source", it) } }
+        .put("title", title).put("addedAt", 1_000L)
+
+    private fun mixedLibrary(revision: Long, vararg items: JSONObject) =
+        member(JSONObject().put("revision", revision).put("items", JSONArray(items.toList())))
+
+    @Test fun personalLibraryMutationsKeepMixedKeysAndUseAuthenticatedWrites() {
+        val playlist = LibraryItemRef(LibraryItemKind.PLAYLIST, "shared-id")
+        val artist = LibraryItemRef(LibraryItemKind.ARTIST, "Shared-ID")
+        val album = LibraryItemRef(LibraryItemKind.ALBUM, "opaque-album-id", source = "youtube")
+        val alias = artist.copy(source = "local")
+        enqueue(mixedLibrary(1, libraryEntry(playlist), libraryEntry(artist)))
+        val initial = api.personalLibrary()!!
+        assertTrue(initial.hasItem(alias))
+        assertFalse(initial.hasItem(album))
+        assertEquals(2, initial.items.map { it.ref.key }.distinct().size)
+        assertEquals("/api/account/library", take().path)
+        enqueue(mixedLibrary(2, libraryEntry(playlist), libraryEntry(artist), libraryEntry(album).put("coverUrl", "/media/covers/a.jpg")))
+        val saved = api.setLibraryItemSaved(album, true)
+        val add = take(); assertWrite(add, "PUT", "/api/account/library")
+        val addBody = JSONObject(add.body.readUtf8())
+        assertEquals("add", addBody.getString("action"))
+        assertEquals("youtube", addBody.getJSONObject("item").getString("source"))
+        assertEquals(server.url("/media/covers/a.jpg").toString(), saved.items.last().coverUrl)
+        val refs = listOf(album, playlist, artist)
+        enqueue(mixedLibrary(3, *refs.map { libraryEntry(it) }.toTypedArray()))
+        assertEquals(refs, api.updatePersonalLibraryOrder(refs, saved.revision).items.map { it.ref })
+        val write = take(); assertWrite(write, "PUT", "/api/account/library")
+        val body = JSONObject(write.body.readUtf8())
+        assertEquals(2L, body.getLong("expectedRevision"))
+        assertEquals(listOf("album", "playlist", "artist"), refs.indices.map {
+            body.getJSONArray("items").getJSONObject(it).getString("kind")
+        })
+        enqueue(mixedLibrary(4, libraryEntry(album), libraryEntry(playlist)))
+        val removed = api.setLibraryItemSaved(alias, false)
+        assertFalse(removed.hasItem(artist))
+        val remove = take(); assertWrite(remove, "PUT", "/api/account/library")
+        val removeBody = JSONObject(remove.body.readUtf8())
+        assertEquals("remove", removeBody.getString("action"))
+        assertEquals("Shared-ID", removeBody.getJSONObject("item").getString("id"))
+    }
+
+    @Test fun unifiedErrorEnvelopeDistinguishesNotFoundFromServerFailure() {
+        enqueue(JSONObject().put("ok", false).put("error", "NOT_FOUND").put("message", "not found"), 404)
+        assertNull(api.personalLibrary())
+        take()
+        enqueue(JSONObject().put("ok", false).put("error", "LIBRARY_MIGRATION_REQUIRED").put("message", "migration"), 503)
+        assertEquals("LIBRARY_MIGRATION_REQUIRED", assertThrows(ApiFailure::class.java) { api.personalLibrary() }.code)
+        take()
+    }
+
+    @Test fun duplicateLibraryKeysAndIncompleteReorderReceiptsAreRejected() {
+        val one = LibraryItemRef(LibraryItemKind.ARTIST, "Singer")
+        val two = one.copy(source = "local")
+        enqueue(mixedLibrary(1, libraryEntry(one), libraryEntry(two)))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.personalLibrary() }.failure)
+        take()
+        val before = server.requestCount
+        assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.updatePersonalLibraryOrder(listOf(one, two), 1) }.failure)
+        assertEquals(before, server.requestCount)
+        enqueue(mixedLibrary(2))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.updatePersonalLibraryOrder(listOf(one), 1) }.failure)
+        take()
     }
 
     @Test fun mutationLimitsAndUtf8BodyBudgetRejectLocallyWithoutSendingPartialWrites() {
@@ -161,18 +302,30 @@ class HostMusicApiContractsTest {
 
     @Test fun artistsAlbumsAndCollectionSortUseActualHostFiltersAndSafeEncodedNames() {
         enqueue(catalog(JSONObject().put("artists", JSONArray().put(JSONObject().put("name", "A / B").put("songCount", 3).put("albumCount", 1)
-            .put("photoUrl", "").put("coverUrl", "/media/art.jpg"))).put("total", 1).put("hasMore", false)))
-        val artists = api.artists("  A & 中  ", 20, "en")
-        assertEquals(server.url("/media/art.jpg").toString(), artists.artists.single().coverUrl)
-        var request = take(); assertEquals("A & 中", request.requestUrl!!.queryParameter("q")); assertEquals("en", request.requestUrl!!.queryParameter("language"))
-        enqueue(catalog(JSONObject().put("name", "A / B").put("songCount", 3).put("photoUrl", "").put("coverUrl", "")
-            .put("songs", JSONArray().put(song("s"))).put("hasMore", true)))
-        assertTrue(api.artist("A / B", 2000).capped)
-        request = take(); assertEquals("A / B", request.requestUrl!!.pathSegments.last()); assertEquals("2000", request.requestUrl!!.queryParameter("offset"))
+            .put("photoUrl", "").put("coverUrl", "/media/covers/art.jpg"))).put("total", 1).put("hasMore", false)))
+        val artists = api.artists("  A & 中  ", 20, "en", "artists/page+2")
+        assertEquals(server.url("/media/covers/art.jpg").toString(), artists.artists.single().coverUrl)
+        var request = take()
+        assertEquals("/api/tracks/search", request.requestUrl!!.encodedPath)
+        assertEquals("artists", request.requestUrl!!.queryParameter("type"))
+        assertEquals("A & 中", request.requestUrl!!.queryParameter("q"))
+        assertEquals("en", request.requestUrl!!.queryParameter("language"))
+        assertEquals("artists/page+2", request.requestUrl!!.queryParameter("cursor"))
+        assertNull(request.requestUrl!!.queryParameter("offset"))
+        enqueue(catalog(JSONObject().put("id", "art_A/B").put("name", "A / B").put("songCount", 3).put("photoUrl", "").put("coverUrl", "")
+            .put("tracks", JSONArray().put(song("s"))).put("nextCursor", "another-page")))
+        assertTrue(api.artist("art_A/B", 2000, "artist-detail").capped)
+        request = take()
+        assertEquals("/api/artists/art_A%2FB", request.requestUrl!!.encodedPath)
+        assertEquals("art_A/B", request.requestUrl!!.pathSegments.last())
+        assertEquals("artist-detail", request.requestUrl!!.queryParameter("cursor"))
         enqueue(catalog(JSONObject().put("albums", JSONArray()).put("hasMore", false)))
-        api.browseAlbums("Album & 中", 0, "all", "A / B")
-        request = take(); assertEquals("Album & 中", request.requestUrl!!.queryParameter("q")); assertEquals("A / B", request.requestUrl!!.queryParameter("artist")); assertNull(request.requestUrl!!.queryParameter("language"))
-        repeat(2) { enqueue(catalog(JSONObject().put("songs", JSONArray()).put("hasMore", false))) }
+        api.browseAlbums("Album & 中", 0, "all", "art_A/B", "filtered-albums")
+        request = take()
+        assertEquals("/api/albums", request.requestUrl!!.encodedPath)
+        assertEquals("Album & 中", request.requestUrl!!.queryParameter("q")); assertEquals("art_A/B", request.requestUrl!!.queryParameter("artist")); assertNull(request.requestUrl!!.queryParameter("language"))
+        assertEquals("filtered-albums", request.requestUrl!!.queryParameter("cursor"))
+        repeat(2) { enqueue(catalog(JSONObject().put("tracks", JSONArray()).put("hasMore", false))) }
         api.songs("", 0, "zh", "asc"); assertEquals("asc", take().requestUrl!!.queryParameter("sort"))
         api.songs("keyword", 0, "zh", "asc"); assertNull(take().requestUrl!!.queryParameter("sort"))
     }
@@ -180,61 +333,80 @@ class HostMusicApiContractsTest {
     @Test fun randomSpotlightAndLanguageCountsKeepRealEmptyAndSoftExclusionContracts() {
         enqueue(catalog(JSONObject().put("zh", 5).put("en", 2)))
         assertEquals(mapOf("zh" to 5, "en" to 2), api.languageCounts()); assertEquals("language", take().requestUrl!!.queryParameter("counts"))
-        enqueue(catalog(JSONObject().put("songs", JSONArray().put(song("recent")))))
-        assertEquals("recent", api.randomSongs(20, listOf("recent")).single().id)
+        val untagged = song("trk_youtube_first").put("source", "youtube").put("language", JSONObject.NULL)
+        enqueue(catalog(JSONObject().put("tracks", JSONArray().put(song("recent")).put(untagged))))
+        val recommendations = api.randomSongs(20, listOf("recent"))
+        assertEquals(listOf("recent", "trk_youtube_first"), recommendations.map { it.id })
+        assertTrue(recommendations.all { it.canPlay }); assertNull(recommendations.last().language)
         assertEquals("recent", take().requestUrl!!.queryParameter("exclude"))
         enqueue(catalog(JSONObject.NULL)); assertNull(api.spotlightArtist(listOf("Singer"))); assertEquals("Singer", take().requestUrl!!.queryParameter("exclude"))
     }
 
     @Test fun statsAndEventReceiptsUseServerCountsMillisAndStableAcknowledgementIds() {
-        val ranked = song("s", false).put("play_count", 7).put("last_played_at", 1234567L)
-        enqueue(member(JSONObject().put("songs", JSONArray().put(ranked)).put("playCounts", JSONObject().put("s", 7)).put("totalPlays", 7).put("totalUniqueSongs", 1).put("topAlbums", JSONArray())))
+        val ranked = song("s", false).put("playCount", 7).put("lastPlayedAt", 1234567L)
+        enqueue(member(JSONObject().put("tracks", JSONArray().put(ranked)).put("playCounts", JSONObject().put("s", 7)).put("totalPlays", 7).put("totalUniqueSongs", 1).put("topAlbums", JSONArray())))
         val stats = api.playStats(50)
         assertEquals(7L, stats.totalPlays); assertEquals(7L, stats.songs.single().playCount); assertEquals(1234567L, stats.songs.single().lastPlayedAt)
         assertFalse(stats.songs.single().song.canPlay); take()
-        enqueue(member(JSONObject().put("songs", JSONArray()).put("view", "summary").put("topAlbums", JSONArray())))
+        enqueue(member(JSONObject().put("tracks", JSONArray()).put("view", "summary").put("topAlbums", JSONArray())))
         assertTrue(api.playStats(20, true).summaryOnly); assertEquals("summary", take().requestUrl!!.queryParameter("view"))
-        val recentRanked = JSONObject(ranked.toString()).put("play_count", 2).put("last_played_at", 999_000_000L)
-        enqueue(member(JSONObject().put("songs", JSONArray().put(recentRanked)).put("view", "summary").put("topAlbums", JSONArray())
+        val recentRanked = JSONObject(ranked.toString()).put("playCount", 2).put("lastPlayedAt", 999_000_000L)
+        enqueue(member(JSONObject().put("tracks", JSONArray().put(recentRanked)).put("view", "summary").put("topAlbums", JSONArray())
             .put("window", JSONObject().put("days",7).put("from",395_200_000L).put("to",1_000_000_000L))))
         val recentStats = api.playStats(30, true, 7)
         assertEquals("s", recentStats.songs.single().song.id)
         assertEquals(2L, recentStats.songs.single().playCount)
         assertEquals(7, recentStats.window?.days)
         val recentRequest = take().requestUrl!!
+        assertEquals("/api/account/play-events", recentRequest.encodedPath)
         assertEquals("7", recentRequest.queryParameter("days"))
         assertEquals("summary", recentRequest.queryParameter("view"))
         assertEquals("30", recentRequest.queryParameter("limit"))
         assertThrows(ApiFailure::class.java) { api.playStats(30, true, 31) }
         val before = server.requestCount; assertEquals(0, api.submitPlayEvents(emptyList()).recorded); assertEquals(before, server.requestCount)
-        enqueue(member(JSONObject().put("recorded", 0).put("acceptedEventIds", JSONArray().put("stable_event"))))
-        assertEquals(listOf("stable_event"), api.submitPlayEvents(listOf(PlayEvent("stable_event", "s", 1234567))).acceptedEventIds)
-        val request = take(); assertWrite(request, "POST", "/api/account/play-stats")
+        enqueue(member(JSONObject().put("recorded", 1).put("acceptedEventIds", JSONArray().put("stable_event"))
+            .put("deferredEventIds", JSONArray().put("deferred_event"))
+            .put("rejectedEventIds", JSONArray().put("rejected_event"))))
+        val receipt = api.submitPlayEvents(listOf(
+            PlayEvent("stable_event", "yt:abcDEF123_4", 1234567),
+            PlayEvent("deferred_event", "s2", 1234568),
+            PlayEvent("rejected_event", "s3", 1234569),
+        ))
+        assertEquals(listOf("stable_event"), receipt.acceptedEventIds)
+        assertEquals(listOf("deferred_event"), receipt.deferredEventIds)
+        assertEquals(listOf("rejected_event"), receipt.rejectedEventIds)
+        val request = take(); assertWrite(request, "POST", "/api/account/play-events")
         val event = JSONObject(request.body.readUtf8()).getJSONArray("events").getJSONObject(0)
-        assertEquals(setOf("event_id", "song_id", "played_at"), event.keys().asSequence().toSet()); assertEquals(1234567L, event.getLong("played_at"))
+        assertEquals(setOf("eventId", "trackId", "playedAt"), event.keys().asSequence().toSet()); assertEquals(1234567L, event.getLong("playedAt"))
+        assertEquals("stable_event", event.getString("eventId"))
+        assertEquals("trk_youtube_abcDEF123_4", event.getString("trackId"))
+        assertEquals("trk_youtube_abcDEF123_4", api.storedTrackIdForResolve("yt:abcDEF123_4"))
+        assertEquals("trk_loc_current", api.storedTrackIdForResolve("trk_loc_current"))
+        assertNull(api.storedTrackIdForResolve("yt:artist:any"))
+        assertNull(api.storedTrackIdForPlayEvent("unknown:legacy"))
     }
 
     @Test fun coverUploadIsRawWebpAndSlotSetClearAndDiscardUseSeparateRevision() {
         val bytes = "RIFFfixtureWEBP-fixture".toByteArray()
-        enqueue(JSONObject().put("id", "image-1").put("url", "/api/account/images/image-1").put("width", 1024).put("height", 1024).put("byteSize", bytes.size), 201)
+        enqueue(member(JSONObject().put("id", "image-1").put("url", "/api/account/images/image-1").put("width", 1024).put("height", 1024).put("byteSize", bytes.size)), 201)
         val image = api.uploadPlaylistCover(bytes)
         var request = take(); assertWrite(request, "POST", "/api/account/images/upload/playlist")
         assertEquals("image/webp", request.getHeader("Content-Type")); assertArrayEquals(bytes, request.body.readByteArray())
-        enqueue(JSONObject().put("imageId", JSONObject.NULL).put("url", JSONObject.NULL).put("revision", 0))
+        enqueue(member(JSONObject().put("imageId", JSONObject.NULL).put("url", JSONObject.NULL).put("revision", 0)))
         assertEquals(0L, api.imageSlot("playlist", "p").revision); take()
-        enqueue(JSONObject().put("imageId", "image-1").put("url", "/api/account/images/image-1").put("revision", 1))
+        enqueue(member(JSONObject().put("imageId", "image-1").put("url", "/api/account/images/image-1").put("revision", 1)))
         assertEquals(image.url, api.setPlaylistCover("p", image.id, 0).url)
         request = take(); assertWrite(request, "PUT", "/api/account/images/slots/playlist/p")
         val set = JSONObject(request.body.readUtf8()); assertEquals(setOf("imageId", "revision"), set.keys().asSequence().toSet()); assertFalse(set.has("expectedRevision"))
-        enqueue(JSONObject().put("imageId", JSONObject.NULL).put("url", JSONObject.NULL).put("revision", 2))
+        enqueue(member(JSONObject().put("imageId", JSONObject.NULL).put("url", JSONObject.NULL).put("revision", 2)))
         assertNull(api.setPlaylistCover("p", null, 1).imageId)
         request = take(); assertTrue(JSONObject(request.body.readUtf8()).isNull("imageId"))
-        enqueue(JSONObject().put("ok", true)); api.discardUserImage("image-1")
+        enqueue(JSONObject().put("ok", true).put("data", JSONObject.NULL)); api.discardUserImage("image-1")
         assertWrite(take(), "DELETE", "/api/account/images/image-1")
     }
 
     @Test fun privateImageUrlsAndIdentityMismatchesAreRejectedWithoutWeakeningSession() {
-        enqueue(JSONObject().put("imageId", "image-1").put("url", "https://elsewhere.example/api/account/images/image-1").put("revision", 1))
+        enqueue(member(JSONObject().put("imageId", "image-1").put("url", "https://elsewhere.example/api/account/images/image-1").put("revision", 1)))
         assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.imageSlot("playlist", "p") }.failure); take()
         enqueue(write(playlist = summary("other")))
         assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.updatePlaylist("p", 3, name = "New") }.failure); take()
@@ -244,8 +416,8 @@ class HostMusicApiContractsTest {
         assertEquals(before, server.requestCount)
     }
 
-    @Test fun artistPhotoGalleryUsesItsCodeZeroEnvelopeAndReturnsSafeActualMetadata() {
-        enqueue(JSONObject().put("code", 0).put("data", JSONObject().put("artist", "Singer").put("artistNames", JSONArray().put("Singer"))
+    @Test fun artistPhotoGalleryUsesUnifiedEnvelopeAndReturnsSafeActualMetadata() {
+        enqueue(member(JSONObject().put("artist", "Singer").put("artistNames", JSONArray().put("Singer"))
             .put("primary", "/images/portrait.jpg").put("photos", JSONArray().put(JSONObject().put("url", "/images/portrait.jpg")
                 .put("artistName", "Singer").put("width", 1024).put("height", 768).put("isRealArtist", true)))))
         val result = api.artistPhotos("Singer")
@@ -253,12 +425,112 @@ class HostMusicApiContractsTest {
         assertEquals(1024, result.photos.single().width)
         assertEquals("Singer", take().requestUrl!!.queryParameter("name"))
     }
+
+    @Test fun localArtistPhotoUsesTheWebIdRouteAndCatalogRetainsThumbnailFallback() {
+        val id = "art_loc_phoenix"
+        val portrait = "/media/artist-photos/$id/abcd.webp"
+        val thumbnail = "/media/covers/0123456789abcdef.webp"
+        enqueue(catalog(JSONObject().put("artists", JSONArray().put(JSONObject().put("id", id).put("name", "凤凰传奇")
+            .put("source", "local").put("coverUrl", JSONObject.NULL).put("thumbnailUrl", thumbnail)))))
+        val artist = api.artists("凤凰传奇").artists.single()
+        assertNull(artist.coverUrl)
+        assertEquals(server.url(thumbnail).toString(), artist.thumbnailUrl)
+        take()
+
+        enqueue(member(JSONObject().put("artist", "凤凰传奇").put("artistNames", JSONArray().put("凤凰传奇"))
+            .put("primary", portrait).put("photos", JSONArray().put(JSONObject().put("url", portrait)
+                .put("width", JSONObject.NULL).put("source", "commons").put("credit", "Example Author")
+                .put("license", "CC BY 4.0").put("licenseUrl", "https://creativecommons.org/licenses/by/4.0/")
+                .put("pageUrl", "https://commons.wikimedia.org/wiki/File:Portrait.webp")))))
+        val result = api.artistPhotosById(id)
+        assertEquals(server.url(portrait).toString(), result.primary)
+        assertEquals("Example Author", result.photos.single().attribution?.credit)
+        val url = take().requestUrl!!
+        assertEquals("/api/artist-photo", url.encodedPath)
+        assertEquals(setOf("id"), url.queryParameterNames)
+        assertEquals(id, url.queryParameter("id"))
+        assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.artistPhotosById("unregistered-name") }.failure)
+    }
+
+    @Test fun sharedArtistLinksUseExpectedRevisionAndExplicitNullForDetach() {
+        val local = "art_loc_phoenix"
+        val remote = "art_youtube_UCphoenix"
+        fun index(revision: Long, links: JSONObject, artists: JSONArray = JSONArray()) =
+            member(JSONObject().put("revision", revision).put("links", links).put("artists", artists))
+        val candidate = JSONObject().put("id", remote).put("source", "youtube").put("name", "Phoenix Legend")
+            .put("canonicalArtistId", local)
+        enqueue(index(7L, JSONObject().put(remote, local), JSONArray().put(candidate)))
+        val initial = api.artistLinks("Phoenix Legend")
+        assertEquals(7L, initial.revision)
+        assertEquals(mapOf(remote to local), initial.links)
+        assertEquals(local, initial.artists.single().canonicalArtistId)
+        val read = take()
+        assertEquals("/api/artists/links", read.requestUrl!!.encodedPath)
+        assertEquals("Phoenix Legend", read.requestUrl!!.queryParameter("q"))
+        assertNull(read.requestUrl!!.queryParameter("visit"))
+
+        enqueue(index(8L, JSONObject()))
+        assertEquals(emptyMap<String, String>(), api.updateArtistLink(remote, null, 7L).links)
+        val request = take()
+        assertWrite(request, "PUT", "/api/artists/links")
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals(remote, body.getString("artistId"))
+        assertEquals(7L, body.getLong("expectedRevision"))
+        assertTrue(body.has("canonicalArtistId") && body.isNull("canonicalArtistId"))
+    }
+
+    @Test fun artistVisitIsOptInForCanonicalFirstDetailOnly() {
+        val local = "art_loc_phoenix"
+        val youtube = "art_youtube_UCphoenix"
+        fun enqueueDetail(id: String) = enqueue(catalog(JSONObject().put("id", id).put("name", "Artist")
+            .put("tracks", JSONArray())))
+
+        enqueueDetail(local)
+        api.artist(local, 0, null, visit = true)
+        take().also { request ->
+            assertEquals("1", request.requestUrl!!.queryParameter("visit"))
+            assertEquals("FlareTune", request.getHeader("X-Requested-With"))
+            assertEquals(server.url("/").toString().removeSuffix("/"), request.getHeader("Origin"))
+        }
+        enqueueDetail(youtube)
+        api.artist(youtube, 0, null, visit = true)
+        assertEquals("1", take().requestUrl!!.queryParameter("visit"))
+        enqueueDetail(local)
+        api.artist(local, 50, "next", visit = true)
+        take().let { request ->
+            assertEquals("next", request.requestUrl!!.queryParameter("cursor"))
+            assertNull(request.requestUrl!!.queryParameter("visit"))
+            assertNull(request.getHeader("X-Requested-With"))
+            assertNull(request.getHeader("Origin"))
+        }
+        enqueueDetail(youtube)
+        api.artistCoverById(youtube)
+        take().requestUrl!!.let { url ->
+            assertEquals("1", url.queryParameter("limit"))
+            assertNull(url.queryParameter("visit"))
+        }
+        enqueueDetail(local)
+        api.artist(local, 0, null)
+        assertNull(take().requestUrl!!.queryParameter("visit"))
+    }
+
+    @Test fun youTubeArtistCoverUsesTheExistingDetailRouteWithOneTrack() {
+        val id = "art_youtube_UCfixture"
+        val cover = "/media/covers/youtube?url=https%3A%2F%2Fi.ytimg.com%2Fartist.webp"
+        enqueue(catalog(JSONObject().put("id", id).put("name", "Provider Artist").put("source", "youtube").put("coverUrl", cover)))
+        assertEquals(server.url(cover).toString(), api.artistCoverById(id))
+        val url = take().requestUrl!!
+        assertEquals("/api/artists/$id", url.encodedPath)
+        assertEquals(setOf("limit"), url.queryParameterNames)
+        assertEquals("1", url.queryParameter("limit"))
+    }
+
     @Test fun languageCountsSupportIncludeUntaggedOptInAndUntaggedSongFilter() {
         enqueue(catalog(JSONObject().put("zh", 5).put("en", 4).put("untagged", 3)))
         val withUntagged = api.languageCounts(includeUntagged = true)
         assertEquals(mapOf("zh" to 5, "en" to 4, "untagged" to 3), withUntagged)
         val firstUrl = take().requestUrl!!
-        assertEquals("/api/songs", firstUrl.encodedPath)
+        assertEquals("/api/tracks", firstUrl.encodedPath)
         assertEquals("language", firstUrl.queryParameter("counts"))
         assertEquals("1", firstUrl.queryParameter("includeUntagged"))
 
@@ -269,7 +541,7 @@ class HostMusicApiContractsTest {
         assertEquals("language", secondUrl.queryParameter("counts"))
         assertNull(secondUrl.queryParameter("includeUntagged"))
 
-        enqueue(catalog(JSONObject().put("songs", JSONArray().put(song("u-1").put("language", JSONObject.NULL))).put("hasMore", false)))
+        enqueue(catalog(JSONObject().put("tracks", JSONArray().put(song("u-1").put("language", JSONObject.NULL))).put("hasMore", false)))
         val untaggedPage = api.songs(query = "", offset = 0, language = "untagged", sort = "desc")
         assertEquals(listOf("u-1"), untaggedPage.songs.map { it.id })
         val songUrl = take().requestUrl!!

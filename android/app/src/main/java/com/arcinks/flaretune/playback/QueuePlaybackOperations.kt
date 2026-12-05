@@ -16,6 +16,28 @@ import com.arcinks.flaretune.ui.PlaybackSnapshot
 import org.json.JSONObject
 
 internal const val PLAYBACK_PLAY_SINGLE_NEXT = "com.arcinks.flaretune.PLAY_SINGLE_NEXT"
+internal const val PLAYBACK_NAVIGATE_TRACK = "com.arcinks.flaretune.NAVIGATE_TRACK"
+
+internal enum class PlaybackTrackNavigation { PREVIOUS, NEXT, SELECT }
+
+internal fun navigatePlaybackTrack(player: Player, navigation: PlaybackTrackNavigation, index: Int = -1, id: String? = null): Boolean {
+    when (navigation) {
+        PlaybackTrackNavigation.PREVIOUS -> {
+            if (player.currentMediaItem == null) return false
+            previousTrack(player)
+        }
+        PlaybackTrackNavigation.NEXT -> {
+            if (!player.hasNextMediaItem()) return false
+            player.seekToNextMediaItem()
+        }
+        PlaybackTrackNavigation.SELECT -> {
+            if (id == null || index !in 0 until player.mediaItemCount || player.getMediaItemAt(index).mediaId != id) return false
+            player.seekToDefaultPosition(index)
+            player.play()
+        }
+    }
+    return true
+}
 
 /** Track navigation deliberately does not use Media3's restart-current threshold. */
 internal fun previousTrack(player: Player) {
@@ -47,7 +69,8 @@ internal fun restorePlayerQueue(
     player.setMediaItems(items, currentIndex, positionMs.coerceAtLeast(0))
     player.shuffleModeEnabled = shuffle
     player.repeatMode = repeatMode
-    player.prepare()
+    // The placeholder only becomes playable when the user asks to load it.
+    if (!items[currentIndex].song().isPendingMedia()) player.prepare()
 }
 
 internal fun Player.playbackSnapshot(): PlaybackSnapshot {
@@ -62,7 +85,7 @@ internal fun Player.playbackSnapshot(): PlaybackSnapshot {
         playing = isPlaying, buffering = playWhenReady && playbackState == Player.STATE_BUFFERING,
         positionMs = currentPosition.coerceAtLeast(0),
         durationMs = duration.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0,
-        shuffle = shuffleModeEnabled, repeatMode = repeatMode, failed = playerError != null, volume = volume,
+        shuffle = shuffleModeEnabled, repeatMode = repeatMode, failed = playerError != null,
     )
 }
 
@@ -122,6 +145,7 @@ internal fun Song.toSingleNextBundle(): Bundle = Bundle().apply {
     putString("cover_url", coverUrl)
     putString("language", language)
     putString("song_relations_v1", JSONObject().putSongRelations(id, relations).toString())
+    putAudioFields(this@toSingleNextBundle)
 }
 
 internal fun Bundle.toSingleNextSong(): Song? {
@@ -156,6 +180,16 @@ internal fun Bundle.toSingleNextSong(): Song? {
         artists = links.artists,
         artistId = links.artistId,
         albumId = links.albumId,
+        mediaType = getString("media_type") ?: "audio",
+        recordingVersion = getString("recording_version"),
+        capabilities = readCapabilities(),
+        availability = readAvailability(),
+        audioSizeBytes = getLong("audio_size_bytes").takeIf { it > 0 },
+        audioSha256 = getString("audio_sha256"),
+        trackGainDb = finiteDouble("track_gain_db"),
+        trackPeak = finiteDouble("track_peak"),
+        trackNumber = getInt("track_number", -1).takeIf { it >= 0 },
+        discNumber = getInt("disc_number", -1).takeIf { it >= 0 },
     )
 }
 

@@ -19,6 +19,63 @@ class ClientStateTest {
     private val song = Song("one", "First song", audioUrl = "https://music.example/media/one.mp3")
     private val auth = AuthSession(Account("account-one", "listener", "Listener"), "csrf", false)
 
+    @Test fun fullRefreshFromAnAlbumCoalescesAndKeepsDetailsAndPlaybackOnFailure() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val api = FakeAccountApi(listOf(song)).apply { favoritePlaylistSongs = listOf(song) }
+        val player = FakePlayback()
+        val model = ClientViewModel(FakeConnections(active(api)), player, dispatcher)
+        try {
+            advanceUntilIdle()
+            model.playSong(song)
+            model.openAlbum(api.albumItem)
+            advanceUntilIdle()
+            val before = model.state.value
+            val playlistsBefore = api.playlistsRequests
+            val statsBefore = api.requestedStatsDays.size
+            api.onDetail = { throw ApiFailure(Failure.NETWORK) }
+            model.refresh()
+            model.refresh()
+            assertTrue(model.state.value.libraryRefreshing)
+            advanceUntilIdle()
+            val refreshed = model.state.value
+            assertEquals(playlistsBefore + 1, api.playlistsRequests)
+            assertEquals(setOf(null, 1, 7), api.requestedStatsDays.drop(statsBefore).toSet())
+            assertEquals(before.albumSongs, refreshed.albumSongs)
+            assertEquals(before.playback.queue, refreshed.playback.queue)
+            assertEquals(ClientNotice.NETWORK, refreshed.albumNotice)
+            assertFalse(refreshed.libraryRefreshing)
+            assertTrue(LibraryRefreshSection.DETAIL in requireNotNull(refreshed.libraryRefreshFeedback).failed)
+        } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
+    }
+
+    @Test fun fullRefreshOfflineReloadsLocalHistoryWithoutRemoteReads() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val api = FakeAccountApi(listOf(song))
+        val connection = active(api)
+        val storage = object : HistoryStorage {
+            private val values = mutableMapOf<String, String>()
+            override fun read(key: String) = values[key]
+            override fun write(key: String, value: String) { values[key] = value }
+            override fun remove(key: String) { values.remove(key) }
+        }
+        val searchHistory = SearchHistoryStore(storage)
+        val model = ClientViewModel(FakeConnections(connection), FakePlayback(), dispatcher, searchHistoryStore = searchHistory)
+        try {
+            advanceUntilIdle()
+            connection.network.setOnlineVerified(false)
+            searchHistory.addTerm(HistoryIdentity(connection.network.address.origin, auth.account.id), "local search")
+            val reads = api.requests + api.playlistsRequests + api.requestedStatsDays.size
+            model.refresh()
+            advanceUntilIdle()
+            assertEquals(reads, api.requests + api.playlistsRequests + api.requestedStatsDays.size)
+            assertTrue(requireNotNull(model.state.value.libraryRefreshFeedback).offline)
+            assertEquals(listOf("local search"), model.state.value.recentSearchTerms)
+            assertEquals(listOf(song), model.state.value.homeLibrarySongs)
+        } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
+    }
+
     @Test fun restoredSessionLoadsSongsAndRefreshFailurePreservesContent() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
@@ -29,16 +86,16 @@ class ClientStateTest {
         try {
             advanceUntilIdle()
             assertEquals(ClientScreen.LIBRARY, model.state.value.screen)
-            assertEquals(listOf(song), model.state.value.songs)
+            assertEquals(listOf(song), model.state.value.homeLibrarySongs)
             api.fail = true
             model.refresh()
             advanceUntilIdle()
-            assertEquals(listOf(song), model.state.value.songs)
-            assertEquals(ClientNotice.NETWORK, model.state.value.notice)
+            assertEquals(listOf(song), model.state.value.homeLibrarySongs)
+            assertEquals(ClientNotice.NETWORK, model.state.value.homeLibraryNotice)
             api.fail = false
             model.refresh()
             advanceUntilIdle()
-            assertNull(model.state.value.notice)
+            assertNull(model.state.value.homeLibraryNotice)
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
@@ -115,6 +172,7 @@ class ClientStateTest {
         val model = ClientViewModel(FakeConnections(active(api)), FakePlayback(), dispatcher)
         try {
             advanceUntilIdle()
+            model.prepareSongCatalog(); advanceUntilIdle()
             model.loadMore(); advanceUntilIdle()
             assertEquals(50, api.lastOffset)
             api.fail = true
@@ -125,9 +183,9 @@ class ClientStateTest {
             model.loadMore(); advanceUntilIdle()
             assertEquals(failedRequests, api.requests)
             api.fail = false
+            val requestsBeforeRefresh = api.songRequests.size
             model.refresh(); advanceUntilIdle()
-            assertEquals("different", api.lastQuery)
-            assertEquals(0, api.lastOffset)
+            assertTrue(("different" to 0) in api.songRequests.drop(requestsBeforeRefresh))
             assertEquals(listOf(song), model.state.value.songs)
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
@@ -208,7 +266,7 @@ class ClientStateTest {
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
-    @Test fun navigationResetsSearchAndPlayerVolumeIsClamped() = runTest {
+    @Test fun navigationResetsSearch() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val player = FakePlayback()
@@ -220,12 +278,6 @@ class ClientStateTest {
             model.navigate(MainDestination.LIBRARY); advanceUntilIdle()
             assertEquals(MainDestination.LIBRARY, model.state.value.destination)
             assertEquals("", model.state.value.query)
-            model.setVolume(.4f); advanceUntilIdle()
-            assertEquals(.4f, player.state.value.volume)
-            model.setVolume(3f); advanceUntilIdle()
-            assertEquals(1f, player.state.value.volume)
-            model.setVolume(Float.NaN); advanceUntilIdle()
-            assertEquals(1f, player.state.value.volume)
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
@@ -238,10 +290,17 @@ class ClientStateTest {
         try {
             advanceUntilIdle()
             model.navigate(MainDestination.LIBRARY)
+            var switchedDuringLoad = false
+            api.onSongs = {
+                if (model.state.value.loading && model.state.value.tab == LibraryTab.CATALOG) {
+                    switchedDuringLoad = true
+                    model.selectTab(LibraryTab.ALBUMS)
+                }
+            }
             model.refresh()
-            assertTrue(model.state.value.loading)
-            model.selectTab(LibraryTab.ALBUMS)
+            assertTrue(model.state.value.libraryRefreshing)
             advanceUntilIdle()
+            assertTrue(switchedDuringLoad)
             assertFalse(model.state.value.loading)
             assertFalse(model.state.value.loadingMore)
             assertFalse(model.state.value.albumsLoading)
@@ -289,15 +348,17 @@ class ClientStateTest {
             assertEquals("rain", model.state.value.query)
             model.refreshArtists("Someone"); advanceUntilIdle()
             assertEquals("Someone", model.state.value.artistQuery)
+            val requestsBeforeReturning = api.requests
             model.navigate(MainDestination.DISCOVER); advanceUntilIdle()
             assertEquals("", model.state.value.query)
             assertEquals("", model.state.value.artistQuery)
             assertEquals("zh", model.state.value.discoverLanguage)
             assertEquals("zh", model.state.value.songLanguage)
             assertEquals("zh", model.state.value.albumLanguage)
-            assertEquals("zh", api.lastSongLanguage)
+            assertEquals(requestsBeforeReturning, api.requests)
+            assertTrue(model.state.value.songs.isNotEmpty())
             assertEquals("zh", api.lastAlbumLanguage)
-            assertEquals("zh", api.lastArtistLanguage)
+            assertTrue(model.state.value.artists.isNotEmpty())
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
@@ -624,7 +685,7 @@ class ClientStateTest {
             assertEquals(initialPlaylistRequests, api.playlistsRequests)
             assertEquals(initialPlaylistDetailRequests, api.playlistDetailRequests)
 
-            // Searching in SEARCH then leaving SEARCH -> DISCOVER must clear query and reload catalog.
+            // Searching in SEARCH then leaving for the first DISCOVER visit clears the query.
             model.navigate(MainDestination.SEARCH)
             advanceUntilIdle()
             model.search("rain")
@@ -651,7 +712,7 @@ class ClientStateTest {
             advanceUntilIdle()
             assertEquals("zh", model.state.value.songLanguage)
             assertEquals("zh", model.state.value.albumLanguage)
-            assertTrue(api.requests > beforeSyncDiscover)
+            assertEquals(beforeSyncDiscover, api.requests)
 
             // Entering LibraryTab.FAVORITES then calling navigate(LIBRARY) must exit back to CATALOG.
             model.navigate(MainDestination.LIBRARY)
@@ -665,18 +726,34 @@ class ClientStateTest {
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
-    @Test fun homeLibraryMixLoadsProportionallyWithUntaggedIsolationAndLegacyFallback() = runTest {
+    @Test fun homeUsesOneRecentPageAndReconcilesOnlyWhenTheObservedRevisionChanges() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val zh = (1..8).map { song.copy(id = "zh-$it", language = "zh") }
         val en = (1..4).map { song.copy(id = "en-$it", language = "en") }
         val untagged = (1..4).map { song.copy(id = "u-$it", language = "") }
         val api = object : FakeAccountApi(zh + en + untagged) {
-            var failUntagged = false
-            override fun languageCounts(includeUntagged: Boolean): Map<String, Int> =
-                if (failUntagged) mapOf("zh" to 8, "en" to 4) else mapOf("zh" to 8, "en" to 4, "untagged" to 4)
+            var catalogRevision = 1L
+            var checks = 0
+            var recentReads = 0
+            var artistMapReads = 0
+            var failRecent = false
+            val statReads = mutableListOf<Boolean>()
+            override fun syncState(): AccountSyncState = AccountSyncState(catalogRevision, 1).also { checks++ }
+            override fun artistLinkMap(): ArtistLinkIndex = ArtistLinkIndex(catalogRevision,
+                mapOf("art_other" to "art_current_$catalogRevision")).also { artistMapReads++ }
+            override fun recentLibrarySongs(): SongPage {
+                recentReads++
+                if (failRecent) throw ApiFailure(Failure.REQUEST)
+                return SongPage(untagged + en + zh, 16, false)
+            }
+            override fun languageCounts(includeUntagged: Boolean): Map<String, Int> = error("Unexpected language counts")
+            override fun playStats(limit: Int, summaryOnly: Boolean): PlayStats {
+                statReads += summaryOnly
+                return PlayStats(summaryOnly = summaryOnly)
+            }
+            override fun playStats(limit: Int, summaryOnly: Boolean, days: Int?) = PlayStats(summaryOnly = summaryOnly)
             override fun songs(query: String, offset: Int, language: String, sort: String): SongPage {
-                if (language == "untagged" && failUntagged) throw ApiFailure(Failure.REQUEST)
                 val filtered = when (language) {
                     "all" -> zh + en + untagged
                     "untagged" -> untagged
@@ -688,26 +765,53 @@ class ClientStateTest {
                 return SongPage(slice, offset + slice.size, offset + slice.size < filtered.size)
             }
         }
-        val model = ClientViewModel(FakeConnections(active(api)), FakePlayback(), dispatcher)
+        var time = 1_000_000L
+        val model = ClientViewModel(FakeConnections(active(api)), FakePlayback(), dispatcher, accountSyncClock = { time })
         try {
             advanceUntilIdle()
             val homeIds = model.state.value.homeLibrarySongs.map { it.id }
-            assertEquals(16, homeIds.size)
-            assertTrue(homeIds.any { it.startsWith("u-") })
-            assertTrue(homeIds.any { it.startsWith("zh-") })
-            assertTrue(homeIds.any { it.startsWith("en-") })
+            assertEquals((untagged + en + zh).map { it.id }, homeIds)
+            assertEquals(1, api.recentReads)
+            assertEquals(listOf(true), api.statReads)
+            assertEquals("art_current_1", model.state.value.artistLinks["art_other"])
+            model.navigate(MainDestination.LIBRARY)
+            model.navigate(MainDestination.HOME)
+            advanceUntilIdle()
+            assertEquals(1, api.checks)
+            assertEquals(1, api.recentReads)
 
-            // Changing Discover/All-Songs filter must NOT mutate or wipe homeLibrarySongs.
             model.selectSongLanguage("en")
             advanceUntilIdle()
             assertEquals(en.map { it.id }, model.state.value.songs.map { it.id })
             assertEquals(homeIds, model.state.value.homeLibrarySongs.map { it.id })
 
-            // Legacy server rejecting language=untagged still produces non-empty fallback mix cleanly.
-            api.failUntagged = true
-            model.refresh()
+            time += 5 * 60_000L
+            model.onForegroundResume()
             advanceUntilIdle()
-            assertTrue(model.state.value.homeLibrarySongs.isNotEmpty())
+            assertEquals(2, api.checks)
+            assertEquals(1, api.recentReads)
+            assertEquals(1, api.artistMapReads)
+
+            api.catalogRevision++
+            time += 5 * 60_000L
+            model.onForegroundResume()
+            advanceUntilIdle()
+            assertEquals(2, api.recentReads)
+            assertEquals(2, api.artistMapReads)
+            assertEquals("art_current_2", model.state.value.artistLinks["art_other"])
+
+            api.failRecent = true
+            model.refreshHome()
+            advanceUntilIdle()
+            assertEquals(3, api.recentReads)
+            assertEquals(homeIds, model.state.value.homeLibrarySongs.map { it.id })
+            assertFalse(model.state.value.homeRefreshing)
+            assertNotNull(model.state.value.homeRefreshNotice)
+            assertTrue(api.statReads.all { it })
+
+            model.refreshPlayStats()
+            advanceUntilIdle()
+            assertEquals(false, api.statReads.last())
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
@@ -840,8 +944,12 @@ private open class FakeAccountApi(private val songs: List<Song>) : AccountApi {
     var lastSongLanguage = "all"
     var lastAlbumLanguage = "all"
     var lastArtistLanguage = "all"
+    val songRequests = mutableListOf<Pair<String, Int>>()
+    var onSongs: (() -> Unit)? = null
     override fun songs(query: String, offset: Int): SongPage {
         requests++; lastQuery = query; lastOffset = offset
+        songRequests += query to offset
+        onSongs?.invoke()
         if (fail) throw ApiFailure(Failure.NETWORK)
         return SongPage(songs, offset + 50, true)
     }
@@ -862,6 +970,8 @@ private open class FakeAccountApi(private val songs: List<Song>) : AccountApi {
         lastArtistLanguage = language
         return ArtistPage(listOf(Artist("FlareTune", songs.size, 1)), 0, false, 1)
     }
+    override fun artistLinkMap() = ArtistLinkIndex(0, emptyMap())
+    override fun randomSongs(limit: Int, exclude: List<String>) = songs.filterNot { it.id in exclude }.take(limit)
     override fun favorites(): List<Song> {
         requests++
         if (fail) throw ApiFailure(Failure.NETWORK)
@@ -942,7 +1052,6 @@ private class FakePlayback : PlaybackGateway {
         return true
     }
     override fun stopAndClear() { state.value = PlaybackSnapshot() }
-    override fun setVolume(volume: Float) { state.value = state.value.copy(volume = volume) }
     override fun togglePlay() {}
     override fun next() {}
     override fun previous() {}

@@ -33,9 +33,9 @@ class ContinueStatsApiTest {
         server = MockWebServer().apply { useHttps(serverTls.sslSocketFactory(), false); start() }
         client = OkHttpClient.Builder().sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager).build()
         network = SessionNetwork(InstanceAddress.parse(server.url("/").toString()), baseClient = client)
-        server.enqueue(response(JSONObject().put("authenticated", true).put("mustChangePassword", false)
+        server.enqueue(response(JSONObject().put("ok", true).put("data", JSONObject().put("authenticated", true).put("mustChangePassword", false)
             .put("csrfToken", "continue-csrf").put("user", JSONObject().put("accountId", "continue-account")
-                .put("username", "listener").put("displayName", "Listener")))
+                .put("username", "listener").put("displayName", "Listener"))))
             .setHeader("Set-Cookie", "$SESSION_COOKIE_NAME=$token; Path=/; Secure; HttpOnly; Max-Age=3600"))
         api = FlareTuneApi(network)
         api.login("listener", "not-saved")
@@ -55,11 +55,11 @@ class ContinueStatsApiTest {
     private fun window(days: Int) = JSONObject().put("days", days).put("from", now - days * dayMs).put("to", now)
     private fun row(id: String = "track", count: Long = 3) = JSONObject()
         .put("id", id).put("title", "Song $id").put("artist", "Artist").put("album", "Album")
-        .put("duration", 180).put("audio_url", "/media/audio/$id.flac")
-        .put("cover_url", "/media/cover/$id.jpg").put("play_count", count).put("last_played_at", now - 10_000)
+        .put("duration", 180).put("mediaUrl", "/media/tracks/$id")
+        .put("coverUrl", "/media/covers/$id.jpg").put("playCount", count).put("lastPlayedAt", now - 10_000)
 
     private fun data(days: Int?, summary: Boolean = true, count: Long = 3): JSONObject {
-        val body = JSONObject().put("songs", JSONArray().put(row(count = count))).put("topAlbums", JSONArray())
+        val body = JSONObject().put("tracks", JSONArray().put(row(count = count))).put("topAlbums", JSONArray())
         if (summary) body.put("view", "summary")
         else body.put("playCounts", JSONObject().put("track", count)).put("totalPlays", count).put("totalUniqueSongs", 1)
         if (days != null) body.put("window", window(days))
@@ -83,7 +83,7 @@ class ContinueStatsApiTest {
             val result = api.playStats(limit = 30, summaryOnly = true, days = days)
             val request = take()
             assertEquals("GET", request.method)
-            assertEquals("/api/account/play-stats", request.requestUrl!!.encodedPath)
+            assertEquals("/api/account/play-events", request.requestUrl!!.encodedPath)
             assertEquals(days.toString(), request.requestUrl!!.queryParameter("days"))
             assertEquals("30", request.requestUrl!!.queryParameter("limit"))
             assertEquals("summary", request.requestUrl!!.queryParameter("view"))
@@ -127,16 +127,9 @@ class ContinueStatsApiTest {
         assertNull(take().requestUrl!!.queryParameter("days"))
     }
 
-    @Test fun aLegacyServerIgnoringDaysCannotMasqueradeAsRecentStatistics() {
-        enqueue(data(null))
-        assertFailure(Failure.INVALID_RESPONSE) { api.playStats(limit = 30, summaryOnly = true, days = 7) }
-        take()
-        assertTrue("An unsupported window must not retire the account session", network.isActive)
-    }
-
     @Test fun mismatchedIncompleteAndMalformedWindowsAreRejected() {
         val invalidWindows = listOf<Any>(
-            JSONObject.NULL, "7", window(1), window(7).put("days", 7.5), window(7).put("days", "7"),
+            "7", window(1), window(7).put("days", 7.5), window(7).put("days", "7"),
             window(7).apply { remove("from") }, window(7).apply { remove("to") },
             window(7).put("from", now), window(7).put("from", now + 1),
             window(7).put("from", now - 7 * dayMs + 1), window(7).put("to", "not-a-timestamp"),

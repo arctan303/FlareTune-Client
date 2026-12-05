@@ -1,15 +1,18 @@
 package com.arcinks.flaretune
 
 import android.app.Application
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -39,6 +42,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w390dp-h844dp-mdpi", application = Application::class)
@@ -74,7 +78,6 @@ class AppUpdateUiTest {
         override fun loadMoreAlbums() {}
         override fun openAlbum(album: Album) {}
         override fun closeAlbum() {}
-        override fun setVolume(volume: Float) {}
         override fun login(instanceUrl: String, username: String, password: String) {}
         override fun changePassword(currentPassword: String, newPassword: String) {}
         override fun logout() {}
@@ -190,6 +193,73 @@ class AppUpdateUiTest {
     }
 
     @Test
+    fun browserOnlyReleaseOffersTheReleasePageWithoutAnInstallAction() {
+        val update = AppUpdateState(
+            currentVersion = "1.0.0-debug",
+            status = AppUpdateStatus.AVAILABLE,
+            dialogVisible = true,
+            availableRelease = release.copy(
+                supportsInAppDownload = false,
+                apkDownloadUrl = null,
+                apkSizeBytes = 0L,
+            ),
+        )
+        val state = ClientUiState(screen = ClientScreen.LIBRARY, destination = MainDestination.HOME,
+            username = "alice", accountName = "Alice", savedAccounts = accounts, songs = listOf(track), appUpdate = update)
+        rule.setContent { FlareTuneTheme { ClientApp(state = state, actions = BaseFakeUpdateUiActions()) } }
+        openSettingsFromHome()
+        rule.onNodeWithTag("app_update_open_release_button").assertIsDisplayed()
+        rule.onNodeWithTag("app_update_notes", useUnmergedTree = true).assertTextEquals(release.body)
+        rule.onNodeWithTag("app_update_download_button").assertDoesNotExist()
+        rule.onNodeWithTag("app_update_install_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun updateDialogShowsOneReleaseNotesSectionForTheAppLanguage() {
+        val chinese = "- 修复蓝牙重连后的播放进度。"
+        val english = "### Fixes\n\n- Fixed playback progress after reconnecting Bluetooth."
+        var body by mutableStateOf("## 中文更新日志\r\n\r\n$chinese\r\n\r\n## English release notes\r\n\r\n$english")
+        var locale by mutableStateOf(Locale.SIMPLIFIED_CHINESE)
+        val actions = BaseFakeUpdateUiActions()
+        val state = ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            username = "alice",
+            savedAccounts = accounts,
+            songs = listOf(track),
+            appUpdate = AppUpdateState(status = AppUpdateStatus.AVAILABLE, dialogVisible = true),
+        )
+        rule.setContent {
+            val configuration = Configuration(LocalConfiguration.current).apply { setLocale(locale) }
+            CompositionLocalProvider(LocalConfiguration provides configuration) {
+                FlareTuneTheme {
+                    ClientApp(
+                        state = state.copy(appUpdate = state.appUpdate.copy(availableRelease = release.copy(body = body))),
+                        actions = actions,
+                    )
+                }
+            }
+        }
+        openSettingsFromHome()
+
+        val notes = rule.onNodeWithTag("app_update_notes", useUnmergedTree = true)
+        notes.assertTextEquals(chinese)
+        rule.runOnIdle { locale = Locale.TRADITIONAL_CHINESE }
+        notes.assertTextEquals(chinese)
+        for (otherLanguage in listOf(Locale.ENGLISH, Locale.JAPANESE, Locale.KOREAN, Locale.FRENCH)) {
+            rule.runOnIdle { locale = otherLanguage }
+            notes.assertTextEquals(english)
+        }
+
+        rule.runOnIdle { body = "## 中文更新日志\n\n$chinese\n\n## English release notes\n" }
+        notes.assertTextEquals(chinese)
+        rule.runOnIdle {
+            locale = Locale.TRADITIONAL_CHINESE
+            body = "## English release notes\n\n$english"
+        }
+        notes.assertTextEquals(english)
+    }
+
+    @Test
     fun appUpdateDialogRendersComparisonDownloadInstallPermissionErrorAndHighFontScale() {
         var downloadCalls = 0
         var cancelCalls = 0
@@ -288,6 +358,7 @@ class AppUpdateUiTest {
         assertEquals(2, downloadCalls)
 
         rule.onNodeWithTag("app_update_dismiss_button").performClick()
+        rule.waitForIdle()
         assertTrue(dismissCalls >= 1)
     }
 }

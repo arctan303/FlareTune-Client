@@ -37,6 +37,41 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
+    @Test fun mixedPlaylistKeepsPlaceholderAndNewSelectionNeverPlaysAnotherTrackInItsPlace() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            val remote = (1..7).map { librarySong("remote-$it").copy(source = "youtube") }
+            val unavailable = librarySong("remote-unavailable").copy(
+                source = "youtube", audioUrl = "",
+                availability = TrackAvailability(AvailabilityStatus.TEMPORARILY_UNAVAILABLE),
+            )
+            val local = librarySong("local").copy(source = "local")
+            val members = remote.take(6) + listOf(unavailable, local, remote.last())
+            f.api.entries = members.mapIndexed { index, song -> PlaylistSong(song, index) }
+            advanceUntilIdle()
+            f.model.openPlaylist(f.api.regular)
+            advanceUntilIdle()
+
+            f.model.playPlaylist(f.api.regular)
+            advanceUntilIdle()
+            val expectedQueue = members.filter { it.canPlay }
+            assertEquals(expectedQueue.map { it.id }, f.player.state.value.queue.map { it.id })
+            assertEquals(PlaybackFeedbackKind.TRACK_SKIPPED, f.model.state.value.playbackFeedback?.kind)
+
+            f.model.playPlaylistSong(f.api.regular.id, remote.last())
+            advanceUntilIdle()
+            assertEquals(remote.last().id, f.player.state.value.current?.id)
+            val priorPlayback = f.player.state.value
+            f.model.playPlaylistSong(f.api.regular.id, unavailable)
+            advanceUntilIdle()
+            assertEquals(PlaybackFeedbackKind.TRACK_UNAVAILABLE, f.model.state.value.playbackFeedback?.kind)
+            assertEquals(priorPlayback, f.player.state.value)
+            assertEquals(members.map { it.id }, f.model.state.value.selectedPlaylistEntries.map { it.song.id })
+            assertEquals(AvailabilityStatus.TEMPORARILY_UNAVAILABLE,
+                f.model.state.value.selectedPlaylistEntries[6].song.availability.status)
+        } finally { f.close() }
+    }
+
     @Test fun conflictRefreshesCompleteMembersWithoutAutomaticallyReplayingOldDraft() = runTest {
         val f = LibraryFixture(this)
         try {
@@ -301,18 +336,16 @@ class LibraryMutationStateTest {
         try {
             advanceUntilIdle()
             assertEquals(1, first.api.randomRequests)
-            assertEquals(1, first.api.spotlightRequests)
+            assertEquals(0, first.api.spotlightRequests)
             first.model.refreshHome(); advanceUntilIdle()
             assertEquals(1, first.api.randomRequests)
             assertEquals(listOf("random"), first.model.state.value.discoverySongs.map { it.id })
             first.model.refreshDiscovery(); advanceUntilIdle()
             assertEquals(1, first.api.randomRequests)
             first.cache!!.markRefreshed(HistoryIdentity("https://music.example", "library-account"), "daily", System.currentTimeMillis() - 3000)
-            first.cache.markRefreshed(HistoryIdentity("https://music.example", "library-account"), "spotlight", System.currentTimeMillis() - 3000)
             first.model.refreshDiscovery(); advanceUntilIdle()
             assertEquals(2, first.api.randomRequests)
             assertEquals(listOf("random"), first.api.randomExcludes.last())
-            assertTrue("Spotlight" in first.api.spotlightExcludes.last())
             first.close()
             val second = LibraryFixture(this, storage)
             try {
@@ -323,6 +356,47 @@ class LibraryMutationStateTest {
                 assertTrue(second.model.state.value.discoverySongs.all { it.canPlay })
             } finally { second.close() }
         } finally { first.close() }
+    }
+
+    @Test fun randomRecommendationsRefetchWhenNoneOfTheCachedTracksCanBeRestored() = runTest {
+        val storage = LibraryMemoryStorage()
+        val identity = HistoryIdentity("https://music.example", "library-account")
+        DiscoveryCache(storage).saveDaily(identity, "2026-11-12", listOf(librarySong("unavailable")))
+        val f = LibraryFixture(this, storage)
+        try {
+            val fresh = librarySong("unavailable").copy(source = "youtube", language = null)
+            f.api.unavailableResolutionIds = setOf("unavailable")
+            f.api.randomBatch = listOf(fresh)
+            advanceUntilIdle()
+
+            assertEquals(listOf(emptyList<String>()), f.api.randomExcludes)
+            assertEquals(listOf(fresh), f.model.state.value.discoverySongs)
+            assertEquals(listOf(fresh.id), f.cache!!.load(identity)?.songs?.map { it.id })
+            assertNull(f.model.state.value.discoveryNotice)
+        } finally { f.close() }
+    }
+
+    @Test fun successfulRandomRefreshIsIndependentOfMetadataStorageAndKeepsOldSongsOnRequestFailure() = runTest {
+        val storage = LibraryMemoryStorage()
+        val f = LibraryFixture(this, storage)
+        try {
+            advanceUntilIdle()
+            val previous = f.model.state.value.discoverySongs
+            val identity = HistoryIdentity("https://music.example", "library-account")
+            f.cache!!.markRefreshed(identity, "daily", System.currentTimeMillis() - 3000)
+            f.api.randomFailure = ApiFailure(Failure.REQUEST, 500)
+            f.model.refreshDiscovery(); advanceUntilIdle()
+            assertEquals(previous, f.model.state.value.discoverySongs)
+            assertEquals(ClientNotice.REQUEST_FAILED, f.model.state.value.discoveryNotice)
+
+            val fresh = librarySong("new-youtube").copy(source = "youtube", language = null)
+            f.api.randomFailure = null
+            f.api.randomBatch = listOf(fresh)
+            storage.failNextWrite = true
+            f.model.refreshDiscovery(); advanceUntilIdle()
+            assertEquals(listOf(fresh), f.model.state.value.discoverySongs)
+            assertNull(f.model.state.value.discoveryNotice)
+        } finally { f.close() }
     }
 
     @Test fun explicitCollectionPlaybackOwnsItsContextAndLanguageSortDoesNotAlterMembership() = runTest {
@@ -367,6 +441,46 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
+    @Test fun aCoverPickerResultOnlyReachesTheAccountThatOpenedIt() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            advanceUntilIdle()
+            val owner = requireNotNull(f.model.state.value.navigationIdentity)
+            f.model.setPlaylistCoverForOwner(f.api.regular, "content://local/cover", "different-owner")
+            advanceUntilIdle()
+            assertTrue(f.api.coverCalls.isEmpty())
+            f.model.setPlaylistCoverForOwner(f.api.regular, "content://local/cover", owner)
+            advanceUntilIdle()
+            assertEquals(listOf("slot", "process", "upload", "apply:44"), f.api.coverCalls)
+            assertEquals(1L, f.model.state.value.libraryMutationVersion)
+        } finally { f.close() }
+    }
+
+    @Test fun newerCoverResetAppliesWithoutRollingBackMembersFromAnOlderDetail() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            f.api.regular = f.api.regular.copy(name = "Current Playlist", revision = 7, coverRevision = 4,
+                customCoverUrl = "https://music.example/media/cover")
+            advanceUntilIdle()
+            f.model.openPlaylist(f.api.regular)
+            advanceUntilIdle()
+            val members = f.model.state.value.selectedPlaylistEntries
+            assertTrue(members.isNotEmpty())
+            f.api.regular = f.api.regular.copy(name = "Old Playlist", revision = 6, coverRevision = 5, customCoverUrl = null)
+            f.api.entries = listOf(PlaylistSong(librarySong("stale-member")))
+            f.model.refreshPlaylist()
+            advanceUntilIdle()
+            val ui = f.model.state.value
+            assertEquals(members, ui.selectedPlaylistEntries)
+            val selected = requireNotNull(ui.selectedPlaylist)
+            assertEquals("Current Playlist", selected.name)
+            assertEquals(7L, selected.revision)
+            assertEquals(5L, selected.coverRevision)
+            assertNull(selected.customCoverUrl)
+            assertEquals(selected, ui.playlists.first { it.id == selected.id })
+        } finally { f.close() }
+    }
+
 
     @Test fun knownCapacityErrorsGiveActionableSafeNoticesWithoutPretendingToBeRevisionConflicts() = runTest {
         for ((code, expected) in listOf("PLAYLIST_LIMIT_REACHED" to ClientNotice.PLAYLIST_LIMIT,
@@ -393,27 +507,30 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
-    @Test fun playerGainRestoresImmediatelyAndRapidChangesOnlyPersistTheLastDeviceValue() = runTest {
-        val preferences = object : TranslationPreferences {
-            var gain = .35f
-            val writes = mutableListOf<Float>()
-            override fun read() = false
-            override fun write(enabled: Boolean) = Unit
-            override fun readVolume() = gain
-            override fun writeVolume(volume: Float) { gain = volume; writes += volume }
-        }
-        val f = LibraryFixture(this, preferences = preferences)
+    @Test fun externalTrackLimitKeepsTheCreateAndAddFlowsOpenWithAnActionableNotice() = runTest {
+        val f = LibraryFixture(this)
         try {
             advanceUntilIdle()
-            assertEquals(.35f, f.player.state.value.volume, .0001f)
-            f.model.setVolume(.2f); f.model.setVolume(.6f); f.model.setVolume(.8f)
-            assertEquals(.8f, f.player.state.value.volume, .0001f)
-            assertTrue(preferences.writes.isEmpty())
+            val code = "EXTERNAL_TRACK_BATCH_LIMIT"
+            val ids = (1..7).map { "opaque-id-$it" }
+            f.api.createError = ApiFailure(Failure.REQUEST, 422, code)
+            f.model.createPlaylist("Mixed", songIds = ids)
             advanceUntilIdle()
-            assertEquals(listOf(.8f), preferences.writes)
-            assertEquals(.8f, preferences.gain, .0001f)
-            f.model.setVolume(Float.NaN); advanceUntilIdle()
-            assertEquals(listOf(.8f), preferences.writes)
+            assertEquals(ClientNotice.EXTERNAL_TRACK_BATCH_LIMIT, f.model.state.value.libraryMutationNotice)
+            assertFalse(f.model.state.value.libraryMutationConflict)
+            assertEquals(0L, f.model.state.value.libraryMutationVersion)
+
+            f.api.partial = true
+            f.api.partialCode = code
+            f.model.addPlaylistSongs(listOf("regular", "fav"), ids)
+            advanceUntilIdle()
+            val state = f.model.state.value
+            assertEquals(ClientNotice.EXTERNAL_TRACK_BATCH_LIMIT, state.libraryMutationNotice)
+            assertEquals(listOf("applied", "failed"), state.libraryMutationResults.map { it.outcome })
+            assertFalse(state.libraryMutationConflict)
+            assertEquals(0L, state.libraryMutationVersion)
+            assertEquals(R.string.ft_listening_external_track_batch_limit,
+                clientNoticeMessageRes(checkNotNull(state.libraryMutationNotice)))
         } finally { f.close() }
     }
 
@@ -434,7 +551,7 @@ class LibraryMutationStateTest {
 private fun librarySong(id: String) = Song(id, id, artist = "Singer", durationSeconds = 60.0, audioUrl = "https://music.example/media/$id")
 
 @OptIn(ExperimentalCoroutinesApi::class)
-private class LibraryFixture(scope: TestScope, val storage: HistoryStorage? = null, preferences: TranslationPreferences? = null) {
+private class LibraryFixture(scope: TestScope, val storage: HistoryStorage? = null) {
     val dispatcher = StandardTestDispatcher(scope.testScheduler)
     val api = LibraryApi()
     val cache = storage?.let(::DiscoveryCache)
@@ -444,7 +561,7 @@ private class LibraryFixture(scope: TestScope, val storage: HistoryStorage? = nu
     val model: ClientViewModel
     init {
         Dispatchers.setMain(dispatcher)
-        model = ClientViewModel(connections, player, dispatcher, translationPreferences = preferences, coverImageProcessor = CoverImageProcessor {
+        model = ClientViewModel(connections, player, dispatcher, coverImageProcessor = CoverImageProcessor {
             api.coverCalls += "process"
             byteArrayOf(1, 2, 3)
         }, searchHistoryStore = storage?.let(::SearchHistoryStore), discoveryCache = cache)
@@ -478,15 +595,18 @@ private class LibraryApi : AccountApi {
     var failCover = false
     var randomRequests = 0
     var spotlightRequests = 0
+    var randomBatch = listOf(librarySong("random"))
+    var randomFailure: ApiFailure? = null
+    var unavailableResolutionIds = emptySet<String>()
     val randomExcludes = mutableListOf<List<String>>()
-    val spotlightExcludes = mutableListOf<List<String>>()
     val songSorts = mutableListOf<String>()
     override fun randomSongs(limit: Int, exclude: List<String>): List<Song> {
         randomRequests++; randomExcludes += exclude
-        return listOf(librarySong("random"))
+        randomFailure?.let { throw it }
+        return randomBatch
     }
     override fun spotlightArtist(exclude: List<String>): SpotlightArtist {
-        spotlightRequests++; spotlightExcludes += exclude
+        spotlightRequests++
         return SpotlightArtist("Spotlight", 1, listOf(librarySong("spotlight-song")))
     }
     override fun songs(query: String, offset: Int, language: String, sort: String): SongPage {
@@ -561,7 +681,7 @@ private class LibraryApi : AccountApi {
     override fun artists(query: String, offset: Int, language: String) = ArtistPage(listOf(Artist("Singer")), 50, false)
     override fun artist(name: String, offset: Int) = ArtistDetail(Artist(name), listOf(librarySong("artist-$offset")), offset + 50, offset == 0)
     override fun song(id: String) = librarySong(id)
-    override fun resolveSongs(ids: List<String>) = ids.map(::librarySong)
+    override fun resolveSongs(ids: List<String>) = ids.filterNot(unavailableResolutionIds::contains).map(::librarySong)
     override fun imageSlot(purpose: String, targetId: String): ImageSlot {
         if (purpose == "playlist") coverCalls += "slot"
         return ImageSlot(revision = 44)
@@ -592,7 +712,6 @@ private class LibraryPlayer : PlaybackGateway {
     override suspend fun connect(connection: ActiveConnection) = Unit
     override fun play(songs: List<Song>, index: Int) { state.value = PlaybackSnapshot(songs[index], songs, index, playing = true) }
     override fun clearQueue() { clears++; state.value = PlaybackSnapshot() }
-    override fun setVolume(volume: Float) { state.value = state.value.copy(volume = volume) }
     override fun togglePlay() = Unit
     override fun next() = Unit
     override fun previous() = Unit

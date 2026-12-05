@@ -116,6 +116,63 @@ class LyricsCoordinatorTest {
         assertEquals(0, coordinator.state.value.activeLyricIndex)
     }
 
+    @Test fun calibrationRefreshesTheVisibleCueWithoutReusingTheOldResultRefOrDiskSnapshot() = runTest {
+        val old = lyricDoc(lines = listOf(LyricLine("same text", timeSeconds = 1.0)), ref = "old-version")
+        val saved = old.copy(lines = listOf(LyricLine("same text", timeSeconds = 1.25)), resultRef = null)
+        val api = LyricsFakeApi().apply {
+            read = { _, _ -> old.copy(translationState = LyricTranslationStatus.PENDING) }
+        }
+        val connection = requireNotNull(LyricsFakeConnections(api).current)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val lane = LyricRequestLane(io = dispatcher)
+        val coordinator = LyricsCoordinator(this, dispatcher, savedLyrics = { _, _ -> old }, requests = lane)
+        coordinator.activate(connection, song)
+        runCurrent()
+        coordinator.updatePosition(1_100)
+        assertEquals(0, coordinator.state.value.activeLyricIndex)
+
+        api.read = { _, ref ->
+            assertNull(ref)
+            saved.copy(resultRef = "new-version")
+        }
+        lane.invalidateCalibratedSong(connection, song.id)
+        coordinator.refreshAfterCalibration(connection, song, saved)
+        assertEquals(-1, coordinator.state.value.activeLyricIndex)
+        advanceUntilIdle()
+        assertEquals(saved.lines, coordinator.state.value.lines)
+        assertEquals(listOf(song.id to null, song.id to null), api.reads)
+
+        coordinator.activate(connection, song.copy(id = "next"))
+        advanceUntilIdle()
+        coordinator.refreshAfterCalibration(connection, song, saved)
+        assertEquals("next", coordinator.state.value.songId)
+        assertEquals(3, api.reads.size)
+    }
+
+    @Test fun publishingAnEmptySnapshotCancelsOldPollingAndCannotReplaceAnotherSong() = runTest {
+        val api = LyricsFakeApi().apply {
+            read = { _, _ -> lyricDoc(ref = "old-file", translationState = LyricTranslationStatus.PENDING) }
+        }
+        val connection = requireNotNull(LyricsFakeConnections(api).current)
+        val coordinator = LyricsCoordinator(this, StandardTestDispatcher(testScheduler))
+        coordinator.activate(connection, song)
+        runCurrent()
+        assertEquals(LyricTranslationStatus.PENDING, coordinator.state.value.translationState)
+
+        coordinator.showPublishedLyrics(connection, song, LyricDocument())
+        advanceUntilIdle()
+        assertEquals(LyricStatus.EMPTY, coordinator.state.value.status)
+        assertEquals(listOf(song.id to null), api.reads)
+
+        val nextSong = song.copy(id = "next")
+        api.read = { _, _ -> lyricDoc(lines = listOf(LyricLine("Next track"))) }
+        coordinator.activate(connection, nextSong)
+        advanceUntilIdle()
+        coordinator.showPublishedLyrics(connection, song, lyricDoc(lines = listOf(LyricLine("Stale result"))))
+        assertEquals(nextSong.id, coordinator.state.value.songId)
+        assertEquals("Next track", coordinator.state.value.lines.single().text)
+    }
+
     @Test fun pendingPollingUsesTheLatestReferenceAndStopsAtTheBoundWithoutClaimingSuccess() = runTest {
         val api = LyricsFakeApi().apply {
             read = { _, _ ->

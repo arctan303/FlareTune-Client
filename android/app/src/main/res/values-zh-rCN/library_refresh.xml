@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_library_refresh_running">正在刷新…</string>
+    <string name="ft_library_refresh_done">刷新完成</string>
+    <string name="ft_library_refresh_offline">本地已刷新，服务端未同步。</string>
+    <string name="ft_library_refresh_local_incomplete">本地刷新未完成，服务端未同步。</string>
+    <string name="ft_library_refresh_partial">部分内容未刷新：%1$s</string>
+    <string name="ft_library_refresh_local">本地数据</string>
+    <string name="ft_library_refresh_playlists">歌单和收藏</string>
+    <string name="ft_library_refresh_catalog">曲库</string>
+    <string name="ft_library_refresh_detail">当前详情</string>
+    <string name="ft_library_refresh_listening">收听数据</string>
+    <string name="ft_library_refresh_offline_playlists">离线歌单</string>
+    <string name="ft_library_refresh_audio_versions">本机音源版本</string>
+</resources>

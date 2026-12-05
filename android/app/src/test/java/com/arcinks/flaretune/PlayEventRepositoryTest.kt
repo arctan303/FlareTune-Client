@@ -59,6 +59,26 @@ class PlayEventRepositoryTest {
         } finally { repository.clear(); connection.network.retire() }
     }
 
+    @Test fun unknownLegacyEventStaysOnDiskAndDoesNotBlockLaterEvents() = runTest {
+        val store = JsonPlayEventStore(Memory())
+        val unknown = PlayEvent("old_unknown", "old:unrecognized", 1000)
+        val known = PlayEvent("old_youtube", "yt:abcDEF123_4", 1001)
+        val current = PlayEvent("new_local", "trk_loc_new", 1002)
+        store.write(a, listOf(unknown, known, current))
+        val api = Api().apply { uploadId = { id -> id.takeUnless { it.startsWith("old:") } } }
+        val connection = connection("account-A", api)
+        val repository = PlayEventRepository(store, backgroundScope, StandardTestDispatcher(testScheduler), { 2000 })
+        try {
+            repository.bind(a, connection) { true }; runCurrent()
+            repository.flush(); runCurrent()
+            assertEquals(listOf(known, current), api.calls.single())
+            assertEquals(listOf(unknown), store.read(a))
+            advanceTimeBy(600_000); runCurrent()
+            assertEquals(1, api.calls.size)
+            assertEquals(listOf(unknown), repository.pending.value)
+        } finally { repository.clear(); connection.network.retire() }
+    }
+
     @Test fun retirementPreservesOwnerPendingForLaterLoginAndNeverLoadsItIntoAnotherAccount() = runTest {
         val backend = Memory(); val store = JsonPlayEventStore(backend)
         val api = Api(); val ca = connection("account-A", api); val cb = connection("account-B", Api())
@@ -133,15 +153,114 @@ class PlayEventRepositoryTest {
         assertEquals(valid, backend.values[key])
     }
 
+    @Test fun legacyPendingKeepsItsIdAndNewStreamContinuesAcrossEmptyQueueAndRepositoryRestart() = runTest {
+        val backend = Memory()
+        val store = JsonPlayEventStore(backend)
+        val legacy = PlayEvent("offline_old_random_id", "legacy-song", 1000)
+        store.write(a, listOf(legacy))
+        val api = Api()
+        val connection = connection("account-A", api)
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val first = PlayEventRepository(store, backgroundScope, dispatcher, { 2000 })
+        val restarted = PlayEventRepository(JsonPlayEventStore(backend), backgroundScope, dispatcher, { 3000 })
+        try {
+            first.bind(a, connection) { true }; runCurrent()
+            first.record(song("first-new")); runCurrent()
+            val initial = store.load(a)
+            assertEquals(legacy, initial.events.first())
+            val prefix = "offline_v2_${initial.stream}_"
+            assertTrue(checkNotNull(initial.stream).matches(Regex("[a-f0-9]{32}")))
+            assertEquals(listOf(legacy.eventId, prefix + "1"), initial.events.map { it.eventId })
+            first.flush(); runCurrent()
+            assertEquals(initial.events, api.calls.single())
+            assertEquals(initial.copy(events = emptyList()), store.load(a))
+            first.clear()
+            restarted.bind(a, connection) { true }; runCurrent()
+            restarted.record(song("second-new")); runCurrent()
+            assertEquals(prefix + "2", store.read(a).single().eventId)
+        } finally { first.clear(); restarted.clear(); connection.network.retire() }
+    }
+
+    @Test fun noSequencedPlayUploadsBeforeAtomicQueueAndSequenceCommit() = runTest {
+        val backend = Memory()
+        val store = JsonPlayEventStore(backend)
+        val api = Api()
+        val connection = connection("account-A", api)
+        val repository = PlayEventRepository(store, backgroundScope, StandardTestDispatcher(testScheduler), { 1000 })
+        try {
+            repository.bind(a, connection) { true }; runCurrent()
+            backend.writesFail = true
+            repository.record(song()); runCurrent()
+            repository.flush(); runCurrent()
+            assertEquals(ClientNotice.STORAGE_FAILED, repository.notice.value)
+            assertTrue(api.calls.isEmpty())
+            assertTrue(store.read(a).isEmpty())
+            backend.writesFail = false
+            api.reply = { events ->
+                val committed = store.load(a)
+                assertEquals(committed.events, events)
+                assertEquals(1L, committed.lastSequence)
+                PlayEventReceipt(events.size, events.map { it.eventId })
+            }
+            repository.flush(); runCurrent()
+            assertEquals(1, api.calls.size)
+            assertTrue(store.read(a).isEmpty())
+        } finally { repository.clear(); connection.network.retire() }
+    }
+
+    @Test fun deferredEventsStayQueuedDuringSourceOutageWhileAcceptedAndRejectedAreCleared() = runTest {
+        val backend = Memory()
+        val store = JsonPlayEventStore(backend)
+        val initial = listOf(
+            PlayEvent("e_acc", "song-acc", 1000L),
+            PlayEvent("e_def", "song-def", 1001L),
+            PlayEvent("e_rej", "song-rej", 1002L),
+        )
+        store.write(a, initial)
+        val api = Api()
+        api.reply = { events ->
+            if (api.calls.size == 1) {
+                PlayEventReceipt(
+                    recorded = 1,
+                    acceptedEventIds = listOf("e_acc"),
+                    deferredEventIds = listOf("e_def"),
+                    rejectedEventIds = listOf("e_rej"),
+                )
+            } else {
+                PlayEventReceipt(1, events.map { it.eventId })
+            }
+        }
+        val connection = connection("account-A", api)
+        val repository = PlayEventRepository(store, backgroundScope, StandardTestDispatcher(testScheduler), { 2000 }, { "unused" })
+        try {
+            repository.bind(a, connection) { true }; runCurrent()
+            repository.flush(); runCurrent()
+            // Deferred event must not loop immediately in the first drain, and stays persisted on disk.
+            assertEquals(1, api.calls.size)
+            assertEquals(listOf("e_def"), repository.pending.value.map { it.eventId })
+            assertEquals(listOf("e_def"), store.read(a).map { it.eventId })
+
+            // When flushed later after source recovery, the deferred event succeeds and clears.
+            repository.flush(); runCurrent()
+            assertEquals(2, api.calls.size)
+            assertEquals(listOf("e_def"), api.calls.last().map { it.eventId })
+            assertTrue(repository.pending.value.isEmpty())
+            assertTrue(store.read(a).isEmpty())
+        } finally { repository.clear(); connection.network.retire() }
+    }
+
     private class Memory : HistoryStorage {
         val values = ConcurrentHashMap<String, String>()
+        var writesFail = false
         override fun read(key: String): String? = values[key]
-        override fun write(key: String, value: String) { values[key] = value }
+        override fun write(key: String, value: String) { check(!writesFail); values[key] = value }
         override fun remove(key: String) { values.remove(key) }
     }
     private class Api : AccountApi {
         val calls = CopyOnWriteArrayList<List<PlayEvent>>()
+        var uploadId: (String) -> String? = { it }
         var reply: (List<PlayEvent>) -> PlayEventReceipt = { PlayEventReceipt(it.size, it.map { event -> event.eventId }) }
+        override fun storedTrackIdForPlayEvent(id: String): String? = uploadId(id)
         override fun submitPlayEvents(events: List<PlayEvent>): PlayEventReceipt { calls += events.toList(); return reply(events) }
         override fun songs(query: String, offset: Int) = SongPage(emptyList(), offset, false)
         override fun favorites() = emptyList<Song>()

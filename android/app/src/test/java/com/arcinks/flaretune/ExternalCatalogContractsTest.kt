@@ -34,9 +34,9 @@ class ExternalCatalogContractsTest {
         api = FlareTuneApi(network)
         server.enqueue(MockResponse().setHeader("Content-Type", "application/json")
             .setHeader("Set-Cookie", SESSION_COOKIE_NAME + "=" + cookie + "; Path=/; Secure; HttpOnly; Max-Age=3600")
-            .setBody(JSONObject().put("authenticated", true).put("mustChangePassword", false)
+            .setBody(JSONObject().put("ok", true).put("data", JSONObject().put("authenticated", true).put("mustChangePassword", false)
                 .put("csrfToken", "external-fixture-csrf").put("user", JSONObject()
-                    .put("accountId", "external-fixture-account").put("username", "listener")).toString()))
+                    .put("accountId", "external-fixture-account").put("username", "listener"))).toString()))
         api.login("listener", "fixture-only")
         assertEquals("/api/auth/login", server.takeRequest(5, TimeUnit.SECONDS)!!.requestUrl!!.encodedPath)
     }
@@ -47,7 +47,7 @@ class ExternalCatalogContractsTest {
     }
 
     private fun enqueue(data: JSONObject) = server.enqueue(MockResponse().setHeader("Content-Type", "application/json")
-        .setBody(JSONObject().put("code", 200).put("data", data).toString()))
+        .setBody(JSONObject().put("ok", true).put("data", data).toString()))
     private fun page(field: String, rows: JSONArray) = JSONObject().put(field, rows)
         .put("total", 0).put("limit", 20).put("offset", 0).put("hasMore", false)
     private fun take() = server.takeRequest(5, TimeUnit.SECONDS)!!.also {
@@ -56,95 +56,114 @@ class ExternalCatalogContractsTest {
     }
     private fun localArtist() = JSONObject().put("name", "Local").put("songCount", 7).put("albumCount", 2)
         .put("photoUrl", "").put("coverUrl", "")
-    private fun remoteArtist(id: String = "yt:artist:UCfixture") = JSONObject().put("id", id).put("source", "youtube")
+    private fun remoteArtist(id: String = "art_provider_1", source: String? = "youtube") = JSONObject().put("id", id)
+        .apply { if (source != null) put("source", source) }
         .put("name", "Provider artist").put("songCount", JSONObject.NULL).put("photoUrl", JSONObject.NULL)
         .put("coverUrl", JSONObject.NULL)
-    private fun localAlbum() = JSONObject().put("id", "WyJMb2NhbCIsIkFsYnVtIl0").put("title", "Local album")
+    private fun localAlbum() = JSONObject().put("id", "alb_local_1").put("title", "Local album")
         .put("artist", "Local").put("trackCount", 4).put("coverUrl", "")
-    private fun remoteAlbum(id: String = "yt:album:MPREb_fixture") = JSONObject().put("id", id).put("source", "youtube")
+    private fun remoteAlbum(id: String = "alb_provider_1", source: String? = "youtube") = JSONObject().put("id", id)
+        .apply { if (source != null) put("source", source) }
         .put("title", "Provider album").put("artist", "Provider artist").put("coverUrl", JSONObject.NULL)
-    private fun song() = JSONObject().put("id", "yt:abcdefghijk").put("title", "Song")
-        .put("audio_url", "/media/youtube/audio/abcdefghijk")
+    private fun song(id: String = "trk_provider_1") = JSONObject().put("id", id).put("title", "Song")
+        .put("mediaUrl", "/media/tracks/$id")
 
-    @Test fun mixedArtistSearchPreservesLocalCountsAndUnknownProviderCountsAndId() {
-        enqueue(page("artists", JSONArray().put(localArtist()).put(remoteArtist())))
+    @Test fun mixedArtistSearchPreservesOpaqueIdsOptionalSourceAndNullableCounts() {
+        enqueue(page("artists", JSONArray().put(localArtist()).put(remoteArtist()).put(remoteArtist("art_hidden_source", source = null))))
         val rows = api.artists("fixture", 0).artists
-        assertEquals(2, rows.size)
+        assertEquals(3, rows.size)
         assertEquals(7, rows[0].knownSongCount); assertEquals(2, rows[0].knownAlbumCount)
         assertNull(rows[0].id)
-        assertEquals("yt:artist:UCfixture", rows[1].id)
+        assertEquals("art_provider_1", rows[1].id)
+        assertEquals("youtube", rows[1].source)
         assertNull(rows[1].knownSongCount); assertNull(rows[1].knownAlbumCount)
         assertNull(rows[1].photoUrl)
-        assertEquals("/api/artists", take().requestUrl!!.encodedPath)
+        assertEquals("art_hidden_source", rows[2].id)
+        assertNull(rows[2].source)
+        assertEquals("/api/tracks/search", take().requestUrl!!.encodedPath)
     }
 
-    @Test fun mixedAlbumSearchAcceptsOnlyBoundedProviderIdAndDoesNotInventTrackCount() {
-        enqueue(page("albums", JSONArray().put(localAlbum()).put(remoteAlbum())))
+    @Test fun mixedAlbumSearchPreservesDistinctSourcesAndHiddenSource() {
+        enqueue(page("albums", JSONArray().put(localAlbum()).put(remoteAlbum()).put(remoteAlbum("alb_kugou_1", "kugou"))))
         val rows = api.browseAlbums("fixture", 0).albums
-        assertEquals(2, rows.size); assertEquals(4, rows[0].knownTrackCount)
-        assertEquals("yt:album:MPREb_fixture", rows[1].id)
-        assertNull(rows[1].knownTrackCount)
-        take()
+        assertEquals(3, rows.size); assertEquals(4, rows[0].knownTrackCount)
+        assertEquals("alb_provider_1", rows[1].id); assertNull(rows[1].knownTrackCount)
+        assertEquals("kugou", rows[2].source)
+        assertEquals("/api/tracks/search", take().requestUrl!!.encodedPath)
     }
 
-    @Test fun providerAlbumDetailUsesOpaqueIdAndRealReturnedSongCount() {
-        val id = "yt:album:MPREb_fixture"
-        enqueue(remoteAlbum(id).put("songCount", 1).put("songs", JSONArray().put(song())))
+    @Test fun providerAlbumDetailUsesOpaqueIdAndRealReturnedTrackCount() {
+        val id = "alb_opaque_fixture"
+        enqueue(remoteAlbum(id, source = null).put("songCount", 1).put("tracks", JSONArray().put(song())))
         val detail = api.album(id)
         assertEquals(id, detail.album.id); assertEquals(1, detail.album.knownTrackCount)
-        assertEquals(listOf("yt:abcdefghijk"), detail.songs.map { it.id })
-        assertEquals("/api/albums/" + id, take().requestUrl!!.encodedPath.replace("%3A", ":"))
+        assertNull(detail.album.source)
+        assertEquals(listOf("trk_provider_1"), detail.songs.map { it.id })
+        assertEquals("/api/albums/$id", take().requestUrl!!.encodedPath)
     }
 
     @Test fun providerArtistDetailVerifiesOpaqueIdInsteadOfTreatingItAsDisplayName() {
-        val id = "yt:artist:UCfixture"
+        val id = "art_opaque_fixture"
         enqueue(remoteArtist(id).put("songCount", 1).put("hasMore", false)
-            .put("songs", JSONArray().put(song())).put("albums", JSONArray().put(remoteAlbum())))
+            .put("tracks", JSONArray().put(song())).put("albums", JSONArray().put(remoteAlbum())))
         val detail = api.artist(id)
         assertEquals(id, detail.artist.id); assertEquals("Provider artist", detail.artist.name)
         assertEquals(1, detail.artist.knownSongCount); assertNull(detail.artist.knownAlbumCount)
-        assertEquals(listOf("yt:album:MPREb_fixture"), detail.albums.map { it.id })
+        assertEquals(listOf("alb_provider_1"), detail.albums.map { it.id })
         assertNull(detail.albums.single().knownTrackCount)
-        assertEquals("/api/artists/" + id, take().requestUrl!!.encodedPath.replace("%3A", ":"))
-        enqueue(remoteArtist("yt:artist:UCanother").put("songCount", 1).put("hasMore", false)
-            .put("songs", JSONArray()).put("albums", JSONArray()))
+        assertEquals("/api/artists/$id", take().requestUrl!!.encodedPath)
+        enqueue(remoteArtist("art_another").put("songCount", 1).put("hasMore", false)
+            .put("tracks", JSONArray()).put("albums", JSONArray()))
         assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.artist(id) }.failure)
         take()
     }
 
-    @Test fun localArtistAndAlbumValidationStillRejectsNullOrMalformedRequiredCounts() {
-        enqueue(page("artists", JSONArray().put(localArtist().put("songCount", JSONObject.NULL))))
-        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.artists("local") }.failure); take()
-        enqueue(page("albums", JSONArray().put(localAlbum().put("trackCount", JSONObject.NULL))))
-        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.browseAlbums("local") }.failure); take()
-        enqueue(page("albums", JSONArray().put(localAlbum().put("artist", ""))))
-        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.browseAlbums("local") }.failure); take()
+    @Test fun artistDetailReadsSafeCommonsAttributionWithoutOpeningProviderLinks() {
+        val id = "art_attributed_fixture"
+        val file = "https://commons.wikimedia.org/wiki/File:Artist_portrait.jpg"
+        val license = "https://creativecommons.org/licenses/by-sa/4.0/"
+        val credit = JSONObject().put("source", "commons").put("credit", "Portrait Author").put("license", "CC BY-SA 4.0")
+            .put("pageUrl", "$file?uselang=zh").put("licenseUrl", license)
+        fun detail(photo: JSONObject) = remoteArtist(id, source = "local").put("coverUrl", "/media/artist-photo/photo.webp")
+            .put("songCount", 0).put("hasMore", false).put("tracks", JSONArray()).put("albums", JSONArray())
+            .put("metadata", JSONObject().put("artistPhotos", JSONObject().put("photo", photo)))
+        enqueue(detail(credit))
+        val attribution = requireNotNull(api.artist(id).artist.photoAttribution)
+        assertEquals("Portrait Author", attribution.credit)
+        assertEquals("CC BY-SA 4.0", attribution.license)
+        assertEquals(file, attribution.pageUrl)
+        assertEquals(license, attribution.licenseUrl)
+        assertEquals("/api/artists/$id", take().requestUrl!!.encodedPath)
+
+        val bad = JSONObject(credit.toString()).put("pageUrl", "https://commons.wikimedia.org@photos.example/wiki/File:Artist.jpg")
+        enqueue(detail(bad))
+        assertNull(api.artist(id).artist.photoAttribution)
+        take()
+        assertEquals(3, server.requestCount)
     }
 
-    @Test fun providerUnknownArtistAndCountsAreAllowedButWrongTypesAndSourcesAreRejected() {
+    @Test fun invalidCountTypesAndEmptyTitlesAreRejected() {
+        enqueue(page("artists", JSONArray().put(localArtist().put("name", ""))))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.artists("local") }.failure); take()
+        enqueue(page("albums", JSONArray().put(localAlbum().put("title", ""))))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.browseAlbums("local") }.failure); take()
         enqueue(page("albums", JSONArray().put(remoteAlbum().put("artist", JSONObject.NULL))))
         assertEquals("", api.browseAlbums("unknown").albums.single().artist); take()
         for (bad in listOf(-1, 1.5, "7")) {
             enqueue(page("artists", JSONArray().put(remoteArtist().put("songCount", bad))))
             assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.artists("bad") }.failure); take()
         }
-        enqueue(page("albums", JSONArray().put(remoteAlbum().put("source", "local"))))
-        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.browseAlbums("bad") }.failure); take()
-        enqueue(page("artists", JSONArray().put(remoteArtist().put("source", "local"))))
-        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.artists("bad") }.failure); take()
     }
 
-    @Test fun malformedOrUnboundedProviderIdsAreRejectedBeforeNetworkAndInResponses() {
-        for (id in listOf("yt:album:other", "yt:album:MPREb_", "yt:album:MPREb_x/y", "yt:album:MPREb_" + "x".repeat(123))) {
+    @Test fun malformedOrControlIdsAreRejectedBeforeNetworkAndInResponses() {
+        for (id in listOf("", ".", "..", " leading", "bad\nid", "x".repeat(3201))) {
             assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.album(id) }.failure)
         }
-        for (id in listOf("yt:artist:other", "yt:artist:UC", "yt:artist:UCx/y", "yt:artist:UC" + "x".repeat(127))) {
+        for (id in listOf("", " ", "bad\nid", "x".repeat(257))) {
             assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.artist(id) }.failure)
         }
-        assertEquals(1, server.requestCount) // Only the authenticated setup request; no malformed ID reached HTTP.
-        enqueue(page("artists", JSONArray().put(remoteArtist("yt:artist:UC"))))
-        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.artists("bad") }.failure); take()
-        enqueue(page("albums", JSONArray().put(remoteAlbum("yt:album:MPREb_"))))
+        assertEquals(1, server.requestCount)
+        enqueue(page("albums", JSONArray().put(remoteAlbum(".."))))
         assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.browseAlbums("bad") }.failure); take()
     }
 

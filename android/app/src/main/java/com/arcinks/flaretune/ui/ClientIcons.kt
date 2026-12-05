@@ -206,6 +206,11 @@ object ClientIcons {
         curveTo(2.5f, 2.8f, 9f, 1.8f, 12f, 6.4f); curveTo(15f, 1.8f, 21.5f, 2.8f, 21.5f, 7.8f)
         curveTo(21.5f, 13f, 14.8f, 17.8f, 12f, 20.5f); close()
     }
+    val Sort = lines("Sort") {
+        moveTo(4f, 6f); lineTo(20f, 6f)
+        moveTo(4f, 12f); lineTo(15f, 12f)
+        moveTo(4f, 18f); lineTo(10f, 18f)
+    }
     val PlaylistAdd = lines("PlaylistAdd") {
         moveTo(3f, 6f); lineTo(16f, 6f)
         moveTo(3f, 11f); lineTo(16f, 11f)
@@ -463,4 +468,60 @@ object ClientIcons {
             close()
         }
     }.build()
+    val Equalizer = lines("Equalizer") {
+        // Three vertical slider tracks with staggered indicator ticks
+        moveTo(5f, 4f); lineTo(5f, 20f)
+        moveTo(3f, 14f); lineTo(7f, 14f)
+        moveTo(12f, 4f); lineTo(12f, 20f)
+        moveTo(10f, 9f); lineTo(14f, 9f)
+        moveTo(19f, 4f); lineTo(19f, 20f)
+        moveTo(17f, 15f); lineTo(21f, 15f)
+    }
+    val Crossfade = lines("Crossfade") {
+        // Smooth overlapping fade-out / fade-in waves
+        moveTo(3f, 7f); curveTo(9f, 7f, 11f, 17f, 21f, 17f)
+        moveTo(3f, 17f); curveTo(13f, 17f, 15f, 7f, 21f, 7f)
+    }
+    val Storage = lines("Storage") {
+        moveTo(4f, 5f); lineTo(20f, 5f); lineTo(20f, 11f); lineTo(4f, 11f); close()
+        moveTo(4f, 13f); lineTo(20f, 13f); lineTo(20f, 19f); lineTo(4f, 19f); close()
+        moveTo(8f, 8f); lineTo(8.5f, 8f)
+        moveTo(8f, 16f); lineTo(8.5f, 16f)
+    }
+    val Offline = lines("Offline") {
+        // Cloud outline with clean diagonal slash
+        moveTo(6.5f, 18f); lineTo(17.5f, 18f)
+        curveTo(19.99f, 18f, 21.5f, 16.2f, 21.5f, 14f)
+        curveTo(21.5f, 12.1f, 20.1f, 10.5f, 18.2f, 10.2f)
+        curveTo(17.7f, 6.9f, 14.9f, 4.8f, 11.7f, 5.2f)
+        moveTo(7.4f, 8.2f)
+        curveTo(5.1f, 8.9f, 3.5f, 10.9f, 3.5f, 13.5f)
+        curveTo(3.5f, 16f, 4.9f, 18f, 6.5f, 18f)
+        moveTo(4f, 4f); lineTo(20f, 20f)
+    }
+    val DownloadedCheck = lines("DownloadedCheck") {
+        moveTo(12f, 3f)
+        curveTo(16.97f, 3f, 21f, 7.03f, 21f, 12f)
+        curveTo(21f, 16.97f, 16.97f, 21f, 12f, 21f)
+        curveTo(7.03f, 21f, 3f, 16.97f, 3f, 12f)
+        curveTo(3f, 7.03f, 7.03f, 3f, 12f, 3f); close()
+        moveTo(8.5f, 12.5f); lineTo(11f, 15f); lineTo(15.5f, 9.5f)
+    }
+    val Merge = lines("Merge") {
+        // Two converging paths merging upward into a single arrow
+        moveTo(8.5f, 7.5f); lineTo(12f, 4f); lineTo(15.5f, 7.5f)
+        moveTo(12f, 4f); lineTo(12f, 13.5f)
+        moveTo(6.5f, 19.5f); lineTo(12f, 13.5f); lineTo(17.5f, 19.5f)
+    }
+    val Sparkles = lines("Sparkles") {
+        // Primary four-point sparkle + companion accent star for automatic lyric scraping
+        moveTo(10.5f, 3.5f)
+        quadTo(10.5f, 10.5f, 17.5f, 10.5f)
+        quadTo(10.5f, 10.5f, 10.5f, 17.5f)
+        quadTo(10.5f, 10.5f, 3.5f, 10.5f)
+        quadTo(10.5f, 10.5f, 10.5f, 3.5f)
+        close()
+        moveTo(18.5f, 14.5f); lineTo(18.5f, 20.5f)
+        moveTo(15.5f, 17.5f); lineTo(21.5f, 17.5f)
+    }
 }

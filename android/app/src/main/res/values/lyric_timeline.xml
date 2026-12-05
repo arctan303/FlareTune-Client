@@ -1,0 +1,19 @@
+<resources>
+    <string name="ft_timeline_title">Adjust lyric timing</string>
+    <string name="ft_timeline_shared">Saved changes apply to everyone on this server.</string>
+    <string name="ft_timeline_loading">Loading the saved lyrics…</string>
+    <string name="ft_timeline_unavailable">This song has no saved lyrics with timing that can be adjusted.</string>
+    <string name="ft_timeline_load_failed">Couldn’t load the saved lyrics.</string>
+    <string name="ft_timeline_early_amount">%1$d ms earlier</string>
+    <string name="ft_timeline_late_amount">%1$d ms later</string>
+    <string name="ft_timeline_no_shift">No adjustment</string>
+    <string name="ft_timeline_earlier">50 ms earlier</string>
+    <string name="ft_timeline_later">50 ms later</string>
+    <string name="ft_timeline_bounds">This adjustment is outside the supported time range.</string>
+    <string name="ft_timeline_conflict">Someone updated these lyrics. Reload to review your adjustment before saving.</string>
+    <string name="ft_timeline_save_failed">Couldn’t save the adjustment.</string>
+    <string name="ft_timeline_saving">Saving…</string>
+    <string name="ft_timeline_save">Save</string>
+    <string name="ft_timeline_saved">Lyric timing saved</string>
+    <string name="ft_timeline_saved_offline_error">Lyric timing saved on the server. The offline copy couldn’t be updated.</string>
+</resources>

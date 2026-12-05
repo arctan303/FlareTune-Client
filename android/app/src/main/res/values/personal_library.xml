@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_mixed_personal_library">Library</string>
+    <string name="ft_personal_library_add">Add to library</string>
+    <string name="ft_personal_library_remove">Remove from library</string>
+    <string name="ft_personal_library_recently_added">Recently added</string>
+    <string name="ft_personal_library_empty">No saved albums, artists or playlists here.</string>
+    <string name="ft_personal_library_drag_item">Drag %1$s to reorder</string>
+</resources>

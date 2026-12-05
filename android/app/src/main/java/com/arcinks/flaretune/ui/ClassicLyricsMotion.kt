@@ -54,6 +54,8 @@ internal enum class LyricsMotionScene {
     SPRING,
     LINE_ADVANCE,
     CONTAINER_RESIZE,
+    USER_SCROLL,
+    RETURN_SCROLL,
 }
 
 internal object LyricMotionSpecs {
@@ -91,16 +93,26 @@ internal object LyricMotionSpecs {
         delay = 0,
         easing = ResizeEasing,
     )
+    val UserScrollFloatTween = FloatTweenSpec(
+        duration = 180,
+        delay = 0,
+        easing = FlareMotion.StandardDecelerate,
+    )
     val OpacityFloatTween = FloatTweenSpec(
         duration = 280,
         delay = 0,
         easing = FastOutSlowInEasing,
     )
-    val BlurFloatTween = FloatTweenSpec(
-        duration = 300,
-        delay = 0,
-        easing = FastOutSlowInEasing,
-    )
+
+    fun returnScrollTween(distancePx: Float, containerHeight: Float): FloatTweenSpec {
+        val pages = if (containerHeight > 1f) (abs(distancePx) / containerHeight).coerceIn(0f, 3.5f) else 0f
+        val durationMs = (260f + pages * 75f).roundToInt().coerceIn(260, 520)
+        return FloatTweenSpec(
+            duration = durationMs,
+            delay = 0,
+            easing = FlareMotion.StandardDecelerate,
+        )
+    }
 }
 
 /**
@@ -214,9 +226,10 @@ internal fun solveLyricsSpringLayout(
             ),
         )
         y += item.height + lineSpacing
-        if (staggerEnabled && y >= 0f) {
-            delay += step
-            if (i >= anchor) step /= 1.05f
+        // Start ripple strictly at/below anchor and cap at 360ms so lines above anchor never delay the active line.
+        if (staggerEnabled && i >= anchor && y >= 0f) {
+            delay = (delay + step).coerceAtMost(0.36f)
+            step /= 1.05f
         }
     }
     return out
@@ -262,6 +275,7 @@ internal class LyricsSpringLayoutController {
         private var activeTarget = initial
         private var animStartNanos = -1L
         private var animIsTween = false
+        private var animTweenOverride: FloatAnimationSpec? = null
         private var animRunning = false
 
         private var hasPending = false
@@ -269,6 +283,7 @@ internal class LyricsSpringLayoutController {
         private var pendingDelayNanos = 0L
         private var pendingQueuedNanos = -1L
         private var pendingIsTween = false
+        private var pendingTweenOverride: FloatAnimationSpec? = null
 
         val isActive: Boolean get() = animRunning || hasPending
         val destination: Float get() = if (hasPending) pendingTarget else activeTarget
@@ -280,10 +295,12 @@ internal class LyricsSpringLayoutController {
             startVelocity = 0f
             activeTarget = value
             animStartNanos = -1L
+            animTweenOverride = null
             animRunning = false
             hasPending = false
             pendingTarget = value
             pendingQueuedNanos = -1L
+            pendingTweenOverride = null
         }
 
         fun setTarget(
@@ -291,6 +308,7 @@ internal class LyricsSpringLayoutController {
             delayNanos: Long,
             instant: Boolean,
             tween: Boolean,
+            tweenOverride: FloatAnimationSpec? = null,
         ) {
             if (instant) {
                 snapTo(newTarget)
@@ -306,7 +324,7 @@ internal class LyricsSpringLayoutController {
             }
             if (delayNanos <= 0L) {
                 hasPending = false
-                startSegment(newTarget, tween, -1L)
+                startSegment(newTarget, tween, tweenOverride, -1L)
             } else {
                 // Keep any active in-flight motion running seamlessly until the stagger delay elapses.
                 hasPending = true
@@ -314,14 +332,21 @@ internal class LyricsSpringLayoutController {
                 pendingDelayNanos = delayNanos
                 pendingQueuedNanos = -1L
                 pendingIsTween = tween
+                pendingTweenOverride = tweenOverride
             }
         }
 
-        private fun startSegment(target: Float, tween: Boolean, nowNanos: Long) {
+        private fun startSegment(
+            target: Float,
+            tween: Boolean,
+            tweenOverride: FloatAnimationSpec?,
+            nowNanos: Long,
+        ) {
             startValue = current
             startVelocity = velocity
             activeTarget = target
             animIsTween = tween
+            animTweenOverride = tweenOverride
             animStartNanos = nowNanos
             animRunning = true
         }
@@ -336,15 +361,17 @@ internal class LyricsSpringLayoutController {
                 if (frameNanos - pendingQueuedNanos >= pendingDelayNanos) {
                     val nextTarget = pendingTarget
                     val nextTween = pendingIsTween
+                    val nextOverride = pendingTweenOverride
                     hasPending = false
                     pendingQueuedNanos = -1L
-                    startSegment(nextTarget, nextTween, frameNanos)
+                    pendingTweenOverride = null
+                    startSegment(nextTarget, nextTween, nextOverride, frameNanos)
                 }
             }
             if (animRunning) {
                 if (animStartNanos < 0L) animStartNanos = frameNanos
                 val elapsed = (frameNanos - animStartNanos).coerceAtLeast(0L)
-                val spec = if (animIsTween) tweenSpec else springSpec
+                val spec = if (animIsTween) (animTweenOverride ?: tweenSpec) else springSpec
                 val durationNanos = spec.getDurationNanos(startValue, activeTarget, startVelocity)
                 if (elapsed >= durationNanos) {
                     current = activeTarget
@@ -364,23 +391,20 @@ internal class LyricsSpringLayoutController {
         initialPushYPx: Float,
         initialScale: Float,
         initialOpacity: Float,
-        initialBlurPx: Float,
     ) {
         val yTrack = ScalarTrack(initialY, LyricMotionSpecs.SCROLL_DEADZONE_PX)
         val pushYTrack = ScalarTrack(initialPushYPx, LyricMotionSpecs.SCROLL_DEADZONE_PX)
         val scaleTrack = ScalarTrack(initialScale, 0.001f)
         val opacityTrack = ScalarTrack(initialOpacity, 0.004f)
-        val blurTrack = ScalarTrack(initialBlurPx, 0.1f)
 
         val displayY: Float get() = yTrack.current
         val displayPushYPx: Float get() = pushYTrack.current
         val displayScale: Float get() = scaleTrack.current
         val displayOpacity: Float get() = opacityTrack.current
-        val displayBlurPx: Float get() = blurTrack.current
 
         val isActive: Boolean
             get() = yTrack.isActive || pushYTrack.isActive || scaleTrack.isActive ||
-                opacityTrack.isActive || blurTrack.isActive
+                opacityTrack.isActive
     }
 
     private val measuredHeights = HashMap<Any, Float>()
@@ -388,7 +412,6 @@ internal class LyricsSpringLayoutController {
     private val lastSolvedY = HashMap<Any, Float>()
     private val lastSolvedScale = HashMap<Any, Float>()
     private val lastSolvedOpacity = HashMap<Any, Float>()
-    private val lastSolvedBlurPx = HashMap<Any, Float>()
     private val lastSolvedPushYPx = HashMap<Any, Float>()
 
     private var scrollOffsetPx = 0f
@@ -470,18 +493,34 @@ internal class LyricsSpringLayoutController {
         targets: List<LyricsSpringLayoutTarget>,
         presentations: List<LyricLinePresentation>,
         pushYPxList: List<Float>,
-        blurPxList: List<Float>,
         scene: LyricsMotionScene,
         animatorsEnabled: Boolean,
         visibleIndices: Set<Int>,
+        returnScrollTweenSpec: FloatAnimationSpec? = null,
     ) {
         val effectiveScene = if (!animatorsEnabled || !hasCommittedFirstFrame) {
             LyricsMotionScene.INSTANT
         } else {
             scene
         }
-        val instantPosition = effectiveScene == LyricsMotionScene.INSTANT
-        val tweenPosition = effectiveScene == LyricsMotionScene.CONTAINER_RESIZE
+        val instantAll = effectiveScene == LyricsMotionScene.INSTANT
+        val instantY = instantAll || effectiveScene == LyricsMotionScene.USER_SCROLL
+        val tweenPosition = effectiveScene == LyricsMotionScene.CONTAINER_RESIZE ||
+            effectiveScene == LyricsMotionScene.RETURN_SCROLL
+        val tweenStyle = tweenPosition || effectiveScene == LyricsMotionScene.USER_SCROLL
+        val positionTweenOverride = when (effectiveScene) {
+            LyricsMotionScene.RETURN_SCROLL -> returnScrollTweenSpec
+            else -> null
+        }
+        val styleTweenOverride = when (effectiveScene) {
+            LyricsMotionScene.USER_SCROLL -> LyricMotionSpecs.UserScrollFloatTween
+            LyricsMotionScene.RETURN_SCROLL -> returnScrollTweenSpec
+            else -> null
+        }
+        val opacityTweenOverride = when (effectiveScene) {
+            LyricsMotionScene.USER_SCROLL -> LyricMotionSpecs.UserScrollFloatTween
+            else -> null
+        }
 
         for (idx in visibleIndices) {
             if (idx !in targets.indices) continue
@@ -489,7 +528,6 @@ internal class LyricsSpringLayoutController {
             val target = targets[idx]
             val presentation = presentations[idx]
             val pushYPx = pushYPxList[idx]
-            val blurPx = blurPxList[idx]
             val delayNanos = if (effectiveScene == LyricsMotionScene.LINE_ADVANCE) {
                 (target.delaySeconds * 1_000_000_000f).toLong().coerceAtLeast(0L)
             } else {
@@ -500,12 +538,11 @@ internal class LyricsSpringLayoutController {
             val state = if (existing != null) {
                 existing
             } else {
-                val initY = if (instantPosition) target.y else (lastSolvedY[key] ?: target.y)
-                val initPush = if (instantPosition) pushYPx else (lastSolvedPushYPx[key] ?: pushYPx)
-                val initScale = if (instantPosition) target.scale else (lastSolvedScale[key] ?: target.scale)
-                val initOpacity = if (instantPosition) presentation.opacity else (lastSolvedOpacity[key] ?: presentation.opacity)
-                val initBlur = if (instantPosition) blurPx else (lastSolvedBlurPx[key] ?: blurPx)
-                RowVisualState(initY, initPush, initScale, initOpacity, initBlur).also {
+                val initY = if (instantY) target.y else (lastSolvedY[key] ?: target.y)
+                val initPush = if (instantAll) pushYPx else (lastSolvedPushYPx[key] ?: pushYPx)
+                val initScale = if (instantAll) target.scale else (lastSolvedScale[key] ?: target.scale)
+                val initOpacity = if (instantAll) presentation.opacity else (lastSolvedOpacity[key] ?: presentation.opacity)
+                RowVisualState(initY, initPush, initScale, initOpacity).also {
                     rowStates[key] = it
                 }
             }
@@ -513,32 +550,30 @@ internal class LyricsSpringLayoutController {
             state.yTrack.setTarget(
                 newTarget = target.y,
                 delayNanos = delayNanos,
-                instant = instantPosition,
+                instant = instantY,
                 tween = tweenPosition,
+                tweenOverride = positionTweenOverride,
             )
             state.pushYTrack.setTarget(
                 newTarget = pushYPx,
                 delayNanos = delayNanos,
-                instant = instantPosition,
-                tween = tweenPosition,
+                instant = instantAll,
+                tween = tweenStyle,
+                tweenOverride = styleTweenOverride,
             )
             state.scaleTrack.setTarget(
                 newTarget = target.scale,
                 delayNanos = delayNanos,
-                instant = instantPosition,
-                tween = tweenPosition,
+                instant = instantAll,
+                tween = tweenStyle,
+                tweenOverride = styleTweenOverride,
             )
             state.opacityTrack.setTarget(
                 newTarget = presentation.opacity,
                 delayNanos = delayNanos,
-                instant = instantPosition,
+                instant = instantAll,
                 tween = true,
-            )
-            state.blurTrack.setTarget(
-                newTarget = blurPx,
-                delayNanos = delayNanos,
-                instant = instantPosition,
-                tween = true,
+                tweenOverride = opacityTweenOverride,
             )
         }
 
@@ -555,14 +590,12 @@ internal class LyricsSpringLayoutController {
         lastSolvedY.clear()
         lastSolvedScale.clear()
         lastSolvedOpacity.clear()
-        lastSolvedBlurPx.clear()
         lastSolvedPushYPx.clear()
         for (i in targets.indices) {
             val k = keys[i]
             lastSolvedY[k] = targets[i].y
             lastSolvedScale[k] = targets[i].scale
             lastSolvedOpacity[k] = presentations[i].opacity
-            lastSolvedBlurPx[k] = blurPxList[i]
             lastSolvedPushYPx[k] = pushYPxList[i]
         }
 
@@ -581,7 +614,6 @@ internal class LyricsSpringLayoutController {
             state.pushYTrack.step(frameNanos, LyricMotionSpecs.PositionFloatSpring, LyricMotionSpecs.ResizeFloatTween)
             state.scaleTrack.step(frameNanos, LyricMotionSpecs.ScaleFloatSpring, LyricMotionSpecs.ResizeFloatTween)
             state.opacityTrack.step(frameNanos, LyricMotionSpecs.OpacityFloatTween, LyricMotionSpecs.OpacityFloatTween)
-            state.blurTrack.step(frameNanos, LyricMotionSpecs.BlurFloatTween, LyricMotionSpecs.BlurFloatTween)
         }
     }
 
@@ -606,7 +638,6 @@ internal class LyricsSpringLayoutController {
         lastSolvedY.clear()
         lastSolvedScale.clear()
         lastSolvedOpacity.clear()
-        lastSolvedBlurPx.clear()
         lastSolvedPushYPx.clear()
         scrollOffsetPx = 0f
         limits = LyricsScrollOffsetLimits(0f, 0f)

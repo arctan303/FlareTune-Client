@@ -44,8 +44,8 @@ class ClientUiTest {
     }
     private fun fixture(destination: MainDestination = MainDestination.HOME) = ClientUiState(
         screen = ClientScreen.LIBRARY, instanceUrl = "https://music.example", accountName = "Listener",
-        songs = songs, albums = albums, hasMore = true, destination = destination,
-        playback = PlaybackSnapshot(songs[0], songs, 0, true, positionMs = 30_000, durationMs = 180_000, volume = .7f))
+        songs = songs, homeLibrarySongs = songs, albums = albums, hasMore = true, destination = destination,
+        playback = PlaybackSnapshot(songs[0], songs, 0, true, positionMs = 30_000, durationMs = 180_000))
 
     private fun render(initial: ClientUiState, artwork: Boolean = true, largeText: Boolean = false) {
         val state = mutableStateOf(initial)
@@ -55,7 +55,6 @@ class ClientUiTest {
             state.value = state.value.copy(selectedAlbum = album, albumSongs = songs.filter { it.album == album.title })
         }
         actions.onCloseAlbum = { state.value = state.value.copy(selectedAlbum = null, albumSongs = emptyList()) }
-        actions.onVolume = { volume -> state.value = state.value.copy(playback = state.value.playback.copy(volume = volume)) }
         actions.onCheckInstance = { origin ->
             state.value = state.value.copy(
                 instanceUrl = origin,
@@ -86,12 +85,13 @@ class ClientUiTest {
 
     @Test fun libraryNavigationSearchAndRowsDispatchActualActions() {
         render(fixture(MainDestination.HOME))
+        rule.onNodeWithTag("account_menu").performClick()
+        rule.onNodeWithTag("account_refresh").performClick()
         rule.onNodeWithTag("home_all_songs").performScrollTo().performClick()
         rule.onNodeWithTag("song_track-0").performClick()
         rule.runOnIdle { assertEquals("track-0", actions.song?.id) }
         rule.onNodeWithTag("nav_search").performClick()
-        rule.onNodeWithTag("account_menu").performClick()
-        rule.onNodeWithTag("account_refresh").performClick()
+        rule.onNodeWithTag("account_menu").assertDoesNotExist()
         rule.onNodeWithTag("search_field").performTextInput("rain")
         rule.onNodeWithTag("search_submit").performClick()
         rule.runOnIdle {
@@ -100,6 +100,23 @@ class ClientUiTest {
             assertEquals(1, actions.refreshes)
         }
         screenshot("v2-search")
+    }
+
+    @Test fun refreshShowsEachIncompleteSectionAtLargeTextSize() {
+        render(fixture().copy(libraryRefreshFeedback = LibraryRefreshFeedback(
+            id = 1, offline = false, failed = setOf(LibraryRefreshSection.PLAYLISTS, LibraryRefreshSection.CATALOG,
+                LibraryRefreshSection.OFFLINE_PLAYLISTS, LibraryRefreshSection.OFFLINE_AUDIO),
+        )), artwork = false, largeText = true)
+        rule.onNodeWithTag("action_feedback_toast").assertIsDisplayed()
+        rule.onNodeWithText(rule.activity.getString(R.string.ft_library_refresh_audio_versions), substring = true).assertIsDisplayed()
+        screenshot("android-refresh-partial-large")
+    }
+
+    @Test fun accountMenuDisablesRefreshWhileSyncIsRunning() {
+        render(fixture().copy(libraryRefreshing = true), artwork = false)
+        rule.onNodeWithTag("account_menu").performClick()
+        rule.onNodeWithTag("account_refresh").assertIsNotEnabled()
+        screenshot("android-refresh-running-drawer")
     }
 
     @Test fun homeAlbumCardsOpenARealDetailAndPlayItsFirstTrack() {
@@ -119,7 +136,7 @@ class ClientUiTest {
         rule.onNodeWithTag("discover_page").assertExists()
     }
 
-    @Test fun playbackQueueSeekVolumeAndBackgroundRemainFunctional() {
+    @Test fun playbackQueueSeekAndBackgroundRemainFunctional() {
         render(fixture())
         rule.onNodeWithTag("mini_player").performClick()
         rule.onNodeWithTag("player_play").performScrollTo().performClick()
@@ -302,12 +319,14 @@ class ClientUiTest {
         val density = rule.density.density
         assertTrue("Compact dock should flush to left/right/bottom edges", dockBounds.left <= 1f && kotlin.math.abs(dockBounds.right - rootBounds.right) <= 1f && kotlin.math.abs(dockBounds.bottom - rootBounds.bottom) <= 1f)
         assertTrue("Compact dock should keep enlarged balanced height (134..146dp), was ${dockBounds.height / density}dp", dockBounds.height / density in 134f..146f)
+        rule.onNodeWithTag("account_menu").assertIsEnabled()
         rule.onNodeWithTag("nav_discover").performClick()
         rule.onNodeWithTag("discover_page").assertExists()
         rule.onNodeWithTag("nav_search").performClick()
         rule.onNodeWithTag("search_field").assertIsDisplayed()
         rule.onNodeWithTag("nav_library").performClick()
-        rule.onNodeWithTag("account_menu").assertIsEnabled()
+        rule.onNodeWithTag("account_menu").assertDoesNotExist()
+        rule.onNodeWithTag("create_playlist").assertIsEnabled()
         rule.onNodeWithTag("library_tab_favorites").performClick()
         rule.runOnIdle { assertEquals(LibraryTab.FAVORITES, actions.tab) }
         rule.onNodeWithTag("library_tab_catalog").assertIsEnabled()
@@ -343,10 +362,19 @@ class ClientUiTest {
         rule.onNodeWithTag("home_album_shelf").assertDoesNotExist()
         rule.onNodeWithTag("nav_discover").performClick()
         rule.onNodeWithTag("discover_page").assertExists()
+        rule.onNodeWithTag("account_menu").assertDoesNotExist()
         rule.onNodeWithText("Chinese").assertExists()
         rule.onNodeWithText("Chinese (3)").assertDoesNotExist()
         rule.onNodeWithTag("discover_lang_zh").performClick()
         rule.runOnIdle { assertEquals("zh", actions.discoverLanguageSelected) }
+
+        rule.onNodeWithTag("discover_feed").performTouchInput {
+            swipeUp(startY = height * 0.75f, endY = height * 0.22f, durationMillis = 500)
+        }
+        rule.onNodeWithTag("discover_lang_zh").assertIsNotDisplayed()
+
+        rule.onNodeWithTag("nav_discover").performClick()
+        rule.onNodeWithTag("discover_lang_zh").assertIsDisplayed()
     }
 
     @Test fun mobileLyricsBackReturnsToArtworkAndTrackSkipPreservesLyricsPane() {
@@ -505,7 +533,7 @@ class ClientUiTest {
         val duplicateQueue = listOf(songs[0], songs[0]) + songs.drop(1)
         render(
             fixture().copy(
-                playback = PlaybackSnapshot(duplicateQueue[0], duplicateQueue, 0, true, positionMs = 30_000, durationMs = 180_000, volume = .7f),
+                playback = PlaybackSnapshot(duplicateQueue[0], duplicateQueue, 0, true, positionMs = 30_000, durationMs = 180_000),
             ),
         )
         rule.onNodeWithTag("mini_player").performClick()
@@ -584,11 +612,14 @@ class ClientUiTest {
             playlistShelf = PlaylistShelf(2, items = playlists.map { ShelfItem(it.id) }),
         ))
         val density = rule.density.density
-        val accountBounds = rule.onNodeWithTag("account_menu").fetchSemanticsNode().boundsInRoot
-        assertTrue("Top header must clear >=24dp safe inset, was ${accountBounds.top / density}dp", accountBounds.top / density >= 23.9f)
+        rule.onNodeWithTag("account_menu").assertDoesNotExist()
+        val headerBounds = rule.onNodeWithTag("library_header_pills").fetchSemanticsNode().boundsInRoot
+        assertTrue("Top header must clear >=24dp safe inset, was ${headerBounds.top / density}dp", headerBounds.top / density >= 23.9f)
         val rootBounds = rule.onNodeWithTag("library_page").fetchSemanticsNode().boundsInRoot
+        val createBounds = rule.onNodeWithTag("create_playlist").fetchSemanticsNode().boundsInRoot
         val favBounds = rule.onNodeWithTag("library_tab_favorites").fetchSemanticsNode().boundsInRoot
         val secondBounds = rule.onNodeWithTag("library_playlist_p1").fetchSemanticsNode().boundsInRoot
+        assertTrue("Narrow create-playlist ghost row should sit above favorites", favBounds.top >= createBounds.bottom - 1f)
         assertTrue("Narrow library rows should fill list width, was ${favBounds.width / rootBounds.width}", favBounds.width >= rootBounds.width * 0.85f)
         assertTrue("Narrow library rows should stack vertically", secondBounds.top >= favBounds.bottom - 1f && kotlin.math.abs(secondBounds.left - favBounds.left) <= 2f)
         screenshot("v2-library-narrow-list")
@@ -915,6 +946,7 @@ class ClientUiTest {
         val currentState = mutableStateOf(
             fixture(MainDestination.HOME).copy(
                 songs = longCatalog,
+                homeLibrarySongs = longCatalog,
                 continueListeningSongs = longCatalog.take(3),
                 discoverySongs = longCatalog.drop(3).take(3),
             ),
@@ -934,6 +966,7 @@ class ClientUiTest {
         }
         rule.waitForIdle()
         rule.onNodeWithTag("home_page").assertExists()
+        rule.onNodeWithTag("account_menu").assertIsDisplayed()
         rule.onNodeWithTag("home_featured_cards").assertIsDisplayed()
         rule.onNodeWithTag("home_filter_all").assertDoesNotExist()
 
@@ -945,6 +978,7 @@ class ClientUiTest {
             rule.waitForIdle()
         }
         rule.onNodeWithTag("home_song_keepalive-song-0").assertIsDisplayed()
+        rule.onNodeWithTag("account_menu").assertIsNotDisplayed()
 
         // Switch to Discover tab: Home semantics must disappear immediately while keeping scroll state alive.
         rule.onNodeWithTag("nav_discover").performClick()
@@ -958,11 +992,13 @@ class ClientUiTest {
         rule.onNodeWithTag("home_page").assertExists()
         rule.onNodeWithTag("discover_page").assertDoesNotExist()
         rule.onNodeWithTag("home_song_keepalive-song-0").assertIsDisplayed()
+        rule.onNodeWithTag("account_menu").assertIsNotDisplayed()
 
         // Tap active Home tab again while at root: must scroll smoothly back to top.
         rule.onNodeWithTag("nav_home").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("home_featured_cards").assertIsDisplayed()
+        rule.onNodeWithTag("account_menu").assertIsDisplayed()
     }
 
     @Test fun miniPlayerSwipeUpOpensFullScreenPlayer() {
@@ -982,9 +1018,8 @@ class ClientUiTest {
         assertEquals("track-0", actions.insertedNextSong?.id)
         assertNull(actions.playedList)
 
-        val seeAllLabel = rule.activity.getString(R.string.ft_see_all)
         val backLabel = rule.activity.getString(R.string.ft_back)
-        rule.onNodeWithText(seeAllLabel).performClick()
+        rule.onNodeWithTag("search_all_songs").performClick()
         rule.waitForIdle()
         rule.onNodeWithText(backLabel).assertExists()
 
@@ -1588,7 +1623,6 @@ private class RecordingActions : ClientActions {
     var nexts = 0
     var previousCalls = 0
     var seekPosition = -1L
-    var lastVolume = -1f
     var queueIndex = -1
     val removedQueueIndices = mutableListOf<Int>()
     val movedQueuePairs = mutableListOf<Pair<Int, Int>>()
@@ -1601,7 +1635,6 @@ private class RecordingActions : ClientActions {
     var onTab: (LibraryTab) -> Unit = {}
     var onAlbum: (Album) -> Unit = {}
     var onCloseAlbum: () -> Unit = {}
-    var onVolume: (Float) -> Unit = {}
     var onCheckInstance: (String) -> Unit = {}
     var onSetTranslationEnabled: (Boolean) -> Unit = {}
     var discoverLanguageSelected: String? = null
@@ -1610,7 +1643,6 @@ private class RecordingActions : ClientActions {
     override fun loadMoreAlbums() {}
     override fun openAlbum(album: Album) { this.album = album; onAlbum(album) }
     override fun closeAlbum() { onCloseAlbum() }
-    override fun setVolume(volume: Float) { this.lastVolume = volume; onVolume(volume) }
     override fun checkInstance(instanceUrl: String) { onCheckInstance(instanceUrl) }
     override fun login(instanceUrl: String, username: String, password: String) { credentials = listOf(instanceUrl, username, password) }
     override fun changePassword(currentPassword: String, newPassword: String) { passwordChanges++ }

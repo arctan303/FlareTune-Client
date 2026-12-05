@@ -34,6 +34,9 @@ import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.PlayStats
 import com.arcinks.flaretune.model.RankedSong
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.SiteSettingsStatus
+import com.arcinks.flaretune.model.SpeakerSettingsDevice
+import com.arcinks.flaretune.model.SpeakerSettingsStatus
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performScrollToNode
@@ -49,6 +52,7 @@ import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.MainDestination
 import com.arcinks.flaretune.ui.NowPlayingScreen
 import com.arcinks.flaretune.ui.PlaybackSnapshot
+import com.arcinks.flaretune.ui.SettingsScreen
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -117,6 +121,20 @@ class SidebarAndSettingsUiTest {
         var refreshCalls = 0
         var updatedNickname: String? = null
         var clearedAvatarCalls = 0
+        var siteAdmin = false
+        var changedPassword: Pair<String, String>? = null
+
+        override suspend fun canManageSiteSettings() = siteAdmin
+
+        override suspend fun loadSiteSettings() = SiteSettingsStatus(
+            name = "Listening Room", youtubeEnabled = true, youtubeConnected = true,
+            youtubeNeedsReconnect = false, onlineLyricsEnabled = true, automaticTranslationEnabled = false,
+        )
+
+        override suspend fun loadSpeakerSettings() = SpeakerSettingsStatus(
+            connected = true, needsReconnect = false,
+            devices = listOf(SpeakerSettingsDevice("desk", "Desk speaker", "L05B", true)),
+        )
 
         override fun switchAccount(accountKey: String) {
             switchedTo = accountKey
@@ -194,9 +212,10 @@ class SidebarAndSettingsUiTest {
         override fun loadMoreAlbums() {}
         override fun openAlbum(album: Album) {}
         override fun closeAlbum() {}
-        override fun setVolume(volume: Float) {}
         override fun login(instanceUrl: String, username: String, password: String) {}
-        override fun changePassword(currentPassword: String, newPassword: String) {}
+        override fun changePassword(currentPassword: String, newPassword: String) {
+            changedPassword = currentPassword to newPassword
+        }
         override fun search(query: String) {}
         override fun selectTab(tab: LibraryTab) {}
         override fun loadMore() {}
@@ -400,7 +419,7 @@ class SidebarAndSettingsUiTest {
             rule.onNodeWithTag(tag).performClick()
             rule.waitForIdle()
         }
-        scrollAboveDockAndClick("settings_category_appearance")
+        scrollAboveDockAndClick("settings_category_general")
         scrollAboveDockAndClick("settings_theme_trigger")
         rule.onNodeWithTag("settings_theme_dark").performClick()
         rule.waitForIdle()
@@ -413,12 +432,6 @@ class SidebarAndSettingsUiTest {
         rule.onNodeWithTag("settings_theme_system").performClick()
         rule.waitForIdle()
         assertEquals(AppThemeMode.SYSTEM, actions.themeModeSet)
-
-        rule.onNodeWithTag("settings_back").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("settings_screen").assertIsDisplayed()
-
-        scrollAboveDockAndClick("settings_category_general")
         rule.onNodeWithText(rule.activity.getString(R.string.ft_settings_language_title)).assertIsDisplayed()
         scrollAboveDockAndClick("settings_language_trigger")
         rule.onNodeWithTag("settings_language_ja").performClick()
@@ -585,6 +598,53 @@ class SidebarAndSettingsUiTest {
     }
 
     @Test
+    @Config(qualifiers = "w840dp-h1000dp-mdpi")
+    fun listeningStatsWideSplitPaneShowsInlineRankAndCountWithoutExtraLine() {
+        val statSong = Song(
+            id = "stat-1",
+            title = "Most Played Song",
+            artist = "Solo Artist",
+            album = "Echoes",
+            durationSeconds = 215.0,
+            audioUrl = "https://music.example.com/audio/stat-1.mp3",
+            coverUrl = "https://music.example.com/art/stat-1.jpg",
+        )
+        val uiState = ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            destination = MainDestination.HOME,
+            instanceUrl = "https://music.example.com",
+            username = "alice",
+            accountName = "Alice",
+            savedAccounts = accounts,
+            songs = listOf(statSong),
+            playStats = PlayStats(
+                songs = listOf(RankedSong(statSong, playCount = 7, lastPlayedAt = 1_000L)),
+                totalPlays = 7,
+                totalUniqueSongs = 1,
+            ),
+        )
+        rule.setContent {
+            FlareTuneTheme {
+                ClientApp(state = uiState, actions = FakeSidebarActions())
+            }
+        }
+
+        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_stats_card"))
+        rule.onNodeWithTag("home_stats_card").performClick()
+        rule.waitForIdle()
+
+        rule.onNodeWithTag("listening_stats").assertIsDisplayed()
+        rule.onNodeWithTag("stats_split_left").assertIsDisplayed()
+        val leftBounds = rule.onNodeWithTag("stats_split_left").getBoundsInRoot()
+        val rowBounds = rule.onNodeWithTag("stats_song_stat-1").assertIsDisplayed().getBoundsInRoot()
+        assertTrue("Expected stats row right of split left pane", rowBounds.left >= leftBounds.right - 1.dp)
+        assertTrue("Expected bounded single-column row width <= 722.dp, was ${rowBounds.width}", rowBounds.width <= 722.dp)
+        assertTrue("Expected standard single SongRow height (< 110.dp), was ${rowBounds.height}", rowBounds.height < 110.dp)
+        rule.onNodeWithTag("stats_play_all").assertIsDisplayed()
+        rule.onNodeWithTag("stats_refresh").assertDoesNotExist()
+    }
+
+    @Test
     fun settingsProfileEditsNicknameAndOpensFullScreenAvatarViewer() {
         val actions = FakeSidebarActions()
         val uiState = ClientUiState(
@@ -704,11 +764,8 @@ class SidebarAndSettingsUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("settings_category_general").assertIsSelected()
         rule.onNodeWithTag("settings_language").assertIsDisplayed()
-
-        rule.onNodeWithTag("settings_category_appearance").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("settings_category_appearance").assertIsSelected()
         rule.onNodeWithTag("settings_theme").assertIsDisplayed()
+        rule.onNodeWithTag("settings_category_appearance").assertDoesNotExist()
 
         rule.onNodeWithTag("settings_category_playback").performClick()
         rule.waitForIdle()
@@ -719,6 +776,49 @@ class SidebarAndSettingsUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("settings_category_about").assertIsSelected()
         rule.onNodeWithTag("settings_check_updates").assertIsDisplayed()
+    }
+
+    @Test
+    fun connectedSettingsAreScopedToTheCurrentAccountAndPasswordIsExplicit() {
+        val actions = FakeSidebarActions().apply { siteAdmin = true }
+        var state by mutableStateOf(ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            instanceUrl = "https://music.example.com",
+            username = "alice",
+            navigationIdentity = "first",
+        ))
+        rule.setContent {
+            FlareTuneTheme {
+                SettingsScreen(state, actions, 0.dp, 0.dp, onBack = {}, onOpenSleepTimer = {})
+            }
+        }
+        rule.onNodeWithTag("settings_category_site").performScrollTo().performClick()
+        rule.onNodeWithText("Listening Room").assertIsDisplayed()
+        rule.onNodeWithTag("settings_open_sources_web").assertIsDisplayed()
+
+        rule.runOnIdle {
+            actions.siteAdmin = false
+            state = state.copy(navigationIdentity = "second", username = "bob")
+        }
+        rule.onNodeWithTag("settings_category_site").assertDoesNotExist()
+        rule.onNodeWithText("Listening Room").assertDoesNotExist()
+        rule.onNodeWithTag("settings_category_connections").performScrollTo().performClick()
+        rule.onNodeWithText("Desk speaker").assertIsDisplayed()
+        rule.onNodeWithTag("settings_open_connections_web").assertIsDisplayed()
+
+        rule.runOnIdle { state = state.copy(navigationIdentity = "third") }
+        rule.onNodeWithTag("settings_category_profile_accounts").performScrollTo().performClick()
+        rule.onNodeWithTag("settings_change_password").performScrollTo().performClick()
+        rule.onNodeWithTag("change_own_password_dialog").assertIsDisplayed()
+        rule.onNodeWithTag("settings_submit_password").assertIsNotEnabled()
+        rule.onNodeWithTag("settings_current_password").performTextInput("old-password")
+        rule.onNodeWithTag("settings_new_password").performTextInput("new-password")
+        rule.onNodeWithTag("settings_password_confirmation").performTextInput("mismatch")
+        rule.onNodeWithTag("settings_submit_password").performScrollTo().performClick()
+        rule.runOnIdle { assertNull(actions.changedPassword) }
+        rule.onNodeWithTag("settings_password_confirmation").performTextReplacement("new-password")
+        rule.onNodeWithTag("settings_submit_password").performScrollTo().performClick()
+        rule.runOnIdle { assertEquals("old-password" to "new-password", actions.changedPassword) }
     }
 
     @Test
@@ -816,10 +916,6 @@ class SidebarAndSettingsUiTest {
         assertTrue(rule.onNodeWithTag("settings_language_trigger").getBoundsInRoot().height >= 48.dp)
         assertTrue(rule.onNodeWithTag("settings_language").getBoundsInRoot().right <= 390.dp)
 
-        rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.waitForIdle()
-        rule.onNodeWithTag("settings_category_appearance").performScrollTo().performClick()
-        rule.waitForIdle()
         val themeTitleBounds = rule.onNodeWithTag("settings_theme_title").getBoundsInRoot()
         assertTrue("Theme title must not be squeezed at 200% fontScale (width=${themeTitleBounds.width})", themeTitleBounds.width >= 220.dp)
         assertTrue(rule.onNodeWithTag("settings_theme_trigger").getBoundsInRoot().height >= 48.dp)

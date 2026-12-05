@@ -1,5 +1,9 @@
 package com.arcinks.flaretune.ui
 
+import android.graphics.drawable.ColorDrawable
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -10,6 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,7 +22,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +36,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -55,21 +64,28 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -77,54 +93,128 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.PlayedCollectionType
+import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.ui.theme.FlareTokens
+import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * Spring press-scale micro-interaction applied exclusively on [graphicsLayer] so touch feedback
- * never triggers layout or recomposition, and springs back cleanly if an ancestor claims a drag.
+ * Restrained press-scale micro-interaction applied exclusively on [graphicsLayer] so touch feedback
+ * never triggers layout or recomposition.
+ *
+ * When [interactionSource] is supplied (paired with `clickable` / `combinedClickable`), press states
+ * automatically respect scrollable-container tap delay and child button consumption, eliminating
+ * scroll-start flicker and accidental parent shrinking.
  */
 @Composable
 internal fun Modifier.flarePressScale(
     enabled: Boolean = true,
-    pressedScale: Float = 0.97f,
+    pressedScale: Float = 0.98f,
     hapticOnTap: Boolean = false,
+    interactionSource: InteractionSource? = null,
 ): Modifier {
-    if (!enabled) return this
     val scale = remember { Animatable(1f) }
-    val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
+    val latestEnabled by rememberUpdatedState(enabled)
+    val latestPressedScale by rememberUpdatedState(pressedScale)
+    val latestHapticOnTap by rememberUpdatedState(hapticOnTap)
+    if (interactionSource != null) {
+        LaunchedEffect(enabled) {
+            if (!enabled && scale.value != 1f) {
+                scale.animateTo(1f, FlareMotion.PressReleaseSpring)
+            }
+        }
+        LaunchedEffect(interactionSource) {
+            try {
+                interactionSource.interactions.collect { interaction ->
+                    when (interaction) {
+                        is PressInteraction.Press -> {
+                            if (latestEnabled) {
+                                launch {
+                                    scale.animateTo(
+                                        targetValue = latestPressedScale,
+                                        animationSpec = tween(durationMillis = 90, easing = FlareMotion.StandardDecelerate),
+                                    )
+                                }
+                            }
+                        }
+                        is PressInteraction.Release -> {
+                            if (latestEnabled && latestHapticOnTap) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            launch {
+                                scale.animateTo(1f, FlareMotion.PressReleaseSpring)
+                            }
+                        }
+                        is PressInteraction.Cancel -> {
+                            launch {
+                                scale.animateTo(1f, FlareMotion.PressReleaseSpring)
+                            }
+                        }
+                    }
+                }
+            } finally {
+                if (scale.value != 1f) {
+                    scale.snapTo(1f)
+                }
+            }
+        }
+        return this.graphicsLayer {
+            val s = scale.value
+            scaleX = s
+            scaleY = s
+        }
+    }
+    if (!enabled) return this
+    val scope = rememberCoroutineScope()
     return this
         .graphicsLayer {
             val s = scale.value
             scaleX = s
             scaleY = s
         }
-        .pointerInput(enabled, pressedScale, hapticOnTap) {
+        .pointerInput(Unit) {
+            val slop = viewConfiguration.touchSlop
             awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
+                val down = awaitFirstDown(requireUnconsumed = true, pass = PointerEventPass.Main)
+                if (!latestEnabled) return@awaitEachGesture
+                val startPos = down.position
                 val pressJob = scope.launch {
+                    delay(60L)
                     scale.animateTo(
-                        pressedScale,
-                        spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+                        targetValue = latestPressedScale,
+                        animationSpec = tween(durationMillis = 90, easing = FlareMotion.StandardDecelerate),
                     )
                 }
-                val up = waitForUpOrCancellation()
-                pressJob.cancel()
-                if (up != null && hapticOnTap) {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-                scope.launch {
-                    scale.animateTo(
-                        1f,
-                        spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMediumLow),
-                    )
+                var completedTap = false
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            completedTap = !change.isConsumed
+                            break
+                        }
+                        if (change.isConsumed || (change.position - startPos).getDistance() > slop) {
+                            break
+                        }
+                    }
+                } finally {
+                    pressJob.cancel()
+                    if (completedTap && latestEnabled && latestHapticOnTap) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    if (scale.value != 1f || scale.isRunning) {
+                        scope.launch {
+                            scale.animateTo(1f, FlareMotion.PressReleaseSpring)
+                        }
+                    }
                 }
             }
         }
@@ -150,6 +240,34 @@ internal fun rememberAbsorbBottomOverscroll(): NestedScrollConnection = remember
  */
 internal val LocalFlareSheetDismiss = compositionLocalOf<((() -> Unit) -> Unit)?> { null }
 
+@Stable
+internal class ModalOverlayHost {
+    var activeCount by mutableIntStateOf(0)
+        private set
+
+    fun register(): () -> Unit {
+        activeCount++
+        var released = false
+        return {
+            if (!released) {
+                released = true
+                activeCount = (activeCount - 1).coerceAtLeast(0)
+            }
+        }
+    }
+}
+
+internal val LocalModalOverlayHost = staticCompositionLocalOf<ModalOverlayHost?> { null }
+
+@Composable
+internal fun RegisterModalOverlay() {
+    val modalHost = LocalModalOverlayHost.current
+    DisposableEffect(modalHost) {
+        val release = modalHost?.register()
+        onDispose { release?.invoke() }
+    }
+}
+
 class FlareSheetDismissHandle {
     internal var dismissWithAction: ((() -> Unit) -> Unit)? = null
 
@@ -163,6 +281,216 @@ class FlareSheetDismissHandle {
     }
 }
 
+internal val LocalFlareDialogDismiss = compositionLocalOf<((() -> Unit) -> Unit)?> { null }
+
+/**
+ * Unified animated modal dialog shell with hardware-composited scrim fade and subtle scale/lift
+ * enter and exit transitions. Always registers with [LocalModalOverlayHost] so top feedback toasts
+ * render above the dialog scrim.
+ */
+@Composable
+internal fun FlareDialog(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
+    dismissHandle: FlareSheetDismissHandle? = null,
+    maxWidth: Dp = 560.dp,
+    scrimAlpha: Float = 0.52f,
+    content: @Composable (dismiss: (() -> Unit) -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
+    val scope = rememberCoroutineScope()
+    val latestOnDismiss by rememberUpdatedState(onDismissRequest)
+    val progress = remember { Animatable(if (animatorsEnabled) 0f else 1f) }
+    var dismissing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (animatorsEnabled) {
+            progress.animateTo(1f, FlareMotion.standardTween())
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+
+    val animatedDismiss: (() -> Unit) -> Unit = { afterClose ->
+        if (!dismissing) {
+            dismissing = true
+            scope.launch {
+                try {
+                    if (animatorsEnabled && progress.value > 0.01f) {
+                        progress.animateTo(0f, FlareMotion.fastTween())
+                    }
+                } finally {
+                    dismissing = false
+                    afterClose()
+                }
+            }
+        }
+    }
+
+    SideEffect {
+        dismissHandle?.dismissWithAction = animatedDismiss
+    }
+    RegisterModalOverlay()
+    DisposableEffect(dismissHandle) {
+        onDispose {
+            dismissHandle?.dismissWithAction = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (dismissOnBackPress) animatedDismiss(latestOnDismiss) },
+        properties = DialogProperties(
+            dismissOnBackPress = dismissOnBackPress,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        val dialogView = LocalView.current
+        SideEffect {
+            (dialogView.parent as? DialogWindowProvider)?.window?.apply {
+                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setDimAmount(0f)
+                setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                if (attributes.width != WindowManager.LayoutParams.MATCH_PARENT ||
+                    attributes.height != WindowManager.LayoutParams.MATCH_PARENT
+                ) {
+                    setLayout(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                    )
+                }
+                setWindowAnimations(0)
+            }
+        }
+        Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = progress.value }
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .then(
+                        if (dismissOnClickOutside) {
+                            Modifier.pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = true)
+                                    var allUp = false
+                                    while (!allUp) {
+                                        val event = awaitPointerEvent()
+                                        if (event.changes.all { !it.pressed }) {
+                                            allUp = true
+                                            if (event.changes.none { it.isConsumed }) {
+                                                animatedDismiss(latestOnDismiss)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp, vertical = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier
+                        .widthIn(max = maxWidth)
+                        .graphicsLayer {
+                            val p = progress.value.coerceIn(0f, 1f)
+                            alpha = p
+                            val s = 0.94f + 0.06f * p
+                            scaleX = s
+                            scaleY = s
+                            translationY = (1f - p) * 10.dp.toPx()
+                        }
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = true)
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    event.changes.forEach { if (!it.isConsumed) it.consume() }
+                                    if (event.changes.none { it.pressed }) break
+                                }
+                            }
+                        },
+                ) {
+                    CompositionLocalProvider(LocalFlareDialogDismiss provides animatedDismiss) {
+                        content(animatedDismiss)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Unified Material 3 alert dialog with smooth open/close animations and consistent spacing.
+ */
+@Composable
+internal fun FlareAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
+    dismissHandle: FlareSheetDismissHandle? = null,
+) {
+    FlareDialog(
+        onDismissRequest = onDismissRequest,
+        dismissOnBackPress = dismissOnBackPress,
+        dismissOnClickOutside = dismissOnClickOutside,
+        dismissHandle = dismissHandle,
+        maxWidth = 420.dp,
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier = modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (title != null) {
+                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                        ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
+                            title()
+                        }
+                    }
+                }
+                if (text != null) {
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                            ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                                text()
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    dismissButton?.invoke()
+                    confirmButton()
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FlareModalSheet(
@@ -170,6 +498,7 @@ internal fun FlareModalSheet(
     modifier: Modifier = Modifier,
     sheetGesturesEnabled: Boolean = true,
     dismissHandle: FlareSheetDismissHandle? = null,
+    blockDismiss: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -198,6 +527,11 @@ internal fun FlareModalSheet(
     SideEffect {
         dismissHandle?.dismissWithAction = animatedDismiss
     }
+    val modalHost = LocalModalOverlayHost.current
+    DisposableEffect(modalHost) {
+        val release = modalHost?.register()
+        onDispose { release?.invoke() }
+    }
     DisposableEffect(dismissHandle) {
         onDispose {
             dismissHandle?.dismissWithAction = null
@@ -207,6 +541,9 @@ internal fun FlareModalSheet(
         onDismissRequest = { if (!dismissing) latestOnDismiss() },
         sheetState = sheetState,
         sheetGesturesEnabled = sheetGesturesEnabled,
+        properties = if (blockDismiss) {
+            ModalBottomSheetProperties(shouldDismissOnBackPress = false, shouldDismissOnClickOutside = false)
+        } else ModalBottomSheetDefaults.properties,
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
@@ -267,55 +604,69 @@ internal fun FlareSheetHeader(
  */
 @Composable
 internal fun AnimatedTrashIcon(
-    progress: Float,
+    progressProvider: () -> Float,
     armed: Boolean,
-    tint: Color,
+    tintProvider: () -> Color,
     modifier: Modifier = Modifier,
 ) {
-    val lidAngle by animateFloatAsState(
-        targetValue = -36f * progress.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 60),
-        label = "trash_lid",
+    Box(
+        modifier
+            .size(24.dp)
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val sx = w / 24f
+                val sy = h / 24f
+                val stroke = Stroke(width = 2.0f * sx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                val lidHandleStroke = Stroke(width = 1.9f * sx)
+                val bin = Path().apply {
+                    moveTo(6.2f * sx, 7.2f * sy)
+                    lineTo(7.2f * sx, 19.3f * sy)
+                    quadraticTo(7.35f * sx, 21.0f * sy, 9.0f * sx, 21.0f * sy)
+                    lineTo(15.0f * sx, 21.0f * sy)
+                    quadraticTo(16.65f * sx, 21.0f * sy, 16.8f * sx, 19.3f * sy)
+                    lineTo(17.8f * sx, 7.2f * sy)
+                }
+                val ribLeftStart = Offset(10f * sx, 11f * sy)
+                val ribLeftEnd = Offset(10.3f * sx, 17f * sy)
+                val ribRightStart = Offset(14f * sx, 11f * sy)
+                val ribRightEnd = Offset(13.7f * sx, 17f * sy)
+                val lidPivot = Offset(4.5f * sx, 6.2f * sy)
+                val lidStart = Offset(4.2f * sx, 6.2f * sy)
+                val lidEnd = Offset(19.8f * sx, 6.2f * sy)
+                val handleTopLeft = Offset(9.2f * sx, 3.2f * sy)
+                val handleSize = Size(5.6f * sx, 3.0f * sy)
+                val handleCorner = CornerRadius(1.2f * sx, 1.2f * sy)
+                onDrawBehind {
+                    val tint = tintProvider()
+                    val lidAngle = -36f * progressProvider().coerceIn(0f, 1f)
+                    drawPath(bin, color = tint, style = stroke)
+                    drawLine(tint, ribLeftStart, ribLeftEnd, strokeWidth = 1.9f * sx, cap = StrokeCap.Round)
+                    drawLine(tint, ribRightStart, ribRightEnd, strokeWidth = 1.9f * sx, cap = StrokeCap.Round)
+                    rotate(degrees = lidAngle, pivot = lidPivot) {
+                        drawLine(
+                            color = tint,
+                            start = lidStart,
+                            end = lidEnd,
+                            strokeWidth = 2.1f * sx,
+                            cap = StrokeCap.Round,
+                        )
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = handleTopLeft,
+                            size = handleSize,
+                            cornerRadius = handleCorner,
+                            style = lidHandleStroke,
+                        )
+                    }
+                }
+            },
     )
-    Canvas(modifier.size(24.dp)) {
-        val w = size.width
-        val h = size.height
-        val sx = w / 24f
-        val sy = h / 24f
-        val stroke = Stroke(width = 2.0f * sx, cap = StrokeCap.Round, join = StrokeJoin.Round)
-
-        // Body bin outline + ribs
-        val bin = Path().apply {
-            moveTo(6.2f * sx, 7.2f * sy)
-            lineTo(7.2f * sx, 19.3f * sy)
-            quadraticTo(7.35f * sx, 21.0f * sy, 9.0f * sx, 21.0f * sy)
-            lineTo(15.0f * sx, 21.0f * sy)
-            quadraticTo(16.65f * sx, 21.0f * sy, 16.8f * sx, 19.3f * sy)
-            lineTo(17.8f * sx, 7.2f * sy)
-        }
-        drawPath(bin, color = tint, style = stroke)
-        drawLine(tint, Offset(10f * sx, 11f * sy), Offset(10.3f * sx, 17f * sy), strokeWidth = 1.9f * sx, cap = StrokeCap.Round)
-        drawLine(tint, Offset(14f * sx, 11f * sy), Offset(13.7f * sx, 17f * sy), strokeWidth = 1.9f * sx, cap = StrokeCap.Round)
-
-        // Hinged lid rotating around the left edge of the bin mouth
-        rotate(degrees = lidAngle, pivot = Offset(4.5f * sx, 6.2f * sy)) {
-            drawLine(
-                color = tint,
-                start = Offset(4.2f * sx, 6.2f * sy),
-                end = Offset(19.8f * sx, 6.2f * sy),
-                strokeWidth = 2.1f * sx,
-                cap = StrokeCap.Round,
-            )
-            drawRoundRect(
-                color = tint,
-                topLeft = Offset(9.2f * sx, 3.2f * sy),
-                size = Size(5.6f * sx, 3.0f * sy),
-                cornerRadius = CornerRadius(1.2f * sx, 1.2f * sy),
-                style = Stroke(width = 1.9f * sx),
-            )
-        }
-    }
 }
+
+@Composable
+internal fun PlaylistSummary.displayName(): String =
+    if (kind == "favorite") stringResource(R.string.ft_liked_songs) else name
 
 /**
  * Programmatically drawn coral-red five-pointed star on a crisp white canvas for the special
@@ -325,57 +676,126 @@ internal fun AnimatedTrashIcon(
 internal fun FavoriteHeartCover(
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val minDim = minOf(w, h)
-        drawRect(color = Color(0xFFFFFFFF))
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0x18EF3150), Color.Transparent),
-                center = Offset(w * 0.5f, h * 0.5f),
-                radius = minDim * 0.44f,
-            ),
-            radius = minDim * 0.44f,
-            center = Offset(w * 0.5f, h * 0.5f),
-        )
-        val s = minDim / 256f
-        val ox = (w - minDim) * 0.5f
-        val oy = (h - minDim) * 0.5f
-        val path = Path().apply {
-            moveTo(ox + 129.43f * s, oy + 63.74f * s)
-            lineTo(ox + 144.15f * s, oy + 102.2f * s)
-            quadraticTo(ox + 145.05f * s, oy + 104.54f * s, ox + 147.54f * s, oy + 104.67f * s)
-            lineTo(ox + 188.68f * s, oy + 106.78f * s)
-            quadraticTo(ox + 192.67f * s, oy + 106.99f * s, ox + 189.56f * s, oy + 109.5f * s)
-            lineTo(ox + 157.53f * s, oy + 135.39f * s)
-            quadraticTo(ox + 155.58f * s, oy + 136.96f * s, ox + 156.23f * s, oy + 139.38f * s)
-            lineTo(ox + 166.93f * s, oy + 179.15f * s)
-            quadraticTo(ox + 167.97f * s, oy + 183.01f * s, ox + 164.62f * s, oy + 180.83f * s)
-            lineTo(ox + 130.1f * s, oy + 158.36f * s)
-            quadraticTo(ox + 128f * s, oy + 157f * s, ox + 125.9f * s, oy + 158.36f * s)
-            lineTo(ox + 91.38f * s, oy + 180.83f * s)
-            quadraticTo(ox + 88.03f * s, oy + 183.01f * s, ox + 89.07f * s, oy + 179.15f * s)
-            lineTo(ox + 99.77f * s, oy + 139.38f * s)
-            quadraticTo(ox + 100.42f * s, oy + 136.96f * s, ox + 98.47f * s, oy + 135.39f * s)
-            lineTo(ox + 66.44f * s, oy + 109.5f * s)
-            quadraticTo(ox + 63.33f * s, oy + 106.99f * s, ox + 67.32f * s, oy + 106.78f * s)
-            lineTo(ox + 108.46f * s, oy + 104.67f * s)
-            quadraticTo(ox + 110.95f * s, oy + 104.54f * s, ox + 111.85f * s, oy + 102.2f * s)
-            lineTo(ox + 126.57f * s, oy + 63.74f * s)
-            quadraticTo(ox + 128f * s, oy + 60f * s, ox + 129.43f * s, oy + 63.74f * s)
-            close()
-        }
-        drawPath(
-            path = path,
-            color = Color(0xFFEF3150),
-        )
-    }
+    val dark = isFlareDarkTheme()
+    val bgTop = if (dark) Color(0xFF261C20) else Color(0xFFFFFFFF)
+    val bgBottom = if (dark) Color(0xFF181619) else Color(0xFFFFFFFF)
+    val glowColor = if (dark) Color(0x36FF4D6D) else Color(0x18EF3150)
+    val starColor = if (dark) Color(0xFFFF4D6D) else Color(0xFFEF3150)
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val minDim = minOf(w, h)
+            val bgBrush = Brush.linearGradient(
+                colors = listOf(bgTop, bgBottom),
+                start = Offset.Zero,
+                end = Offset(w, h),
+            )
+            val center = Offset(w * 0.5f, h * 0.5f)
+            val glowRadius = (minDim * 0.46f).coerceAtLeast(1f)
+            val glowBrush = Brush.radialGradient(
+                colors = listOf(glowColor, Color.Transparent),
+                center = center,
+                radius = glowRadius,
+            )
+            val s = minDim / 256f
+            val ox = (w - minDim) * 0.5f
+            val oy = (h - minDim) * 0.5f
+            val path = Path().apply {
+                moveTo(ox + 129.43f * s, oy + 63.74f * s)
+                lineTo(ox + 144.15f * s, oy + 102.2f * s)
+                quadraticTo(ox + 145.05f * s, oy + 104.54f * s, ox + 147.54f * s, oy + 104.67f * s)
+                lineTo(ox + 188.68f * s, oy + 106.78f * s)
+                quadraticTo(ox + 192.67f * s, oy + 106.99f * s, ox + 189.56f * s, oy + 109.5f * s)
+                lineTo(ox + 157.53f * s, oy + 135.39f * s)
+                quadraticTo(ox + 155.58f * s, oy + 136.96f * s, ox + 156.23f * s, oy + 139.38f * s)
+                lineTo(ox + 166.93f * s, oy + 179.15f * s)
+                quadraticTo(ox + 167.97f * s, oy + 183.01f * s, ox + 164.62f * s, oy + 180.83f * s)
+                lineTo(ox + 130.1f * s, oy + 158.36f * s)
+                quadraticTo(ox + 128f * s, oy + 157f * s, ox + 125.9f * s, oy + 158.36f * s)
+                lineTo(ox + 91.38f * s, oy + 180.83f * s)
+                quadraticTo(ox + 88.03f * s, oy + 183.01f * s, ox + 89.07f * s, oy + 179.15f * s)
+                lineTo(ox + 99.77f * s, oy + 139.38f * s)
+                quadraticTo(ox + 100.42f * s, oy + 136.96f * s, ox + 98.47f * s, oy + 135.39f * s)
+                lineTo(ox + 66.44f * s, oy + 109.5f * s)
+                quadraticTo(ox + 63.33f * s, oy + 106.99f * s, ox + 67.32f * s, oy + 106.78f * s)
+                lineTo(ox + 108.46f * s, oy + 104.67f * s)
+                quadraticTo(ox + 110.95f * s, oy + 104.54f * s, ox + 111.85f * s, oy + 102.2f * s)
+                lineTo(ox + 126.57f * s, oy + 63.74f * s)
+                quadraticTo(ox + 128f * s, oy + 60f * s, ox + 129.43f * s, oy + 63.74f * s)
+                close()
+            }
+            onDrawBehind {
+                drawRect(brush = bgBrush)
+                drawCircle(brush = glowBrush, radius = glowRadius, center = center)
+                drawPath(path = path, color = starColor)
+            }
+        },
+    )
 }
 
 /**
- * Playlist / favorite artwork renderer: supports special drawn heart cover for favorites,
- * custom cover, 2x2 multi-cover collage, single cover, and thematic gradient placeholder.
+ * Programmatically drawn emerald-green download emblem adapting to light and dark themes
+ * for the special "Downloaded / 已下载" playlist entry, styled as a sibling to [FavoriteHeartCover].
+ */
+@Composable
+internal fun DownloadedCover(
+    modifier: Modifier = Modifier,
+) {
+    val dark = isFlareDarkTheme()
+    val bgTop = if (dark) Color(0xFF18261F) else Color(0xFFFFFFFF)
+    val bgBottom = if (dark) Color(0xFF141917) else Color(0xFFFFFFFF)
+    val glowColor = if (dark) Color(0x3226D06C) else Color(0x16159D56)
+    val accent = if (dark) Color(0xFF26D06C) else Color(0xFF159D56)
+    Box(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val h = size.height
+            val minDim = minOf(w, h)
+            val bgBrush = Brush.linearGradient(
+                colors = listOf(bgTop, bgBottom),
+                start = Offset.Zero,
+                end = Offset(w, h),
+            )
+            val center = Offset(w * 0.5f, h * 0.5f)
+            val glowRadius = (minDim * 0.46f).coerceAtLeast(1f)
+            val glowBrush = Brush.radialGradient(
+                colors = listOf(glowColor, Color.Transparent),
+                center = center,
+                radius = glowRadius,
+            )
+            val s = minDim / 256f
+            val ox = (w - minDim) * 0.5f
+            val oy = (h - minDim) * 0.5f
+            val stroke = Stroke(width = 16f * s, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val arrowPath = Path().apply {
+                moveTo(ox + 128f * s, oy + 66f * s)
+                lineTo(ox + 128f * s, oy + 148f * s)
+                moveTo(ox + 92f * s, oy + 116f * s)
+                lineTo(ox + 128f * s, oy + 152f * s)
+                lineTo(ox + 164f * s, oy + 116f * s)
+            }
+            val trayPath = Path().apply {
+                moveTo(ox + 76f * s, oy + 162f * s)
+                lineTo(ox + 76f * s, oy + 174f * s)
+                quadraticTo(ox + 76f * s, oy + 186f * s, ox + 88f * s, oy + 186f * s)
+                lineTo(ox + 168f * s, oy + 186f * s)
+                quadraticTo(ox + 180f * s, oy + 186f * s, ox + 180f * s, oy + 174f * s)
+                lineTo(ox + 180f * s, oy + 162f * s)
+            }
+            onDrawBehind {
+                drawRect(brush = bgBrush)
+                drawCircle(brush = glowBrush, radius = glowRadius, center = center)
+                drawPath(path = arrowPath, color = accent, style = stroke)
+                drawPath(path = trayPath, color = accent, style = stroke)
+            }
+        },
+    )
+}
+
+/**
+ * Playlist / favorite / downloads artwork renderer: supports special drawn covers for favorites
+ * and downloads, custom cover, 2x2 multi-cover collage, single cover, and thematic gradient placeholder.
  */
 @Composable
 internal fun PlaylistCoverArt(
@@ -387,9 +807,11 @@ internal fun PlaylistCoverArt(
     modifier: Modifier = Modifier,
     radius: Dp = 14.dp,
     fallbackIcon: ImageVector = if (isFavorite) ClientIcons.Heart else ClientIcons.Music,
+    isDownloaded: Boolean = false,
 ) {
     val validPreviews = remember(previewCovers) { previewCovers.filter { it.isNotBlank() }.distinct() }
     val shape = RoundedCornerShape(radius)
+    val dark = isFlareDarkTheme()
     val bgBrush = Brush.linearGradient(
         listOf(
             MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -402,7 +824,11 @@ internal fun PlaylistCoverArt(
             .background(bgBrush)
             .border(
                 0.7.dp,
-                if (isFavorite) Color(0x14000000) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                if (isFavorite || isDownloaded) {
+                    if (dark) Color.White.copy(alpha = 0.08f) else Color(0x14000000)
+                } else {
+                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                },
                 shape,
             ),
         contentAlignment = Alignment.Center,
@@ -416,9 +842,18 @@ internal fun PlaylistCoverArt(
                         .semantics { contentDescription = name },
                 )
             }
+            isDownloaded -> {
+                DownloadedCover(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("downloaded_playlist_cover")
+                        .semantics { contentDescription = name },
+                )
+            }
             loader != null && !customCoverUrl.isNullOrBlank() -> {
-                AsyncImage(
-                    model = customCoverUrl,
+                val customReq = rememberCoverImageRequestPx(customCoverUrl, loader, PlayerPrewarmArtworkPx)
+                SessionArtwork(
+                    model = customReq,
                     imageLoader = loader,
                     contentDescription = name,
                     contentScale = ContentScale.Crop,
@@ -426,20 +861,25 @@ internal fun PlaylistCoverArt(
                 )
             }
             loader != null && validPreviews.size >= 4 -> {
+                val tile0 = rememberCoverImageRequestPx(validPreviews[0], loader, ThumbArtworkPx)
+                val tile1 = rememberCoverImageRequestPx(validPreviews[1], loader, ThumbArtworkPx)
+                val tile2 = rememberCoverImageRequestPx(validPreviews[2], loader, ThumbArtworkPx)
+                val tile3 = rememberCoverImageRequestPx(validPreviews[3], loader, ThumbArtworkPx)
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        AsyncImage(validPreviews[0], null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
-                        AsyncImage(validPreviews[1], null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        SessionArtwork(tile0, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        SessionArtwork(tile1, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
                     }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
-                        AsyncImage(validPreviews[2], null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
-                        AsyncImage(validPreviews[3], null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        SessionArtwork(tile2, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
+                        SessionArtwork(tile3, null, loader, Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop)
                     }
                 }
             }
             loader != null && validPreviews.isNotEmpty() -> {
-                AsyncImage(
-                    model = validPreviews.first(),
+                val firstReq = rememberCoverImageRequestPx(validPreviews.first(), loader, PlayerPrewarmArtworkPx)
+                SessionArtwork(
+                    model = firstReq,
                     imageLoader = loader,
                     contentDescription = name,
                     contentScale = ContentScale.Crop,
@@ -556,7 +996,7 @@ private fun UnifiedSongSectionListContent(
         contentPadding = PaddingValues(horizontal = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        itemsIndexed(columns, key = { colIdx, col -> "col_${colIdx}_${col.firstOrNull()?.id}" }) { colIdx, columnSongs ->
+        itemsIndexed(columns, key = { colIdx, _ -> "col_$colIdx" }) { colIdx, columnSongs ->
             Column(
                 Modifier.width(columnWidth),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -564,16 +1004,19 @@ private fun UnifiedSongSectionListContent(
                 columnSongs.forEachIndexed { rowIdx, song ->
                     val flatIndex = colIdx * safeRows + rowIdx
                     val current = song.id == currentSongId
+                    val unplayableSub = if (song.availability.isAvailable) null else song.unavailableSubtitle()
                     SongRow(
                         song = song,
                         imageLoader = loader,
                         current = current,
                         playing = playing,
                         buffering = current && buffering,
+                        clickEnabled = song.canPlay || song.availability.isAvailable,
                         horizontalPadding = 6.dp,
                         selectionActive = selectionActive,
                         selected = song.id in selectedIds,
                         onLongClick = onLongSelect?.let { { it(song) } },
+                        subtitleOverride = unplayableSub,
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .testTag(tagPrefix + song.id),
@@ -586,7 +1029,9 @@ private fun UnifiedSongSectionListContent(
 }
 
 /**
- * Unified collection detail page skeleton shared by Playlists, Favorites, Albums, and Play History.
+ * Unified collection detail page skeleton shared by Playlists, Favorites, and Albums.
+ * Wide viewports (>= 840dp) render a YT Music-inspired split pane (fixed artwork + controls on the left,
+ * independently scrolling bounded track list on the right).
  */
 @Composable
 internal fun CollectionDetailScaffold(
@@ -598,6 +1043,7 @@ internal fun CollectionDetailScaffold(
     coverUrl: String? = null,
     previewCovers: List<String> = emptyList(),
     isFavorite: Boolean = false,
+    isDownloaded: Boolean = false,
     fallbackIcon: ImageVector = ClientIcons.Music,
     loader: ImageLoader?,
     topInset: Dp,
@@ -616,7 +1062,6 @@ internal fun CollectionDetailScaffold(
     isEmpty: Boolean,
     listTestTag: String = "detail_track_list",
     topBarOverride: (@Composable () -> Unit)? = null,
-    bottomOverlay: (@Composable BoxScope.() -> Unit)? = null,
     tracksContent: LazyListScope.() -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -629,16 +1074,12 @@ internal fun CollectionDetailScaffold(
         label = "detail_bar_alpha",
     )
     val bgColor = MaterialTheme.colorScheme.background
-    val density = LocalDensity.current
-    var overlayHeightDp by remember { mutableStateOf(0.dp) }
-    LaunchedEffect(bottomOverlay == null) {
-        if (bottomOverlay == null) overlayHeightDp = 0.dp
-    }
 
     BoxWithConstraints(
         Modifier.fillMaxSize().background(bgColor).testTag(testTag),
     ) {
-        val wide = maxWidth >= 700.dp
+        val splitPane = maxWidth >= 840.dp
+        val mediumWide = maxWidth >= 600.dp
         val ambientUrl = coverUrl ?: previewCovers.firstOrNull { it.isNotBlank() }
 
         // Soft ambient cover wash behind top masthead
@@ -666,117 +1107,106 @@ internal fun CollectionDetailScaffold(
             }
         }
 
-        Column(Modifier.fillMaxSize()) {
-            // Sticky Top Bar
-            if (topBarOverride != null) {
-                Box(
-                    Modifier.fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                        .padding(top = topInset),
-                ) {
-                    topBarOverride()
-                }
-            } else {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .background(bgColor.copy(alpha = topBarAlpha))
-                        .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ActionIcon(
-                        ClientIcons.ChevronLeft,
-                        stringResource(R.string.ft_back),
-                        onBack,
-                        modifier = Modifier.testTag(backTag),
-                    )
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = scrolledPastHero,
-                            enter = fadeIn(tween(180)),
-                            exit = fadeOut(tween(150)),
-                        ) {
-                            Text(
-                                title,
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 6.dp),
-                            )
-                        }
-                    }
-                    headerExtraActions()
-                }
-            }
-
-            if (loading) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxWidth().weight(1f).testTag(listTestTag),
-                contentPadding = PaddingValues(
-                    bottom = if (bottomOverlay != null && overlayHeightDp > 0.dp) {
-                        maxOf(bottomInset + 76.dp, overlayHeightDp + 12.dp)
-                    } else {
-                        bottomInset
-                    },
-                ),
-            ) {
-                item(key = "collection-masthead") {
-                    if (wide) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(28.dp),
-                            verticalAlignment = Alignment.Bottom,
-                        ) {
-                            PlaylistCoverArt(
-                                name = title,
-                                customCoverUrl = coverUrl,
-                                previewCovers = previewCovers,
-                                isFavorite = isFavorite,
-                                loader = loader,
-                                fallbackIcon = fallbackIcon,
-                                modifier = Modifier.size(216.dp),
-                                radius = 16.dp,
-                            )
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    kindLabel,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    title,
-                                    style = MaterialTheme.typography.headlineLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                if (!subtitle.isNullOrBlank()) {
-                                    Text(
-                                        subtitle,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = if (onSubtitleClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 3,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = if (onSubtitleClick != null) Modifier.clickable(onClick = onSubtitleClick) else Modifier,
-                                    )
-                                }
-                                if (!metaLine.isNullOrBlank()) {
-                                    Text(
-                                        metaLine,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                primaryActions()
+        fun LazyListScope.detailFeedNoticesAndTracks() {
+            if (notice != null) {
+                item(key = "collection-notice") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Notice(notice)
+                        if (onRetry != null) {
+                            TextButton(onClick = onRetry, modifier = Modifier.testTag(noticeTag)) {
+                                Text(stringResource(R.string.ft_retry))
                             }
                         }
-                    } else {
+                    }
+                }
+            }
+            if (secondaryNotice != null) {
+                item(key = "collection-secondary-notice") {
+                    Notice(secondaryNotice, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                }
+            }
+            if (isEmpty && !loading) {
+                item(key = "collection-empty") {
+                    Box(
+                        Modifier.fillMaxWidth().heightIn(min = 180.dp).padding(32.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            emptyMessage,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                tracksContent()
+            }
+        }
+
+        val retainedTopBarOverride = remember { mutableStateOf<(@Composable () -> Unit)?>(null) }
+        if (topBarOverride != null) {
+            retainedTopBarOverride.value = topBarOverride
+        }
+        Column(Modifier.fillMaxSize()) {
+            // Sticky Top Bar
+            AnimatedContent(
+                targetState = topBarOverride != null,
+                transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                label = "collection_detail_topbar",
+            ) { hasOverride ->
+                val activeOverride = topBarOverride ?: retainedTopBarOverride.value
+                if (hasOverride && activeOverride != null) {
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(top = topInset),
+                    ) {
+                        activeOverride()
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .background(if (splitPane) Color.Transparent else bgColor.copy(alpha = topBarAlpha))
+                            .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp)
+                            .heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ActionIcon(
+                            ClientIcons.ChevronLeft,
+                            stringResource(R.string.ft_back),
+                            onBack,
+                            modifier = Modifier.testTag(backTag),
+                        )
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = !splitPane && scrolledPastHero,
+                                enter = fadeIn(FlareMotion.fastTween()),
+                                exit = fadeOut(FlareMotion.fastTween()),
+                            ) {
+                                Text(
+                                    title,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 6.dp),
+                                )
+                            }
+                        }
+                        headerExtraActions()
+                    }
+                }
+            }
+
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                if (splitPane) {
+                    val leftPaneWidth = (this@BoxWithConstraints.maxWidth * 0.38f).coerceIn(320.dp, 420.dp)
+                    Row(Modifier.fillMaxSize()) {
                         Column(
-                            Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                            Modifier.width(leftPaneWidth)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                                .padding(start = 28.dp, end = 24.dp, top = 12.dp, bottom = bottomInset + 16.dp)
+                                .testTag("detail_split_left"),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             PlaylistCoverArt(
@@ -784,35 +1214,50 @@ internal fun CollectionDetailScaffold(
                                 customCoverUrl = coverUrl,
                                 previewCovers = previewCovers,
                                 isFavorite = isFavorite,
+                                isDownloaded = isDownloaded,
                                 loader = loader,
                                 fallbackIcon = fallbackIcon,
-                                modifier = Modifier.widthIn(max = 200.dp).fillMaxWidth().aspectRatio(1f),
+                                modifier = Modifier.widthIn(max = 248.dp).fillMaxWidth().aspectRatio(1f),
                                 radius = 16.dp,
                             )
                             Spacer(Modifier.height(18.dp))
                             Text(
                                 kindLabel,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(4.dp))
                             Text(
                                 title,
-                                style = MaterialTheme.typography.headlineLarge,
+                                style = MaterialTheme.typography.headlineMedium,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
                             )
                             if (!subtitle.isNullOrBlank()) {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    subtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (onSubtitleClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = if (onSubtitleClick != null) Modifier.clickable(onClick = onSubtitleClick) else Modifier,
-                                )
+                                Spacer(Modifier.height(2.dp))
+                                Box(
+                                    modifier = if (onSubtitleClick != null) {
+                                        Modifier.heightIn(min = FlareTokens.TouchTargetMin)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable(role = Role.Button, onClick = onSubtitleClick)
+                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    } else {
+                                        Modifier.padding(top = 4.dp)
+                                    },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        subtitle,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (onSubtitleClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
                             }
                             if (!metaLine.isNullOrBlank()) {
                                 Spacer(Modifier.height(4.dp))
@@ -820,59 +1265,175 @@ internal fun CollectionDetailScaffold(
                                     metaLine,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
                                 )
                             }
                             Spacer(Modifier.height(16.dp))
                             primaryActions()
                         }
-                    }
-                }
-
-                if (notice != null) {
-                    item(key = "collection-notice") {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                            Notice(notice)
-                            if (onRetry != null) {
-                                TextButton(onClick = onRetry, modifier = Modifier.testTag(noticeTag)) {
-                                    Text(stringResource(R.string.ft_retry))
-                                }
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight().padding(end = 20.dp),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            LazyColumn(
+                                state = listState,
+                                modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag(listTestTag),
+                                contentPadding = PaddingValues(top = 4.dp, bottom = bottomInset + 16.dp),
+                            ) {
+                                detailFeedNoticesAndTracks()
                             }
                         }
                     }
-                }
-                if (secondaryNotice != null) {
-                    item(key = "collection-secondary-notice") {
-                        Notice(secondaryNotice, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                    }
-                }
-                if (isEmpty && !loading) {
-                    item(key = "collection-empty") {
-                        Box(
-                            Modifier.fillMaxWidth().heightIn(min = 180.dp).padding(32.dp),
-                            contentAlignment = Alignment.Center,
+                } else {
+                    Box(
+                        Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.widthIn(max = 680.dp).fillMaxSize().testTag(listTestTag),
+                            contentPadding = PaddingValues(bottom = bottomInset),
                         ) {
-                            Text(
-                                emptyMessage,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            item(key = "collection-masthead") {
+                                if (mediumWide) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 18.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                                        verticalAlignment = Alignment.Bottom,
+                                    ) {
+                                        PlaylistCoverArt(
+                                            name = title,
+                                            customCoverUrl = coverUrl,
+                                            previewCovers = previewCovers,
+                                            isFavorite = isFavorite,
+                                            isDownloaded = isDownloaded,
+                                            loader = loader,
+                                            fallbackIcon = fallbackIcon,
+                                            modifier = Modifier.size(204.dp),
+                                            radius = 16.dp,
+                                        )
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                kindLabel,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                            Text(
+                                                title,
+                                                style = MaterialTheme.typography.headlineLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (!subtitle.isNullOrBlank()) {
+                                                Box(
+                                                    modifier = if (onSubtitleClick != null) {
+                                                        Modifier.heightIn(min = FlareTokens.TouchTargetMin)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .clickable(role = Role.Button, onClick = onSubtitleClick)
+                                                            .padding(end = 8.dp, top = 6.dp, bottom = 6.dp)
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                    contentAlignment = Alignment.CenterStart,
+                                                ) {
+                                                    Text(
+                                                        subtitle,
+                                                        style = MaterialTheme.typography.bodyLarge,
+                                                        color = if (onSubtitleClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 3,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
+                                            if (!metaLine.isNullOrBlank()) {
+                                                Text(
+                                                    metaLine,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                            primaryActions()
+                                        }
+                                    }
+                                } else {
+                                    Column(
+                                        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        PlaylistCoverArt(
+                                            name = title,
+                                            customCoverUrl = coverUrl,
+                                            previewCovers = previewCovers,
+                                            isFavorite = isFavorite,
+                                            isDownloaded = isDownloaded,
+                                            loader = loader,
+                                            fallbackIcon = fallbackIcon,
+                                            modifier = Modifier.widthIn(max = 200.dp).fillMaxWidth().aspectRatio(1f),
+                                            radius = 16.dp,
+                                        )
+                                        Spacer(Modifier.height(18.dp))
+                                        Text(
+                                            kindLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        Spacer(Modifier.height(4.dp))
+                                        Text(
+                                            title,
+                                            style = MaterialTheme.typography.headlineLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                        if (!subtitle.isNullOrBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Box(
+                                                modifier = if (onSubtitleClick != null) {
+                                                    Modifier.heightIn(min = FlareTokens.TouchTargetMin)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .clickable(role = Role.Button, onClick = onSubtitleClick)
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                } else {
+                                                    Modifier.padding(top = 4.dp)
+                                                },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text(
+                                                    subtitle,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = if (onSubtitleClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center,
+                                                )
+                                            }
+                                        }
+                                        if (!metaLine.isNullOrBlank()) {
+                                            Spacer(Modifier.height(4.dp))
+                                            Text(
+                                                metaLine,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                        Spacer(Modifier.height(16.dp))
+                                        primaryActions()
+                                    }
+                                }
+                            }
+
+                            detailFeedNoticesAndTracks()
                         }
                     }
-                } else {
-                    tracksContent()
                 }
-            }
-        }
-        bottomOverlay?.let { overlay ->
-            Box(
-                Modifier.align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .onSizeChanged { size ->
-                        overlayHeightDp = with(density) { size.height.toDp() }
-                    },
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                overlay()
+                if (loading) {
+                    LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
+                }
             }
         }
     }
@@ -913,6 +1474,28 @@ internal fun PlayHistoryPage(
             if (count == 1) item.id else "${item.id}#$count"
         }
     }
+    val multiSelect = rememberSongMultiSelectState()
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != PlayHistoryTab.SONGS && multiSelect.active) {
+            multiSelect.exit()
+        }
+    }
+    LaunchedEffect(historyItems) {
+        multiSelect.prune(historyItems.map { it.id }.toSet())
+    }
+    BackHandler(enabled = LocalSecondaryPageActive.current && multiSelect.active && selectedTab == PlayHistoryTab.SONGS) {
+        multiSelect.exit()
+    }
+    BindBatchSongActions(
+        ownerKey = "history",
+        visible = multiSelect.active && selectedTab == PlayHistoryTab.SONGS,
+        selectedSongs = multiSelect.selectedSongs(historyItems),
+        state = state,
+        actions = actions,
+        removeMode = BatchRemoveMode.HISTORY,
+        allowMetadataOnlyPlayback = true,
+        onExitMultiSelect = multiSelect::exit,
+    )
 
     val artistCoverLookup = remember(state.artists, state.songs, state.playHistory) {
         buildMap {
@@ -938,214 +1521,186 @@ internal fun PlayHistoryPage(
 
     var pendingClearTab by remember { mutableStateOf<PlayHistoryTab?>(null) }
     val fontScale = LocalDensity.current.fontScale
+    val tabItems = listOf(
+        Triple(PlayHistoryTab.SONGS, R.string.ft_history_tab_songs, "history_tab_songs"),
+        Triple(PlayHistoryTab.ARTISTS, R.string.ft_history_tab_artists, "history_tab_artists"),
+        Triple(PlayHistoryTab.COLLECTIONS, R.string.ft_history_tab_collections, "history_tab_collections"),
+        Triple(PlayHistoryTab.QUEUES, R.string.ft_history_tab_queues, "history_tab_queues"),
+    )
 
     Column(Modifier.fillMaxSize().testTag("history_panel")) {
         // Sticky Top Header
-        Row(
-            Modifier.fillMaxWidth()
-                .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            ActionIcon(
-                ClientIcons.ChevronLeft,
-                stringResource(R.string.ft_back),
-                onBack,
-                modifier = Modifier.testTag("history_back"),
-            )
-            Text(
-                stringResource(R.string.ft_play_history),
-                Modifier.weight(1f).padding(horizontal = 6.dp),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            when (selectedTab) {
-                PlayHistoryTab.SONGS -> if (historyItems.isNotEmpty() && listeningInteractions != null) {
-                    ActionIcon(
-                        ClientIcons.Trash,
-                        stringResource(R.string.ft_listening_clear_history),
-                        listeningInteractions.clearHistory,
-                        modifier = Modifier.testTag("history_clear"),
-                    )
-                }
-                PlayHistoryTab.ARTISTS -> if (state.visitedArtists.isNotEmpty()) {
-                    ActionIcon(
-                        ClientIcons.Trash,
-                        stringResource(R.string.ft_history_clear_tab),
-                        { pendingClearTab = PlayHistoryTab.ARTISTS },
-                        modifier = Modifier.testTag("history_clear_artists"),
-                    )
-                }
-                PlayHistoryTab.COLLECTIONS -> if (state.playedCollections.isNotEmpty()) {
-                    ActionIcon(
-                        ClientIcons.Trash,
-                        stringResource(R.string.ft_history_clear_tab),
-                        { pendingClearTab = PlayHistoryTab.COLLECTIONS },
-                        modifier = Modifier.testTag("history_clear_collections"),
-                    )
-                }
-                PlayHistoryTab.QUEUES -> if (state.queueSnapshots.isNotEmpty()) {
-                    ActionIcon(
-                        ClientIcons.Trash,
-                        stringResource(R.string.ft_history_clear_tab),
-                        { pendingClearTab = PlayHistoryTab.QUEUES },
-                        modifier = Modifier.testTag("history_clear_queues"),
-                    )
-                }
-            }
-        }
-
-        // 4-Tab Capsule Strip
-        val tabsContent: @Composable () -> Unit = {
-            listOf(
-                Triple(PlayHistoryTab.SONGS, R.string.ft_history_tab_songs, "history_tab_songs"),
-                Triple(PlayHistoryTab.ARTISTS, R.string.ft_history_tab_artists, "history_tab_artists"),
-                Triple(PlayHistoryTab.COLLECTIONS, R.string.ft_history_tab_collections, "history_tab_collections"),
-                Triple(PlayHistoryTab.QUEUES, R.string.ft_history_tab_queues, "history_tab_queues"),
-            ).forEach { (tab, labelRes, tag) ->
-                val active = selectedTab == tab
-                Surface(
-                    onClick = { setSelectedTab(tab) },
-                    shape = CircleShape,
-                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.heightIn(min = 48.dp)
-                        .testTag(tag)
-                        .semantics { selected = active },
+        AnimatedContent(
+            targetState = multiSelect.active && selectedTab == PlayHistoryTab.SONGS,
+            transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+            label = "history_topbar",
+        ) { inMultiSelect ->
+            if (inMultiSelect) {
+                Box(
+                    Modifier.fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                        .padding(top = topInset),
                 ) {
-                    Box(
-                        Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            stringResource(labelRes),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
+                    MultiSelectTopBar(
+                        selectedCount = multiSelect.selectedIds.size,
+                        allSelected = multiSelect.allSelected(historyItems.map { it.id }),
+                        tagPrefix = "history",
+                        onSelectAllToggle = { multiSelect.toggleSelectAll(historyItems.map { it.id }) },
+                        onExit = multiSelect::exit,
+                    )
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp)
+                        .heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ActionIcon(
+                        ClientIcons.ChevronLeft,
+                        stringResource(R.string.ft_back),
+                        onBack,
+                        modifier = Modifier.testTag("history_back"),
+                    )
+                    Text(
+                        stringResource(R.string.ft_play_history),
+                        Modifier.weight(1f).padding(horizontal = 6.dp),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    when (selectedTab) {
+                        PlayHistoryTab.SONGS -> if (historyItems.isNotEmpty() && listeningInteractions != null) {
+                            ActionIcon(
+                                ClientIcons.Trash,
+                                stringResource(R.string.ft_listening_clear_history),
+                                listeningInteractions.clearHistory,
+                                modifier = Modifier.testTag("history_clear"),
+                            )
+                        }
+                        PlayHistoryTab.ARTISTS -> if (state.visitedArtists.isNotEmpty()) {
+                            ActionIcon(
+                                ClientIcons.Trash,
+                                stringResource(R.string.ft_history_clear_tab),
+                                { pendingClearTab = PlayHistoryTab.ARTISTS },
+                                modifier = Modifier.testTag("history_clear_artists"),
+                            )
+                        }
+                        PlayHistoryTab.COLLECTIONS -> if (state.playedCollections.isNotEmpty()) {
+                            ActionIcon(
+                                ClientIcons.Trash,
+                                stringResource(R.string.ft_history_clear_tab),
+                                { pendingClearTab = PlayHistoryTab.COLLECTIONS },
+                                modifier = Modifier.testTag("history_clear_collections"),
+                            )
+                        }
+                        PlayHistoryTab.QUEUES -> if (state.queueSnapshots.isNotEmpty()) {
+                            ActionIcon(
+                                ClientIcons.Trash,
+                                stringResource(R.string.ft_history_clear_tab),
+                                { pendingClearTab = PlayHistoryTab.QUEUES },
+                                modifier = Modifier.testTag("history_clear_queues"),
+                            )
+                        }
                     }
                 }
             }
         }
-        if (fontScale >= 1.35f) {
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+
+        val playAllHistoryButton: @Composable () -> Unit = {
+            Button(
+                onClick = { actions.playSongs(historyItems, 0) },
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("history_play_all"),
             ) {
-                tabsContent()
+                Icon(ClientIcons.Play, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(stringResource(R.string.ft_play_all))
             }
-        } else {
-            Row(
-                Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        }
+        val historyMultiSelectButton: @Composable () -> Unit = {
+            OutlinedButton(
+                onClick = { multiSelect.enter() },
+                shape = CircleShape,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("history_multiselect"),
             ) {
-                tabsContent()
+                Text(stringResource(R.string.ft_multiselect))
             }
         }
 
-        state.historyNotice?.let { notice ->
-            Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-                Notice(notice)
-            }
-        }
-
-        BoxWithConstraints(
-            Modifier.weight(1f).fillMaxWidth(),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            val contentModifier = if (maxWidth >= 720.dp) {
-                Modifier.widthIn(max = 900.dp).fillMaxSize()
-            } else {
-                Modifier.fillMaxSize()
-            }
-            when (selectedTab) {
+        @Composable
+        fun HistoryTabBody(tab: PlayHistoryTab, contentModifier: Modifier, showInlineSongsHeader: Boolean) {
+            when (tab) {
                 PlayHistoryTab.SONGS -> {
-                    val removedMessage = stringResource(R.string.ft_feedback_history_removed)
                     LazyColumn(
                         modifier = contentModifier.testTag("history_list"),
                         contentPadding = PaddingValues(bottom = bottomInset),
                     ) {
                         if (historyItems.isNotEmpty()) {
-                            item(key = "history-songs-header") {
-                                val countLabel = pluralStringResource(R.plurals.ft_track_count, historyItems.size, historyItems.size)
-                                val playAllButton: @Composable () -> Unit = {
-                                    Button(
-                                        onClick = { actions.playSongs(historyItems, 0) },
-                                        shape = CircleShape,
-                                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                                        modifier = Modifier.heightIn(min = 48.dp).testTag("history_play_all"),
-                                    ) {
-                                        Icon(ClientIcons.Play, null, Modifier.size(18.dp))
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(stringResource(R.string.ft_play_all))
+                            if (showInlineSongsHeader) {
+                                item(key = "history-songs-header") {
+                                    val countLabel = pluralStringResource(R.plurals.ft_track_count, historyItems.size, historyItems.size)
+                                    val actionsRow: @Composable () -> Unit = {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            AnimatedVisibility(
+                                                visible = !multiSelect.active,
+                                                enter = fadeIn(FlareMotion.fastTween()),
+                                                exit = fadeOut(FlareMotion.fastTween()),
+                                            ) {
+                                                historyMultiSelectButton()
+                                            }
+                                            playAllHistoryButton()
+                                        }
                                     }
-                                }
-                                if (fontScale >= 1.35f) {
-                                    Column(
-                                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Text(
-                                            countLabel,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        playAllButton()
-                                    }
-                                } else {
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        Text(
-                                            countLabel,
-                                            Modifier.weight(1f),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        playAllButton()
+                                    if (fontScale >= 1.35f) {
+                                        Column(
+                                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                countLabel,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            actionsRow()
+                                        }
+                                    } else {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Text(
+                                                countLabel,
+                                                Modifier.weight(1f),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            actionsRow()
+                                        }
                                     }
                                 }
                             }
                             itemsIndexed(historyItems, key = { index, _ -> historyKeys[index] }) { _, song ->
-                                val playedAt = listeningTime(state.playHistoryPlayedAt[song.id], appLocale())
-                                Column(Modifier.fillMaxWidth()) {
-                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        SongRow(
-                                            song = song,
-                                            imageLoader = loader,
-                                            current = song.id == state.playback.current?.id,
-                                            playing = state.playback.playing,
-                                            buffering = state.playback.buffering,
-                                            modifier = Modifier.weight(1f).testTag("history_song_" + song.id),
-                                            menuSource = SongMenuSource.History,
-                                        ) {
-                                            actions.playHistorySong(song)
-                                        }
-                                        ActionIcon(
-                                            ClientIcons.Trash,
-                                            stringResource(R.string.ft_listening_remove_history),
-                                            {
-                                                actions.removeHistory(song.id)
-                                                listeningInteractions?.feedback?.invoke(removedMessage)
-                                            },
-                                            modifier = Modifier.testTag("history_remove_" + song.id),
-                                        )
-                                    }
-                                    if (playedAt.isNotBlank()) {
-                                        Text(
-                                            playedAt,
-                                            Modifier.padding(start = 76.dp, bottom = 6.dp),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
+                                SongRow(
+                                    song = song,
+                                    imageLoader = loader,
+                                    current = song.id == state.playback.current?.id,
+                                    playing = state.playback.playing,
+                                    buffering = state.playback.buffering,
+                                    selectionActive = multiSelect.active,
+                                    selected = song.id in multiSelect.selectedIds,
+                                    onLongClick = { multiSelect.enter(song.id) },
+                                    modifier = Modifier.fillMaxWidth().animateItem().testTag("history_song_" + song.id),
+                                    menuSource = SongMenuSource.History,
+                                ) {
+                                    if (multiSelect.active) multiSelect.toggle(song.id)
+                                    else actions.playHistorySong(song)
                                 }
                             }
                         } else {
@@ -1174,6 +1729,7 @@ internal fun PlayHistoryPage(
                                 val visitedAt = listeningTime(artist.visitedAtMs, appLocale())
                                 Row(
                                     Modifier.fillMaxWidth()
+                                        .animateItem()
                                         .clickable { actions.openArtist(artist.toArtist()) }
                                         .testTag("history_artist_" + artist.key)
                                         .padding(horizontal = 16.dp, vertical = 10.dp),
@@ -1186,9 +1742,10 @@ internal fun PlayHistoryPage(
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(ClientIcons.Artist, null, Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        if (!cover.isNullOrBlank() && loader != null) {
-                                            AsyncImage(
-                                                model = cover,
+                                        val artistCoverReq = rememberCoverImageRequest(cover, loader, 48.dp)
+                                        if (artistCoverReq != null && loader != null) {
+                                            SessionArtwork(
+                                                model = artistCoverReq,
                                                 contentDescription = null,
                                                 imageLoader = loader,
                                                 contentScale = ContentScale.Crop,
@@ -1244,12 +1801,11 @@ internal fun PlayHistoryPage(
                                 val livePlaylist = if (collection.type == PlayedCollectionType.PLAYLIST) playlistLookup[collection.id] else null
                                 val cover = collection.coverUrl ?: liveAlbum?.coverUrl ?: livePlaylist?.customCoverUrl
                                 val previews = collection.previewCovers.ifEmpty { livePlaylist?.previewCovers.orEmpty() }
-                                val isFavorite = collection.kind == "favorite"
-                                val typeLabel = when {
-                                    isFavorite -> stringResource(R.string.ft_liked_songs)
-                                    collection.type == PlayedCollectionType.ALBUM -> stringResource(R.string.ft_album_label)
-                                    else -> stringResource(R.string.ft_playlist_label)
-                                }
+                                val isFavorite = collection.type == PlayedCollectionType.PLAYLIST && collection.kind == "favorite"
+                                val title = if (isFavorite) stringResource(R.string.ft_liked_songs) else collection.title
+                                val typeLabel = stringResource(
+                                    if (collection.type == PlayedCollectionType.ALBUM) R.string.ft_album_label else R.string.ft_playlist_label,
+                                )
                                 val playedAt = listeningTime(collection.playedAtMs, appLocale())
                                 val metaParts = buildList {
                                     add(typeLabel)
@@ -1259,13 +1815,14 @@ internal fun PlayHistoryPage(
                                 }
                                 Row(
                                     Modifier.fillMaxWidth()
+                                        .animateItem()
                                         .clickable { actions.openPlayedCollection(collection) }
                                         .testTag("history_collection_" + collection.key)
                                         .padding(horizontal = 16.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     PlaylistCoverArt(
-                                        name = collection.title,
+                                        name = title,
                                         customCoverUrl = cover,
                                         previewCovers = previews,
                                         isFavorite = isFavorite,
@@ -1277,7 +1834,7 @@ internal fun PlayHistoryPage(
                                     Spacer(Modifier.width(14.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            collection.title,
+                                            title,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
@@ -1388,7 +1945,7 @@ internal fun PlayHistoryPage(
                                 Surface(
                                     shape = RoundedCornerShape(16.dp),
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                                    modifier = Modifier.fillMaxWidth().testTag("history_queue_" + snapshot.id),
+                                    modifier = Modifier.fillMaxWidth().animateItem().testTag("history_queue_" + snapshot.id),
                                 ) {
                                     Column(Modifier.fillMaxWidth().padding(14.dp)) {
                                         Row(
@@ -1468,6 +2025,191 @@ internal fun PlayHistoryPage(
                 }
             }
         }
+
+        BoxWithConstraints(
+            Modifier.weight(1f).fillMaxWidth(),
+        ) {
+            val splitPane = maxWidth >= 840.dp
+            if (splitPane) {
+                Column(Modifier.fillMaxSize()) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        thickness = 0.8.dp,
+                    )
+                    Row(Modifier.fillMaxSize()) {
+                        Column(
+                            Modifier.width(308.dp)
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState())
+                                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = bottomInset + 16.dp)
+                                .testTag("history_split_left"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            tabItems.forEach { (tab, labelRes, tag) ->
+                                val active = selectedTab == tab
+                                val rowBg by animateColorAsState(
+                                    targetValue = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                                    animationSpec = FlareMotion.fastTween(),
+                                    label = "history_split_tab_bg",
+                                )
+                                val rowFg by animateColorAsState(
+                                    targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    animationSpec = FlareMotion.fastTween(),
+                                    label = "history_split_tab_fg",
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .heightIn(min = 50.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(rowBg)
+                                        .clickable { setSelectedTab(tab) }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                                        .testTag(tag)
+                                        .semantics { selected = active },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        stringResource(labelRes),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = rowFg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (selectedTab == PlayHistoryTab.SONGS && historyItems.isNotEmpty()) {
+                                HorizontalDivider(
+                                    Modifier.padding(vertical = 8.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                                )
+                                Text(
+                                    pluralStringResource(R.plurals.ft_track_count, historyItems.size, historyItems.size),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                )
+                                FlowRow(
+                                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    playAllHistoryButton()
+                                    if (!multiSelect.active) historyMultiSelectButton()
+                                }
+                            }
+                            state.historyNotice?.let { notice ->
+                                Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                    Notice(notice)
+                                }
+                            }
+                        }
+                        VerticalDivider(
+                            modifier = Modifier.fillMaxHeight(),
+                            thickness = 0.8.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                        )
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight(),
+                            contentAlignment = Alignment.TopCenter,
+                        ) {
+                            AnimatedContent(
+                                targetState = selectedTab,
+                                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(110)) },
+                                label = "history_split_detail",
+                            ) { activeTab ->
+                                HistoryTabBody(
+                                    tab = activeTab,
+                                    contentModifier = Modifier.widthIn(max = 720.dp).fillMaxSize(),
+                                    showInlineSongsHeader = false,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxSize()) {
+                    val tabsContent: @Composable () -> Unit = {
+                        tabItems.forEach { (tab, labelRes, tag) ->
+                            val active = selectedTab == tab
+                            val chipBg by animateColorAsState(
+                                targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                animationSpec = FlareMotion.fastTween(),
+                                label = "history_chip_bg",
+                            )
+                            val chipFg by animateColorAsState(
+                                targetValue = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                animationSpec = FlareMotion.fastTween(),
+                                label = "history_chip_fg",
+                            )
+                            Surface(
+                                onClick = { setSelectedTab(tab) },
+                                shape = CircleShape,
+                                color = chipBg,
+                                contentColor = chipFg,
+                                modifier = Modifier.heightIn(min = 48.dp)
+                                    .testTag(tag)
+                                    .semantics { selected = active },
+                            ) {
+                                Box(
+                                    Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        stringResource(labelRes),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (fontScale >= 1.35f) {
+                        FlowRow(
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            tabsContent()
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            tabsContent()
+                        }
+                    }
+                    state.historyNotice?.let { notice ->
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            Notice(notice)
+                        }
+                    }
+                    val compactContentModifier = if (this@BoxWithConstraints.maxWidth >= 600.dp) {
+                        Modifier.widthIn(max = 680.dp).fillMaxSize()
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                        AnimatedContent(
+                            targetState = selectedTab,
+                            transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                            label = "history_compact_tab",
+                        ) { activeTab ->
+                            HistoryTabBody(
+                                tab = activeTab,
+                                contentModifier = compactContentModifier,
+                                showInlineSongsHeader = true,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pendingClearTab?.let { clearTab ->
@@ -1477,15 +2219,17 @@ internal fun PlayHistoryPage(
             PlayHistoryTab.QUEUES -> R.string.ft_history_clear_queues_title to R.string.ft_history_clear_queues_message
             PlayHistoryTab.SONGS -> R.string.ft_listening_clear_history to R.string.ft_listening_clear_history_message
         }
-        AlertDialog(
+        val clearDismiss = remember { FlareSheetDismissHandle() }
+        FlareAlertDialog(
             onDismissRequest = { pendingClearTab = null },
+            dismissHandle = clearDismiss,
             modifier = Modifier.testTag("history_clear_dialog"),
             title = { Text(stringResource(titleRes)) },
             text = { Text(stringResource(messageRes)) },
             dismissButton = {
                 TextButton(
-                    onClick = { pendingClearTab = null },
-                    modifier = Modifier.testTag("history_clear_cancel"),
+                    onClick = { clearDismiss.dismiss { pendingClearTab = null } },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("history_clear_cancel"),
                 ) {
                     Text(stringResource(R.string.ft_cancel))
                 }
@@ -1499,9 +2243,10 @@ internal fun PlayHistoryPage(
                             PlayHistoryTab.QUEUES -> actions.clearQueueSnapshots()
                             PlayHistoryTab.SONGS -> actions.clearHistory()
                         }
-                        pendingClearTab = null
+                        clearDismiss.dismiss { pendingClearTab = null }
                     },
-                    modifier = Modifier.testTag("history_clear_confirm"),
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("history_clear_confirm"),
                 ) {
                     Text(stringResource(R.string.ft_history_clear_tab))
                 }
@@ -1526,10 +2271,10 @@ private fun HistoryTabEmptyMessage(message: String) {
 
 @Composable
 private fun queueSnapshotSourceTitle(snapshot: QueueSnapshot): String {
+    if (snapshot.sourceType == "favorites") return stringResource(R.string.ft_liked_songs)
     val kind = when (snapshot.sourceType) {
         "album" -> stringResource(R.string.ft_album_label)
         "playlist" -> stringResource(R.string.ft_playlist_label)
-        "favorites" -> stringResource(R.string.ft_liked_songs)
         "artist" -> stringResource(R.string.ft_artist_label)
         "continue" -> stringResource(R.string.ft_continue_listening)
         "discovery" -> stringResource(R.string.ft_listening_random)
@@ -1540,7 +2285,7 @@ private fun queueSnapshotSourceTitle(snapshot: QueueSnapshot): String {
         else -> ""
     }
     return when {
-        snapshot.sourceLabel.isNotBlank() && kind.isNotBlank() && snapshot.sourceType != "favorites" ->
+        snapshot.sourceLabel.isNotBlank() && kind.isNotBlank() ->
             stringResource(R.string.ft_history_snapshot_source_named, kind, snapshot.sourceLabel)
         snapshot.sourceLabel.isNotBlank() -> snapshot.sourceLabel
         kind.isNotBlank() -> kind
@@ -1630,6 +2375,8 @@ internal fun MarqueeFadedText(
         }
     }
 
+    val fadeBrushCache = remember { MarqueeFadeBrushCache() }
+
     Layout(
         modifier = modifier
             .fillMaxWidth()
@@ -1652,13 +2399,15 @@ internal fun MarqueeFadedText(
                             val leftFrac = (maxLeftPx / size.width).coerceIn(0.005f, 0.25f)
                             val rightFrac = (maxRightPx / size.width).coerceIn(0.005f, 0.30f)
                             val safeRightStart = (1f - rightFrac).coerceAtLeast(leftFrac + 0.01f)
+                            val brush = fadeBrushCache.resolve(
+                                width = size.width,
+                                leftFrac = leftFrac,
+                                rightStart = safeRightStart,
+                                leftStrength = leftStrength,
+                                rightStrength = rightStrength,
+                            )
                             drawRect(
-                                brush = Brush.horizontalGradient(
-                                    0f to Color.Black.copy(alpha = 1f - leftStrength),
-                                    leftFrac to Color.Black,
-                                    safeRightStart to Color.Black,
-                                    1f to Color.Black.copy(alpha = 1f - rightStrength),
-                                ),
+                                brush = brush,
                                 blendMode = BlendMode.DstIn,
                             )
                         }
@@ -1707,4 +2456,59 @@ internal fun MarqueeFadedText(
             placeable.placeRelative(0, 0)
         }
     }
+}
+
+private class MarqueeFadeBrushCache {
+    private var lastWidth = Float.NaN
+    private var lastLeftFrac = Float.NaN
+    private var lastRightStart = Float.NaN
+    private var lastLeftStrength = Float.NaN
+    private var lastRightStrength = Float.NaN
+    private var cached: Brush? = null
+
+    fun resolve(
+        width: Float,
+        leftFrac: Float,
+        rightStart: Float,
+        leftStrength: Float,
+        rightStrength: Float,
+    ): Brush {
+        val current = cached
+        if (
+            current != null &&
+            width == lastWidth &&
+            leftFrac == lastLeftFrac &&
+            rightStart == lastRightStart &&
+            kotlin.math.abs(leftStrength - lastLeftStrength) < 0.004f &&
+            kotlin.math.abs(rightStrength - lastRightStrength) < 0.004f
+        ) {
+            return current
+        }
+        lastWidth = width
+        lastLeftFrac = leftFrac
+        lastRightStart = rightStart
+        lastLeftStrength = leftStrength
+        lastRightStrength = rightStrength
+        return Brush.horizontalGradient(
+            0f to Color.Black.copy(alpha = 1f - leftStrength),
+            leftFrac to Color.Black,
+            rightStart to Color.Black,
+            1f to Color.Black.copy(alpha = 1f - rightStrength),
+        ).also { cached = it }
+    }
+}
+
+internal fun Song.availabilityStatusRes(defaultRes: Int = R.string.ft_listening_unplayable): Int =
+    when (availability.status) {
+        AvailabilityStatus.SOURCE_DISABLED -> R.string.ft_availability_source_disabled
+        AvailabilityStatus.AUTH_EXPIRED -> R.string.ft_availability_auth_expired
+        AvailabilityStatus.TEMPORARILY_UNAVAILABLE -> R.string.ft_availability_temporarily_unavailable
+        AvailabilityStatus.DELETED -> R.string.ft_availability_deleted
+        AvailabilityStatus.AVAILABLE -> defaultRes
+    }
+
+@Composable
+internal fun Song.unavailableSubtitle(defaultRes: Int = R.string.ft_listening_unplayable): String {
+    val label = stringResource(availabilityStatusRes(defaultRes))
+    return listOfNotNull(artist.takeIf { it.isNotBlank() }, label).joinToString(" · ")
 }

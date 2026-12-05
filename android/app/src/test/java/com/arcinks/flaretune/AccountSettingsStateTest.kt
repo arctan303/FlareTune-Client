@@ -48,13 +48,13 @@ class AccountSettingsStateTest {
             assertEquals(ClientScreen.RESTORING, f.model.state.value.screen)
             assertTrue(f.model.state.value.busy)
             assertTrue(f.model.state.value.splashNonce > beforeSwitchNonce)
-            assertTrue(f.model.state.value.songs.isEmpty())
+            assertTrue(f.model.state.value.homeLibrarySongs.isEmpty())
             assertNull(f.model.state.value.navigationIdentity)
             advanceUntilIdle()
             assertEquals("B", f.model.state.value.accountName)
             assertFalse(f.model.state.value.busy)
             assertNotEquals(firstNavigation, f.model.state.value.navigationIdentity)
-            assertEquals(listOf("B"), f.model.state.value.songs.map { it.id })
+            assertEquals(listOf("B"), f.model.state.value.homeLibrarySongs.map { it.id })
             assertEquals(f.connections.keyB, f.model.state.value.savedAccounts.single { it.active }.accountKey)
 
             f.connections.expired = f.connections.keyA
@@ -92,7 +92,7 @@ class AccountSettingsStateTest {
             f.player.connectionGate!!.complete(Unit)
             advanceUntilIdle()
             assertEquals("A", f.model.state.value.accountName)
-            assertEquals(listOf("A"), f.model.state.value.songs.map { it.id })
+            assertEquals(listOf("A"), f.model.state.value.homeLibrarySongs.map { it.id })
             f.connections.invalidations.emit(ClientNotice.SESSION_EXPIRED)
             runCurrent()
             assertEquals(ClientScreen.LIBRARY, f.model.state.value.screen)
@@ -153,7 +153,7 @@ class AccountSettingsStateTest {
         } finally { f.close() }
     }
 
-    @Test fun sleepTimerCompletionPausesOnceAndRestoresVolumeWithoutFadeUiTicks() = runTest {
+    @Test fun sleepTimerCompletionPausesOnceAndRestoresGainWithoutFadeUiTicks() = runTest {
         val f = Fixture(this)
         try {
             advanceUntilIdle()
@@ -314,21 +314,21 @@ class AccountSettingsStateTest {
             val url = chain.request().url
             val path = url.encodedPath
             val body = when {
-                path == "/api/instance/status" -> """{"state":"ready"}"""
-                path == "/api/auth/session" -> """{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-1","user":{"accountId":"acct-1","username":"alice","displayName":"Alice"}}"""
-                path == "/api/account/images/slots/avatar/avatar" -> """{"imageId":"avatar-1","url":"/api/account/images/avatar-1","revision":5}"""
-                path == "/api/account/profile" -> """{"user":{"accountId":"acct-1","username":"alice","displayName":"Alice Renamed","avatar":null}}"""
+                path == "/api/instance/status" -> """{"ok":true,"data":{"state":"ready"}}"""
+                path == "/api/auth/session" -> """{"ok":true,"data":{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-1","user":{"accountId":"acct-1","username":"alice","displayName":"Alice"}}}"""
+                path == "/api/account/images/slots/avatar/avatar" -> """{"ok":true,"data":{"imageId":"avatar-1","url":"/api/account/images/avatar-1","revision":5}}"""
+                path == "/api/account/profile" -> """{"ok":true,"data":{"user":{"accountId":"acct-1","username":"alice","displayName":"Alice Renamed","avatar":null}}}"""
                 path == "/api/account/playlists" -> """{"ok":true,"data":{"playlists":[{"id":"fav-1","name":"Favorites","kind":"favorite","songCount":1,"revision":1}]}}"""
-                path == "/api/account/playlists/fav-1" -> """{"ok":true,"data":{"playlist":{"id":"fav-1","name":"Favorites","kind":"favorite","songCount":1,"revision":1,"songs":[{"id":"song-1","title":"Song One","artist":"Artist","album":"Album","duration":180,"audio_url":"/media/song-1","sortOrder":0,"addedAt":1}]}}}"""
-                path == "/api/account/playlist-shelf" -> """{"ok":true,"data":{"shelf":{"revision":1,"items":[{"kind":"member","id":"fav-1"}]}}}"""
-                path == "/api/songs" && url.queryParameter("counts") == "language" -> """{"code":200,"data":{}}"""
-                path == "/api/songs" -> """{"code":200,"data":{"songs":[{"id":"song-1","title":"Song One","artist":"Artist","album":"Album","duration":180,"audio_url":"/media/song-1"}],"hasMore":false,"nextOffset":1}}"""
-                path == "/api/songs/random" -> """{"code":200,"data":{"songs":[]}}"""
-                path == "/api/albums" -> """{"code":200,"data":{"albums":[],"hasMore":false}}"""
-                path == "/api/stats/plays" -> if (url.queryParameter("view") == "summary") {
-                    """{"songs":[],"view":"summary"}"""
+                path == "/api/account/playlists/fav-1" -> """{"ok":true,"data":{"playlist":{"id":"fav-1","name":"Favorites","kind":"favorite","songCount":1,"revision":1,"tracks":[{"id":"song-1","title":"Song One","artist":"Artist","album":"Album","duration":180,"mediaUrl":"/media/tracks/song-1","sortOrder":0,"addedAt":1}]}}}"""
+                path == "/api/account/library" -> """{"ok":true,"data":{"revision":1,"items":[{"kind":"playlist","id":"fav-1"}]}}"""
+                path == "/api/tracks" && url.queryParameter("counts") == "language" -> """{"ok":true,"data":{}}"""
+                path == "/api/tracks" -> """{"ok":true,"data":{"tracks":[{"id":"song-1","title":"Song One","artist":"Artist","album":"Album","duration":180,"mediaUrl":"/media/tracks/song-1"}],"hasMore":false,"nextOffset":1}}"""
+                path == "/api/tracks/random" -> """{"ok":true,"data":{"tracks":[]}}"""
+                path == "/api/albums" -> """{"ok":true,"data":{"albums":[],"hasMore":false}}"""
+                path == "/api/account/play-events" -> if (url.queryParameter("view") == "summary") {
+                    """{"ok":true,"data":{"tracks":[],"view":"summary"}}"""
                 } else {
-                    """{"songs":[],"playCounts":{},"totalPlays":0,"totalUniqueSongs":0}"""
+                    """{"ok":true,"data":{"tracks":[],"playCounts":{},"totalPlays":0,"totalUniqueSongs":0}}"""
                 }
                 else -> """{}"""
             }
@@ -357,7 +357,7 @@ class AccountSettingsStateTest {
             advanceUntilIdle()
             assertSame(restoredConnection, manager.current)
             assertEquals(ClientScreen.LIBRARY, model.state.value.screen)
-            assertEquals(listOf("song-1"), model.state.value.songs.map { it.id })
+            assertEquals(listOf("song-1"), model.state.value.homeLibrarySongs.map { it.id })
             assertEquals(listOf("fav-1"), model.state.value.playlists.map { it.id })
             assertEquals(listOf("song-1"), model.state.value.favoriteSongs.map { it.id })
             assertEquals("$origin/api/account/images/avatar-1", model.state.value.avatarUrl)
@@ -619,7 +619,7 @@ private class AccountPlayer(scope: TestScope) : PlaybackGateway {
     var connectionGate: CompletableDeferred<Unit>? = null
     init {
         timer.attach(this, scope.backgroundScope, object : PlaybackSleepTimer.Target {
-            override var volume: Float
+            override var gain: Float
                 get() = this@AccountPlayer.gain
                 set(value) { this@AccountPlayer.gain = value }
             override var pauseAtEndOfTrack = false
@@ -635,7 +635,6 @@ private class AccountPlayer(scope: TestScope) : PlaybackGateway {
     override fun setSleepTimerFinishCurrentTrack(enabled: Boolean) = timer.setSleepTimerFinishCurrentTrack(enabled)
     override fun cancelSleepTimer() = timer.cancel()
     override fun stopAndClear() { timer.cancel(); state.value = PlaybackSnapshot() }
-    override fun setVolume(volume: Float) {}
     override fun togglePlay() {}
     override fun next() {}
     override fun previous() {}

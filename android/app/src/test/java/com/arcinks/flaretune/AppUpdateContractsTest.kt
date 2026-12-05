@@ -113,6 +113,34 @@ class AppUpdateContractsTest {
     }
 
     @Test
+    fun browserOnlyRepositoryShowsReleaseAndRejectsDirectApkDownload(): Unit = runBlocking {
+        val releasesPage = "https://github.com/arctan303/FlareTune-Client/releases/tag/v1.0.0"
+        val apkUrl = server.url("/app-release.apk").toString()
+        server.enqueue(MockResponse().setBody("""[{"tag_name":"v1.0.0","html_url":"$releasesPage",
+            "assets":[{"name":"app-release.apk","browser_download_url":"$apkUrl","size":42}]}]"""))
+        val repo = GitHubAppUpdateRepository(
+            cacheDir = tempFolder.newFolder("debug"),
+            expectedPackageName = "com.arcinks.flaretune.debug",
+            currentVersionCode = 10L,
+            baseClient = baseClient,
+            releasesEndpoint = server.url("/releases"),
+            extraTrustedHosts = setOf("localhost"),
+            archiveValidator = { error("Debug must never inspect a release APK") },
+            supportsInAppDownload = false,
+        )
+        val available = repo.checkLatest(false, "1.0.0-debug") as AppUpdateCheckResult.Available
+        assertEquals(releasesPage, available.release.htmlUrl)
+        assertFalse(available.release.supportsInAppDownload)
+        assertNull(available.release.apkDownloadUrl)
+        assertEquals(0L, available.release.apkSizeBytes)
+
+        val injectedAsset = available.release.copy(apkDownloadUrl = apkUrl)
+        val error = runCatching { repo.downloadApk(injectedAsset) { _, _ -> } }.exceptionOrNull() as AppUpdateFailure
+        assertEquals(AppUpdateError.NO_APK_ASSET, error.error)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
     fun githubRepositoryFiltersPrereleasesChecksDigestCookiesRedirectsAndPackageArchive(): Unit = runBlocking {
         val apkBytes = "mock-apk-payload-v0.1.0-dev.10".toByteArray()
         val digestHex = sha256Hex(apkBytes)
@@ -561,7 +589,6 @@ class AppUpdateContractsTest {
         override val imageLoader: ImageLoader? = null
         override suspend fun connect(connection: ActiveConnection) {}
         override fun play(songs: List<Song>, index: Int) {}
-        override fun setVolume(volume: Float) {}
         override fun togglePlay() {}
         override fun next() {}
         override fun previous() {}

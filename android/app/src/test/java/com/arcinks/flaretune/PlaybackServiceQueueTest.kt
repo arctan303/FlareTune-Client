@@ -18,11 +18,13 @@ import com.arcinks.flaretune.model.AuthSession
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.playback.PlaybackRuntime
 import com.arcinks.flaretune.playback.PlaybackService
+import com.arcinks.flaretune.playback.SpeakerPlaybackState
 import com.arcinks.flaretune.playback.item
 import com.arcinks.flaretune.playback.playSingleAsNext
 import com.arcinks.flaretune.playback.playbackSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -145,11 +147,13 @@ class PlaybackServiceQueueTest {
         } finally { close(f) }
     }
 
-    @Test fun serviceTimerRunsWithoutAnActivityAndRestoresVolumeAfterDeadline() = runTest {
+    @Test fun serviceTimerRunsWithoutAnActivityAndPreservesPlatformVolume() = runTest {
         val f = fixture()
         try {
             flushMain()
-            f.player.volume = 0.65f
+            assertEquals(SpeakerPlaybackState.LOCAL,
+                f.runtime.speakerPlayback.state.first { it != SpeakerPlaybackState.CHECKING_CHECKPOINT })
+            val volume = f.player.deviceVolume
             f.player.playWhenReady = true
             f.runtime.sleepTimer.setSleepTimer(1)
             val deadline = f.runtime.sleepTimer.state.value.endElapsedRealtimeMs
@@ -158,7 +162,7 @@ class PlaybackServiceQueueTest {
             assertTrue(f.player.playWhenReady)
             advanceTimeBy(30_700); flushMain()
             assertFalse(f.player.playWhenReady)
-            assertEquals(0.65f, f.player.volume, 0f)
+            assertEquals(volume, f.player.deviceVolume)
             assertEquals(com.arcinks.flaretune.playback.SleepTimerMode.OFF, f.runtime.sleepTimer.state.value.mode)
         } finally { close(f) }
     }

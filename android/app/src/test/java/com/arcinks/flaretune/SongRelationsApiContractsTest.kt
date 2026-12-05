@@ -32,70 +32,76 @@ class SongRelationsApiContractsTest {
         api = FlareTuneApi(network)
         server.enqueue(MockResponse().setHeader("Content-Type", "application/json")
             .setHeader("Set-Cookie", SESSION_COOKIE_NAME + "=" + "R".repeat(43) + "; Path=/; Secure; HttpOnly; Max-Age=3600")
-            .setBody(JSONObject().put("authenticated", true).put("mustChangePassword", false).put("csrfToken", "relation-fixture")
-                .put("user", JSONObject().put("accountId", "relation-account").put("username", "listener")).toString()))
+            .setBody(JSONObject().put("ok", true).put("data", JSONObject().put("authenticated", true).put("mustChangePassword", false).put("csrfToken", "relation-fixture")
+                .put("user", JSONObject().put("accountId", "relation-account").put("username", "listener"))).toString()))
         api.login("listener", "fixture-only"); server.takeRequest(5, TimeUnit.SECONDS)!!
     }
     @After fun teardown() {
         network.retire(); server.shutdown(); base.dispatcher.executorService.shutdownNow(); base.connectionPool.evictAll()
     }
     private fun enqueue(data: JSONObject) = server.enqueue(MockResponse().setHeader("Content-Type", "application/json")
-        .setBody(JSONObject().put("code", 200).put("data", data).toString()))
+        .setBody(JSONObject().put("ok", true).put("data", data).toString()))
     private fun take() = server.takeRequest(5, TimeUnit.SECONDS)!!.also {
         assertEquals("relation-account", it.getHeader("X-FlareTune-Expected-Account"))
     }
-    private fun song() = JSONObject().put("id", "yt:abcdefghijk").put("source", "youtube").put("title", "Song")
-        .put("artist", "Britney Spears").put("artists", JSONArray().put(JSONObject().put("id", "yt:artist:UCbritney")
-            .put("sourceId", "UCbritney").put("name", "Britney Spears")))
-        .put("artistId", "yt:artist:UCbritney").put("album", "Original album").put("albumId", "yt:album:MPREb_original")
-        .put("audio_url", "/media/youtube/audio/abcdefghijk")
-    private fun check(song: Song) {
-        assertEquals("youtube", song.source)
-        assertEquals(listOf(SongArtist("yt:artist:UCbritney", "Britney Spears")), song.artists)
-        assertEquals("yt:artist:UCbritney", song.artistId)
-        assertEquals("yt:album:MPREb_original", song.albumId)
+    private fun song(id: String = "trk_opaque_1", source: String? = "youtube") = JSONObject().put("id", id)
+        .apply { if (source != null) put("source", source) }
+        .put("title", "Song")
+        .put("artist", "Britney Spears").put("artists", JSONArray().put(JSONObject().put("id", "art_britney")
+            .put("name", "Britney Spears")))
+        .put("artistId", "art_britney").put("album", "Original album").put("albumId", "alb_original")
+        .put("mediaUrl", "/media/tracks/$id")
+    private fun check(song: Song, expectedSource: String? = "youtube") {
+        assertEquals(expectedSource, song.source)
+        assertEquals(listOf(SongArtist("art_britney", "Britney Spears")), song.artists)
+        assertEquals("art_britney", song.artistId)
+        assertEquals("alb_original", song.albumId)
     }
-    @Test fun catalogSearchSingleAndResolveAllRetainProviderRelations() {
-        enqueue(JSONObject().put("songs", JSONArray().put(song())).put("hasMore", false))
+    @Test fun catalogSearchSingleAndResolveAllRetainOpaqueRelationsEvenWhenSourceHidden() {
+        enqueue(JSONObject().put("tracks", JSONArray().put(song())).put("hasMore", false))
         check(api.songs("Britney", 0).songs.single()); take()
-        enqueue(song()); check(api.song("yt:abcdefghijk")); take()
-        enqueue(JSONObject().put("songs", JSONArray().put(song())))
-        check(api.resolveSongs(listOf("yt:abcdefghijk")).single())
-        assertEquals("/api/songs/resolve", take().requestUrl!!.encodedPath)
+        enqueue(song("trk_hidden", source = null)); check(api.song("trk_hidden"), expectedSource = null); take()
+        enqueue(JSONObject().put("tracks", JSONArray().put(song())))
+        check(api.resolveSongs(listOf("trk_opaque_1")).single())
+        assertEquals("/api/tracks/resolve", take().requestUrl!!.encodedPath)
     }
-    @Test fun validatedAlbumContextSuppliesMissingLocalAndProviderAlbumId() {
-        val localId = "WyJBcnRpc3QiLCJBbGJ1bSJd"
+    @Test fun validatedAlbumContextSuppliesMissingAlbumIdUniformlyAcrossSources() {
+        val localId = "alb_local_1"
         enqueue(JSONObject().put("id", localId).put("title", "Local album").put("artist", "Local")
-            .put("trackCount", 1).put("songs", JSONArray().put(JSONObject().put("id", "local").put("title", "Song")
-                .put("audio_url", "/media/local.flac"))))
+            .put("trackCount", 1).put("tracks", JSONArray().put(JSONObject().put("id", "local").put("title", "Song")
+                .put("mediaUrl", "/media/tracks/local"))))
         val local = api.album(localId).songs.single(); take()
         assertEquals(localId, local.albumId); assertEquals(localId, local.relatedAlbum()!!.id)
         assertEquals("Local album", local.album)
-        val remoteId = "yt:album:MPREb_selected"
+        val remoteId = "alb_selected"
         enqueue(JSONObject().put("id", remoteId).put("source", "youtube").put("title", "Selected edition")
-            .put("artist", "Britney Spears").put("songs", JSONArray().put(song().put("albumId", JSONObject.NULL))))
+            .put("artist", "Britney Spears").put("tracks", JSONArray().put(song().put("albumId", JSONObject.NULL))))
         val remote = api.album(remoteId).songs.single(); take()
         assertEquals(remoteId, remote.albumId)
-        assertEquals("yt:artist:UCbritney", remote.relatedArtists().single().id)
+        assertEquals("art_britney", remote.relatedArtists().single().id)
     }
-    @Test fun missingProviderReferencesRemainUnavailableInsteadOfLocalNames() {
+    @Test fun missingEntityIdsKeepNameArtistRouteAndNoAlbumRoute() {
         enqueue(song().put("artists", JSONArray().put(JSONObject().put("name", "Britney Spears").put("id", JSONObject.NULL)))
             .put("artistId", JSONObject.NULL).put("albumId", JSONObject.NULL))
-        val result = api.song("yt:abcdefghijk"); take()
-        assertTrue(result.relatedArtists().isEmpty()); assertNull(result.relatedAlbum())
+        val result = api.song("trk_opaque_1"); take()
+        assertNull(result.relatedArtists().single().id); assertNull(result.relatedAlbum())
     }
-    @Test fun accountPlaylistMembershipMetadataRetainsProviderAssociationsWithoutMedia() {
-        val metadata = song().put("audio_url", JSONObject.NULL).put("sortOrder", 0).put("addedAt", 1)
+    @Test fun accountPlaylistMembershipMetadataRetainsRelationsAndUnavailableMembers() {
+        val metadata = song().put("mediaUrl", JSONObject.NULL)
+            .put("availability", JSONObject().put("status", "source_disabled").put("reason", "SOURCE_DISABLED"))
+            .put("sortOrder", 0).put("addedAt", 1)
         val playlist = JSONObject().put("id", "playlist").put("kind", "regular").put("name", "My playlist")
-            .put("revision", 1).put("songCount", 1).put("songs", JSONArray().put(metadata))
+            .put("revision", 1).put("songCount", 1).put("tracks", JSONArray().put(metadata))
         server.enqueue(MockResponse().setHeader("Content-Type", "application/json")
             .setBody(JSONObject().put("ok", true).put("data", JSONObject().put("playlist", playlist)).toString()))
         val membership = api.playlist("playlist").entries.single().song
-        check(membership); assertFalse(membership.canPlay); take()
+        check(membership); assertFalse(membership.canPlay)
+        assertEquals(AvailabilityStatus.SOURCE_DISABLED, membership.availability.status)
+        take()
     }
-    @Test fun malformedProviderRelationIsReportedAsInvalidResponse() {
-        enqueue(song().put("albumId", "https://foreign.example/album"))
-        try { api.song("yt:abcdefghijk"); fail("Malformed association accepted") }
+    @Test fun malformedRelationIdIsReportedAsInvalidResponse() {
+        enqueue(song().put("albumId", " bad\ncontrol "))
+        try { api.song("trk_opaque_1"); fail("Malformed association accepted") }
         catch (failure: ApiFailure) { assertEquals(Failure.INVALID_RESPONSE, failure.failure) }
         take()
     }

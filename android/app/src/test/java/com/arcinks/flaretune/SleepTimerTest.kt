@@ -26,16 +26,15 @@ class SleepTimerTest {
         advanceTimeBy(59_999); runCurrent()
         assertEquals(2, states.size)
         assertEquals(0, f.target.pauses)
-        assertEquals(0.75f, f.target.volume, 0f)
+        assertEquals(0.75f, f.target.gain, 0f)
         advanceTimeBy(301); runCurrent()
         assertTrue(f.timer.isFading)
-        assertTrue(f.target.volume in 0.01f..0.74f)
-        assertEquals(0.75f, f.timer.displayedVolume!!, 0f)
+        assertTrue(f.target.gain in 0.01f..0.74f)
         assertEquals(2, states.size)
         advanceTimeBy(300); runCurrent()
         assertEquals(1, f.target.pauses)
         assertEquals(0f, f.target.gainAtPause, 0f)
-        assertEquals(0.75f, f.target.volume, 0f)
+        assertEquals(0.75f, f.target.gain, 0f)
         assertFalse(f.timer.isFading)
         assertEquals(SleepTimerState(), f.timer.state.value)
         assertFalse(f.awake)
@@ -57,13 +56,13 @@ class SleepTimerTest {
         val f = fixture()
         f.timer.setSleepTimer(1)
         advanceTimeBy(60_300); runCurrent()
-        assertTrue(f.target.volume < 0.75f)
+        assertTrue(f.target.gain < 0.75f)
         f.timer.cancel()
-        assertEquals(0.75f, f.target.volume, 0f)
+        assertEquals(0.75f, f.target.gain, 0f)
         assertFalse(f.timer.isFading)
         advanceTimeBy(1_000); runCurrent()
         assertEquals(0, f.target.pauses)
-        assertEquals(0.75f, f.target.volume, 0f)
+        assertEquals(0.75f, f.target.gain, 0f)
     }
 
     @Test fun replacementTimerRejectsPreviousDeadlineAndPublishesOnlyNewDeadline() = runTest {
@@ -88,7 +87,7 @@ class SleepTimerTest {
         f.timer.observeTrack(f.owner, 39_500, 40_000, playing = true)
         advanceTimeBy(500); runCurrent()
         assertEquals(1, f.target.pauses)
-        assertEquals(0.75f, f.target.volume, 0f)
+        assertEquals(0.75f, f.target.gain, 0f)
         assertFalse(f.target.pauseAtEndOfTrack)
         assertEquals(SleepTimerMode.OFF, f.timer.state.value.mode)
     }
@@ -180,10 +179,10 @@ class SleepTimerTest {
     }
 
     private class Target : PlaybackSleepTimer.Target {
-        override var volume = 0.75f
+        override var gain = 0.75f
         override var pauseAtEndOfTrack = false
         var pauses = 0
         var gainAtPause = -1f
-        override fun pause() { pauses++; gainAtPause = volume }
+        override fun pause() { pauses++; gainAtPause = gain }
     }
 }

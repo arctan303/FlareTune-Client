@@ -3,13 +3,18 @@ package com.arcinks.flaretune
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
 import com.arcinks.flaretune.model.*
 import com.arcinks.flaretune.ui.*
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
@@ -56,7 +61,7 @@ class PlayerLyricsMotionTest {
         override fun togglePlay() {}; override fun next() {}; override fun previous() {}
         override fun toggleShuffle() {}; override fun cycleRepeat() {}
         override fun removeQueueItem(index:Int) {}; override fun moveQueueItem(fromIndex:Int,toIndex:Int) {}
-        override fun loadMoreAlbums() {}; override fun setVolume(volume:Float) {}
+        override fun loadMoreAlbums() {}
         override fun navigate(destination:MainDestination) {}
         override fun openAlbum(album:Album) {}; override fun closeAlbum() {}
         override fun selectQueueItem(index:Int) {}
@@ -91,6 +96,40 @@ class PlayerLyricsMotionTest {
         // Drain layout between frames so stagger delays (~50-150ms) + ~600ms springs reach equilibrium.
         repeat(((ms+15)/16).toInt()) { rule.mainClock.advanceTimeByFrame(); rule.waitForIdle() }
     }
+
+    @Test fun automaticCarouselHandoffKeepsTheIncomingArtworkMountedWhenItsSlideFinishes() {
+        val mounts = mutableMapOf<String, Int>()
+        var selected by mutableStateOf("outgoing")
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            val carousel = rememberTrackCarouselController(selected, selected, pausedSwitchMotion = true)
+            TrackCarouselViewport(
+                controller = carousel,
+                songId = selected,
+                currentSlot = selected,
+                direction = 1,
+                previousPreviewSlot = null,
+                nextPreviewSlot = null,
+                slotKey = { it },
+                modifier = Modifier.size(280.dp),
+            ) { slot, _, _ ->
+                DisposableEffect(slot) {
+                    mounts[slot] = mounts.getOrDefault(slot, 0) + 1
+                    onDispose { }
+                }
+                Box(Modifier.size(120.dp).testTag(slot))
+            }
+        }
+        settle(64)
+        rule.runOnIdle { selected = "incoming" }
+        settle(120)
+        rule.onNodeWithTag("incoming").assertExists()
+        settle()
+        rule.onNodeWithTag("incoming").assertIsDisplayed()
+        rule.onNodeWithTag("outgoing").assertDoesNotExist()
+        rule.runOnIdle { assertEquals(mapOf("outgoing" to 1, "incoming" to 1), mounts) }
+    }
+
     private fun activate(index: Int) { rule.runOnIdle { lyrics = lyrics.copy(activeLyricIndex=index) }; settle() }
     private fun assertFocused(index: Int) {
         val viewport = rule.onNodeWithTag("player_lyrics_list").fetchSemanticsNode().boundsInRoot
@@ -327,6 +366,39 @@ class PlayerLyricsMotionTest {
         assertEquals("Single-line marquee must keep play button top fixed", shortPlayTop, longPlayTop, 1f)
         assertEquals("Single-line marquee must keep seek bar top fixed", shortSeekTop, longSeekTop, 1f)
     }
+    @Test fun explicitInterludeReusesDotsDuringTheExactRangeOnly() {
+        val sung = listOf(LyricLine("Opening verse", timeSeconds = 2.0, endTimeSeconds = 5.0),
+            LyricLine("After interlude", timeSeconds = 23.0, endTimeSeconds = 26.0))
+        val interludes = listOf(LyricInterlude(9.0, 12.0))
+        assertTrue(computeInterludeUiState(7.0, sung, 0, 0, false, "line").isInterlude)
+        assertFalse(computeInterludeUiState(7.0, sung, 0, 0, false, "line", interludes).isInterlude)
+        val exact = computeInterludeUiState(9.0, sung, 0, 0, false, "line", interludes)
+        assertTrue(exact.isInterlude)
+        assertEquals(9.0, exact.window.startSeconds!!, 0.0)
+        assertEquals(12.0, exact.window.endSeconds!!, 0.0)
+        assertFalse(computeInterludeUiState(12.0, sung, 0, 0, false, "line", interludes).isInterlude)
+
+        lyrics = LyricState(songId = song.id, status = LyricStatus.READY, lines = sung,
+            activeLyricIndex = 0, syncMode = "line", interludes = interludes)
+        var positionMs by mutableStateOf(7000L)
+        rule.mainClock.autoAdvance = false
+        rule.setContent { FlareTuneTheme {
+            NowPlayingScreen(
+                state = PlaybackSnapshot(current, listOf(current), 0, false, positionMs = positionMs, durationMs = 180000),
+                lyricState = lyrics, translationEnabled = false, actions = actions,
+                imageLoader = null, onClose = {}, onQueue = {},
+            )
+        } }
+        settle()
+        rule.onNodeWithTag("player_interlude_dots").assertDoesNotExist()
+        rule.runOnIdle { positionMs = 9900L }
+        settle()
+        rule.onNodeWithTag("player_interlude_dots").assertIsDisplayed()
+        rule.runOnIdle { positionMs = 12000L }
+        settle()
+        rule.onNodeWithTag("player_interlude_dots").assertDoesNotExist()
+    }
+
     @Test fun interludeDotsFollowWebTimingContractAndSeekToStageOnTap() {
         val gapLines = listOf(
             LyricLine(
@@ -536,7 +608,11 @@ class PlayerLyricsMotionTest {
             staggerEnabled = true,
         )
         assertEquals(600f * 0.35f, solved[3].y + solved[3].height / 2f, 0.01f)
+        assertEquals("Lines at or above anchor must have zero stagger delay", 0f, solved[0].delaySeconds, 1e-4f)
+        assertEquals("Lines at or above anchor must have zero stagger delay", 0f, solved[2].delaySeconds, 1e-4f)
+        assertEquals("Active anchor line must move with zero stagger delay", 0f, solved[3].delaySeconds, 1e-4f)
         assertTrue("Lines with y >= 0 stagger smoothly and decay past anchor", solved[4].delaySeconds > solved[3].delaySeconds)
+        assertTrue("Downstream stagger must stay capped at 360ms", solved.last().delaySeconds <= 0.3601f)
         val limits = computeLyricsScrollLimits(solverItems, containerHeight = 600f, alignOffset = 3, lineSpacing = 20f)
         assertTrue("Can scroll up to first line (min <= 0) and down to last line (max >= 0)", limits.min < 0f && limits.max > 0f)
     }
@@ -714,14 +790,26 @@ class PlayerLyricsMotionTest {
         assertEquals(1f, midLeft, 0.001f)
         assertEquals(1f, midRight, 0.001f)
 
-        val (gapLeft, gapRight) = computeMarqueeEdgeFadeStrengths(
+        val gapRight = computeMarqueeEdgeFadeStrengths(
             scrollOffsetPx = 450f,
             textWidthPx = 420f,
             leftFadePx = 16f,
             rightFadePx = 32f,
         )
-        assertEquals(0f, gapLeft, 0.001f)
-        assertEquals(1f, gapRight, 0.001f)
+        assertEquals(0f, gapRight.first, 0.001f)
+        assertEquals(1f, gapRight.second, 0.001f)
+    }
+    @Test fun wideMiniPlayerToneSamplesRightEdgeInLtrAndLeftEdgeInRtl() {
+        val bmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        // Left half bright red, right half bright blue so LTR and RTL edge sampling diverge clearly.
+        canvas.drawRect(0f, 0f, 32f, 64f, android.graphics.Paint().apply { color = 0xFFD93838.toInt() })
+        canvas.drawRect(32f, 0f, 64f, 64f, android.graphics.Paint().apply { color = 0xFF2E6BD9.toInt() })
+
+        val ltrTone = sampleWideMiniPlayerTone(bmp, isRtl = false)!!
+        val rtlTone = sampleWideMiniPlayerTone(bmp, isRtl = true)!!
+        assertTrue("LTR tone must favor right blue edge ($ltrTone)", ltrTone.blue > ltrTone.red)
+        assertTrue("RTL tone must favor left red edge ($rtlTone)", rtlTone.red > rtlTone.blue)
     }
     private fun screenshot(name: String) {
         settle(800)

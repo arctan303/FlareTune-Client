@@ -10,11 +10,18 @@ import com.arcinks.flaretune.data.AppLanguage
 import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.data.AppUpdateError
 import com.arcinks.flaretune.data.AppUpdateRelease
+import com.arcinks.flaretune.data.ApiFailure
+import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.PlayedCollectionType
 import com.arcinks.flaretune.data.SearchEntity
 import com.arcinks.flaretune.data.SavedAccountSummary
+import com.arcinks.flaretune.offline.OfflineDownloadEstimate
+import com.arcinks.flaretune.offline.OfflineLibraryState
+import com.arcinks.flaretune.playback.AudioPlaybackSettings
 import com.arcinks.flaretune.playback.SleepTimerState
+import com.arcinks.flaretune.playback.SpeakerPlaybackController
+import com.arcinks.flaretune.playback.isPendingMedia
 import kotlinx.coroutines.flow.StateFlow
 
 enum class AppUpdateStatus {
@@ -28,6 +35,14 @@ enum class AppUpdateStatus {
     INSTALL_PERMISSION_REQUIRED,
     FAILED,
 }
+
+data class LyricCandidateSession(
+    val songId: String,
+    val query: LyricSearchQuery,
+    val workspace: LyricWorkspace,
+    val results: LyricCandidateSearchResult,
+    internal val ownerGeneration: Long,
+)
 
 data class AppUpdateState(
     val currentVersion: String = "",
@@ -59,7 +74,6 @@ data class PlaybackSnapshot(
     val shuffle: Boolean = false,
     val repeatMode: Int = 0,
     val failed: Boolean = false,
-    val volume: Float = 1f,
     val previousQueueIndex: Int? = null,
     val nextQueueIndex: Int? = null,
 )
@@ -111,6 +125,7 @@ data class ClientUiState(
     val playlistsNotice: ClientNotice? = null,
     val selectedPlaylist: PlaylistSummary? = null,
     val playlistSongs: List<Song> = emptyList(),
+    val playlistFromCache: Boolean = false,
     val playlistLoading: Boolean = false,
     val playlistNotice: ClientNotice? = null,
     val favoriteSongs: List<Song> = emptyList(),
@@ -127,6 +142,9 @@ data class ClientUiState(
     val favoriteSongIds: Set<String> = emptySet(),
     val selectedPlaylistEntries: List<PlaylistSong> = emptyList(),
     val playlistShelf: PlaylistShelf? = null,
+    val personalLibrary: PersonalLibrary? = null,
+    val personalLibraryNotice: ClientNotice? = null,
+    val libraryItemMutationRef: LibraryItemRef? = null,
     val libraryMutationBusy: Boolean = false,
     val libraryMutationNotice: ClientNotice? = null,
     val libraryMutationConflict: Boolean = false,
@@ -151,25 +169,31 @@ data class ClientUiState(
     val artistHasMore: Boolean = false,
     val artistNotice: ClientNotice? = null,
     val playStats: PlayStats? = null,
+    val homePlayStats: PlayStats? = null,
     val statsLoading: Boolean = false,
     val statsNotice: ClientNotice? = null,
     val languageCounts: Map<String, Int> = emptyMap(),
     val playHistoryPlayedAt: Map<String, Long> = emptyMap(),
     val songSort: String = "desc",
     val searchAlbums: List<Album> = emptyList(),
+    val searchPlaylists: List<PlaylistSummary> = emptyList(),
     val albumSearchQuery: String = "",
     val albumSearchLoading: Boolean = false,
     val albumSearchLoadingMore: Boolean = false,
     val albumSearchHasMore: Boolean = false,
     val albumSearchNotice: ClientNotice? = null,
     val artistAlbums: List<Album> = emptyList(),
+    val artistAliases: List<Artist> = emptyList(),
+    val artistLinks: Map<String, String> = emptyMap(),
     val artistAlbumsLoading: Boolean = false,
     val artistAlbumsLoadingMore: Boolean = false,
     val artistAlbumsHasMore: Boolean = false,
     val artistAlbumsNotice: ClientNotice? = null,
     val discoverySongs: List<Song> = emptyList(),
     val homeLibrarySongs: List<Song> = emptyList(),
+    val homeLibraryNotice: ClientNotice? = null,
     val homeLibraryLoading: Boolean = false,
+    val homeHydrating: Boolean = false,
     val playlistSortMode: PlaylistSortMode = PlaylistSortMode.CUSTOM,
     val playlistSongSort: PlaylistSongSortMode = PlaylistSongSortMode.DEFAULT,
     val continueListeningSongs: List<Song> = emptyList(),
@@ -187,16 +211,29 @@ data class ClientUiState(
     val playedCollections: List<PlayedCollection> = emptyList(),
     val queueSnapshots: List<QueueSnapshot> = emptyList(),
     val playbackFeedback: PlaybackFeedbackEvent? = null,
+    val libraryRefreshing: Boolean = false,
+    val libraryRefreshFeedback: LibraryRefreshFeedback? = null,
     val connectStep: ConnectStep = ConnectStep.INSTANCE,
     val googleStatusProbeFailed: Boolean = false,
     val googleLoginEnabled: Boolean = false,
     val googleNativeLoginEnabled: Boolean = false,
     val googleAuthLaunchUrl: String? = null,
     val appUpdate: AppUpdateState = AppUpdateState(),
+    val offline: OfflineLibraryState = OfflineLibraryState(),
+    val audioSettings: AudioPlaybackSettings = AudioPlaybackSettings(),
+    val downloadPrompt: DownloadPrompt? = null,
+    val offlineNotice: ClientNotice? = null,
+    val audioSettingsNotice: ClientNotice? = null,
+    val crashLogNotice: ClientNotice? = null,
+    val crashLogAvailable: Boolean = false,
 
 ) {
     val activeLyricIndex: Int get() = lyricState.activeLyricIndex
+    internal val queueNeedsNetwork: Boolean get() = !offline.connected && playback.queue.any { it.isPendingMedia() }
 }
+
+internal fun ClientNotice?.browseNotice(): ClientNotice? =
+    takeUnless { it == ClientNotice.NETWORK || it == ClientNotice.NOT_READY }
 
 enum class PlaylistSortMode { CUSTOM, RECENTLY_UPDATED, NAME, TRACK_COUNT }
 
@@ -210,13 +247,35 @@ enum class PlaybackFeedbackKind {
     QUEUE_RESTORED,
     QUEUE_RESTORED_PARTIAL,
     TRACK_UNAVAILABLE,
+    TRACK_SKIPPED,
+    FAVORITE_NEEDS_NETWORK,
+    NETWORK_REQUIRED,
     QUEUE_RESTORE_UNAVAILABLE,
+    SPEAKER_OUTPUT_STOP_FIRST,
 }
 
 data class PlaybackFeedbackEvent(
     val id: Long,
     val kind: PlaybackFeedbackKind,
     val omittedCount: Int = 0,
+)
+
+enum class LibraryRefreshSection { LOCAL, PLAYLISTS, CATALOG, DETAIL, LISTENING, OFFLINE_PLAYLISTS, OFFLINE_AUDIO }
+
+data class LibraryRefreshFeedback(val id: Long, val offline: Boolean, val failed: Set<LibraryRefreshSection>)
+
+sealed interface DownloadTarget {
+    data class Track(val song: Song) : DownloadTarget
+    data class Album(val album: com.arcinks.flaretune.model.Album) : DownloadTarget
+    data class Playlist(val playlist: PlaylistSummary) : DownloadTarget
+    data object Favorites : DownloadTarget
+}
+
+data class DownloadPrompt(
+    val id: Long,
+    val target: DownloadTarget,
+    val estimate: OfflineDownloadEstimate? = null,
+    val failed: Boolean = false,
 )
 
 data class VisitedArtist(
@@ -267,7 +326,6 @@ interface ClientActions {
     fun loadMoreAlbums()
     fun openAlbum(album: Album)
     fun closeAlbum()
-    fun setVolume(volume: Float)
     fun checkInstance(instanceUrl: String) {}
     fun editInstanceAddress() {}
     fun retryGoogleStatus() {}
@@ -276,10 +334,16 @@ interface ClientActions {
     fun reportGoogleAuthLaunchFailed() {}
     fun login(instanceUrl: String, username: String, password: String)
     fun changePassword(currentPassword: String, newPassword: String)
+    suspend fun canManageSiteSettings(): Boolean = false
+    suspend fun loadSiteSettings(): SiteSettingsStatus = throw ApiFailure(Failure.REQUEST)
+    suspend fun loadSpeakerSettings(): SpeakerSettingsStatus = throw ApiFailure(Failure.REQUEST)
+    suspend fun refreshSpeakerDevices(): SpeakerSettingsStatus = throw ApiFailure(Failure.REQUEST)
+    val speakerPlayback: SpeakerPlaybackController? get() = null
     fun beginAddAccount() {}
     fun cancelAddAccount() {}
     fun switchAccount(accountKey: String) {}
     fun removeSavedAccount(accountKey: String) {}
+    fun removeSavedAccount(accountKey: String, deleteDownloads: Boolean) = removeSavedAccount(accountKey)
     fun setSleepTimer(minutes: Int) {}
     fun setSleepTimerEndOfTrack() {}
     fun setSleepTimerFinishCurrentTrack(enabled: Boolean) {}
@@ -289,6 +353,19 @@ interface ClientActions {
     fun setAppLanguage(language: AppLanguage) {}
     fun setBluetoothLyricsMode(mode: BluetoothLyricsMode) {}
     fun clearImageCache() {}
+    fun requestDownload(target: DownloadTarget) {}
+    fun confirmDownload(requestId: Long, allowMobileOnce: Boolean) {}
+    fun dismissDownload(requestId: Long) {}
+    fun pauseDownload(songId: String) {}
+    fun retryDownload(songId: String, allowMobileOnce: Boolean = false) {}
+    fun cancelDownload(songId: String) {}
+    fun deleteDownload(songId: String) {}
+    fun retryOfflineLyrics() {}
+    fun setAudioCachePolicy(enabled: Boolean, limitBytes: Long) {}
+    fun clearAudioCache() {}
+    fun clearRetainedDownloads(storageKey: String) {}
+    fun setAudioSettings(settings: AudioPlaybackSettings) {}
+    fun exportCrashLogs() {}
     fun setIncludePrereleaseUpdates(enabled: Boolean) {}
     fun checkForAppUpdate() {}
     fun openAppUpdateDialog() {}
@@ -306,6 +383,7 @@ interface ClientActions {
     fun retrySearchArtists() {}
     fun retrySearchAlbums() {}
     fun selectTab(tab: LibraryTab)
+    fun prepareSongCatalog() {}
     fun refresh()
     fun refreshHome() = refresh()
     fun loadMore()
@@ -345,6 +423,9 @@ interface ClientActions {
     fun replacePlaylistOrder(songIds: List<String>) {}
     fun movePlaylistShelf(fromIndex: Int, toIndex: Int) {}
     fun replacePlaylistShelfOrder(ids: List<String>) {}
+    fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean) {}
+    fun replacePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long) {}
+    fun refreshPersonalLibrary() {}
     fun selectPlaylistSort(mode: PlaylistSortMode) {}
     fun selectPlaylistSongSort(mode: PlaylistSongSortMode) {}
     fun addFavorites(songs: List<Song>) {}
@@ -352,13 +433,20 @@ interface ClientActions {
     fun playSingleAsNext(song: Song, fromSearch: Boolean = false) {}
     fun setSecondaryOverlayActive(active: Boolean) {}
     fun dismissPlaybackFeedback(eventId: Long) {}
+    fun dismissLibraryRefreshFeedback(eventId: Long) {}
     fun playPlaylist(playlist: PlaylistSummary, shuffle: Boolean = false) {}
     fun enqueuePlaylist(playlist: PlaylistSummary) {}
+    fun playPlaylistSong(playlistId: String, song: Song) = playSong(song)
+    fun playPlaylistSongs(playlistId: String, songs: List<Song>, startIndex: Int = 0) = playSongs(songs, startIndex)
+    fun enqueuePlaylistSongs(playlistId: String, songs: List<Song>, next: Boolean = false) {
+        if (next) songs.singleOrNull()?.let(::playNext) else enqueue(songs)
+    }
     fun playNext(song: Song) {}
     fun playNextSongs(songs: List<Song>) {}
     fun enqueue(songs: List<Song>) {}
     fun clearQueue() {}
     fun removeHistory(songId: String) {}
+    fun removeHistorySongs(songIds: List<String>) { songIds.distinct().forEach(::removeHistory) }
     fun clearHistory() {}
     fun removeVisitedArtist(artistKey: String) {}
     fun clearVisitedArtists() {}
@@ -370,6 +458,9 @@ interface ClientActions {
     fun removeQueueSnapshot(snapshotId: String) {}
     fun clearQueueSnapshots() {}
     fun setPlaylistCover(playlist: PlaylistSummary, sourceUri: String) {}
+    fun setPlaylistCoverForOwner(playlist: PlaylistSummary, sourceUri: String, expectedOwner: String) {
+        setPlaylistCover(playlist, sourceUri)
+    }
     fun clearPlaylistCover(playlist: PlaylistSummary) {}
     fun searchPlaylistSongs(query: String) {}
     fun loadMorePlaylistSongs() {}
@@ -377,6 +468,11 @@ interface ClientActions {
     fun refreshArtists(query: String = "") {}
     fun loadMoreArtists() {}
     fun openArtist(artist: Artist) {}
+    suspend fun loadArtistPhoto(artistId: String): ArtistPhoto? = null
+    suspend fun loadArtistLinks(query: String): ArtistLinkIndex = error("Artist links unavailable")
+    suspend fun previewArtistLink(artistId: String): List<Song> = emptyList()
+    suspend fun saveArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex =
+        error("Artist links unavailable")
     fun closeArtist() {}
     fun loadMoreArtistSongs() {}
     fun refreshPlayStats() {}
@@ -408,7 +504,22 @@ interface ClientActions {
     fun toggleTranslation() {}
     fun setTranslationEnabled(enabled: Boolean) {}
     fun retryLyrics() {}
+    suspend fun refreshPublishedLyrics(song: Song): Boolean = throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)
+    suspend fun rescrapeLyrics(song: Song): Boolean = throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)
+    suspend fun searchLyricCandidates(song: Song, query: LyricSearchQuery): LyricCandidateSession =
+        throw ApiFailure(Failure.REQUEST)
+    suspend fun inspectLyricCandidates(
+        song: Song,
+        session: LyricCandidateSession,
+        candidates: List<LyricCandidate>,
+    ): Map<LyricCandidate, Result<LyricCandidatePreview>> = throw ApiFailure(Failure.REQUEST)
+    suspend fun applyLyricCandidate(song: Song, session: LyricCandidateSession, candidate: LyricCandidate): Boolean =
+        throw ApiFailure(Failure.REQUEST)
     fun requestLyricTranslation() {}
+    suspend fun loadLyricTimeline(song: Song): LyricTimeline =
+        throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)
+    suspend fun saveLyricTimeline(song: Song, deltaMs: Int, etag: String): LyricTimelineSave =
+        throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)
     fun refreshPlaylists() {}
     fun openPlaylist(playlist: PlaylistSummary) {}
     fun closePlaylist() {}

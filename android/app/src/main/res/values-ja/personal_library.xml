@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_mixed_personal_library">ライブラリ</string>
+    <string name="ft_personal_library_add">ライブラリに追加</string>
+    <string name="ft_personal_library_remove">ライブラリから削除</string>
+    <string name="ft_personal_library_recently_added">最近追加した項目</string>
+    <string name="ft_personal_library_empty">保存済みのアルバム、アーティスト、プレイリストはありません。</string>
+    <string name="ft_personal_library_drag_item">%1$s をドラッグして並べ替え</string>
+</resources>

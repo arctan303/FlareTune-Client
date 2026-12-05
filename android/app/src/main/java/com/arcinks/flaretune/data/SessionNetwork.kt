@@ -9,16 +9,29 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
+import java.text.SimpleDateFormat
+import java.util.Locale
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 const val SESSION_COOKIE_NAME = "__Host-ft_session"
+internal const val PLAYBACK_VERIFICATION_HEADER = "X-FlareTune-Android-Verify-Playback"
+internal const val D1_READ_QUOTA_EXCEEDED = "D1_READ_QUOTA_EXCEEDED"
+internal object OfflineReadyProbe
 
 class SessionCookieJar(private val address: InstanceAddress, saved: String? = null) : CookieJar {
     @Volatile var active: Boolean = true
         private set
-    private var cookie: Cookie? = saved?.let { Cookie.parse(address.url, it) }?.takeIf(::valid)
-    private fun valid(value: Cookie) = value.name == SESSION_COOKIE_NAME && value.secure && value.httpOnly &&
+    private val savedCredential = saved?.let { Cookie.parse(address.url, it) }?.takeIf(::wellFormed)
+    private var cookie: Cookie? = savedCredential?.takeIf(::valid)
+    private fun wellFormed(value: Cookie) = value.name == SESSION_COOKIE_NAME && value.secure && value.httpOnly &&
         value.hostOnly && value.domain == address.url.host && value.path == "/" &&
-        value.value.matches(Regex("[A-Za-z0-9_-]{43}")) && value.expiresAt > System.currentTimeMillis()
+        value.value.matches(Regex("[A-Za-z0-9_-]{43}"))
+    private fun valid(value: Cookie) = wellFormed(value) && value.expiresAt > System.currentTimeMillis()
+
+    @Synchronized fun savedCredentialExpired(): Boolean =
+        serialized() == null && savedCredential?.let { it.persistent && it.expiresAt <= System.currentTimeMillis() } == true
 
     @Synchronized override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         if (!active || !address.sameOrigin(url)) return
@@ -38,25 +51,91 @@ class SessionNetwork(
 ) {
     val jar = SessionCookieJar(address, savedCookie)
     val isActive get() = jar.active
+    private val verified = MutableStateFlow(true)
+    val onlineVerified = verified.asStateFlow()
+    @Volatile private var expectedAccount: String? = null
+
+    internal fun setOnlineVerified(value: Boolean) { verified.value = value }
+    internal fun bindAccount(accountId: String) { expectedAccount = accountId }
+
+    internal fun quotaRetryAfterMs(now: Long = System.currentTimeMillis()): Long? {
+        val until = quotaDeadlines[address.origin] ?: return null
+        return (until - now).takeIf { it > 0 } ?: run {
+            quotaDeadlines.remove(address.origin, until)
+            null
+        }
+    }
+
     private val common = baseClient.newBuilder()
         .dispatcher(Dispatcher()).connectionPool(ConnectionPool())
         .cookieJar(jar).connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             if (!isActive) throw ApiFailure(Failure.RETIRED)
-            if (!chain.request().url.isHttps) throw IOException("HTTPS required")
-            val response = chain.proceed(chain.request())
-            if (address.sameOrigin(response.request.url) &&
-                response.request.url.encodedPath !in setOf("/api/auth/login", "/api/auth/google/exchange", "/api/auth/google/status") &&
-                (response.code == 401 || (response.code == 409 &&
-                    isAccountChanged(response)))) {
-                onInvalidated(this)
+            val request = chain.request()
+            if (!request.url.isHttps) throw IOException("HTTPS required")
+            if (address.sameOrigin(request.url)) quotaRetryAfterMs()?.let {
+                throw ApiFailure(Failure.RATE_LIMITED, 503, D1_READ_QUOTA_EXCEEDED, retryAfterMs = it)
             }
-            response
+            val verification = address.sameOrigin(request.url) && (
+                (request.url.encodedPath == "/api/auth/session" && request.header("X-FlareTune-Offline-Device") != null) ||
+                    (request.url.encodedPath == "/api/instance/status" && request.tag(OfflineReadyProbe::class.java) != null)
+                )
+            if (!onlineVerified.value && !verification) throw ApiFailure(Failure.NETWORK)
+            val response = chain.proceed(request)
+            val sameOrigin = address.sameOrigin(response.request.url)
+            if (sameOrigin && response.code == 503 && responseErrorCode(response) == D1_READ_QUOTA_EXCEEDED) {
+                val now = System.currentTimeMillis()
+                val until = now + quotaRetryDelayMs(response.header("Retry-After"), now)
+                synchronized(quotaDeadlines) {
+                    quotaDeadlines[address.origin] = maxOf(quotaDeadlines[address.origin] ?: 0, until)
+                }
+            }
+            val markedMediaConflict = response.request.url.encodedPath.startsWith("/media/") &&
+                (expectedAccount != null || request.header("X-FlareTune-Expected-Account") != null) &&
+                response.header("X-FlareTune-Session-State") in setOf("account_changed", "ACCOUNT_MISMATCH")
+            val mismatchCode = if (sameOrigin && response.code == 409 && !markedMediaConflict) accountMismatchCode(response) else null
+            val identityChanged = sameOrigin && response.code == 409 &&
+                (markedMediaConflict || mismatchCode != null)
+            val rejectedPassword = sameOrigin && response.code == 401 &&
+                response.request.url.encodedPath == "/api/auth/change-password" &&
+                responseErrorCode(response) == "CURRENT_PASSWORD_INCORRECT"
+            val invalidSession = !verification && sameOrigin && !rejectedPassword &&
+                response.request.url.encodedPath !in setOf("/api/auth/login", "/api/auth/google/exchange", "/api/auth/google/status") &&
+                (response.code == 401 || identityChanged)
+            if (invalidSession) {
+                // Finish a verified API mismatch before cancellation can replace it with a transport error.
+                val apiMismatch = mismatchCode?.takeIf { request.tag(JsonApiRequest::class.java) != null }
+                    ?.let { ApiFailure(Failure.SESSION_EXPIRED, response.code, it) }
+                if (apiMismatch != null) response.close()
+                if (identityChanged) retire()
+                onInvalidated(this)
+                if (apiMismatch != null) throw apiMismatch
+            }
+            // The media recovery path trusts this marker only when our transport classifies the
+            // final response. Redirect targets and intermediary headers cannot grant it.
+            response.newBuilder().removeHeader(PLAYBACK_VERIFICATION_HEADER).apply {
+                if (invalidSession && response.code == 401 && request.tag(PlaybackRequest::class.java) != null) {
+                    header(PLAYBACK_VERIFICATION_HEADER, "1")
+                }
+            }.build()
+        }.addNetworkInterceptor { chain ->
+            val request = chain.request()
+            val account = expectedAccount
+            if (address.sameOrigin(request.url) && account != null && request.url.encodedPath.startsWith("/media/")) {
+                chain.proceed(request.newBuilder().header("X-FlareTune-Expected-Account", account).build())
+            } else if (!address.sameOrigin(request.url) && request.header("X-FlareTune-Expected-Account") != null) {
+                chain.proceed(request.newBuilder().removeHeader("X-FlareTune-Expected-Account").build())
+            } else chain.proceed(request)
         }.build()
     val apiClient: OkHttpClient = common.newBuilder().followRedirects(false).followSslRedirects(false).build()
-    val mediaClient: OkHttpClient = common.newBuilder().followRedirects(true).followSslRedirects(false).build()
+    val mediaClient: OkHttpClient = common.newBuilder().apply {
+        interceptors().add(0, okhttp3.Interceptor { chain ->
+            chain.proceed(chain.request().newBuilder().tag(PlaybackRequest::class.java, PlaybackRequest).build())
+        })
+    }.followRedirects(true).followSslRedirects(false).build()
     fun retire() {
         jar.retire()
+        setOnlineVerified(false)
         // Closing pooled TLS sockets writes close_notify; run off the caller thread so UI actions never trigger NetworkOnMainThreadException.
         try {
             common.dispatcher.executorService.execute {
@@ -67,9 +146,37 @@ class SessionNetwork(
             // Executor already shutting down; jar retirement has already invalidated this session.
         }
     }
+
+    private companion object {
+        val quotaDeadlines = ConcurrentHashMap<String, Long>()
+    }
 }
 
-private fun isAccountChanged(response: okhttp3.Response): Boolean = try {
+private object PlaybackRequest
+internal object JsonApiRequest
+
+private fun responseErrorCode(response: okhttp3.Response): String? = try {
+    val json = JSONObject(response.peekBody(4096).string())
+    (json.opt("error") as? String) ?: (json.opt("code") as? String)
+} catch (_: Exception) {
+    null
+}
+
+internal fun quotaRetryDelayMs(header: String?, now: Long): Long {
+    val maximum = 24 * 60 * 60_000L
+    val seconds = header?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
+    if (seconds != null) return (seconds.coerceAtMost(maximum / 1_000) * 1_000).coerceAtLeast(1_000)
+    val date = header?.takeIf { it.length <= 40 }?.let {
+        try {
+            SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply { isLenient = false }.parse(it)
+        } catch (_: java.text.ParseException) { null }
+    }
+    return date?.let { (it.time - now).coerceIn(1_000, maximum) } ?: 5 * 60_000L
+}
+
+private fun accountMismatchCode(response: okhttp3.Response): String? = try {
     val body = JSONObject(response.peekBody(4096).string())
-    body.opt("error") == "account_changed" || body.opt("code") == "account_changed"
-} catch (_: Exception) { false }
+    sequenceOf(body.opt("error"), body.opt("code"))
+        .filterIsInstance<String>()
+        .firstOrNull { it == "ACCOUNT_MISMATCH" || it == "account_changed" }
+} catch (_: Exception) { null }

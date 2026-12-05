@@ -149,6 +149,32 @@ class LibraryDialogsTest {
         rule.runOnIdle { assertEquals(listOf("p2", "p3", "p4", "p5", "p6"), selected) }
     }
 
+    @Test
+    @Config(qualifiers = "en-rUS-w390dp-h844dp-mdpi")
+    fun favoriteTargetAndItsResultUseLocalizedNameWithUnchangedIds() {
+        val rawName = "我的收藏"
+        val favorite = playlist("system-favorite").copy(name = rawName, kind = "favorite")
+        val personal = playlist("custom").copy(name = rawName)
+        var selected = emptyList<String>()
+        var results by mutableStateOf(emptyList<PlaylistTargetResult>())
+        rule.setContent {
+            FlareTuneTheme {
+                PlaylistTargetSheet(1, listOf(favorite, personal), false, null, false, { selected = it }, {}, {}, results)
+            }
+        }
+        rule.onNodeWithTag("playlist_target_${favorite.id}").assertTextContains("Liked songs").performClick()
+        rule.onNodeWithTag("playlist_target_${personal.id}").assertTextContains(rawName).performClick()
+        rule.onNodeWithTag("playlist_target_submit").performScrollTo().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf(favorite.id, personal.id), selected)
+            results = listOf(PlaylistTargetResult(favorite.id, "applied"), PlaylistTargetResult(personal.id, "applied"))
+        }
+        val favoriteMessage = rule.activity.getString(R.string.ft_library_target_applied, "Liked songs")
+        val personalMessage = rule.activity.getString(R.string.ft_library_target_applied, rawName)
+        rule.onNodeWithTag("playlist_target_result_${favorite.id}").assertTextEquals(favoriteMessage)
+        rule.onNodeWithTag("playlist_target_result_${personal.id}").assertTextEquals(personalMessage)
+    }
+
     @Test fun targetSelectionUsesTheRealFiftyTargetLimitAndRejectsInvalidSongCount() {
         var songCount by mutableIntStateOf(1)
         rule.setContent { FlareTuneTheme { PlaylistTargetSheet(songCount, playlists(2), false, null, false, {}, {}, {}) } }

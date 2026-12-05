@@ -183,9 +183,23 @@ class StringResourceParityTest {
             assertFalse("$key must not be translated", entry.translatable)
         }
         assertEquals(
-            "only brand and language names may be non-translatable",
-            names.keys + "app_name",
+            "only language names may be non-translatable",
+            names.keys,
             base.filterValues { !it.translatable }.keys,
         )
+    }
+
+    @Test
+    fun appNameIsLocalizedAcrossAllFiveLocales() {
+        val expected = mapOf(
+            baseDir to "FT Music",
+            "values-zh-rCN" to "FT 音乐",
+            "values-b+zh+Hant" to "FT 音樂",
+            "values-ja" to "FT 音楽",
+            "values-ko" to "FT 뮤직",
+        )
+        for ((dir, title) in expected) {
+            assertEquals("$dir app_name", title, read(dir)["app_name"]?.text?.trim())
+        }
     }
 }

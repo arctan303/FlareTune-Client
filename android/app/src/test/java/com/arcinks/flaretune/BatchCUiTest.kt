@@ -1,17 +1,27 @@
 package com.arcinks.flaretune
 
+import android.app.Activity
 import android.app.Application
+import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -26,6 +36,10 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.core.app.ActivityOptionsCompat
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import coil.ImageLoader
 import coil.decode.DataSource
 import coil.intercept.Interceptor
@@ -120,14 +134,11 @@ class BatchCUiTest {
         }
     }
 
-    @Test fun librarySortDropdownAndQuickShelfSortRespectDraftAndPersistence() {
+    @Test fun libraryHeaderOmitsSortDropdownAndQuickShelfSortRespectsDraftAndPersistence() {
         render(baseState(MainDestination.LIBRARY))
-        rule.onNodeWithTag("library_header_pills").performScrollToNode(hasTestTag("library_sort_button"))
-        rule.onNodeWithTag("library_sort_button").performClick()
-        rule.onNodeWithTag("library_sort_option_TRACK_COUNT").performClick()
-        rule.runOnIdle { assertEquals(PlaylistSortMode.TRACK_COUNT, actions.state.value.playlistSortMode) }
+        rule.onNodeWithTag("library_sort_button").assertDoesNotExist()
+        rule.onNodeWithTag("library_filter_all").assertIsDisplayed()
 
-        rule.onNodeWithTag("library_header_pills").performScrollToNode(hasTestTag("edit_shelf"))
         rule.onNodeWithTag("edit_shelf").performClick()
         rule.onNodeWithTag("shelf_order_save").assertIsNotEnabled()
         rule.onNodeWithTag("shelf_quick_name").performScrollTo().performClick()
@@ -149,7 +160,7 @@ class BatchCUiTest {
                 playlistSongs = entries.map { it.song },
             ),
         )
-        rule.onNodeWithTag("playlist_sort_button").performScrollTo().performClick()
+        rule.onNodeWithTag("playlist_sort_button").assertHeightIsAtLeast(48.dp).performClick()
         rule.onNodeWithTag("playlist_sort_option_TITLE").performClick()
         rule.onNodeWithTag("playlist_play").performScrollTo().performClick()
         rule.runOnIdle {
@@ -157,7 +168,16 @@ class BatchCUiTest {
             assertEquals(listOf("s2", "s3", "s1"), actions.playedList?.first?.map { it.id })
         }
 
-        rule.onNodeWithTag("playlist_edit_order").performScrollTo().performClick()
+        rule.onNodeWithTag("playlist_shuffle").performScrollTo().performClick()
+        rule.runOnIdle { assertEquals(commute.id to true, actions.playedPlaylist) }
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_add").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_menu_play").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_menu_shuffle").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_menu_enqueue").performClick()
+        rule.runOnIdle { assertEquals(commute.id, actions.enqueuedPlaylistId) }
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_order").performScrollTo().performClick()
         rule.onNodeWithTag("playlist_order_save").assertIsNotEnabled()
         rule.onNodeWithTag("playlist_order_quick_duration").performScrollTo().performClick()
         rule.runOnIdle { assertNull(actions.orderSaved) }
@@ -174,34 +194,56 @@ class BatchCUiTest {
                 playlistSongs = entries.map { it.song }.filter { it.canPlay },
             ),
         )
-        // Long press song row enters multi-select with s2 selected.
+        // Long press song row enters multi-select with s2 selected and replaces bottom navigation in-place.
+        rule.onNodeWithTag("nav_library").assertIsDisplayed()
         rule.onNodeWithTag("playlist_detail_tracks").performScrollToNode(hasTestTag("playlist_song_s2"))
         rule.onNodeWithTag("playlist_song_s2").performTouchInput { longClick() }
         rule.onNodeWithTag("playlist_multiselect_bar").assertIsDisplayed()
         rule.onNodeWithTag("batch_song_action_bar").assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_play").assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_enqueue").assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_playlist").assertIsDisplayed()
         rule.onNodeWithTag("batch_action_remove").assertIsDisplayed()
+        rule.onNodeWithTag("nav_home").assertDoesNotExist()
+        rule.onNodeWithTag("nav_discover").assertDoesNotExist()
+        rule.onNodeWithTag("nav_search").assertDoesNotExist()
+        rule.onNodeWithTag("nav_library").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_multiselect").assertDoesNotExist()
 
-        // System back exits multi-select WITHOUT closing the playlist detail.
+        // System back exits multi-select WITHOUT closing the playlist detail, and restores bottom navigation.
         rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
         rule.onNodeWithTag("playlist_multiselect_bar").assertDoesNotExist()
+        rule.onNodeWithTag("batch_song_action_bar").assertDoesNotExist()
+        rule.onNodeWithTag("nav_library").assertIsDisplayed()
         rule.runOnIdle { assertEquals("p-commute", actions.state.value.selectedPlaylist?.id) }
 
-        // Enter via button, select all, test batch favorite failure keeps selection until real success.
-        rule.onNodeWithTag("playlist_multiselect").performScrollTo().performClick()
+        // Enter via the detail menu and keep the selection if batch removal fails.
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_multiselect").performScrollTo().performClick()
         rule.onNodeWithTag("playlist_multiselect_select_all").performClick()
-        actions.failNextFavoriteBatch = true
-        rule.onNodeWithTag("batch_action_favorite").performClick()
+        actions.failNextRemoveBatch = true
+        rule.onNodeWithTag("batch_action_remove").performClick()
+        rule.onNodeWithTag("listening_confirm").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("playlist_multiselect_bar").assertIsDisplayed()
 
-        rule.onNodeWithTag("batch_action_favorite").performClick()
+        rule.onNodeWithTag("listening_confirm").performClick()
         rule.waitForIdle()
-        rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3", "s4"), actions.batchFavorited) }
+        rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3", "s4"), actions.removedPlaylistSongs) }
         rule.onNodeWithTag("playlist_multiselect_bar").assertDoesNotExist()
+        rule.onNodeWithTag("nav_library").assertIsDisplayed()
 
-        // [Minor-2]: Unplayable track s4 has short-click disabled when not multi-selecting,
-        // yet long-press still enters multi-select mode with s4 selected.
+        // Restore entries and verify unplayable track s4:
+        // short-click disabled normally, long-press enters multi-select, play/enqueue reports unavailable,
+        // add-to-playlist includes Favorites and cancels cleanly without exiting multi-select.
+        rule.runOnIdle {
+            actions.state.value = actions.state.value.copy(
+                selectedPlaylistEntries = entries,
+                playlistSongs = entries.map { it.song }.filter { it.canPlay },
+            )
+        }
+        rule.waitForIdle()
         rule.onNodeWithTag("playlist_detail_tracks").performScrollToNode(hasTestTag("playlist_song_s4"))
         rule.onNodeWithTag("playlist_detail_tracks").performTouchInput {
             swipeUp(startY = centerY, endY = top)
@@ -212,9 +254,14 @@ class BatchCUiTest {
         rule.onNodeWithTag("playlist_multiselect_bar").assertIsDisplayed()
         rule.onNodeWithTag("batch_song_action_bar").assertIsDisplayed()
 
-        // [Minor-3]: Canceling add-to-playlist sheet clears pending callback without spurious exit.
+        rule.onNodeWithTag("batch_action_play").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("action_feedback_toast").assertIsDisplayed()
+        rule.onNodeWithTag("playlist_multiselect_bar").assertIsDisplayed()
+
         rule.onNodeWithTag("batch_action_playlist").performClick()
         rule.onNodeWithTag("playlist_target_sheet").assertIsDisplayed()
+        rule.onNodeWithTag("playlist_target_fav-1").assertIsDisplayed()
         rule.onNodeWithTag("playlist_target_cancel").performClick()
         rule.onNodeWithTag("playlist_target_sheet").assertDoesNotExist()
         rule.runOnIdle {
@@ -222,55 +269,69 @@ class BatchCUiTest {
         }
         rule.waitForIdle()
         rule.onNodeWithTag("playlist_multiselect_bar").assertIsDisplayed()
-        rule.onNodeWithTag("batch_action_favorite").performClick()
+
+        // Selecting Favorites target + submitting adds track and exits multi-select.
+        rule.onNodeWithTag("batch_action_playlist").performClick()
+        rule.onNodeWithTag("playlist_target_fav-1").performScrollTo().performClick()
+        rule.onNodeWithTag("playlist_target_submit").performScrollTo().performClick()
         rule.waitForIdle()
-        rule.runOnIdle { assertEquals(listOf("s4"), actions.batchFavorited) }
+        rule.runOnIdle { assertEquals(listOf("fav-1") to listOf("s4"), actions.addedToPlaylists) }
         rule.onNodeWithTag("playlist_multiselect_bar").assertDoesNotExist()
 
-        // Favorite playlist must NOT show remove-from-playlist button.
+        // Favorite playlist shows 4 actions with Unfavorite in the remove slot and confirms before removing.
         rule.runOnIdle {
+            actions.removedPlaylistSongs = null
             actions.state.value = actions.state.value.copy(selectedPlaylist = favPlaylist)
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("playlist_multiselect").performScrollTo().performClick()
-        rule.onNodeWithTag("batch_action_remove").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_more_${favPlaylist.id}").performClick()
+        rule.onNodeWithTag("playlist_menu_multiselect").performScrollTo().performClick()
+        rule.onNodeWithTag("batch_action_play").assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_enqueue").assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_playlist").assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_remove").assertIsDisplayed()
+        rule.onNodeWithTag("playlist_multiselect_select_all").performClick()
+        rule.onNodeWithTag("batch_action_remove").performClick()
+        rule.onNodeWithTag("listening_confirm").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3", "s4"), actions.removedPlaylistSongs) }
+        rule.onNodeWithTag("playlist_multiselect_bar").assertDoesNotExist()
     }
 
     @Test fun batchFavoriteFailureShowsErrorAndKeepsSelectionAcrossSearchAllSongsAndAlbum() {
-        // 1. Search overview batch favorite failure
+        // 1. Search overview: 3 dock buttons (Play, Enqueue, To playlist), no Remove, Play dispatches playSongs.
         render(baseState(MainDestination.SEARCH).copy(query = "hour"))
         rule.onNodeWithTag("catalog_list").performScrollToNode(hasTestTag("search_overview_multiselect"))
         rule.onNodeWithTag("search_overview_multiselect").performClick()
+        rule.onNodeWithTag("batch_song_action_bar").assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_play").assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_enqueue").assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_playlist").assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_remove").assertDoesNotExist()
+        rule.onNodeWithTag("nav_search").assertDoesNotExist()
         rule.onNodeWithTag("search_multiselect_select_all").performClick()
-        actions.failNextFavoriteBatch = true
-        rule.onNodeWithTag("batch_action_favorite").performClick()
+        rule.onNodeWithTag("batch_action_play").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("action_feedback_toast").assertIsDisplayed()
-        rule.onNodeWithText("The request could not be completed. Try again.").assertIsDisplayed()
-        rule.onAllNodesWithText("Added to favorites").assertCountEquals(0)
-        rule.runOnIdle { assertNull(actions.state.value.libraryMutationNotice) }
-        rule.onNodeWithTag("search_multiselect_bar").assertIsDisplayed()
-        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3") to 0, actions.playedList?.let { it.first.map { s -> s.id } to it.second }) }
+        rule.onNodeWithTag("search_multiselect_bar").assertDoesNotExist()
+        rule.onNodeWithTag("nav_search").assertIsDisplayed()
 
-        // 2. All Songs batch favorite failure
+        // 2. Discover -> All Songs: 3 dock buttons, Enqueue appends to queue and restores nav.
         rule.onNodeWithTag("nav_discover").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("discover_feed").performScrollToNode(hasTestTag("discover_all_songs"))
         rule.onNodeWithTag("discover_all_songs").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("all_songs_multiselect").performClick()
+        rule.onNodeWithTag("batch_action_remove").assertDoesNotExist()
         rule.onNodeWithTag("all_songs_multiselect_select_all").performClick()
-        actions.failNextFavoriteBatch = true
-        rule.onNodeWithTag("batch_action_favorite").performClick()
+        rule.onNodeWithTag("batch_action_enqueue").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("action_feedback_toast").assertIsDisplayed()
-        rule.onNodeWithText("The request could not be completed. Try again.").assertIsDisplayed()
-        rule.onAllNodesWithText("Added to favorites").assertCountEquals(0)
-        rule.runOnIdle { assertNull(actions.state.value.libraryMutationNotice) }
-        rule.onNodeWithTag("all_songs_multiselect_bar").assertIsDisplayed()
+        rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3"), actions.enqueued) }
+        rule.onNodeWithTag("all_songs_multiselect_bar").assertDoesNotExist()
+        rule.onNodeWithTag("nav_discover").assertIsDisplayed()
 
-        // 3. Album detail batch favorite failure
+        // 3. Album detail: Add-to-playlist failure keeps multi-select active; back exits multi-select first.
         rule.runOnIdle {
             actions.state.value = actions.state.value.copy(
                 selectedAlbum = album,
@@ -278,16 +339,24 @@ class BatchCUiTest {
             )
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("album_multiselect").performScrollTo().performClick()
+        rule.onNodeWithTag("album_more_alb-1").performClick()
+        rule.onNodeWithTag("album_actions_sheet").assertIsDisplayed()
+        rule.onNodeWithTag("album_multiselect").performClick()
+        rule.onNodeWithTag("batch_action_remove").assertDoesNotExist()
         rule.onNodeWithTag("album_multiselect_select_all").performClick()
-        actions.failNextFavoriteBatch = true
-        rule.onNodeWithTag("batch_action_favorite").performClick()
+        actions.failNextPlaylistAdd = true
+        rule.onNodeWithTag("batch_action_playlist").performClick()
+        rule.onNodeWithTag("playlist_target_fav-1").performScrollTo().performClick()
+        rule.onNodeWithTag("playlist_target_submit").performScrollTo().performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("action_feedback_toast").assertIsDisplayed()
-        rule.onNodeWithText("The request could not be completed. Try again.").assertIsDisplayed()
-        rule.onAllNodesWithText("Added to favorites").assertCountEquals(0)
-        rule.runOnIdle { assertNull(actions.state.value.libraryMutationNotice) }
+        rule.onNodeWithTag("playlist_target_sheet").assertIsDisplayed()
+        rule.onNodeWithTag("playlist_target_cancel").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("album_multiselect_bar").assertIsDisplayed()
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("album_multiselect_bar").assertDoesNotExist()
+        rule.runOnIdle { assertEquals("alb-1", actions.state.value.selectedAlbum?.id) }
     }
 
     @Test fun searchAllSongsAndAlbumMultiSelectWithQuickActionsAndBackPriority() {
@@ -297,8 +366,8 @@ class BatchCUiTest {
         rule.onNodeWithTag("search_overview_multiselect").performClick()
         rule.onNodeWithTag("search_multiselect_bar").assertIsDisplayed()
         rule.onNodeWithTag("search_multiselect_select_all").performClick()
-        rule.onNodeWithTag("batch_action_play_next").performClick()
-        rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3"), actions.playedNextBatch) }
+        rule.onNodeWithTag("batch_action_enqueue").performClick()
+        rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3"), actions.enqueued) }
         rule.onNodeWithTag("search_multiselect_bar").assertDoesNotExist()
 
         // 2. Discover -> All Songs multi-select
@@ -310,8 +379,8 @@ class BatchCUiTest {
         rule.onNodeWithTag("all_songs_multiselect").performClick()
         rule.onNodeWithTag("all_songs_multiselect_bar").assertIsDisplayed()
         rule.onNodeWithTag("all_songs_multiselect_select_all").performClick()
-        rule.onNodeWithTag("batch_action_enqueue").performClick()
-        rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3"), actions.enqueued) }
+        rule.onNodeWithTag("batch_action_play").performClick()
+        rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3"), actions.playedList?.first?.map { it.id }) }
         rule.onNodeWithTag("all_songs_multiselect_bar").assertDoesNotExist()
 
         // 3. Album detail quick actions + multi-select + back priority
@@ -324,11 +393,14 @@ class BatchCUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("album_shuffle").performScrollTo().performClick()
         rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3"), actions.playedList?.first?.map { it.id }) }
-        rule.onNodeWithTag("album_enqueue").performScrollTo().assertExists()
-        rule.onNodeWithTag("album_add_to_playlist").performScrollTo().assertHeightIsAtLeast(48.dp)
-        rule.onNodeWithTag("album_multiselect").performScrollTo().performClick()
+        rule.onNodeWithTag("album_more_alb-1").performClick()
+        rule.onNodeWithTag("album_actions_sheet").assertIsDisplayed()
+        rule.onNodeWithTag("album_enqueue").assertExists()
+        rule.onNodeWithTag("album_add_to_playlist").assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("album_multiselect").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("album_multiselect_bar").assertIsDisplayed()
+        rule.onNodeWithTag("batch_song_action_bar").assertIsDisplayed()
         rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
         rule.onNodeWithTag("album_multiselect_bar").assertDoesNotExist()
@@ -374,12 +446,170 @@ class BatchCUiTest {
         rule.onAllNodesWithText("4", substring = true).assertCountEquals(0)
         rule.onNodeWithTag("browse_artist_The Slow Hours").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("artist_shuffle").assertExists()
+        rule.onNodeWithTag("artist_play").assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("artist_shuffle").assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("artist_more").assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("artist_add_to_playlist").assertDoesNotExist()
+        rule.onNodeWithTag("artist_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("artist_actions_sheet").assertIsDisplayed()
         rule.onNodeWithTag("artist_add_to_playlist").assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("artist_actions_close").performClick()
+        rule.waitForIdle()
         rule.onAllNodesWithText("4 songs", substring = true, ignoreCase = true).assertCountEquals(0)
         rule.onAllNodesWithText("2 albums", substring = true, ignoreCase = true).assertCountEquals(0)
         rule.onAllNodesWithText("4 首歌曲", substring = true).assertCountEquals(0)
         rule.onAllNodesWithText("2 张专辑", substring = true).assertCountEquals(0)
+    }
+
+    @Test fun playlistCoverPickerRestoresItsTargetAndDiscardsOtherAccountsAndCancelledResults() {
+        val state = mutableStateOf(baseState().copy(navigationIdentity = "owner-a"))
+        actions = BatchCTestActions(state, songs)
+        val owner = CoverPickerRegistryOwner()
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent {
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                FlareTuneTheme { ClientApp(state.value, actions) }
+            }
+        }
+        val chosen = "content://picker.fixture/chosen-cover"
+        openPlaylistCoverPicker()
+        restoration.emulateSavedInstanceStateRestore()
+        rule.runOnIdle { owner.respond(chosen) }
+        rule.runOnIdle { assertEquals(listOf(commute.id to chosen), actions.chosenCovers) }
+
+        openPlaylistCoverPicker()
+        rule.runOnIdle { state.value = state.value.copy(navigationIdentity = "owner-b") }
+        rule.waitForIdle()
+        rule.runOnIdle { state.value = state.value.copy(navigationIdentity = "owner-a") }
+        rule.runOnIdle { owner.respond("content://picker.fixture/old-cover") }
+        rule.runOnIdle { assertEquals(listOf(commute.id to chosen), actions.chosenCovers) }
+
+        openPlaylistCoverPicker()
+        val signedIn = state.value
+        rule.runOnIdle { state.value = ClientUiState(screen = ClientScreen.CONNECT) }
+        rule.waitForIdle()
+        rule.runOnIdle { state.value = signedIn }
+        rule.runOnIdle { owner.respond("content://picker.fixture/signed-out-cover") }
+        rule.runOnIdle { assertEquals(listOf(commute.id to chosen), actions.chosenCovers) }
+
+        openPlaylistCoverPicker()
+        rule.runOnIdle { owner.respond(null) }
+        rule.runOnIdle { assertEquals(listOf(commute.id to chosen), actions.chosenCovers) }
+        openPlaylistCoverPicker()
+        val replacement = "content://picker.fixture/replacement-cover"
+        rule.runOnIdle { owner.respond(replacement) }
+        rule.runOnIdle { assertEquals(listOf(commute.id to chosen, commute.id to replacement), actions.chosenCovers) }
+    }
+
+    @Test fun restoredCoverWaitsForTheAccountAndPlaylistWhenThePhotoArrivesFirst() {
+        checkCoverPickerAfterProcessRecreation(resultBeforeAccount = true)
+    }
+
+    @Test fun deliveredCoverSurvivesAnotherRecreationBeforeTheAccountAndPlaylistAreReady() {
+        checkCoverPickerAfterProcessRecreation(resultBeforeAccount = true, recreateAfterResult = true)
+    }
+
+    @Test fun losingTheProcessAfterDeliveryStillLetsTheAccountSelectANewCover() {
+        val signedIn = baseState().copy(navigationIdentity = "owner-a")
+        val state = mutableStateOf(signedIn)
+        val owner = CoverPickerRegistryOwner()
+        val originalScope = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        val newScope = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        var processScope: ViewModelStoreOwner = originalScope
+        actions = BatchCTestActions(state, songs)
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent {
+            val scope = remember { processScope }
+            CompositionLocalProvider(
+                LocalViewModelStoreOwner provides scope,
+                LocalActivityResultRegistryOwner provides owner,
+            ) { FlareTuneTheme { ClientApp(state.value, actions) } }
+        }
+        openPlaylistCoverPicker()
+        rule.runOnIdle { state.value = signedIn.copy(libraryMutationBusy = true) }
+        rule.runOnIdle { owner.respond("content://picker.fixture/lost-cover") }
+        rule.runOnIdle {
+            assertTrue(actions.chosenCovers.isEmpty())
+            originalScope.viewModelStore.clear()
+            processScope = newScope
+        }
+        restoration.emulateSavedInstanceStateRestore()
+        rule.runOnIdle { state.value = signedIn }
+        rule.runOnIdle { assertTrue(actions.chosenCovers.isEmpty()) }
+        openPlaylistCoverPicker()
+        val replacement = "content://picker.fixture/reselected-cover"
+        rule.runOnIdle { owner.respond(replacement) }
+        rule.runOnIdle {
+            assertEquals(listOf(commute.id to replacement), actions.chosenCovers)
+            newScope.viewModelStore.clear()
+        }
+    }
+
+    @Test fun restoredCoverWaitsForThePlaylistWhenTheAccountArrivesFirst() {
+        checkCoverPickerAfterProcessRecreation(resultBeforeAccount = false)
+    }
+
+    @Test fun restoredCoverIsDiscardedWhenAnotherAccountOwnsTheSamePlaylistId() {
+        checkCoverPickerAfterProcessRecreation(resultBeforeAccount = true, account = "owner-b")
+    }
+
+    private fun checkCoverPickerAfterProcessRecreation(
+        resultBeforeAccount: Boolean,
+        account: String = "owner-a",
+        recreateAfterResult: Boolean = false,
+    ) {
+        val signedIn = baseState().copy(navigationIdentity = "owner-a")
+        val state = mutableStateOf(signedIn)
+        val waitingForSession = mutableStateOf(true)
+        var recreateProcess = false
+        val restoring = ClientUiState()
+        actions = BatchCTestActions(state, songs)
+        val owner = CoverPickerRegistryOwner()
+        val restoration = StateRestorationTester(rule)
+        restoration.setContent {
+            val restarting = remember { recreateProcess }
+            CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
+                FlareTuneTheme {
+                    ClientApp(if (restarting && waitingForSession.value) restoring else state.value, actions)
+                }
+            }
+        }
+
+        openPlaylistCoverPicker()
+        rule.runOnIdle { recreateProcess = true }
+        restoration.emulateSavedInstanceStateRestore()
+        val chosen = "content://picker.fixture/restored-cover"
+        if (resultBeforeAccount) rule.runOnIdle { owner.respond(chosen) }
+        if (recreateAfterResult) restoration.emulateSavedInstanceStateRestore()
+        rule.runOnIdle {
+            assertTrue(actions.chosenCovers.isEmpty())
+            state.value = signedIn.copy(
+                navigationIdentity = account, selectedPlaylist = PlaylistSummary(commute.id, "", "playlist"),
+                playlistLoading = true, playlists = emptyList(),
+            )
+            waitingForSession.value = false
+        }
+        if (!resultBeforeAccount) rule.runOnIdle { owner.respond(chosen) }
+        rule.runOnIdle {
+            assertTrue(actions.chosenCovers.isEmpty())
+            state.value = signedIn.copy(navigationIdentity = account)
+        }
+        rule.runOnIdle {
+            if (account == "owner-a") assertEquals(listOf(commute.id to chosen), actions.chosenCovers)
+            else assertTrue(actions.chosenCovers.isEmpty())
+            state.value = signedIn
+        }
+        rule.runOnIdle {
+            assertEquals(if (account == "owner-a") 1 else 0, actions.chosenCovers.size)
+            assertEquals(if (account == "owner-a") listOf("owner-a") else emptyList<String>(), actions.coverOwners)
+        }
+    }
+
+    private fun openPlaylistCoverPicker() {
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_cover").performScrollTo().performClick()
+        rule.onNodeWithTag("playlist_actions_sheet").assertDoesNotExist()
     }
 
     @Test fun largeFontScale390dpMultiSelectBarAndButtonsDoNotClipOrShrinkTargets() {
@@ -392,14 +622,17 @@ class BatchCUiTest {
             ),
             fontScale = 2.0f,
         )
-        rule.onNodeWithTag("playlist_multiselect").performClick()
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_multiselect").performScrollTo().performClick()
         rule.onNodeWithTag("playlist_multiselect_bar").assertIsDisplayed()
         rule.onNodeWithTag("batch_song_action_bar").assertIsDisplayed()
-        rule.onNodeWithTag("batch_action_play_next").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
-        rule.onNodeWithTag("batch_action_favorite").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_play").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_enqueue").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_playlist").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_remove").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
 
-        // [Minor-4]: Scroll to the last item under fontScale=2.0f and verify dynamic bottom padding
-        // leaves the final song row completely clear of the wrapped BatchSongActionBar.
+        // Scroll to the last item under fontScale=2.0f and verify dock clearance
+        // leaves the final song row completely clear of the dock mini player and multi-select bar.
         rule.onNodeWithTag("playlist_detail_tracks").performScrollToNode(hasTestTag("playlist_song_s4"))
         repeat(2) {
             rule.onNodeWithTag("playlist_detail_tracks").performTouchInput { swipeUp() }
@@ -415,7 +648,7 @@ class BatchCUiTest {
 
     @Test
     @Config(qualifiers = "w840dp-h1000dp-mdpi")
-    fun tabletWideLayoutRendersPlaylistSortAndBatchActionBarWithoutClipping() {
+    fun tabletWideLayoutRendersSplitPaneAndReplacesLeftNavIslandWhileKeepingMiniPlayer() {
         val entries = songs.mapIndexed { i, s -> PlaylistSong(s, i) }
         render(
             baseState(MainDestination.LIBRARY).copy(
@@ -424,12 +657,61 @@ class BatchCUiTest {
                 playlistSongs = entries.map { it.song }.filter { it.canPlay },
             ),
         )
+        rule.onNodeWithTag("detail_split_left").assertIsDisplayed()
+        val leftBounds = rule.onNodeWithTag("detail_split_left").getUnclippedBoundsInRoot()
+        val listBounds = rule.onNodeWithTag("playlist_detail_tracks").getUnclippedBoundsInRoot()
+        val listWidth = listBounds.right - listBounds.left
+        assertTrue("Expected track list right of split left pane", listBounds.left >= leftBounds.right - 1.dp)
+        assertTrue("Expected track list bounded <= 722.dp (was $listWidth)", listWidth <= 722.dp)
+
         rule.onNodeWithTag("playlist_sort_button").assertIsDisplayed()
-        rule.onNodeWithTag("playlist_multiselect").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_multiselect").performScrollTo().performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("playlist_multiselect_bar").assertIsDisplayed()
         rule.onNodeWithTag("batch_song_action_bar").assertIsDisplayed()
-        rule.onNodeWithTag("batch_action_play_next").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+        rule.onNodeWithTag("mini_player").assertIsDisplayed()
+        rule.onNodeWithTag("nav_home").assertDoesNotExist()
+        rule.onNodeWithTag("nav_library").assertDoesNotExist()
+        rule.onNodeWithTag("batch_action_play").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_enqueue").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+        rule.onNodeWithTag("batch_action_playlist").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
         rule.onNodeWithTag("batch_action_remove").assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+
+        val barBounds = rule.onNodeWithTag("batch_song_action_bar").getUnclippedBoundsInRoot()
+        val miniBounds = rule.onNodeWithTag("mini_player").getUnclippedBoundsInRoot()
+        assertTrue("Expected batch dock bar left of mini player (${barBounds.right} <= ${miniBounds.left})", barBounds.right <= miniBounds.left + 1.dp)
+
+        rule.onNodeWithTag("playlist_multiselect_close").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("batch_song_action_bar").assertDoesNotExist()
+        rule.onNodeWithTag("nav_home").assertIsDisplayed()
+        rule.onNodeWithTag("nav_library").assertIsDisplayed()
+    }
+}
+
+private class CoverPickerRegistryOwner : ActivityResultRegistryOwner {
+    private var launchedRequestCode: Int? = null
+    override val activityResultRegistry = object : ActivityResultRegistry() {
+        override fun <I, O> onLaunch(
+            requestCode: Int,
+            contract: ActivityResultContract<I, O>,
+            input: I,
+            options: ActivityOptionsCompat?,
+        ) {
+            check(launchedRequestCode == null)
+            launchedRequestCode = requestCode
+        }
+    }
+
+    fun respond(uri: String?) {
+        val requestCode = checkNotNull(launchedRequestCode)
+        launchedRequestCode = null
+        assertTrue(activityResultRegistry.dispatchResult(
+            requestCode,
+            if (uri == null) Activity.RESULT_CANCELED else Activity.RESULT_OK,
+            uri?.let { Intent().setData(Uri.parse(it)) },
+        ))
     }
 }
 
@@ -439,12 +721,20 @@ private class BatchCTestActions(
 ) : ClientActions {
     var insertedNext: Song? = null
     var playedList: Pair<List<Song>, Int>? = null
+    var playedPlaylist: Pair<String, Boolean>? = null
+    var enqueuedPlaylistId: String? = null
     var playedNextBatch: List<String>? = null
     var enqueued: List<String>? = null
     var shelfSaved: List<String>? = null
     var orderSaved: List<String>? = null
     var batchFavorited: List<String>? = null
+    var removedPlaylistSongs: List<String>? = null
+    var addedToPlaylists: Pair<List<String>, List<String>>? = null
+    val chosenCovers = mutableListOf<Pair<String, String>>()
+    val coverOwners = mutableListOf<String>()
     var failNextFavoriteBatch = false
+    var failNextRemoveBatch = false
+    var failNextPlaylistAdd = false
 
     private fun bumpMutation(update: (ClientUiState) -> ClientUiState = { it }) {
         state.value = update(state.value).copy(
@@ -462,7 +752,6 @@ private class BatchCTestActions(
     override fun refresh() {}
     override fun loadMore() {}
     override fun loadMoreAlbums() {}
-    override fun setVolume(volume: Float) {}
     override fun playSong(song: Song) {}
     override fun togglePlay() {}
     override fun next() {}
@@ -479,6 +768,12 @@ private class BatchCTestActions(
 
     override fun selectPlaylistSongSort(mode: PlaylistSongSortMode) {
         state.value = state.value.copy(playlistSongSort = mode)
+    }
+
+    override fun setPlaylistCoverForOwner(playlist: PlaylistSummary, sourceUri: String, expectedOwner: String) {
+        chosenCovers += playlist.id to sourceUri
+        coverOwners += expectedOwner
+        bumpMutation()
     }
 
     override fun replacePlaylistShelfOrder(ids: List<String>) {
@@ -515,8 +810,36 @@ private class BatchCTestActions(
     override fun closeAlbum() { state.value = state.value.copy(selectedAlbum = null) }
     override fun playSingleAsNext(song: Song, fromSearch: Boolean) { insertedNext = song }
     override fun playSongs(songs: List<Song>, startIndex: Int, shuffle: Boolean) { playedList = songs to startIndex }
+    override fun playPlaylist(playlist: PlaylistSummary, shuffle: Boolean) { playedPlaylist = playlist.id to shuffle }
+    override fun enqueuePlaylist(playlist: PlaylistSummary) { enqueuedPlaylistId = playlist.id }
     override fun playNextSongs(songs: List<Song>) { playedNextBatch = songs.map { it.id } }
     override fun enqueue(songs: List<Song>) { enqueued = songs.map { it.id } }
+
+    override fun addPlaylistSongs(playlistIds: List<String>, songIds: List<String>) {
+        if (failNextPlaylistAdd) {
+            failNextPlaylistAdd = false
+            state.value = state.value.copy(libraryMutationNotice = ClientNotice.REQUEST_FAILED)
+            return
+        }
+        addedToPlaylists = playlistIds to songIds
+        bumpMutation()
+    }
+
+    override fun removePlaylistSongs(songIds: List<String>) {
+        if (failNextRemoveBatch) {
+            failNextRemoveBatch = false
+            state.value = state.value.copy(libraryMutationNotice = ClientNotice.REQUEST_FAILED)
+            return
+        }
+        removedPlaylistSongs = songIds
+        bumpMutation { cur ->
+            val drop = songIds.toSet()
+            cur.copy(
+                selectedPlaylistEntries = cur.selectedPlaylistEntries.filterNot { it.song.id in drop },
+                favoriteSongIds = if (cur.selectedPlaylist?.kind == "favorite") cur.favoriteSongIds - drop else cur.favoriteSongIds,
+            )
+        }
+    }
 
     override fun addFavorites(songs: List<Song>) {
         if (failNextFavoriteBatch) {

@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
@@ -12,6 +13,7 @@ import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.text.format.Formatter
+import android.view.WindowManager
 import android.widget.Toast
 import com.arcinks.flaretune.BuildConfig
 import androidx.activity.compose.BackHandler
@@ -19,9 +21,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -29,6 +36,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,9 +53,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -76,11 +86,13 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -89,8 +101,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -109,8 +123,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.graphics.createBitmap
+import androidx.core.os.ConfigurationCompat
 import coil.ImageLoader
-import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.arcinks.flaretune.R
@@ -158,6 +173,7 @@ internal fun AccountAvatarBadge(
     } else {
         MaterialTheme.colorScheme.primary
     }
+    var imageLoaded by remember(avatarUrl, loader) { mutableStateOf(false) }
     Box(
         modifier
             .size(size)
@@ -165,19 +181,24 @@ internal fun AccountAvatarBadge(
             .background(bgColor),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = initial,
-            style = textStyle,
-            fontWeight = FontWeight.Bold,
-            color = fgColor,
-        )
-        if (loader != null && !avatarUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = avatarUrl,
+        if (!imageLoaded) {
+            Text(
+                text = initial,
+                style = textStyle,
+                fontWeight = FontWeight.Bold,
+                color = fgColor,
+            )
+        }
+        val avatarRequest = rememberCoverImageRequest(avatarUrl, loader, size)
+        if (loader != null && avatarRequest != null) {
+            SessionArtwork(
+                model = avatarRequest,
                 imageLoader = loader,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+                onSuccess = { imageLoaded = true },
+                onError = { imageLoaded = false },
             )
         }
     }
@@ -255,10 +276,9 @@ internal fun SpotifyAccountDrawer(
     modifier: Modifier = Modifier,
 ) {
     val dark = isFlareDarkTheme()
-    val containerColor = if (dark) Color(0xFF1F1F1F) else MaterialTheme.colorScheme.surfaceContainer
-    val dividerColor = if (dark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val containerColor = MaterialTheme.colorScheme.surfaceContainer
+    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
     val drawerShape = if (tabletMode) RoundedCornerShape(18.dp) else RoundedCornerShape(0.dp)
-    val sleepSubtitle = rememberLiveSleepTimerSubtitle()
 
     val accountName = state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
     val activeSummary = state.savedAccounts.firstOrNull { it.active }
@@ -359,11 +379,13 @@ internal fun SpotifyAccountDrawer(
                 }
             }
 
+            val addAccountEnabled = !state.busy
+            val addAccountAlpha = if (addAccountEnabled) 1f else 0.42f
             Row(
                 Modifier
                     .fillMaxWidth()
                     .heightIn(min = 52.dp)
-                    .clickable(enabled = !state.busy, role = Role.Button) {
+                    .clickable(enabled = addAccountEnabled, role = Role.Button) {
                         onClose()
                         actions.beginAddAccount()
                     }
@@ -374,14 +396,14 @@ internal fun SpotifyAccountDrawer(
                 Box(
                     Modifier
                         .size(32.dp)
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape),
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f * addAccountAlpha), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         ClientIcons.Plus,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = addAccountAlpha),
                     )
                 }
                 Spacer(Modifier.width(14.dp))
@@ -389,6 +411,7 @@ internal fun SpotifyAccountDrawer(
                     stringResource(R.string.ft_add_account),
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = addAccountAlpha),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -415,11 +438,7 @@ internal fun SpotifyAccountDrawer(
                     onOpenHistory()
                 },
             )
-            DrawerMenuItem(
-                icon = ClientIcons.SleepTimer,
-                label = stringResource(R.string.ft_drawer_sleep_timer),
-                subtitle = sleepSubtitle,
-                tag = "drawer_sleep_timer",
+            DrawerSleepTimerMenuItem(
                 onClick = {
                     onClose()
                     onOpenSleepTimer()
@@ -427,8 +446,9 @@ internal fun SpotifyAccountDrawer(
             )
             DrawerMenuItem(
                 icon = ClientIcons.Refresh,
-                label = stringResource(R.string.ft_refresh),
+                label = stringResource(if (state.libraryRefreshing) R.string.ft_library_refresh_running else R.string.ft_refresh),
                 tag = "account_refresh",
+                enabled = !state.libraryRefreshing,
                 onClick = {
                     onClose()
                     actions.refresh()
@@ -448,6 +468,34 @@ internal fun SpotifyAccountDrawer(
 }
 
 @Composable
+private fun DrawerSleepTimerMenuItem(
+    onClick: () -> Unit,
+) {
+    val sleepSubtitle = rememberLiveSleepTimerSubtitle()
+    DrawerMenuItem(
+        icon = ClientIcons.SleepTimer,
+        label = stringResource(R.string.ft_drawer_sleep_timer),
+        subtitle = sleepSubtitle,
+        tag = "drawer_sleep_timer",
+        onClick = onClick,
+    )
+}
+
+@Composable
+private fun SettingsSleepTimerRow(
+    onClick: () -> Unit,
+) {
+    val sleepSubtitle = rememberLiveSleepTimerSubtitle()
+    SettingsActionRow(
+        icon = ClientIcons.SleepTimer,
+        title = stringResource(R.string.ft_drawer_sleep_timer),
+        subtitle = sleepSubtitle ?: stringResource(R.string.ft_settings_sleep_fade_note),
+        tag = "settings_sleep_timer",
+        onClick = onClick,
+    )
+}
+
+@Composable
 private fun DrawerSavedAccountRow(
     account: SavedAccountSummary,
     enabled: Boolean,
@@ -458,6 +506,7 @@ private fun DrawerSavedAccountRow(
         val host = formatAccountOriginHost(account.origin)
         if (host.isNotBlank()) "@${account.username} · $host" else "@${account.username}"
     }
+    val rowAlpha = if (enabled) 1f else 0.42f
     Row(
         Modifier
             .fillMaxWidth()
@@ -473,6 +522,7 @@ private fun DrawerSavedAccountRow(
             size = 32.dp,
             filled = false,
             textStyle = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.graphicsLayer { alpha = rowAlpha },
         )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -480,13 +530,14 @@ private fun DrawerSavedAccountRow(
                 label,
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 meta,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = rowAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -496,7 +547,7 @@ private fun DrawerSavedAccountRow(
             Text(
                 stringResource(R.string.ft_account_reauth_required),
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.error,
+                color = MaterialTheme.colorScheme.error.copy(alpha = rowAlpha),
                 maxLines = 1,
             )
         }
@@ -509,13 +560,15 @@ private fun DrawerMenuItem(
     label: String,
     subtitle: String? = null,
     tag: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
+    val rowAlpha = if (enabled) 1f else 0.42f
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 12.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
@@ -524,7 +577,7 @@ private fun DrawerMenuItem(
             icon,
             contentDescription = null,
             modifier = Modifier.size(22.dp),
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
         )
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
@@ -532,7 +585,7 @@ private fun DrawerMenuItem(
                 label,
                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
                 fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -541,7 +594,7 @@ private fun DrawerMenuItem(
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = rowAlpha),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -610,7 +663,11 @@ internal fun SleepTimerSheet(
                 tag = "sleep_timer_custom",
                 onClick = { customOpen = !customOpen },
             )
-            if (customOpen) {
+            AnimatedVisibility(
+                visible = customOpen,
+                enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+                exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+            ) {
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -695,27 +752,33 @@ internal fun SleepTimerSheet(
                 )
             }
 
-            if (sleepState.mode != SleepTimerMode.OFF) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(role = Role.Button) {
-                            actions.cancelSleepTimer()
-                            dismissSheet()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 12.dp)
-                        .testTag("sleep_timer_off"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        stringResource(R.string.ft_sleep_timer_turn_off),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error,
-                    )
+            AnimatedVisibility(
+                visible = sleepState.mode != SleepTimerMode.OFF,
+                enter = expandVertically(FlareMotion.standardTween()) + fadeIn(FlareMotion.fastTween()),
+                exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
+            ) {
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(role = Role.Button) {
+                                actions.cancelSleepTimer()
+                                dismissSheet()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .testTag("sleep_timer_off"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(R.string.ft_sleep_timer_turn_off),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                 }
             }
         }
@@ -761,14 +824,22 @@ private fun SleepTimerOptionRow(
     tag: String,
     onClick: () -> Unit,
 ) {
+    val optionBg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+        animationSpec = FlareMotion.fastTween(),
+        label = "sleep_option_bg",
+    )
+    val optionFg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        animationSpec = FlareMotion.fastTween(),
+        label = "sleep_option_fg",
+    )
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 50.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
-            )
+            .background(optionBg)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .testTag(tag),
@@ -778,7 +849,7 @@ private fun SleepTimerOptionRow(
             label,
             style = MaterialTheme.typography.bodyLarge,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            color = optionFg,
             modifier = Modifier.weight(1f),
         )
         if (selected) {
@@ -814,10 +885,11 @@ private fun rememberDockSafeBringIntoViewSpec(bottomInset: Dp): BringIntoViewSpe
 private enum class SettingsCategory {
     PROFILE_ACCOUNTS,
     GENERAL,
-    APPEARANCE,
     PLAYBACK,
+    CONNECTIONS,
     STORAGE,
     ABOUT,
+    SITE,
 }
 
 /**
@@ -832,13 +904,30 @@ internal fun SettingsScreen(
     bottomInset: Dp,
     onBack: () -> Unit,
     onOpenSleepTimer: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
+    startInStorage: Boolean = false,
 ) {
     val context = LocalContext.current
     val listeningInteractions = LocalListeningInteractions.current
-    var activeCategory by rememberSaveable { mutableStateOf<SettingsCategory?>(null) }
+    var activeCategory by rememberSaveable(state.navigationIdentity) {
+        mutableStateOf(if (startInStorage) SettingsCategory.STORAGE else null)
+    }
     var pendingRemove by remember { mutableStateOf<SavedAccountSummary?>(null) }
     var editingNickname by remember { mutableStateOf(false) }
+    var changingPassword by remember(state.navigationIdentity) { mutableStateOf(false) }
     var showAvatarViewer by remember { mutableStateOf(false) }
+    var siteAccess by remember(state.navigationIdentity) { mutableStateOf(false) }
+    val settingsActive = LocalSecondaryPageActive.current
+    val browserReturns = rememberSettingsResumeCount()
+    LaunchedEffect(actions, settingsActive, state.navigationIdentity, state.offline.connected, browserReturns) {
+        if (!settingsActive) return@LaunchedEffect
+        siteAccess = state.offline.connected && connectedSettingResult { actions.canManageSiteSettings() }.getOrDefault(false)
+        if (!siteAccess && activeCategory == SettingsCategory.SITE) activeCategory = null
+    }
+    val hideSite = {
+        siteAccess = false
+        if (activeCategory == SettingsCategory.SITE) activeCategory = null
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -850,7 +939,6 @@ internal fun SettingsScreen(
         avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
     val versionName = BuildConfig.VERSION_NAME.ifBlank { "FlareTune" }
-    val sleepSubtitle = rememberLiveSleepTimerSubtitle()
 
     BoxWithConstraints(
         Modifier
@@ -862,9 +950,10 @@ internal fun SettingsScreen(
         val effectiveDetailCategory = activeCategory ?: SettingsCategory.PROFILE_ACCOUNTS
 
         BackHandler(
-            enabled = !splitPane &&
+            enabled = LocalSecondaryPageActive.current && !splitPane &&
                 activeCategory != null &&
                 !editingNickname &&
+                !changingPassword &&
                 !showAvatarViewer &&
                 pendingRemove == null &&
                 !state.appUpdate.dialogVisible,
@@ -879,10 +968,11 @@ internal fun SettingsScreen(
                 null -> stringResource(R.string.ft_settings_title)
                 SettingsCategory.PROFILE_ACCOUNTS -> stringResource(R.string.ft_settings_section_accounts)
                 SettingsCategory.GENERAL -> stringResource(R.string.ft_settings_section_general)
-                SettingsCategory.APPEARANCE -> stringResource(R.string.ft_settings_section_appearance)
                 SettingsCategory.PLAYBACK -> stringResource(R.string.ft_settings_section_playback)
+                SettingsCategory.CONNECTIONS -> stringResource(R.string.ft_settings_section_connections)
                 SettingsCategory.STORAGE -> stringResource(R.string.ft_settings_section_storage)
                 SettingsCategory.ABOUT -> stringResource(R.string.ft_settings_section_about)
+                SettingsCategory.SITE -> stringResource(R.string.ft_settings_section_site)
             }
         }
 
@@ -910,13 +1000,19 @@ internal fun SettingsScreen(
                         Icon(ClientIcons.ChevronLeft, contentDescription = stringResource(R.string.ft_back))
                     }
                     Spacer(Modifier.width(4.dp))
-                    Text(
-                        headerTitle,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    AnimatedContent(
+                        targetState = headerTitle,
+                        transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                        label = "settings_header_title",
+                    ) { title ->
+                        Text(
+                            title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
@@ -947,6 +1043,7 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         selectedCategory = effectiveDetailCategory,
                                         showChevrons = false,
+                                        siteAccess = siteAccess,
                                         onSelectCategory = { activeCategory = it },
                                     )
                                 }
@@ -987,14 +1084,17 @@ internal fun SettingsScreen(
                                                 actions = actions,
                                                 listeningInteractions = listeningInteractions,
                                                 versionName = versionName,
-                                                sleepSubtitle = sleepSubtitle,
                                                 onOpenSleepTimer = onOpenSleepTimer,
+                                                onOpenDownloads = onOpenDownloads,
                                                 onShowAvatarViewer = { showAvatarViewer = true },
                                                 onEditNickname = {
                                                     actions.dismissProfileNotice()
                                                     editingNickname = true
                                                 },
                                                 onPendingRemove = { pendingRemove = it },
+                                                onChangePassword = { changingPassword = true },
+                                                siteAccess = siteAccess,
+                                                onSiteAccessDenied = hideSite,
                                             )
                                         }
                                     }
@@ -1002,9 +1102,17 @@ internal fun SettingsScreen(
                             }
                         }
                     } else {
+                        val density = LocalDensity.current
+                        val forwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
+                        val slideOffsetPx = with(density) { 52.dp.roundToPx() } * forwardSign
                         AnimatedContent(
                             targetState = activeCategory,
-                            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                            transitionSpec = {
+                                secondaryPageTransition(
+                                    forward = targetState != null,
+                                    offsetPx = slideOffsetPx,
+                                )
+                            },
                             contentAlignment = Alignment.TopCenter,
                             modifier = Modifier
                                 .widthIn(max = 600.dp)
@@ -1026,6 +1134,7 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         selectedCategory = null,
                                         showChevrons = true,
+                                        siteAccess = siteAccess,
                                         onSelectCategory = { activeCategory = it },
                                     )
                                 } else {
@@ -1036,14 +1145,17 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         listeningInteractions = listeningInteractions,
                                         versionName = versionName,
-                                        sleepSubtitle = sleepSubtitle,
                                         onOpenSleepTimer = onOpenSleepTimer,
+                                        onOpenDownloads = onOpenDownloads,
                                         onShowAvatarViewer = { showAvatarViewer = true },
                                         onEditNickname = {
                                             actions.dismissProfileNotice()
                                             editingNickname = true
                                         },
                                         onPendingRemove = { pendingRemove = it },
+                                        onChangePassword = { changingPassword = true },
+                                        siteAccess = siteAccess,
+                                        onSiteAccessDenied = hideSite,
                                     )
                                 }
                             }
@@ -1055,29 +1167,10 @@ internal fun SettingsScreen(
     }
 
     pendingRemove?.let { target ->
-        val display = target.displayName.ifBlank { target.username }
-        AlertDialog(
-            onDismissRequest = { pendingRemove = null },
-            title = { Text(stringResource(R.string.ft_remove_account_confirm)) },
-            text = { Text(stringResource(R.string.ft_remove_account_body, display)) },
-            dismissButton = {
-                TextButton(onClick = { pendingRemove = null }) {
-                    Text(stringResource(R.string.ft_cancel))
-                }
-            },
-                confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingRemove = null
-                        actions.removeSavedAccount(target.accountKey)
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.testTag("settings_confirm_remove_account"),
-                ) {
-                    Text(stringResource(R.string.ft_remove))
-                }
-            },
-        )
+        RemoveSavedAccountDialog(target, actions) { pendingRemove = null }
+    }
+    if (changingPassword) {
+        ChangeOwnPasswordDialog(state, actions) { changingPassword = false }
     }
 
     if (editingNickname) {
@@ -1118,7 +1211,6 @@ internal fun SettingsScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditNicknameDialog(
     initialValue: String,
@@ -1126,13 +1218,7 @@ private fun EditNicknameDialog(
     onSave: (String) -> Unit,
 ) {
     var draft by remember(initialValue) { mutableStateOf(initialValue) }
-    // Bound dialog width via BasicAlertDialog instead of AlertDialog's text-slot measurement
-    // so OutlinedTextField layout does not trigger repeated intrinsic remeasurement passes.
-    BasicAlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 24.dp),
-    ) {
+    FlareDialog(onDismissRequest = onDismiss) { dismiss ->
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1153,18 +1239,23 @@ private fun EditNicknameDialog(
                     singleLine = true,
                     label = { Text(stringResource(R.string.ft_profile_nickname_label)) },
                     supportingText = { Text(stringResource(R.string.ft_profile_nickname_hint)) },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { dismiss { onSave(draft.trim()) } }),
                     modifier = Modifier.fillMaxWidth().testTag("edit_nickname_input"),
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    TextButton(onClick = onDismiss) {
+                    TextButton(
+                        onClick = { dismiss(onDismiss) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text(stringResource(R.string.ft_cancel))
                     }
                     TextButton(
-                        onClick = { onSave(draft.trim()) },
-                        modifier = Modifier.testTag("edit_nickname_confirm"),
+                        onClick = { dismiss { onSave(draft.trim()) } },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("edit_nickname_confirm"),
                     ) {
                         Text(stringResource(R.string.ft_library_save))
                     }
@@ -1222,12 +1313,10 @@ private fun AppUpdateDialog(
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val currentVersion = state.currentVersion.ifBlank { fallbackVersionName }
+    val language = ConfigurationCompat.getLocales(LocalConfiguration.current)[0]?.language
+    val releaseNotes = remember(release.body, language) { release.notesFor(language) }
 
-    BasicAlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 24.dp),
-    ) {
+    FlareDialog(onDismissRequest = onDismiss) { dismissDialog ->
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1379,7 +1468,7 @@ private fun AppUpdateDialog(
                             color = MaterialTheme.colorScheme.error,
                             modifier = Modifier.testTag("app_update_error"),
                         )
-                    } else if (release.apkDownloadUrl.isNullOrBlank()) {
+                    } else if (release.supportsInAppDownload && release.apkDownloadUrl.isNullOrBlank()) {
                         Text(
                             text = stringResource(R.string.ft_update_no_apk_hint),
                             style = MaterialTheme.typography.bodySmall,
@@ -1394,7 +1483,7 @@ private fun AppUpdateDialog(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = release.body.ifBlank { stringResource(R.string.ft_update_notes_empty) },
+                            text = releaseNotes.ifBlank { stringResource(R.string.ft_update_notes_empty) },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("app_update_notes"),
@@ -1428,7 +1517,7 @@ private fun AppUpdateDialog(
                                 Text(stringResource(R.string.ft_update_action_grant_permission))
                             }
                         }
-                        !release.apkDownloadUrl.isNullOrBlank() -> {
+                        release.supportsInAppDownload && !release.apkDownloadUrl.isNullOrBlank() -> {
                             Button(
                                 onClick = onDownload,
                                 modifier = Modifier.fillMaxWidth().testTag("app_update_download_button"),
@@ -1463,7 +1552,7 @@ private fun AppUpdateDialog(
                             Spacer(Modifier.width(1.dp))
                         }
                         TextButton(
-                            onClick = onDismiss,
+                            onClick = { dismissDialog(onDismiss) },
                             modifier = Modifier.testTag("app_update_dismiss_button"),
                         ) {
                             Text(
@@ -1494,22 +1583,58 @@ private fun AvatarViewerDialog(
     val context = LocalContext.current
     val imageLoader = LocalAccountImageLoader.current
     val scope = rememberCoroutineScope()
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
     var saving by remember { mutableStateOf(false) }
+    var closing by remember { mutableStateOf(false) }
+    val enterAnim = remember { Animatable(0f) }
+    RegisterModalOverlay()
+    LaunchedEffect(Unit) {
+        enterAnim.animateTo(1f, FlareMotion.standardTween())
+    }
+    val dismissAnimated: () -> Unit = {
+        if (!closing) {
+            closing = true
+            scope.launch {
+                enterAnim.animateTo(0f, FlareMotion.fastTween())
+                latestOnDismiss()
+            }
+        }
+    }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismissAnimated,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        val dialogView = androidx.compose.ui.platform.LocalView.current
+        SideEffect {
+            (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.apply {
+                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setDimAmount(0f)
+                setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                if (attributes.width != WindowManager.LayoutParams.MATCH_PARENT ||
+                    attributes.height != WindowManager.LayoutParams.MATCH_PARENT
+                ) {
+                    setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+                }
+                setWindowAnimations(0)
+            }
+        }
         Box(
             Modifier
                 .fillMaxSize()
+                .graphicsLayer { alpha = enterAnim.value }
                 .background(Color.Black.copy(alpha = 0.92f))
-                .clickable(onClick = onDismiss)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = dismissAnimated,
+                )
+                .statusBarsPadding()
                 .padding(24.dp)
                 .testTag("avatar_viewer_dialog"),
         ) {
             IconButton(
-                onClick = onDismiss,
+                onClick = dismissAnimated,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .size(48.dp)
@@ -1525,6 +1650,12 @@ private fun AvatarViewerDialog(
             Column(
                 Modifier
                     .align(Alignment.Center)
+                    .graphicsLayer {
+                        val p = enterAnim.value
+                        val s = 0.92f + 0.08f * p
+                        scaleX = s
+                        scaleY = s
+                    }
                     .clickable(enabled = false) {}
                     .widthIn(max = 340.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1545,7 +1676,7 @@ private fun AvatarViewerDialog(
                 ) {
                     OutlinedButton(
                         onClick = onChangeAvatar,
-                        enabled = !saving,
+                        enabled = !saving && !closing,
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
                         modifier = Modifier.testTag("avatar_viewer_change"),
                     ) {
@@ -1556,7 +1687,7 @@ private fun AvatarViewerDialog(
                     if (!avatarUrl.isNullOrBlank()) {
                         Button(
                             onClick = {
-                                if (saving) return@Button
+                                if (saving || closing) return@Button
                                 saving = true
                                 scope.launch {
                                     val saved = saveAvatarToGallery(context, imageLoader, avatarUrl, username)
@@ -1565,7 +1696,7 @@ private fun AvatarViewerDialog(
                                     Toast.makeText(context, msgRes, Toast.LENGTH_SHORT).show()
                                 }
                             },
-                            enabled = !saving,
+                            enabled = !saving && !closing,
                             modifier = Modifier.testTag("avatar_viewer_save"),
                         ) {
                             if (saving) {
@@ -1646,7 +1777,7 @@ private fun drawableToBitmap(drawable: Drawable): Bitmap? {
     }
     val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: 512
     val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: 512
-    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    val bitmap = createBitmap(width, height)
     val canvas = Canvas(bitmap)
     drawable.setBounds(0, 0, canvas.width, canvas.height)
     drawable.draw(canvas)
@@ -1682,7 +1813,7 @@ private fun SettingsSectionCard(
 }
 
 @Composable
-private fun SettingsDivider(horizontalPadding: Dp = 16.dp) {
+internal fun SettingsDivider(horizontalPadding: Dp = 16.dp) {
     HorizontalDivider(
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
         thickness = 0.6.dp,
@@ -1696,6 +1827,7 @@ private fun SettingsDirectoryPane(
     actions: ClientActions,
     selectedCategory: SettingsCategory?,
     showChevrons: Boolean,
+    siteAccess: Boolean,
     onSelectCategory: (SettingsCategory) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
@@ -1716,20 +1848,20 @@ private fun SettingsDirectoryPane(
             onClick = { onSelectCategory(SettingsCategory.GENERAL) },
         )
         SettingsCategoryRow(
-            icon = ClientIcons.Theme,
-            title = stringResource(R.string.ft_settings_section_appearance),
-            selected = selectedCategory == SettingsCategory.APPEARANCE,
-            showChevron = showChevrons,
-            tag = "settings_category_appearance",
-            onClick = { onSelectCategory(SettingsCategory.APPEARANCE) },
-        )
-        SettingsCategoryRow(
             icon = ClientIcons.Lyrics,
             title = stringResource(R.string.ft_settings_section_playback),
             selected = selectedCategory == SettingsCategory.PLAYBACK,
             showChevron = showChevrons,
             tag = "settings_category_playback",
             onClick = { onSelectCategory(SettingsCategory.PLAYBACK) },
+        )
+        SettingsCategoryRow(
+            icon = ClientIcons.VolumeHigh,
+            title = stringResource(R.string.ft_settings_section_connections),
+            selected = selectedCategory == SettingsCategory.CONNECTIONS,
+            showChevron = showChevrons,
+            tag = "settings_category_connections",
+            onClick = { onSelectCategory(SettingsCategory.CONNECTIONS) },
         )
         SettingsCategoryRow(
             icon = ClientIcons.Trash,
@@ -1747,6 +1879,16 @@ private fun SettingsDirectoryPane(
             tag = "settings_category_about",
             onClick = { onSelectCategory(SettingsCategory.ABOUT) },
         )
+        if (siteAccess) {
+            SettingsCategoryRow(
+                icon = ClientIcons.Globe,
+                title = stringResource(R.string.ft_settings_section_site),
+                selected = selectedCategory == SettingsCategory.SITE,
+                showChevron = showChevrons,
+                tag = "settings_category_site",
+                onClick = { onSelectCategory(SettingsCategory.SITE) },
+            )
+        }
 
         if (selectedCategory == null) {
             state.profileNotice?.let { notice ->
@@ -1777,11 +1919,14 @@ private fun SettingsDetailPane(
     actions: ClientActions,
     listeningInteractions: ListeningInteractions?,
     versionName: String,
-    sleepSubtitle: String?,
     onOpenSleepTimer: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onShowAvatarViewer: () -> Unit,
     onEditNickname: () -> Unit,
     onPendingRemove: (SavedAccountSummary) -> Unit,
+    onChangePassword: () -> Unit,
+    siteAccess: Boolean,
+    onSiteAccessDenied: () -> Unit,
 ) {
     val activeDisplayName = state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
     val activeMeta = remember(state.username, state.instanceUrl) {
@@ -1799,7 +1944,8 @@ private fun SettingsDetailPane(
                     Modifier
                         .fillMaxWidth()
                         .clickable(enabled = !state.busy && !state.profileBusy, onClick = onShowAvatarViewer)
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                        .testTag("settings_profile_avatar"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AccountAvatarBadge(
@@ -1809,9 +1955,6 @@ private fun SettingsDetailPane(
                         filled = true,
                         textStyle = MaterialTheme.typography.headlineSmall,
                         contentDescription = stringResource(R.string.ft_profile_view_avatar),
-                        modifier = Modifier
-                            .clickable(enabled = !state.busy && !state.profileBusy, onClick = onShowAvatarViewer)
-                            .testTag("settings_profile_avatar"),
                     )
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
@@ -1861,6 +2004,14 @@ private fun SettingsDetailPane(
                     tag = "settings_edit_nickname",
                     onClick = onEditNickname,
                 )
+                SettingsDivider()
+                SettingsActionRow(
+                    icon = ClientIcons.Settings,
+                    title = stringResource(R.string.ft_settings_change_password),
+                    enabled = !state.busy && state.offline.connected,
+                    tag = "settings_change_password",
+                    onClick = onChangePassword,
+                )
             }
 
             SettingsDivider()
@@ -1904,28 +2055,46 @@ private fun SettingsDetailPane(
                             )
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
                                     Text(
                                         label,
                                         style = MaterialTheme.typography.bodyLarge,
                                         fontWeight = if (account.active) FontWeight.SemiBold else FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false),
                                     )
                                     if (account.active) {
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            stringResource(R.string.ft_account_current),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                        ) {
+                                            Text(
+                                                stringResource(R.string.ft_account_current),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.primary,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
                                     } else if (account.needsReauth) {
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            stringResource(R.string.ft_account_reauth_required),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.error,
-                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                        ) {
+                                            Text(
+                                                stringResource(R.string.ft_account_reauth_required),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Medium,
+                                                color = MaterialTheme.colorScheme.error,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
                                     }
                                 }
                                 Text(
@@ -1980,11 +2149,7 @@ private fun SettingsDetailPane(
                     selected = state.appLanguage,
                     onSelect = actions::setAppLanguage,
                 )
-            }
-        }
-
-        SettingsCategory.APPEARANCE -> {
-            SettingsSectionCard(tag = "ft_settings_section_appearance") {
+                SettingsDivider()
                 SettingsThemeSelectorRow(
                     selected = state.themeMode,
                     onSelect = actions::setThemeMode,
@@ -1994,6 +2159,9 @@ private fun SettingsDetailPane(
 
         SettingsCategory.PLAYBACK -> {
             SettingsSectionCard(tag = "ft_settings_section_playback") {
+                AudioPlaybackSettingsRows(state.audioSettings, actions)
+                state.audioSettingsNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                SettingsDivider()
                 SettingsSwitchRow(
                     icon = ClientIcons.Translate,
                     title = stringResource(R.string.ft_settings_translation_title),
@@ -2017,18 +2185,19 @@ private fun SettingsDetailPane(
                     tag = "settings_keep_screen_on_switch",
                 )
                 SettingsDivider()
-                SettingsActionRow(
-                    icon = ClientIcons.SleepTimer,
-                    title = stringResource(R.string.ft_drawer_sleep_timer),
-                    subtitle = sleepSubtitle ?: stringResource(R.string.ft_settings_sleep_fade_note),
-                    tag = "settings_sleep_timer",
-                    onClick = onOpenSleepTimer,
-                )
+                SettingsSleepTimerRow(onClick = onOpenSleepTimer)
             }
+        }
+
+        SettingsCategory.CONNECTIONS -> SpeakerConnectionSettings(state, actions)
+        SettingsCategory.SITE -> if (siteAccess) {
+            SiteOverviewSettings(state, actions, onSiteAccessDenied)
         }
 
         SettingsCategory.STORAGE -> {
             SettingsSectionCard(tag = "ft_settings_section_storage") {
+                OfflineStorageSettings(state, actions, onOpenDownloads)
+                SettingsDivider()
                 val cacheSubtitle = when (state.imageCacheClearResult) {
                     ImageCacheClearResult.CLEARING -> stringResource(R.string.ft_settings_clear_cover_cache_clearing)
                     ImageCacheClearResult.CLEARED -> stringResource(R.string.ft_settings_clear_cover_cache_done)
@@ -2067,17 +2236,20 @@ private fun SettingsDetailPane(
             SettingsSectionCard(tag = "ft_settings_section_about") {
                 if (state.instanceUrl.isNotBlank()) {
                     SettingsInfoRow(
+                        icon = ClientIcons.Globe,
                         title = stringResource(R.string.ft_settings_current_instance),
                         subtitle = state.instanceUrl,
                     )
                     SettingsDivider()
                 }
                 SettingsInfoRow(
+                    icon = ClientIcons.Settings,
                     title = stringResource(R.string.ft_settings_version),
                     subtitle = resolvedVersionName,
                 )
                 SettingsDivider()
                 SettingsSwitchRow(
+                    icon = ClientIcons.Refresh,
                     title = stringResource(R.string.ft_settings_include_prereleases_title),
                     subtitle = stringResource(R.string.ft_settings_include_prereleases_desc),
                     checked = state.appUpdate.includePrereleases,
@@ -2114,6 +2286,17 @@ private fun SettingsDetailPane(
                         }
                     },
                 )
+                SettingsDivider()
+                SettingsActionRow(
+                    icon = ClientIcons.Copy,
+                    title = stringResource(R.string.ft_crash_share),
+                    subtitle = stringResource(if (state.crashLogAvailable) R.string.ft_crash_share_desc else R.string.ft_crash_none),
+                    enabled = state.crashLogAvailable,
+                    tag = "settings_export_crash_logs",
+                    titleMaxLines = 2,
+                    onClick = actions::exportCrashLogs,
+                )
+                state.crashLogNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
             }
         }
     }
@@ -2128,15 +2311,22 @@ private fun SettingsCategoryRow(
     showChevron: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val contentTint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+    val contentTint by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        animationSpec = FlareMotion.fastTween(),
+        label = "settings_category_tint",
+    )
+    val rowBg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
+        animationSpec = FlareMotion.fastTween(),
+        label = "settings_category_bg",
+    )
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(8.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
-            )
+            .background(rowBg)
             .semantics { if (!showChevron) this.selected = selected }
             .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp)
@@ -2171,7 +2361,7 @@ private fun SettingsCategoryRow(
     }
 }
 
-private data class SettingsDropdownOption<T>(
+internal data class SettingsDropdownOption<T>(
     val value: T,
     val label: String,
     val tag: String,
@@ -2179,7 +2369,7 @@ private data class SettingsDropdownOption<T>(
 )
 
 @Composable
-private fun <T> SettingsDropdownRow(
+internal fun <T> SettingsDropdownRow(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
@@ -2187,11 +2377,13 @@ private fun <T> SettingsDropdownRow(
     options: List<SettingsDropdownOption<T>>,
     rowTag: String,
     triggerTag: String,
+    enabled: Boolean = true,
     onSelect: (T) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val selectedOption = options.firstOrNull { it.value == selected } ?: options.first()
     val fontScale = LocalDensity.current.fontScale
+    val rowAlpha = if (enabled) 1f else 0.45f
 
     Row(
         Modifier
@@ -2205,7 +2397,7 @@ private fun <T> SettingsDropdownRow(
             icon,
             contentDescription = null,
             modifier = Modifier.padding(top = 14.dp).size(20.dp),
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
         )
         Spacer(Modifier.width(14.dp))
         BoxWithConstraints(Modifier.weight(1f)) {
@@ -2217,6 +2409,7 @@ private fun <T> SettingsDropdownRow(
                         title,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
                         modifier = Modifier.fillMaxWidth().testTag("${rowTag}_title"),
                     )
                     if (!subtitle.isNullOrBlank()) {
@@ -2224,7 +2417,7 @@ private fun <T> SettingsDropdownRow(
                         Text(
                             subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = rowAlpha),
                         )
                     }
                 }
@@ -2233,19 +2426,20 @@ private fun <T> SettingsDropdownRow(
                 Box(
                     Modifier
                         .heightIn(min = 48.dp)
-                        .clickable(role = Role.DropdownList) { expanded = true }
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = enabled, role = Role.DropdownList) { expanded = true }
                         .testTag(triggerTag),
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f * rowAlpha),
                         modifier = Modifier
                             .heightIn(min = 38.dp)
                             .widthIn(max = if (stackVertically) availableWidth else 176.dp)
                             .border(
                                 width = 0.8.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f * rowAlpha),
                                 shape = RoundedCornerShape(10.dp),
                             ),
                     ) {
@@ -2259,14 +2453,14 @@ private fun <T> SettingsDropdownRow(
                                     optionIcon,
                                     contentDescription = null,
                                     modifier = Modifier.size(15.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = rowAlpha),
                                 )
                             }
                             Text(
                                 selectedOption.label,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
@@ -2275,7 +2469,7 @@ private fun <T> SettingsDropdownRow(
                                 ClientIcons.ChevronDown,
                                 contentDescription = null,
                                 modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = rowAlpha),
                             )
                         }
                     }
@@ -2464,7 +2658,7 @@ private fun SettingsBluetoothLyricsSelectorRow(
 }
 
 @Composable
-private fun SettingsSwitchRow(
+internal fun SettingsSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
@@ -2476,8 +2670,13 @@ private fun SettingsSwitchRow(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clickable { onCheckedChange(!checked) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange,
+            )
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+            .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) {
@@ -2500,14 +2699,13 @@ private fun SettingsSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(tag),
+            onCheckedChange = null,
         )
     }
 }
 
 @Composable
-private fun SettingsActionRow(
+internal fun SettingsActionRow(
     icon: ImageVector,
     title: String,
     subtitle: String? = null,
@@ -2515,6 +2713,7 @@ private fun SettingsActionRow(
     tint: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
     tag: String,
+    titleMaxLines: Int = 1,
     onClick: () -> Unit,
 ) {
     val alpha = if (enabled) 1f else 0.45f
@@ -2540,7 +2739,7 @@ private fun SettingsActionRow(
                 style = MaterialTheme.typography.bodyLarge,
                 fontWeight = FontWeight.Medium,
                 color = tint.copy(alpha = alpha),
-                maxLines = 1,
+                maxLines = titleMaxLines,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!subtitle.isNullOrBlank()) {
@@ -2556,10 +2755,11 @@ private fun SettingsActionRow(
 }
 
 @Composable
-private fun SettingsInfoRow(
+internal fun SettingsInfoRow(
     title: String,
     subtitle: String,
     trailingText: String? = null,
+    icon: ImageVector? = null,
 ) {
     Row(
         Modifier
@@ -2568,6 +2768,15 @@ private fun SettingsInfoRow(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (icon != null) {
+            Icon(
+                icon,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
+            Spacer(Modifier.width(14.dp))
+        }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(2.dp))
@@ -2579,11 +2788,19 @@ private fun SettingsInfoRow(
         }
         if (!trailingText.isNullOrBlank()) {
             Spacer(Modifier.width(12.dp))
-            Text(
-                trailingText,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+            ) {
+                Text(
+                    trailingText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
         }
     }
 }

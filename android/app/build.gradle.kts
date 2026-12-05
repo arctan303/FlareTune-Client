@@ -48,6 +48,9 @@ val hasCompleteReleaseSigning = if (!anyReleaseSigningConfigured) {
     }
     true
 }
+val optimizeDebug = providers.gradleProperty("flaretune.optimizeDebug")
+    .map(String::toBoolean)
+    .getOrElse(false)
 
 android {
     namespace = "com.arcinks.flaretune"
@@ -59,8 +62,11 @@ android {
         minSdk = 23
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 10
-        versionName = "1.0.0"
+        versionCode = 11
+        versionName = "1.0.1"
+        manifestPlaceholders["googleCallbackScheme"] = "flaretune"
+        buildConfigField("String", "GOOGLE_CALLBACK_SCHEME", "\"flaretune\"")
+        buildConfigField("boolean", "IS_DEBUG_PACKAGE", "false")
     }
 
     signingConfigs {
@@ -77,14 +83,28 @@ android {
         }
     }
 
+    val optimizationRules = arrayOf(
+        getDefaultProguardFile("proguard-android-optimize.txt"),
+        file("proguard-rules.pro"),
+    )
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            manifestPlaceholders["googleCallbackScheme"] = "flaretune-debug"
+            buildConfigField("String", "GOOGLE_CALLBACK_SCHEME", "\"flaretune-debug\"")
+            buildConfigField("boolean", "IS_DEBUG_PACKAGE", "true")
+            if (optimizeDebug) {
+                isDebuggable = false
+                isMinifyEnabled = true
+                isShrinkResources = true
+                proguardFiles(*optimizationRules)
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
+            proguardFiles(*optimizationRules)
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
     }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_library_refresh_running">正在重新整理…</string>
+    <string name="ft_library_refresh_done">重新整理完成</string>
+    <string name="ft_library_refresh_offline">本機已重新整理，尚未與伺服器同步。</string>
+    <string name="ft_library_refresh_local_incomplete">本機重新整理未完成，尚未與伺服器同步。</string>
+    <string name="ft_library_refresh_partial">部分內容未重新整理：%1$s</string>
+    <string name="ft_library_refresh_local">本機資料</string>
+    <string name="ft_library_refresh_playlists">播放清單和收藏</string>
+    <string name="ft_library_refresh_catalog">曲庫</string>
+    <string name="ft_library_refresh_detail">目前詳細資料</string>
+    <string name="ft_library_refresh_listening">收聽資料</string>
+    <string name="ft_library_refresh_offline_playlists">離線播放清單</string>
+    <string name="ft_library_refresh_audio_versions">本機音源版本</string>
+</resources>

@@ -37,36 +37,35 @@ class SongRelationsTest {
         }
     }
 
-    @Test fun externalRelationsNeverFallBackToLocalSameName() {
+    @Test fun opaqueRelationsWorkUniformlyEvenWhenSourceIsHidden() {
         assertEquals("yt:artist:UCbritney", external.relatedArtists().single().id)
         assertEquals("yt:album:MPREb_one", external.relatedAlbum()!!.id)
-        val missing = external.copy(artists = listOf(SongArtist(name = "Britney Spears")), artistId = null, albumId = null)
-        assertTrue(missing.relatedArtists().isEmpty())
-        assertNull(missing.relatedAlbum())
-        assertTrue(missing.copy(source = null).relatedArtists().isEmpty())
+        assertEquals("yt:artist:UCbritney", external.copy(source = null).relatedArtists().single().id)
+        assertEquals("yt:album:MPREb_one", external.copy(source = null).relatedAlbum()!!.id)
+        val missingIds = external.copy(artists = listOf(SongArtist(name = "Britney Spears")), artistId = null, albumId = null)
+        assertNull(missingIds.relatedArtists().single().id)
+        assertNull(missingIds.relatedAlbum())
         assertEquals("yt:album:MPREb_one", external.copy(album = "").relatedAlbum()!!.id)
     }
 
-    @Test fun localArtistsKeepNameRoutesAndAlbumNeedsKnownId() {
+    @Test fun splitNamesServeAsFallbackWhenNoOpaqueArtistIdIsProvided() {
         val local = Song("local", "Song", "Singer A / Singer B", "Album", audioUrl = "")
         assertEquals(listOf("Singer A", "Singer B"), local.relatedArtists().map { it.name })
         assertTrue(local.relatedArtists().all { it.id == null })
         assertNull(local.relatedAlbum())
-        assertEquals("WyJBcnRpc3QiLCJBbGJ1bSJd", local.copy(albumId = "WyJBcnRpc3QiLCJBbGJ1bSJd").relatedAlbum()!!.id)
-        assertNull(local.copy(albumId = "yt:album:MPREb_one").relatedAlbum())
+        assertEquals("alb_opaque", local.copy(albumId = "alb_opaque").relatedAlbum()!!.id)
+        assertEquals("alb_any", local.copy(albumId = "alb_any").relatedAlbum()!!.id)
     }
 
-    @Test fun freshMediaAndExplicitAlbumContextMergeWithoutCrossingSongOrSource() {
-        val fresh = external.copy(albumId = "yt:album:MPREb_two", audioUrl = "https://music.example/media/renewed")
-        assertEquals("yt:album:MPREb_two", mergeSongRelations(fresh, external).albumId)
+    @Test fun freshMediaAndExplicitAlbumContextMergeWithoutCrossingSongIds() {
+        val fresh = external.copy(albumId = "alb_two", audioUrl = "https://music.example/media/renewed")
+        assertEquals("alb_two", mergeSongRelations(fresh, external).albumId)
         assertEquals("yt:album:MPREb_one", mergeSongRelations(fresh, external, preferPrevious = true).albumId)
         assertEquals(fresh.audioUrl, mergeSongRelations(fresh, external, preferPrevious = true).audioUrl)
         assertEquals(fresh.coverUrl, mergeSongRelations(fresh, external, preferPrevious = true).coverUrl)
         assertEquals(external.artists, mergeSongRelations(fresh.copy(artists = emptyList()), external).artists)
-        assertNull(mergeSongRelations(fresh.copy(id = "yt:otherabcdef", albumId = null), external).albumId)
+        assertNull(mergeSongRelations(fresh.copy(id = "trk_other", albumId = null), external).albumId)
         assertEquals(fresh, mergeSongRelations(fresh, external.copy(id = "other")))
-        assertNull(mergeSongRelations(Song("same", "Song", audioUrl = ""),
-            Song("same", "Song", audioUrl = "", source = "youtube", albumId = "yt:album:MPREb_one")).albumId)
     }
 
     @Test fun mediaSessionRoundTripRetainsRelationsAndAcceptsLegacyItems() {
@@ -76,18 +75,18 @@ class SongRelationsTest {
         assertTrue(legacy.relatedArtists().isEmpty())
     }
 
-    @Test fun safeRelationCodecNormalizesRawChannelIdAndRejectsWrongSourceIds() {
-        val row = JSONObject().put("source", "youtube").put("artistId", "UCbritney")
-            .put("artists", JSONArray().put(JSONObject().put("id", "UCbritney").put("name", "Britney Spears")
-                .put("sourceId", "UCbritney").put("ignored_url", "https://private.example")))
+    @Test fun safeRelationCodecPreservesOpaqueIdsAndRejectsMalformedValues() {
+        val row = JSONObject().put("source", "youtube").put("artistId", "yt:artist:UCbritney")
+            .put("artists", JSONArray().put(JSONObject().put("id", "yt:artist:UCbritney").put("name", "Britney Spears")
+                .put("ignored_url", "https://private.example")))
             .put("albumId", "yt:album:MPREb_one")
         val links = row.readSongRelations(external.id)
         assertEquals(external.relations, links)
         val safe = JSONObject().putSongRelations(external.id, links).toString()
         assertFalse(safe.contains("ignored_url")); assertFalse(safe.contains("private.example"))
-        listOf(row.toString().replace("yt:album:MPREb_one", "Local album"),
-            row.toString().replace("UCbritney", "not-an-opaque-id")).forEach { raw ->
-            try { JSONObject(raw).readSongRelations(external.id); fail("Invalid provider ID accepted") }
+        listOf(row.toString().replace("yt:album:MPREb_one", ".."),
+            row.toString().replace("yt:artist:UCbritney", " bad\ncontrol ")).forEach { raw ->
+            try { JSONObject(raw).readSongRelations(external.id); fail("Invalid relation ID accepted") }
             catch (_: IllegalArgumentException) { }
         }
         val tooMany = JSONObject().put("artists", JSONArray(List(51) { JSONObject().put("name", "Singer") }))

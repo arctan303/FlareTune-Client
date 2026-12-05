@@ -3,15 +3,22 @@ package com.arcinks.flaretune
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import android.net.Uri
 import coil.ImageLoader
 import com.arcinks.flaretune.data.*
 import com.arcinks.flaretune.model.*
 import com.arcinks.flaretune.playback.PlaybackGateway
 import com.arcinks.flaretune.playback.SleepTimerState
+import com.arcinks.flaretune.playback.AudioPlaybackSettings
+import com.arcinks.flaretune.offline.OfflineLibraryState
+import com.arcinks.flaretune.offline.OfflineBrowsingSnapshot
+import com.arcinks.flaretune.offline.CatalogSlice
+import com.arcinks.flaretune.offline.OfflineMediaRepository
 import com.arcinks.flaretune.ui.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -38,13 +45,12 @@ class ClientViewModel(
     private val appUpdateInstaller: AppUpdateInstaller? = null,
     private val appVersionName: String = BuildConfig.VERSION_NAME,
     private val appLanguagePreferences: AppLanguagePreferences? = null,
+    private val offlineMedia: OfflineMediaRepository? = null,
+    private val hasCrashLogs: () -> Boolean = { false },
+    private val shareCrashLogs: suspend () -> Boolean = { false },
+    private val accountSyncClock: () -> Long = System::currentTimeMillis,
 ) : ViewModel(), ClientActions {
     private val navigation = ClientNavigationState(savedStateHandle)
-    private var preferredVolume = runCatching { translationPreferences?.readVolume() ?: 1f }
-        .getOrDefault(1f).takeIf { it.isFinite() && it in 0f..1f } ?: 1f
-    private var volumeSaveRevision = 0L
-    private var volumeSaveJob: Job? = null
-    private val volumeMutex = Mutex()
     private var translationEnabled = runCatching { translationPreferences?.read() ?: false }.getOrDefault(false)
     private var keepScreenOnEnabled = runCatching { translationPreferences?.readKeepScreenOn() ?: true }.getOrDefault(true)
     private var themeMode = runCatching { translationPreferences?.readThemeMode() ?: AppThemeMode.SYSTEM }.getOrDefault(AppThemeMode.SYSTEM)
@@ -65,7 +71,25 @@ class ClientViewModel(
         includePrereleases = includePrereleaseUpdates,
     )
     private var addingAccount = false
-    private val mutable = MutableStateFlow(freshUi(instanceUrl = connections.lastOrigin, translationEnabled = translationEnabled, playback = PlaybackSnapshot(volume = preferredVolume)))
+    private var downloadRequestId = 0L
+    private var downloadRequestJob: Job? = null
+    private var downloadIntent: PendingDownload? = null
+    private var fullRefreshJob: Job? = null
+    private var refreshFeedbackId = 0L
+    private val favoritePublisher = Any()
+    private var offlineConnectionJob: Job? = null
+    private var browsing = OfflineBrowsingSnapshot()
+    private val browsingWrites = Mutex()
+    private var browseDetailJob: Job? = null
+    private var browseDetailPlaylistId: String? = null
+    private val deletedPlaylistIds = mutableSetOf<String>()
+    private var pendingPersonalSync = false
+    private var pendingConnectedReload = false
+    private var lastBrowsingRecheck: Long? = null
+    private val mutable = MutableStateFlow(
+        if (offlineMedia == null) freshUi()
+        else freshUi(instanceUrl = "", accounts = Result.success(emptyList()), crashLogAvailable = false),
+    )
     val state: StateFlow<ClientUiState> = mutable
     private val mutablePlaybackPositionMs = MutableStateFlow(player.state.value.positionMs.coerceAtLeast(0L))
     val playbackPositionMs: StateFlow<Long> = mutablePlaybackPositionMs
@@ -79,10 +103,10 @@ class ClientViewModel(
     private var discoveryRevision = 0L
     private var discoveryJob: Job? = null
     private var discoveryCheckedDate: String? = null
-    private val seenSpotlightArtists = mutableListOf<String>()
     private var mutationJob: Job? = null
     private var albumSearchRevision = 0L
     private var albumSearchOffset = 0
+    private var albumSearchCursor: String? = null
     private var albumSearchJob: Job? = null
     private var pendingCreate: Pair<Triple<String, String, List<String>>, String>? = null
     private var pickerRevision = 0L
@@ -90,10 +114,16 @@ class ClientViewModel(
     private var pickerJob: Job? = null
     private var artistsRevision = 0L
     private var artistsOffset = 0
+    private var artistsCursor: String? = null
     private var artistsJob: Job? = null
     private var artistRevision = 0L
     private var artistOffset = 0
+    private var artistCursor: String? = null
     private var artistJob: Job? = null
+    private var artistReopenJob: Job? = null
+    private var pendingArtistVisitId: String? = null
+    private var artistLinksJob: Job? = null
+    private var artistLinksRevision = -1L
     private var artistAlbumsOffset = 0
     private var artistAlbumsRevision = 0L
     private var artistAlbumsJob: Job? = null
@@ -102,15 +132,39 @@ class ClientViewModel(
     private var requestRevision = 0L
     private var requestJob: Job? = null
     private var offset = 0
+    private var songsNextCursor: String? = null
+    private var retrySongContinuation = false
+    private var songSourceGap = false
+    private val songPages = BrowsePages(Song::id)
+    private val albumPages = BrowsePages(Album::id)
+    private val albumSearchPages = BrowsePages(Album::id)
+    private val artistPages = BrowsePages { artist: Artist -> artist.libraryRef().key }
+    private val artistSongPages = BrowsePages(Song::id)
+    private val artistAlbumPages = BrowsePages(Album::id)
     private var homeLibraryRevision = 0L
     private var homeLibraryJob: Job? = null
+    private var accountSyncJob: Job? = null
+    private var homeRefreshJob: Job? = null
+    private var homeRefreshRun: LibraryRefresh? = null
+    private var homeStatsJob: Job? = null
+    private var lastSyncAttemptAtMs = 0L
+    private var accountSyncEpoch = 0
+    private val attemptedCatalogSlices = mutableMapOf<String, Int>()
+    private var attemptedLibraryEpoch = -1
+    private var lastLoadedSearchQuery: String? = null
+    private var homeListeningLoaded = false
+    private var continueAutoAttemptEpoch = -1
     private var albumOffset = 0
+    private var albumCursor: String? = null
     private var albumRevision = 0L
     private var detailRevision = 0L
     private var albumJob: Job? = null
     private var detailJob: Job? = null
     private var playlistsRevision = 0L
     private var playlistsJob: Job? = null
+    private var personalLibraryJob: Job? = null
+    private var personalLibraryRequest = 0L
+    private var personalLibraryUnsupported = false
     private var playlistRevision = 0L
     private var playlistJob: Job? = null
     private var favoritesRevision = 0L
@@ -126,11 +180,17 @@ class ClientViewModel(
     private var queueRestoreRevision = 0L
     private var queueNoticeJob: Job? = null
     private var queueRestoreNotice: ClientNotice? = null
+    private var startupPreviewPlayback: PlaybackSnapshot? = null
+    private var playOnRestoreComplete = false
+    private var homeHydrationJob: Job? = null
     private var historyEntries: List<HistoryEntry> = emptyList()
     private val historySongs = mutableMapOf<String, Song>()
     private val historyResolved = mutableSetOf<String>()
     private var historyExtrasSnapshot = ListeningHistoryExtrasSnapshot()
     private val artistCoverCache = mutableMapOf<String, String>()
+    private val artistPhotoCache = LinkedHashMap<String, Pair<Long, ArtistPhoto?>>()
+    private val artistPhotoRequests = mutableMapOf<String, Deferred<ArtistPhoto?>>()
+    private val artistPhotoSlots = Semaphore(2)
     private val collectionCoverCache = mutableMapOf<String, String>()
     private val collectionPreviewCoversCache = mutableMapOf<String, List<String>>()
     private val snapshotSongCache = mutableMapOf<String, Song>()
@@ -176,14 +236,15 @@ class ClientViewModel(
         busy: Boolean = false,
         notice: ClientNotice? = null,
         translationEnabled: Boolean = this.translationEnabled,
-        playback: PlaybackSnapshot = PlaybackSnapshot(volume = preferredVolume),
+        playback: PlaybackSnapshot = PlaybackSnapshot(),
         navigationIdentity: String? = null,
         playbackReady: Boolean = false,
         connectStep: ConnectStep = if (username.isNotBlank() && instanceUrl.isNotBlank()) ConnectStep.CREDENTIALS else ConnectStep.INSTANCE,
         googleLoginEnabled: Boolean = false,
         googleNativeLoginEnabled: Boolean = false,
+        accounts: Result<List<SavedAccountSummary>> = runCatching { connections.savedAccounts },
+        crashLogAvailable: Boolean = hasCrashLogs(),
     ): ClientUiState {
-        val accounts = runCatching { connections.savedAccounts }
         return ClientUiState(
             screen = screen, instanceUrl = instanceUrl, username = username, accountName = accountName,
             avatarUrl = avatarUrl, avatarRevision = avatarRevision,
@@ -201,7 +262,25 @@ class ClientViewModel(
             connectStep = connectStep,
             googleLoginEnabled = googleLoginEnabled,
             googleNativeLoginEnabled = googleNativeLoginEnabled,
+            offline = (offlineMedia?.state?.value ?: OfflineLibraryState()).withoutActiveCatalog(),
+            audioSettings = player.audioSettings.value,
+            crashLogAvailable = crashLogAvailable,
         )
+    }
+
+    private data class StartupAccountUi(
+        val accounts: Result<List<SavedAccountSummary>>,
+        val lastOrigin: String,
+        val selected: SavedAccountSummary?,
+        val crashLogAvailable: Boolean,
+    )
+
+    private suspend fun readStartupAccountUi(): StartupAccountUi = withContext(ioDispatcher) {
+        val accounts = runCatching { connections.savedAccounts }
+        val saved = accounts.getOrDefault(emptyList())
+        val selectedKey = if (saved.isEmpty()) null else connections.selectedAccountKey
+        StartupAccountUi(accounts, connections.lastOrigin,
+            saved.firstOrNull { it.accountKey == selectedKey }, hasCrashLogs())
     }
 
     private fun savePendingGoogleAuth(origin: String, verifier: String) {
@@ -239,23 +318,62 @@ class ClientViewModel(
         ticket == identity && connections.current === connection && connection.network.isActive &&
             mutable.value.screen == ClientScreen.LIBRARY
 
+    private fun online(connection: ActiveConnection): Boolean =
+        connection.network.onlineVerified.value && (offlineMedia?.networkAvailable?.value != false)
+
     private fun cancelRequests() {
+        downloadRequestJob?.cancel(); downloadIntent = null
+        fullRefreshJob?.cancel()
+        fullRefreshJob = null
+        offlineConnectionJob?.cancel()
+        browseDetailJob?.cancel()
+        browseDetailPlaylistId = null
+        deletedPlaylistIds.clear()
+        pendingPersonalSync = false
+        pendingConnectedReload = false
+        browsing = OfflineBrowsingSnapshot()
+        lastBrowsingRecheck = null
+        songSourceGap = false
+        songPages.clear(); albumPages.clear(); albumSearchPages.clear()
+        artistPages.clear(); artistSongPages.clear(); artistAlbumPages.clear()
         requestRevision++; albumRevision++; detailRevision++
         playlistsRevision++; playlistRevision++; favoritesRevision++; playRevision++
         requestJob?.cancel(); albumJob?.cancel(); detailJob?.cancel()
         playlistsJob?.cancel(); playlistJob?.cancel(); favoritesJob?.cancel(); playJob?.cancel()
+        personalLibraryRequest++
+        personalLibraryJob?.cancel()
+        personalLibraryJob = null
+        personalLibraryUnsupported = false
         historyJob?.cancel()
         queueRestoreRevision++; queueRestoreJob?.cancel()
         queueNoticeJob?.cancel()
+        homeHydrationJob?.cancel()
+        homeHydrationJob = null
+        startupPreviewPlayback = null
+        playOnRestoreComplete = false
         mutationJob?.cancel(); pendingCreate = null
         pickerRevision++; pickerJob?.cancel()
         artistsRevision++; artistsJob?.cancel(); artistRevision++; artistJob?.cancel()
+        pendingArtistVisitId = null
+        artistLinksJob?.cancel()
+        artistLinksRevision = -1L
         artistAlbumsRevision++; artistAlbumsJob?.cancel()
         statsRevision++; statsJob?.cancel(); recentStatsRevision++; recentStatsJob?.cancel()
         continueSearchRevision++; continueSearchJob?.cancel()
         albumSearchRevision++; albumSearchJob?.cancel()
-        discoveryRevision++; discoveryJob?.cancel(); discoveryCheckedDate = null; seenSpotlightArtists.clear()
+        discoveryRevision++; discoveryJob?.cancel(); discoveryCheckedDate = null
         homeLibraryRevision++; homeLibraryJob?.cancel()
+        accountSyncJob?.cancel(); accountSyncJob = null
+        homeRefreshJob?.cancel(); homeRefreshJob = null
+        homeRefreshRun = null
+        homeStatsJob?.cancel(); homeStatsJob = null
+        lastSyncAttemptAtMs = 0
+        accountSyncEpoch = 0
+        attemptedCatalogSlices.clear()
+        attemptedLibraryEpoch = -1
+        lastLoadedSearchQuery = null
+        homeListeningLoaded = false
+        continueAutoAttemptEpoch = -1
         profileRevision++; profileJob?.cancel()
         instanceProbeRevision++; instanceProbeJob?.cancel()
     }
@@ -291,6 +409,9 @@ class ClientViewModel(
         historyResolved.clear()
         historyExtrasSnapshot = ListeningHistoryExtrasSnapshot()
         artistCoverCache.clear()
+        artistPhotoRequests.values.toList().forEach { it.cancel() }
+        artistPhotoRequests.clear()
+        artistPhotoCache.clear()
         collectionCoverCache.clear()
         collectionPreviewCoversCache.clear()
         snapshotSongCache.clear()
@@ -330,12 +451,17 @@ class ClientViewModel(
 
     init {
         player.setBluetoothLyricsMode(bluetoothLyricsMode)
+        viewModelScope.launch { player.audioSettings.collect { mutable.value = mutable.value.copy(audioSettings = it) } }
+        viewModelScope.launch { player.trackFailureEvents.collect {
+            if (current() != null) emitPlaybackFeedback(PlaybackFeedbackKind.TRACK_SKIPPED)
+        } }
+        offlineMedia?.let { media -> viewModelScope.launch { media.state.collect(::applyOfflineLibrary) } }
         viewModelScope.launch {
             state.map(::navigationStateSignature).distinctUntilChanged().collect { saveNavigationState() }
         }
         systemMediaFavorites?.let { changes -> viewModelScope.launch {
             changes.updates.collect { update ->
-                if (current() !== update.connection) return@collect
+                if (update.publisher === favoritePublisher || current() !== update.connection) return@collect
                 if (update.detail.playlist.kind == "favorite")
                     publishPlaylist(update.detail, notifySystem = false)
             }
@@ -350,10 +476,11 @@ class ClientViewModel(
         viewModelScope.launch {
             player.state.collect { snapshot ->
                 if (snapshot.playing) homeHistoryPreviewLocked = true
-                mutable.value = mutable.value.copy(playback = snapshot)
-                mutablePlaybackPositionMs.value = snapshot.positionMs.coerceAtLeast(0L)
-                lyrics.activate(current(), snapshot.current)
-                lyrics.updatePosition(snapshot.positionMs)
+                val effective = effectivePlaybackSnapshot(snapshot)
+                mutable.value = mutable.value.copy(playback = effective)
+                mutablePlaybackPositionMs.value = effective.positionMs.coerceAtLeast(0L)
+                lyrics.activate(current(), effective.current)
+                lyrics.updatePosition(effective.positionMs)
             }
         }
         viewModelScope.launch { lyrics.state.collect { mutable.value = mutable.value.copy(lyricState = it) } }
@@ -387,42 +514,189 @@ class ClientViewModel(
                 // A buffered expiry from a retired connection must not reset a newer login/add flow.
                 if (connections.current?.network?.isActive == true || addingAccount ||
                     ((mutable.value.screen == ClientScreen.CONNECT || mutable.value.screen == ClientScreen.RESTORING) && mutable.value.busy)) return@collect
-                identity++
-                resetPrivateData()
-                player.stopAndClear()
-                addingAccount = false
-                val selected = accountSummaries().firstOrNull { account -> account.accountKey == connections.selectedAccountKey }
-                val origin = selected?.origin ?: connections.lastOrigin
-                val prefilledUsername = selected?.username ?: ""
-                mutable.value = freshUi(screen = ClientScreen.CONNECT,
-                    instanceUrl = origin, username = prefilledUsername, notice = it)
-                if (prefilledUsername.isNotBlank() && origin.isNotBlank()) {
-                    probeGoogleStatusQuietly(origin)
-                }
+                showExpiredSession(it)
             }
         }
         val ticket = identity
         viewModelScope.launch {
+            var startup: StartupAccountUi? = null
             try {
                 if (ticket != identity) return@launch
-                val connection = connections.restore()
+                val connection = if (offlineMedia == null) connections.restore() else connections.restoreLocal()
+                if (ticket != identity) return@launch
+                if (offlineMedia != null) startup = readStartupAccountUi()
                 if (ticket != identity) return@launch
                 if (connection == null) {
                     navigation.clear()
-                    val selected = accountSummaries().firstOrNull { it.accountKey == connections.selectedAccountKey }
-                    val origin = selected?.origin ?: connections.lastOrigin
+                    val selected = if (startup != null) startup.selected
+                        else accountSummaries().firstOrNull { it.accountKey == connections.selectedAccountKey }
+                    val origin = selected?.origin ?: startup?.lastOrigin ?: connections.lastOrigin
                     val prefilledUsername = selected?.username ?: ""
                     mutable.value = freshUi(screen = ClientScreen.CONNECT,
                         instanceUrl = origin, username = prefilledUsername,
-                        notice = if (selected?.needsReauth == true) ClientNotice.SESSION_EXPIRED else null)
+                        notice = if (selected?.needsReauth == true) ClientNotice.SESSION_EXPIRED else null,
+                        accounts = startup?.accounts ?: runCatching { connections.savedAccounts },
+                        crashLogAvailable = startup?.crashLogAvailable ?: hasCrashLogs())
                     if (prefilledUsername.isNotBlank() && origin.isNotBlank()) {
                         probeGoogleStatusQuietly(origin)
                     }
                 }
-                else enter(connection, ticket)
+                else enter(connection, ticket, startup)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (ticket == identity) mutable.value = freshUi(screen = ClientScreen.CONNECT, notice = notice(error))
+                if (ticket != identity) return@launch
+                if (offlineMedia != null && startup == null) startup = readStartupAccountUi()
+                if (ticket != identity) return@launch
+                mutable.value = freshUi(screen = ClientScreen.CONNECT, notice = notice(error),
+                    instanceUrl = startup?.lastOrigin ?: connections.lastOrigin,
+                    accounts = startup?.accounts ?: runCatching { connections.savedAccounts },
+                    crashLogAvailable = startup?.crashLogAvailable ?: hasCrashLogs())
+            }
+        }
+    }
+
+    private fun showExpiredSession(notice: ClientNotice) {
+        identity++
+        resetPrivateData()
+        player.stopAndClear()
+        addingAccount = false
+        val selected = accountSummaries().firstOrNull { it.accountKey == connections.selectedAccountKey }
+        val origin = selected?.origin ?: connections.lastOrigin
+        val username = selected?.username.orEmpty()
+        mutable.value = freshUi(screen = ClientScreen.CONNECT, instanceUrl = origin, username = username, notice = notice)
+        if (username.isNotBlank() && origin.isNotBlank()) probeGoogleStatusQuietly(origin)
+    }
+
+    private fun enteringConnectionIsCurrent(connection: ActiveConnection, ticket: Long): Boolean {
+        if (ticket != identity) return false
+        val active = connections.current
+        if (active === connection && connection.network.isActive) return true
+        // The busy sign-in screen intentionally ignores buffered invalidations. Resolve a retired
+        // connection returned for this very intent even if its invalidation arrived during the cache read.
+        if (!connection.network.isActive && (active == null || active === connection)) {
+            showExpiredSession(ClientNotice.SESSION_EXPIRED)
+        }
+        return false
+    }
+
+    private fun applyOfflineLibrary(value: OfflineLibraryState) {
+        val connection = current()
+        val before = mutable.value
+        if (connection == null) {
+            mutable.value = before.copy(offline = value.withoutActiveCatalog())
+            return
+        }
+        val projected = (offlineMedia?.snapshot(connection) ?: value).copy(connected = online(connection))
+        publishOfflineSnapshot(projected)
+        if (!projected.connected && (before.offline.connected || projected.playableSongs != before.offline.playableSongs)) {
+            applyLocalSearch(keepCurrent = true)
+        }
+        if (!projected.connected && offlineMedia?.networkAvailable?.value == false && mutable.value.homeHydrating) {
+            homeHydrationJob?.cancel()
+            homeHydrationJob = null
+            mutable.value = mutable.value.copy(homeHydrating = false)
+        }
+        if (projected.connected && !before.offline.connected && before.playbackReady) {
+            homeHydrationJob?.cancel()
+            homeHydrationJob = null
+            val account = connection.auth.account
+            mutable.value = mutable.value.copy(username = account.username, accountName = account.displayName,
+                avatarUrl = account.avatarUrl, avatarRevision = account.avatarRevision,
+                homeHydrating = false,
+                offlineNotice = null, audioSettingsNotice = null, crashLogNotice = null)
+            if (mutable.value.libraryRefreshing) pendingConnectedReload = true
+            else checkAccountSync()
+            refreshAvatarSlot(connection, identity)
+            lyrics.retry()
+        }
+    }
+
+    private fun publishOfflineSnapshot(projected: OfflineLibraryState) {
+        val before = mutable.value
+        val offline = if (deletedPlaylistIds.isEmpty()) projected
+            else projected.copy(playlists = projected.playlists.filterNot { it.playlist.id in deletedPlaylistIds })
+        mutable.value = before.copy(offline = offline)
+    }
+
+    private suspend fun readBrowsing(connection: ActiveConnection): OfflineBrowsingSnapshot = try {
+        offlineMedia?.readBrowsing(connection) ?: OfflineBrowsingSnapshot()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        OfflineBrowsingSnapshot()
+    }
+
+    private fun cacheBrowsing(connection: ActiveConnection, update: (OfflineBrowsingSnapshot) -> OfflineBrowsingSnapshot) {
+        if (current() !== connection) return
+        browsing = update(browsing)
+        persistBrowsing(connection) { updateBrowsing(connection, update) }
+    }
+
+    private fun persistBrowsing(connection: ActiveConnection, operation: suspend OfflineMediaRepository.() -> Unit) {
+        val repository = offlineMedia ?: return
+        val ticket = identity
+        viewModelScope.launch {
+            try {
+                browsingWrites.withLock {
+                    if (valid(ticket, connection)) repository.operation()
+                }
+            }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) { LibraryRefresh.fail(error) }
+        }
+    }
+
+    private fun recheckBrowsingConnection(connection: ActiveConnection) {
+        if (current() !== connection) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        // The account probe can be healthy while a single browse endpoint remains temporarily unavailable.
+        if (lastBrowsingRecheck?.let { now - it < 15_000L } == true) return
+        lastBrowsingRecheck = now
+        (connections as? ConnectionManager)?.requestConnectivityRecheck(connection)
+    }
+
+    private fun browseNotice(connection: ActiveConnection, error: Exception): ClientNotice? {
+        if ((error as? ApiFailure)?.isD1QuotaExceeded == true) return notice(error)
+        if (offlineMedia != null && error.isBrowsingUnavailable()) {
+            LibraryRefresh.fail(error)
+            viewModelScope.launch {
+                yield()
+                recheckBrowsingConnection(connection)
+            }
+            return null
+        }
+        return notice(error)
+    }
+
+    private fun applyLocalSearch(keepCurrent: Boolean, playlistsOnly: Boolean = false) {
+        val before = mutable.value
+        if (offlineMedia == null || before.query.isBlank() || before.destination != MainDestination.SEARCH) return
+        val matches = browsing.search(before.query, before.offline.playableSongs + before.offline.downloadedSongs)
+        val playlists = matches.playlists.filterNot { it.id in deletedPlaylistIds }
+        if (playlistsOnly) {
+            mutable.value = before.copy(searchPlaylists = playlists)
+            return
+        }
+        mutable.value = before.copy(
+            songs = (before.songs.takeIf { keepCurrent }.orEmpty() + matches.songs).distinctBy { it.id },
+            searchAlbums = (before.searchAlbums.takeIf { keepCurrent && before.albumSearchQuery == before.query }.orEmpty() + matches.albums).distinctBy { it.id },
+            artists = (before.artists.takeIf { keepCurrent && before.artistQuery == before.query }.orEmpty() + matches.artists).distinctBy { it.libraryRef().key },
+            searchPlaylists = playlists,
+            artistQuery = before.query,
+            albumSearchQuery = before.query,
+        )
+    }
+
+    private fun observeOfflineConnection(connection: ActiveConnection, ticket: Long) {
+        val repository = offlineMedia ?: return
+        offlineConnectionJob?.cancel()
+        offlineConnectionJob = viewModelScope.launch {
+            combine(connection.network.onlineVerified, repository.networkAvailable) { verified, available ->
+                verified && available
+            }.distinctUntilChanged().collect { connected ->
+                if (valid(ticket, connection) && mutable.value.offline.connected != connected) {
+                    applyOfflineLibrary(repository.state.value)
+                }
             }
         }
     }
@@ -533,7 +807,8 @@ class ClientViewModel(
 
     override fun startGoogleLogin() {
         val ui = mutable.value
-        if (ui.screen != ClientScreen.CONNECT || ui.connectStep != ConnectStep.CREDENTIALS || ui.busy) return
+        if (ui.screen != ClientScreen.CONNECT || ui.connectStep != ConnectStep.CREDENTIALS || ui.busy ||
+            !ui.googleNativeLoginEnabled) return
         val origin = try {
             InstanceAddress.parse(ui.instanceUrl).origin
         } catch (error: Exception) {
@@ -570,6 +845,7 @@ class ClientViewModel(
     }
 
     fun onForegroundResume() {
+        checkAccountSync()
         val ui = mutable.value
         if (ui.screen == ClientScreen.CONNECT &&
             ui.busy &&
@@ -594,22 +870,9 @@ class ClientViewModel(
     }
 
     fun handleGoogleAuthCallback(code: String?, error: String?) {
-        val origin = pendingGoogleOrigin
-        val verifier = pendingGoogleVerifier
-        val startedAt = pendingGoogleStartedAtMs
-        val hasPendingFlow = !origin.isNullOrBlank() && !verifier.isNullOrBlank() && startedAt != null
-        if (!hasPendingFlow) {
-            val currentUi = mutable.value
-            if (currentUi.screen != ClientScreen.CONNECT || !currentUi.busy) return
-            clearPendingGoogleAuth()
-            exchangingGoogleCode = false
-            mutable.value = currentUi.copy(
-                busy = false,
-                googleAuthLaunchUrl = null,
-                notice = mapGoogleCallbackError(error),
-            )
-            return
-        }
+        val origin = pendingGoogleOrigin?.takeIf { it.isNotBlank() } ?: return
+        val verifier = pendingGoogleVerifier?.takeIf { it.isNotBlank() } ?: return
+        val startedAt = pendingGoogleStartedAtMs ?: return
         clearPendingGoogleAuth()
         val keepGoogleEnabled = mutable.value.googleLoginEnabled
         val keepGoogleNative = mutable.value.googleNativeLoginEnabled
@@ -719,14 +982,76 @@ class ClientViewModel(
         }
     }
 
-    private suspend fun enter(connection: ActiveConnection, ticket: Long) {
-        if (ticket != identity || connections.current !== connection || !connection.network.isActive) return
+    private fun effectivePlaybackSnapshot(live: PlaybackSnapshot): PlaybackSnapshot {
+        if (live.current != null || live.queue.isNotEmpty()) {
+            startupPreviewPlayback = null
+            return live
+        }
+        val preview = startupPreviewPlayback
+        return if (preview != null && mutable.value.queueRestoring) preview else live
+    }
+
+    private fun buildStartupPlaybackPreview(
+        saved: SavedPlaybackQueue,
+        savedBrowsing: OfflineBrowsingSnapshot,
+        offlineState: OfflineLibraryState,
+    ): PlaybackSnapshot? {
+        if (saved.entries.isEmpty()) return null
+        val neededIds = saved.entries.mapTo(HashSet(saved.entries.size)) { it.id }
+        val cachedSongs = HashMap<String, Song>(minOf(neededIds.size, 32))
+        fun collect(songs: Iterable<Song>) {
+            for (item in songs) {
+                if (item.id in neededIds && item.id !in cachedSongs) {
+                    cachedSongs[item.id] = item
+                }
+            }
+        }
+        collect(offlineState.playableSongs)
+        collect(offlineState.downloadedSongs)
+        collect(savedBrowsing.continueListeningSongs)
+        collect(savedBrowsing.homeLibrarySongs)
+        collect(savedBrowsing.discoverySongs)
+        savedBrowsing.songsByLanguage.values.forEach(::collect)
+        savedBrowsing.playlistDetails.forEach { detail -> collect(detail.entries.map { it.song }) }
+        savedBrowsing.albumDetails.values.forEach { detail -> collect(detail.songs) }
+        savedBrowsing.artistDetails.values.forEach { detail -> collect(detail.songs) }
+        val previewSongs = saved.entries.map { entry ->
+            cachedSongs[entry.id]?.let { songContext(it, entry.toSong(), preserveCover = false) } ?: entry.toSong()
+        }
+        val idx = saved.currentIndex.coerceIn(0, previewSongs.lastIndex)
+        val currentSong = previewSongs[idx]
+        val durationMs = (currentSong.durationSeconds * 1000).toLong().coerceAtLeast(0L)
+        val positionMs = if (durationMs > 0L) saved.positionMs.coerceIn(0L, durationMs) else saved.positionMs.coerceAtLeast(0L)
+        val prevIdx = if (previewSongs.size > 1) {
+            (idx - 1).takeIf { it >= 0 } ?: if (saved.repeatMode == 2) previewSongs.lastIndex else null
+        } else null
+        val nextIdx = if (previewSongs.size > 1) {
+            (idx + 1).takeIf { it <= previewSongs.lastIndex } ?: if (saved.repeatMode == 2) 0 else null
+        } else null
+        return PlaybackSnapshot(
+            current = currentSong,
+            queue = previewSongs,
+            currentIndex = idx,
+            playing = false,
+            buffering = false,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            shuffle = saved.shuffle,
+            repeatMode = saved.repeatMode,
+            previousQueueIndex = prevIdx,
+            nextQueueIndex = nextIdx,
+        )
+    }
+
+    private suspend fun enter(connection: ActiveConnection, ticket: Long, startup: StartupAccountUi? = null) {
+        if (!enteringConnectionIsCurrent(connection, ticket)) return
         addingAccount = false
         favoriteOwner = connection
         knownFavoriteSummary = null
         knownFavoriteDetail = null
         val restoredNavigation = if (connection.auth.mustChangePassword) { navigation.clear(); null } else navigation.restore(connection)
-        val initialAvatarUrl = connection.auth.account.avatarUrl ?: accountSummaries().firstOrNull { it.active }?.avatarUrl
+        val accounts = startup?.accounts ?: runCatching { connections.savedAccounts }
+        val initialAvatarUrl = connection.auth.account.avatarUrl ?: accounts.getOrDefault(emptyList()).firstOrNull { it.active }?.avatarUrl
         val baseState = freshUi(
             screen = if (connection.auth.mustChangePassword) ClientScreen.CHANGE_PASSWORD else ClientScreen.LIBRARY,
             instanceUrl = connection.network.address.origin, username = connection.auth.account.username,
@@ -734,58 +1059,152 @@ class ClientViewModel(
             avatarUrl = initialAvatarUrl,
             avatarRevision = connection.auth.account.avatarRevision,
             translationEnabled = translationEnabled,
-            navigationIdentity = ClientNavigationState.identity(connection), playbackReady = false)
-        mutable.value = restoredNavigation?.applyTo(baseState) ?: baseState
+            navigationIdentity = ClientNavigationState.identity(connection), playbackReady = false,
+            accounts = accounts, crashLogAvailable = startup?.crashLogAvailable ?: hasCrashLogs())
+        var initialUi = restoredNavigation?.applyTo(baseState) ?: baseState
+        initialUi = initialUi.copy(
+            discoverLanguage = initialUi.discoverLanguage.asBrowseLanguage(),
+            songLanguage = initialUi.songLanguage.asBrowseLanguage(),
+            albumLanguage = initialUi.albumLanguage.asBrowseLanguage(),
+        )
+        val accountIdentity = HistoryIdentity(connection.network.address.origin, connection.auth.account.id)
+        if (!connection.auth.mustChangePassword) {
+            // Prepare ImageLoader & disk cache on IO and bind queue store early so Frame 0 of Home
+            // already has artwork decoding and the saved mini-player track ready (no late pop-in).
+            queueRepository?.bind(accountIdentity)
+            coroutineScope {
+                val prepareSessionJob = launch(ioDispatcher) {
+                    runCatching { player.prepareSession(connection) }
+                }
+                val browsingDeferred = if (offlineMedia != null) {
+                    offlineMedia.attach(connection)
+                    async { readBrowsing(connection) }
+                } else null
+                val queueWaitJob = queueRepository?.let { repo ->
+                    if (player.state.value.queue.isEmpty()) {
+                        launch { withTimeoutOrNull(120L) { repo.loaded.first { it } } }
+                    } else null
+                }
+                prepareSessionJob.join()
+                val saved = browsingDeferred?.await()
+                queueWaitJob?.join()
+                if (!enteringConnectionIsCurrent(connection, ticket)) return@coroutineScope
+                if (saved != null && offlineMedia != null) {
+                    browsing = saved
+                    artistLinksRevision = saved.artistLinksRevision ?: 0
+                    deletedPlaylistIds += saved.deletedPlaylistIds
+                    initialUi = initialUi.withSavedBrowsing(saved, connected = online(connection))
+                        .copy(offline = offlineMedia.snapshot(connection))
+                }
+            }
+            if (!enteringConnectionIsCurrent(connection, ticket)) return
+            val livePlayback = player.state.value
+            if (livePlayback.current != null || livePlayback.queue.isNotEmpty()) {
+                startupPreviewPlayback = null
+                initialUi = initialUi.copy(playback = livePlayback)
+            } else {
+                val preview = queueRepository?.state?.value?.let { savedQueue ->
+                    buildStartupPlaybackPreview(savedQueue, browsing, initialUi.offline)
+                }
+                startupPreviewPlayback = preview
+                if (preview != null) {
+                    initialUi = initialUi.copy(playback = preview, queueRestoring = true)
+                }
+            }
+        }
+        val connectedNow = online(connection)
+        val expectOnlineHydration = !connection.auth.mustChangePassword &&
+            (connectedNow || (offlineMedia != null && offlineMedia.networkAvailable.value))
+        pendingArtistVisitId = initialUi.selectedArtist?.visitId()
+        mutable.value = initialUi.copy(
+            offline = initialUi.offline.copy(connected = connectedNow),
+            homeHydrating = expectOnlineHydration,
+        )
+        if (expectOnlineHydration && !connectedNow) {
+            homeHydrationJob?.cancel()
+            homeHydrationJob = viewModelScope.launch {
+                delay(5_000L)
+                if (valid(ticket, connection) && mutable.value.homeHydrating) {
+                    mutable.value = mutable.value.copy(homeHydrating = false)
+                }
+            }
+        }
+        applyLocalSearch(keepCurrent = false)
         if (connection.auth.mustChangePassword) return
+        observeOfflineConnection(connection, ticket)
         try { connectPlayer(connection) } catch (error: Exception) {
             if (error is CancellationException) throw error
             if (valid(ticket, connection)) mutable.value = mutable.value.copy(notice = ClientNotice.PLAYBACK_FAILED)
         }
         if (valid(ticket, connection)) {
-            beginHomeSnapshotRefresh(unlockHistoryPreview = false)
+            val nowMs = System.currentTimeMillis()
+            if (browsing.continueListeningUpdatedAtMs == null && browsing.continueListeningSongs.isNotEmpty()) {
+                // Keep the batch already visible to users upgrading from an untimed cache.
+                cacheBrowsing(connection) { saved ->
+                    if (saved.continueListeningUpdatedAtMs == null && saved.continueListeningSongs.isNotEmpty()) {
+                        saved.copy(continueListeningUpdatedAtMs = nowMs)
+                    } else saved
+                }
+            }
+            beginHomeSnapshotRefresh(
+                unlockHistoryPreview = false,
+                reuseContinueListening = browsing.hasRecentContinueListening(nowMs),
+            )
             history?.let { repository ->
-                repository.bind(HistoryIdentity(connection.network.address.origin, connection.auth.account.id))
+                repository.bind(accountIdentity)
                 // A reused application repository may already have emitted during RESTORING.
                 historyEntries = repository.state.value
                 mutable.value = mutable.value.copy(historyNotice = repository.notice.value)
                 renderHistory()
-                hydrateHistory()
+                if (online(connection)) hydrateHistory()
             }
             historyExtras?.let { repository ->
-                repository.bind(HistoryIdentity(connection.network.address.origin, connection.auth.account.id))
+                repository.bind(accountIdentity)
                 historyExtrasSnapshot = repository.state.value
                 renderHistoryExtras()
             }
             queueRepository?.let { repository ->
-                repository.bind(HistoryIdentity(connection.network.address.origin, connection.auth.account.id))
+                repository.bind(accountIdentity)
                 observeQueueNotice(repository, connection, ticket)
             }
             restoreSavedQueue()
-            val accountIdentity = HistoryIdentity(connection.network.address.origin, connection.auth.account.id)
             val savedPlaylistSort = runCatching { playlistPreferences?.readSortMode(accountIdentity) ?: PlaylistSortMode.CUSTOM }
                 .getOrDefault(PlaylistSortMode.CUSTOM)
+            val effectivePlayback = effectivePlaybackSnapshot(player.state.value)
             mutable.value = mutable.value.copy(
                 playbackReady = true,
-                playback = player.state.value,
+                playback = effectivePlayback,
                 playlistSortMode = savedPlaylistSort,
             )
-            lyrics.activate(connection, player.state.value.current)
-            lyrics.updatePosition(player.state.value.positionMs)
-            refreshCatalogAndPlaylists()
-            if (restoredNavigation?.hasDetail == true) { load(true); loadAlbums(true); refreshPlaylists() }
-            if (restoredNavigation != null && mutable.value.destination == MainDestination.SEARCH) {
-                refreshArtists(mutable.value.query); searchAlbums(mutable.value.query)
+            lyrics.activate(connection, effectivePlayback.current)
+            lyrics.updatePosition(effectivePlayback.positionMs)
+            if (online(connection)) {
+                homeHydrationJob?.cancel()
+                homeHydrationJob = null
+                checkAccountSync()
+                refreshAvatarSlot(connection, ticket)
+            } else {
+                updateSearchHistory { store, key -> store.load(key) }
+                if (mutable.value.continueListeningSongs.isEmpty()) {
+                    val local = mutable.value.playHistory + mutable.value.offline.playableSongs
+                    mutable.value = mutable.value.copy(continueListeningSongs = local.distinctBy { it.id }.take(12))
+                }
+                if (offlineMedia?.networkAvailable?.value == false && mutable.value.homeHydrating) {
+                    homeHydrationJob?.cancel()
+                    homeHydrationJob = null
+                    mutable.value = mutable.value.copy(homeHydrating = false)
+                }
             }
-            loadListeningOverview()
-            refreshAvatarSlot(connection, ticket)
         }
     }
 
     override fun changePassword(currentPassword: String, newPassword: String) {
         if (mutable.value.busy) return
         val ticket = identity
+        val connection = connections.current ?: return
         mutable.value = mutable.value.copy(busy = true, notice = null)
         viewModelScope.launch {
+            if (ticket != identity || connections.current !== connection) return@launch
             try {
                 connections.changePassword(currentPassword, newPassword)
                 if (ticket == identity) {
@@ -798,9 +1217,30 @@ class ClientViewModel(
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (ticket == identity) mutable.value = mutable.value.copy(busy = false, notice = notice(error))
+                if (ticket == identity) {
+                    val failure = if ((error as? ApiFailure)?.code == "CURRENT_PASSWORD_INCORRECT")
+                        ClientNotice.CURRENT_PASSWORD_INCORRECT else notice(error)
+                    mutable.value = mutable.value.copy(busy = false, notice = failure)
+                }
             }
         }
+    }
+
+    override val speakerPlayback get() = player.speakerPlayback
+
+    override suspend fun canManageSiteSettings(): Boolean = withConnectedSettings { canManageSiteSettings() }
+    override suspend fun loadSiteSettings(): SiteSettingsStatus = withConnectedSettings { readSiteSettings() }
+    override suspend fun loadSpeakerSettings(): SpeakerSettingsStatus = withConnectedSettings { readSpeakerSettings() }
+    override suspend fun refreshSpeakerDevices(): SpeakerSettingsStatus =
+        withConnectedSettings { refreshSpeakerDevices() }
+
+    private suspend fun <T> withConnectedSettings(operation: AccountApi.() -> T): T {
+        val connection = current() ?: throw ApiFailure(Failure.SESSION_EXPIRED)
+        val ticket = identity
+        if (!online(connection)) throw ApiFailure(Failure.NETWORK)
+        val result = withContext(ioDispatcher) { connection.api.operation() }
+        if (!valid(ticket, connection)) throw ApiFailure(Failure.RETIRED)
+        return result
     }
 
     override fun logout() {
@@ -909,12 +1349,18 @@ class ClientViewModel(
     }
 
     override fun removeSavedAccount(accountKey: String) {
+        removeSavedAccount(accountKey, deleteDownloads = false)
+    }
+
+    override fun removeSavedAccount(accountKey: String, deleteDownloads: Boolean) {
         val target = accountSummaries().firstOrNull { it.accountKey == accountKey } ?: return
         val targetHistoryIdentity = HistoryIdentity(target.origin, target.accountId)
+        val deletion = offlineMedia?.takeIf { deleteDownloads }?.removalPermit(targetHistoryIdentity)
         val active = connections.activeAccountKey == accountKey
         if (active || mutable.value.busy || addingAccount) {
             transitionAccount { stillCurrent ->
                 connections.removeSavedAccount(accountKey)
+                if (deletion != null && !offlineMedia.deleteAccountDownloads(deletion)) throw ApiFailure(Failure.STORAGE)
                 historyExtras?.clearAccount(targetHistoryIdentity)
                 playlistPreferences?.clear(targetHistoryIdentity)
                 if (!stillCurrent()) return@transitionAccount null
@@ -933,6 +1379,7 @@ class ClientViewModel(
             viewModelScope.launch {
                 try {
                     connections.removeSavedAccount(accountKey)
+                    if (deletion != null && !offlineMedia.deleteAccountDownloads(deletion)) throw ApiFailure(Failure.STORAGE)
                     historyExtras?.clearAccount(targetHistoryIdentity)
                     playlistPreferences?.clear(targetHistoryIdentity)
                     if (ticket == identity) refreshSavedAccounts()
@@ -1396,10 +1843,29 @@ class ClientViewModel(
 
     override fun search(query: String) {
         val normalized = query.trim().take(200)
+        if (mutable.value.destination == MainDestination.SEARCH) lastLoadedSearchQuery = normalized
         if (normalized.isNotBlank()) updateSearchHistory { store, key -> store.addTerm(key, normalized) }
         if (normalized != mutable.value.query) {
+            browseDetailJob?.cancel()
+            requestRevision++; requestJob?.cancel()
+            artistsRevision++; artistsJob?.cancel()
+            albumSearchRevision++; albumSearchJob?.cancel()
             offset = 0
-            mutable.value = mutable.value.copy(query = normalized, songs = emptyList(), hasMore = false, loadingMore = false)
+            songsNextCursor = null
+            songSourceGap = false
+            mutable.value = mutable.value.copy(query = normalized, songs = emptyList(), hasMore = false, loadingMore = false,
+                searchPlaylists = emptyList(), notice = null, loading = false,
+                artistsLoading = false, artistsLoadingMore = false, artistsHasMore = false, artistsNotice = null,
+                albumSearchLoading = false, albumSearchLoadingMore = false, albumSearchHasMore = false, albumSearchNotice = null)
+        }
+        applyLocalSearch(keepCurrent = true)
+        if (mutable.value.destination == MainDestination.SEARCH &&
+            (normalized.isBlank() || current()?.let { !online(it) } == true)) {
+            if (normalized.isBlank()) {
+                mutable.value = mutable.value.copy(artistQuery = "", artists = emptyList(), albumSearchQuery = "",
+                    searchAlbums = emptyList(), albumSearchHasMore = false, artistsHasMore = false)
+            }
+            return
         }
         load(true)
         refreshArtists(normalized)
@@ -1409,7 +1875,7 @@ class ClientViewModel(
     override fun retrySearchSongs() {
         val ui = mutable.value
         if (ui.destination != MainDestination.SEARCH || ui.query.isBlank() || ui.loading || ui.loadingMore) return
-        load(true)
+        load(reset = !ui.hasMore || !retrySongContinuation || songSourceGap)
     }
 
     override fun retrySearchArtists() {
@@ -1426,9 +1892,12 @@ class ClientViewModel(
 
     override fun selectTab(tab: LibraryTab) {
         if (tab == mutable.value.tab) return
+        browseDetailJob?.cancel()
         requestRevision++
         requestJob?.cancel()
         offset = 0
+        songsNextCursor = null
+        songSourceGap = false
         mutable.value = mutable.value.copy(tab = tab, query = "", songs = emptyList(), hasMore = false,
             loading = false, loadingMore = false)
         if (tab == LibraryTab.ALBUMS) loadAlbums(true) else load(true)
@@ -1453,67 +1922,73 @@ class ClientViewModel(
         if (destination == previousDestination && !hadDetail && !needsLibraryCatalogReset && !needsDiscoverLangSync) {
             if (hadPickerState) closePlaylistSongPicker()
             if (destination == MainDestination.LIBRARY && currentState.query.isNotBlank()) search("")
+            checkAccountSync()
             return
         }
+        browseDetailJob?.cancel()
         detailRevision++; detailJob?.cancel()
         playlistRevision++; playlistJob?.cancel()
         closePlaylistSongPicker()
         artistRevision++; artistJob?.cancel(); artistOffset = 0
+        pendingArtistVisitId = null
         artistAlbumsRevision++; artistAlbumsJob?.cancel(); artistAlbumsOffset = 0
         mutable.value = mutable.value.copy(
             destination = destination,
             selectedAlbum = null, albumSongs = emptyList(), albumLoading = false, albumNotice = null,
             selectedPlaylist = null, playlistSongs = emptyList(), selectedPlaylistEntries = emptyList(),
-            playlistLoading = false, playlistNotice = null,
+            playlistFromCache = false, playlistLoading = false, playlistNotice = null,
             selectedArtist = null, artistSongs = emptyList(), artistLoading = false,
+            artistAliases = emptyList(),
             artistLoadingMore = false, artistHasMore = false, artistNotice = null,
             artistAlbums = emptyList(), artistAlbumsLoading = false, artistAlbumsLoadingMore = false,
             artistAlbumsHasMore = false, artistAlbumsNotice = null,
         )
         when (destination) {
             MainDestination.HOME -> {
-                val leftSearch = previousDestination == MainDestination.SEARCH
-                if (mutable.value.tab != LibraryTab.CATALOG) selectTab(LibraryTab.CATALOG)
-                else if (mutable.value.query.isNotBlank()) search("")
-                else if (leftSearch) load(true)
-                if (mutable.value.homeLibrarySongs.isEmpty() && !mutable.value.homeLibraryLoading) loadHomeLibrarySongs()
-                if (!favoritesLoadedOnce || mutable.value.favoritesNotice != null) refreshFavorites()
+                if (mutable.value.tab != LibraryTab.CATALOG || mutable.value.query.isNotBlank()) {
+                    requestRevision++; requestJob?.cancel()
+                    mutable.value = mutable.value.copy(tab = LibraryTab.CATALOG, query = "", artistQuery = "",
+                        songs = emptyList(), hasMore = false, loading = false, loadingMore = false)
+                }
             }
             MainDestination.DISCOVER -> {
                 val leftSearch = previousDestination == MainDestination.SEARCH
                 val targetLanguage = mutable.value.discoverLanguage
                 val syncLang = mutable.value.songLanguage != targetLanguage || mutable.value.albumLanguage != targetLanguage
                 if (syncLang) {
-                    mutable.value = mutable.value.copy(songLanguage = targetLanguage, albumLanguage = targetLanguage)
+                    mutable.value = mutable.value.copy(songLanguage = targetLanguage, albumLanguage = targetLanguage,
+                        songs = emptyList(), albums = emptyList(), artists = emptyList())
                 }
-                val clearedSearch = mutable.value.tab == LibraryTab.CATALOG && mutable.value.query.isNotBlank()
-                if (mutable.value.tab != LibraryTab.CATALOG) selectTab(LibraryTab.CATALOG)
-                else if (clearedSearch) search("")
-                else if (leftSearch || syncLang || (mutable.value.songs.isEmpty() && !mutable.value.loading)) load(true)
-                if (!clearedSearch) {
-                    if (mutable.value.artistQuery.isNotBlank()) refreshArtists("")
-                    else if (leftSearch || (mutable.value.artists.isEmpty() && !mutable.value.artistsLoading)) loadArtists(true)
+                if (leftSearch || mutable.value.tab != LibraryTab.CATALOG || mutable.value.query.isNotBlank() ||
+                    mutable.value.artistQuery.isNotBlank()) {
+                    requestRevision++; requestJob?.cancel()
+                    artistsRevision++; artistsJob?.cancel()
+                    mutable.value = mutable.value.copy(tab = LibraryTab.CATALOG, query = "", artistQuery = "",
+                        songs = emptyList(), albums = emptyList(), artists = emptyList(), loading = false,
+                        loadingMore = false, artistsLoading = false, artistsLoadingMore = false)
                 }
-                if (leftSearch || syncLang || (mutable.value.albums.isEmpty() && !mutable.value.albumsLoading)) loadAlbums(true)
             }
             MainDestination.SEARCH -> {
-                if (mutable.value.tab != LibraryTab.CATALOG) selectTab(LibraryTab.CATALOG)
+                if (mutable.value.tab != LibraryTab.CATALOG) mutable.value = mutable.value.copy(tab = LibraryTab.CATALOG)
             }
             MainDestination.LIBRARY -> {
                 if (mutable.value.tab != LibraryTab.CATALOG) selectTab(LibraryTab.CATALOG)
                 else if (mutable.value.query.isNotBlank()) search("")
-                if (!playlistsLoadedOnce || mutable.value.playlistsNotice != null) refreshPlaylists()
             }
         }
+        if (destination == MainDestination.DISCOVER) {
+            prepareSongCatalog(loadIfStale = false)
+            prepareAlbumCatalog(loadIfStale = false)
+            prepareArtistCatalog(loadIfStale = false)
+        }
+        checkAccountSync()
     }
 
-    private fun beginHomeSnapshotRefresh(unlockHistoryPreview: Boolean) {
+    private fun beginHomeSnapshotRefresh(unlockHistoryPreview: Boolean, reuseContinueListening: Boolean = false) {
         homeSnapshotEpoch++
-        homeContinueLocked = false
+        homeContinueLocked = reuseContinueListening
         recentPlayStats = null
         recentDayPlayStats = null
-        playlistsLoadedOnce = false
-        favoritesLoadedOnce = false
         continueSearchSongs = emptyList()
         continueSearchReady = searchHistoryStore == null
         recentStatsReady = false
@@ -1532,66 +2007,327 @@ class ClientViewModel(
         if (!(allStatsReady && recentStatsReady && favoritesReadyForContinue && continueSearchReady)) return
         homeContinueLocked = true
         val failure = snapshot.statsNotice ?: snapshot.favoritesNotice ?: homeContinueFailure
-        if (snapshot.homeRefreshing && failure != null) {
-            mutable.value = snapshot.copy(homeRefreshing = false, homeRefreshNotice = failure)
-            return
+        if (failure != null) {
+            if (snapshot.homeRefreshing || LibraryRefresh.run.get() != null) {
+                mutable.value = snapshot.copy(homeRefreshNotice = failure)
+                return
+            }
+            if (snapshot.continueListeningSongs.isNotEmpty()) return
         }
         val mixed = buildContinueListeningMix(
             recentStats = recentPlayStats?.songs.orEmpty(),
-            allTimeStats = snapshot.playStats?.songs.orEmpty(),
+            allTimeStats = (snapshot.homePlayStats ?: snapshot.playStats)?.songs.orEmpty(),
             favorites = snapshot.favoriteSongs,
             recentSearchSongs = continueSearchSongs,
             recentDayStats = recentDayPlayStats?.songs.orEmpty(),
         )
+        val songs = if (!snapshot.offline.connected && offlineMedia != null) snapshot.continueListeningSongs else mixed
         mutable.value = snapshot.copy(
-            continueListeningSongs = mixed,
+            continueListeningSongs = songs,
             homeListeningSnapshotRevision = epoch,
-            homeRefreshing = false,
         )
+        current()?.takeIf(::online)?.let { connection ->
+            val updatedAtMs = System.currentTimeMillis()
+            cacheBrowsing(connection) {
+                it.copy(continueListeningSongs = songs, continueListeningUpdatedAtMs = updatedAtMs)
+            }
+        }
     }
 
     override fun refreshHome() {
-        val snapshot = mutable.value
-        if (snapshot.homeRefreshing || snapshot.destination != MainDestination.HOME || current() == null) return
-        mutable.value = snapshot.copy(homeRefreshing = true, homeRefreshNotice = null)
+        val connection = current() ?: return
+        if (homeRefreshJob?.isActive == true || fullRefreshJob?.isActive == true ||
+            mutable.value.destination != MainDestination.HOME) return
+        if (!online(connection)) {
+            offlineMedia?.snapshot(connection)?.let { publishOfflineSnapshot(it.copy(connected = false)) }
+            updateSearchHistory { store, key -> store.load(key) }
+            emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+            return
+        }
+        val ticket = identity
+        val run = LibraryRefresh()
+        homeRefreshRun = run
+        mutable.value = mutable.value.copy(homeRefreshing = true, homeRefreshNotice = null)
+        homeRefreshJob = viewModelScope.launch(run.context()) {
+            try {
+                refreshHomeReads()
+                run.awaitLoads()
+                if (valid(ticket, connection) && mutable.value.homeRefreshNotice == null) {
+                    val state = mutable.value
+                    val warning = state.homeLibraryNotice ?: state.discoveryNotice ?: state.favoritesNotice
+                        ?: ClientNotice.REQUEST_FAILED.takeIf { run.failures().isNotEmpty() }
+                    mutable.value = state.copy(homeRefreshNotice = warning)
+                }
+            } finally {
+                if (valid(ticket, connection)) mutable.value = mutable.value.copy(homeRefreshing = false)
+            }
+        }
+    }
+
+    private fun refreshHomeReads(refreshFavoritesOnHome: Boolean = true, fullStats: Boolean = false) {
         beginHomeSnapshotRefresh(unlockHistoryPreview = true)
-        refreshFavorites()
-        refreshPlayStats()
+        loadHomeLibrarySongs()
+        if (refreshFavoritesOnHome) refreshFavorites()
+        if (fullStats) refreshPlayStats() else refreshHomeStats()
         refreshRecentPlayStats()
         refreshContinueSearchSongs()
+        refreshArtistLinkIndex()
+        loadDiscovery(force = false, revalidate = true)
     }
 
     override fun refresh() {
-        mutable.value.selectedArtist?.let { openArtist(it); return }
-        mutable.value.selectedPlaylist?.let { openPlaylist(it); return }
-        mutable.value.selectedAlbum?.let { openAlbum(it); return }
-        if (mutable.value.homeRefreshing) return
-        beginHomeSnapshotRefresh(unlockHistoryPreview = true)
-        updateSearchHistory { store, key -> store.load(key) }
-        refreshContinueSearchSongs()
-        refreshCatalogAndPlaylists()
-        refreshPlayStats()
-        refreshRecentPlayStats()
+        val connection = current() ?: return
+        if (fullRefreshJob?.isActive == true) return
+        val ticket = identity
+        val run = LibraryRefresh()
+        val activeHomeRefresh = homeRefreshJob?.takeIf { it.isActive }
+        val sharedRun = homeRefreshRun.takeIf { activeHomeRefresh != null }
+        mutable.value = mutable.value.copy(libraryRefreshing = true, libraryRefreshFeedback = null)
+        fullRefreshJob = viewModelScope.launch(run.context()) {
+            val started = System.nanoTime()
+            var result = DiagnosticResult.CANCELLED
+            DiagnosticEvents.record(DiagnosticOperation.REFRESH, DiagnosticResult.STARTED)
+            try {
+                activeHomeRefresh?.join()
+                sharedRun?.failures()?.forEach { run.report(it, false) }
+                updateSearchHistory { store, key -> store.load(key) }
+                offlineMedia?.let { media ->
+                    launchRefreshWork(LibraryRefreshSection.LOCAL) {
+                        val snapshot = try { media.snapshot(connection) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (error: Exception) { LibraryRefresh.fail(error); return@launchRefreshWork }
+                        if (valid(ticket, connection)) publishOfflineSnapshot(snapshot.copy(connected = online(connection)))
+                    }
+                }
+                run.awaitLoads()
+                if (!valid(ticket, connection)) return@launch
+                val startedOffline = !online(connection)
+                if (!startedOffline) {
+                    pendingConnectedReload = false
+                    offlineMedia?.let {
+                        launchRefreshWork(LibraryRefreshSection.PLAYLISTS) {
+                            val synced = syncPersonalLibrary(connection, verifyAudioVersions = true)
+                            run.report(LibraryRefreshSection.OFFLINE_PLAYLISTS, synced.playlists)
+                            run.report(LibraryRefreshSection.OFFLINE_AUDIO, synced.audioVersions)
+                        }
+                    }
+                    refreshLibraryReads(homeAlreadyRefreshed = activeHomeRefresh != null)
+                    run.awaitLoads()
+                    if (!valid(ticket, connection)) return@launch
+                }
+                if (!valid(ticket, connection)) return@launch
+                val offline = startedOffline || !online(connection)
+                val failures = run.failures()
+                result = when {
+                    offline -> DiagnosticResult.OFFLINE
+                    failures.isNotEmpty() -> DiagnosticResult.PARTIAL
+                    else -> DiagnosticResult.OK
+                }
+                mutable.value = mutable.value.copy(
+                    libraryRefreshing = false,
+                    libraryRefreshFeedback = LibraryRefreshFeedback(++refreshFeedbackId, offline, failures),
+                )
+            } finally {
+                DiagnosticEvents.record(DiagnosticOperation.REFRESH, result, durationMs = (System.nanoTime() - started) / 1_000_000)
+                if (valid(ticket, connection)) {
+                    mutable.value = mutable.value.copy(libraryRefreshing = false)
+                    viewModelScope.launch {
+                        if (!valid(ticket, connection)) return@launch
+                        if (pendingConnectedReload && online(connection)) {
+                            pendingConnectedReload = false
+                            checkAccountSync()
+                        } else resumePersonalSync()
+                    }
+                }
+            }
+        }
     }
 
-    private fun refreshCatalogAndPlaylists() {
-        mutable.value.selectedArtist?.let { openArtist(it); return }
-        mutable.value.selectedPlaylist?.let { openPlaylist(it); return }
-        mutable.value.selectedAlbum?.let { openAlbum(it); return }
-        if (mutable.value.tab == LibraryTab.ALBUMS) loadAlbums(true)
-        else {
-            load(true)
-            if (mutable.value.query.isBlank() &&
-                mutable.value.tab != LibraryTab.FAVORITES &&
-                (mutable.value.destination == MainDestination.HOME || mutable.value.homeLibrarySongs.isEmpty())
-            ) {
-                loadHomeLibrarySongs()
-            }
-            if (mutable.value.destination == MainDestination.HOME || mutable.value.destination == MainDestination.DISCOVER) loadAlbums(true)
-            if (mutable.value.destination == MainDestination.DISCOVER) loadArtists(true)
+    private fun launchRefreshWork(section: LibraryRefreshSection, block: suspend CoroutineScope.() -> Unit): Job =
+        LibraryRefresh.run.get()?.launch(viewModelScope, section, block) ?: viewModelScope.launch(block = block)
+
+    override fun dismissLibraryRefreshFeedback(eventId: Long) {
+        if (mutable.value.libraryRefreshFeedback?.id == eventId) {
+            mutable.value = mutable.value.copy(libraryRefreshFeedback = null)
         }
-        refreshPlaylists()
     }
+
+    private fun refreshLibraryReads(homeAlreadyRefreshed: Boolean) {
+        if (offlineMedia == null) refreshPlaylists()
+        loadAlbums(true)
+        loadArtists(true)
+        if (mutable.value.tab != LibraryTab.ALBUMS) load(true)
+        if (mutable.value.destination == MainDestination.SEARCH && mutable.value.albumSearchQuery.isNotBlank()) {
+            loadAlbumSearch(true)
+        }
+        if (homeAlreadyRefreshed) refreshPlayStats()
+        else refreshHomeReads(refreshFavoritesOnHome = false, fullStats = true)
+
+        val state = mutable.value
+        when {
+            state.selectedArtist != null -> {
+                loadArtist(true, recordVisit = false)
+                loadArtistAlbums(true)
+            }
+            state.selectedPlaylist != null && offlineMedia == null -> openPlaylist(state.selectedPlaylist)
+            state.selectedAlbum != null -> openAlbumInternal(state.selectedAlbum, explicit = false)
+        }
+    }
+
+    private fun checkAccountSync() {
+        val connection = current() ?: return
+        if (!online(connection) || !mutable.value.playbackReady || accountSyncJob?.isActive == true ||
+            fullRefreshJob?.isActive == true || homeRefreshJob?.isActive == true) return
+        if (connection.network.quotaRetryAfterMs() != null) return
+        val ticket = identity
+        accountSyncJob = viewModelScope.launch {
+            val now = accountSyncClock()
+            val checkedAt = lastSyncAttemptAtMs.takeIf { it > 0 } ?: browsing.syncCheckedAtMs ?: 0
+            if (checkedAt == 0L || now < checkedAt || now - checkedAt >= ACCOUNT_SYNC_INTERVAL_MS) {
+                lastSyncAttemptAtMs = now
+                accountSyncEpoch++
+                try {
+                    val result = withContext(ioDispatcher) { connection.api.syncState() }
+                    if (!valid(ticket, connection)) return@launch
+                    if (result != null) {
+                        cacheBrowsing(connection) { it.copy(observedSync = result, syncCheckedAtMs = now) }
+                        if (mutable.value.homeLibraryNotice == ClientNotice.RATE_LIMITED) {
+                            mutable.value = mutable.value.copy(homeLibraryNotice = null)
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: ApiFailure) {
+                    if (valid(ticket, connection)) browseNotice(connection, error)
+                    if (error.isD1QuotaExceeded) {
+                        if (valid(ticket, connection)) mutable.value = mutable.value.copy(homeHydrating = false,
+                            homeLibraryNotice = ClientNotice.RATE_LIMITED)
+                        return@launch
+                    }
+                }
+            }
+            if (valid(ticket, connection) && online(connection) && fullRefreshJob?.isActive != true &&
+                homeRefreshJob?.isActive != true) {
+                refreshVisibleAccountContent()
+                mutable.value = mutable.value.copy(homeHydrating = false)
+            }
+        }
+    }
+
+    private fun shouldReadCatalog(key: String): Boolean {
+        val saved = browsing.catalogSlices[key] ?: return true
+        val observed = browsing.observedSync?.catalogRevision
+        return observed != null && saved.revision != observed
+    }
+
+    private fun startCatalogSlice(key: String): Boolean {
+        val connection = current() ?: return false
+        return online(connection) && attemptedCatalogSlices[key] != accountSyncEpoch && shouldReadCatalog(key)
+    }
+
+    private fun refreshVisibleAccountContent() {
+        val ui = mutable.value
+        val visibleLibraryRevision = browsing.observedSync?.libraryRevision
+        val refreshLibrary = if (visibleLibraryRevision == null) !playlistsLoadedOnce
+            else browsing.appliedLibraryRevision != visibleLibraryRevision
+        if (refreshLibrary && attemptedLibraryEpoch != accountSyncEpoch && playlistsJob?.isActive != true) {
+            attemptedLibraryEpoch = accountSyncEpoch
+            refreshPlaylists()
+        }
+        if ((ui.destination == MainDestination.HOME || browsing.artistLinksRevision != null) &&
+            artistLinksJob?.isActive != true && startCatalogSlice(ARTIST_LINKS_SLICE)) {
+            refreshArtistLinkIndex()
+        }
+        if (ui.selectedArtist != null) {
+            if (artistJob?.isActive != true && artistReopenJob?.isActive != true &&
+                startCatalogSlice("artist-detail:${ui.selectedArtist.libraryRef().key}")) {
+                loadArtist(true, recordVisit = false)
+                loadArtistAlbums(true)
+            }
+            return
+        }
+        if (ui.selectedAlbum != null) {
+            if (detailJob?.isActive != true && browseDetailJob?.isActive != true &&
+                startCatalogSlice("album-detail:${ui.selectedAlbum.id}")) openAlbumInternal(ui.selectedAlbum, explicit = false)
+            return
+        }
+        if (ui.selectedPlaylist != null) {
+            if (cachedPlaylist(ui.selectedPlaylist.id) == null && playlistJob?.isActive != true &&
+                browseDetailJob?.isActive != true) openPlaylist(ui.selectedPlaylist)
+            return
+        }
+        when (ui.destination) {
+            MainDestination.HOME -> {
+                if (homeLibraryJob?.isActive != true && startCatalogSlice(HOME_CATALOG_SLICE)) loadHomeLibrarySongs()
+                loadListeningOverview()
+                if (!refreshLibrary && !favoritesReadyForContinue) {
+                    favoritesReadyForContinue = true
+                    maybeUpdateContinueListeningSnapshot(homeSnapshotEpoch)
+                }
+            }
+            MainDestination.DISCOVER -> {
+                prepareSongCatalog()
+                prepareAlbumCatalog()
+                prepareArtistCatalog()
+            }
+            MainDestination.SEARCH -> {
+                if (ui.query.isNotBlank() && lastLoadedSearchQuery != ui.query) {
+                    lastLoadedSearchQuery = ui.query
+                    load(true)
+                    refreshArtists(ui.query)
+                    searchAlbums(ui.query)
+                }
+            }
+            MainDestination.LIBRARY -> Unit
+        }
+    }
+
+    override fun prepareSongCatalog() = prepareSongCatalog(loadIfStale = true)
+
+    private fun prepareSongCatalog(loadIfStale: Boolean) {
+        val ui = mutable.value
+        if (ui.query.isNotBlank() || ui.tab != LibraryTab.CATALOG || requestJob?.isActive == true) return
+        val key = songCatalogSlice(ui.songLanguage, ui.songSort)
+        val saved = browsing.catalogSlices[key]
+        if (saved != null) {
+            offset = saved.nextOffset
+            songsNextCursor = saved.nextCursor
+            mutable.value = ui.copy(songs = ui.songs.ifEmpty { browsing.songsByLanguage[ui.songLanguage].orEmpty() },
+                hasMore = songsNextCursor != null)
+        }
+        if (loadIfStale && startCatalogSlice(key)) load(true)
+    }
+
+    private fun prepareAlbumCatalog(loadIfStale: Boolean = true) {
+        if (albumJob?.isActive == true) return
+        val ui = mutable.value
+        val key = "album:${ui.albumLanguage}"
+        val saved = browsing.catalogSlices[key]
+        if (saved != null) {
+            albumOffset = saved.nextOffset
+            albumCursor = saved.nextCursor
+            mutable.value = ui.copy(albums = ui.albums.ifEmpty { browsing.albumsByLanguage[ui.albumLanguage].orEmpty() },
+                albumsHasMore = albumCursor != null)
+        }
+        if (loadIfStale && startCatalogSlice(key)) loadAlbums(true)
+    }
+
+    private fun prepareArtistCatalog(loadIfStale: Boolean = true) {
+        if (artistsJob?.isActive == true) return
+        val ui = mutable.value
+        val key = "artist:${ui.discoverLanguage}"
+        val saved = browsing.catalogSlices[key]
+        if (saved != null) {
+            artistsOffset = saved.nextOffset
+            artistsCursor = saved.nextCursor
+            mutable.value = ui.copy(artists = ui.artists.ifEmpty { browsing.artistsByLanguage[ui.discoverLanguage].orEmpty() },
+                artistsHasMore = artistsCursor != null)
+        }
+        if (loadIfStale && startCatalogSlice(key)) loadArtists(true)
+    }
+
+    private fun songCatalogSlice(language: String, sort: String) = "song:$language:$sort"
+    private fun String.asBrowseLanguage() = if (this in languages) this else "other"
 
     override fun selectDiscoverLanguage(language: String) {
         if (language !in languages || (
@@ -1600,7 +2336,7 @@ class ClientViewModel(
                     mutable.value.albumLanguage == language
                 )
         ) return
-        requestRevision++; requestJob?.cancel(); offset = 0
+        requestRevision++; requestJob?.cancel(); offset = 0; songsNextCursor = null
         albumRevision++; albumJob?.cancel(); albumOffset = 0
         artistsRevision++; artistsJob?.cancel(); artistsOffset = 0
         mutable.value = mutable.value.copy(
@@ -1611,17 +2347,23 @@ class ClientViewModel(
             albums = emptyList(), albumsHasMore = false, albumsLoading = false, albumsLoadingMore = false, albumsNotice = null,
             artists = emptyList(), artistsHasMore = false, artistsLoading = false, artistsLoadingMore = false, artistsNotice = null,
         )
-        load(true)
-        loadAlbums(true)
-        loadArtists(true)
+        requestJob = null
+        albumJob = null
+        artistsJob = null
+        prepareSongCatalog()
+        prepareAlbumCatalog()
+        prepareArtistCatalog()
+        checkAccountSync()
     }
 
     override fun selectSongLanguage(language: String) {
         if (language !in languages || language == mutable.value.songLanguage) return
-        requestRevision++; requestJob?.cancel(); offset = 0
+        requestRevision++; requestJob?.cancel(); offset = 0; songsNextCursor = null
         mutable.value = mutable.value.copy(songLanguage = language, songs = emptyList(), hasMore = false,
             loading = false, loadingMore = false)
-        load(true)
+        requestJob = null
+        if (mutable.value.tab == LibraryTab.FAVORITES) load(true) else prepareSongCatalog()
+        checkAccountSync()
     }
 
     override fun selectAlbumLanguage(language: String) {
@@ -1629,7 +2371,9 @@ class ClientViewModel(
         albumRevision++; albumJob?.cancel(); albumOffset = 0
         mutable.value = mutable.value.copy(albumLanguage = language, albums = emptyList(), albumsHasMore = false,
             albumsLoading = false, albumsLoadingMore = false)
-        loadAlbums(true)
+        albumJob = null
+        prepareAlbumCatalog()
+        checkAccountSync()
     }
 
     override fun loadMoreAlbums() {
@@ -1638,46 +2382,100 @@ class ClientViewModel(
 
     private fun loadAlbums(reset: Boolean) {
         val connection = current() ?: return
+        if (!online(connection)) {
+            val ui = mutable.value
+            mutable.value = ui.copy(albums = ui.albums.ifEmpty { browsing.albumsByLanguage[ui.albumLanguage].orEmpty() },
+                albumsLoading = false, albumsLoadingMore = false, albumsHasMore = false)
+            return
+        }
         val ticket = identity
         val revision = ++albumRevision
         val requestedOffset = if (reset) 0 else albumOffset
+        val cursor = albumCursor.takeUnless { reset }
         val language = mutable.value.albumLanguage
+        val key = "album:$language"
+        val catalogRevision = if (reset) browsing.observedSync?.catalogRevision else browsing.catalogSlices[key]?.revision
         albumJob?.cancel()
         mutable.value = mutable.value.copy(albumsLoading = reset, albumsLoadingMore = !reset, albumsNotice = null)
-        albumJob = viewModelScope.launch {
+        albumJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val page = withContext(ioDispatcher) { connection.api.albums(requestedOffset, language) }
-                if (!valid(ticket, connection) || revision != albumRevision) return@launch
+                val page = withContext(ioDispatcher) { connection.api.albums(requestedOffset, language, cursor) }
+                if (!valid(ticket, connection) || revision != albumRevision) return@launchRefreshWork
                 albumOffset = page.nextOffset
+                albumCursor = page.nextCursor
+                val albums = albumPages.merge(mutable.value.albums, page.albums, reset,
+                    preserveCached = offlineMedia != null && (page.hasMore || page.capped))
                 mutable.value = mutable.value.copy(
-                    albums = (if (reset) page.albums else mutable.value.albums + page.albums).distinctBy { it.id },
+                    albums = albums,
                     albumsLoading = false, albumsLoadingMore = false, albumsHasMore = page.hasMore,
                     albumsNotice = if (page.capped) ClientNotice.PAGE_LIMIT else null)
+                cacheBrowsing(connection) { saved ->
+                    val retained = saved.albumsByLanguage[language].orEmpty().takeIf { page.hasMore || page.capped }.orEmpty()
+                    saved.copy(albumsByLanguage = saved.albumsByLanguage + (language to (albums + retained).distinctBy { it.id }),
+                        catalogSlices = saved.catalogSlices + (key to CatalogSlice(catalogRevision, page.nextCursor, page.nextOffset)))
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (valid(ticket, connection) && revision == albumRevision)
-                    mutable.value = mutable.value.copy(albumsLoading = false, albumsLoadingMore = false, albumsNotice = notice(error))
+                if (valid(ticket, connection) && revision == albumRevision) {
+                    if (reset) attemptedCatalogSlices[key] = accountSyncEpoch
+                    mutable.value = mutable.value.copy(albumsLoading = false, albumsLoadingMore = false, albumsNotice = browseNotice(connection, error))
+                }
             }
         }
     }
 
-    override fun openAlbum(album: Album) {
+    override fun openAlbum(album: Album) = openAlbumInternal(album, explicit = true)
+
+    private fun openAlbumInternal(album: Album, explicit: Boolean) {
         val connection = current() ?: return
-        if (!validYouTubeAlbumReference(album.id) && !validLocalAlbumReference(album.id)) return
+        if (!validOpaqueEntityId(album.id)) return
+        if (!explicit && browseDetailJob?.isActive == true) return
+        ensurePersonalLibrary()
         val canonical = (mutable.value.albums + mutable.value.searchAlbums + mutable.value.artistAlbums).find { it.id == album.id }
             ?: mutable.value.selectedAlbum?.takeIf { it.id == album.id } ?: album
-        closePlaylist()
-        closeArtist()
+        val catalogRevision = browsing.observedSync?.catalogRevision
+        val detailKey = "album-detail:${canonical.id}"
+        if (offlineMedia != null) {
+            fun select(album: Album, songs: List<Song>, warning: ClientNotice? = null) {
+                if (mutable.value.selectedAlbum?.id != album.id) { closePlaylist(); closeArtist() }
+                mutable.value = mutable.value.copy(selectedAlbum = album, albumSongs = songs,
+                    albumLoading = false, albumNotice = warning)
+            }
+            val selected = mutable.value.selectedAlbum?.id == canonical.id
+            openBrowsingDetail(connection, browsing.albumDetails[canonical.id].takeUnless { selected }, selected, explicit,
+                fetch = {
+                    connection.api.album(canonical.id).also { if (it.album.id != canonical.id) throw ApiFailure(Failure.INVALID_RESPONSE) }
+                },
+                show = { detail, cached ->
+                    select(detail.album, detail.songs)
+                    if (!cached) cacheBrowsing(connection) { it.copy(albumDetails = it.albumDetails + (canonical.id to detail),
+                        catalogSlices = it.catalogSlices + (detailKey to CatalogSlice(catalogRevision))) }
+                },
+                fail = { warning ->
+                    attemptedCatalogSlices[detailKey] = accountSyncEpoch
+                    if (warning == null) mutable.value = mutable.value.copy(albumLoading = false)
+                    else select(canonical, mutable.value.albumSongs.takeIf { selected }.orEmpty(), warning)
+                },
+            )
+            return
+        }
+        if (mutable.value.selectedAlbum?.id != canonical.id) {
+            closePlaylist()
+            closeArtist()
+        }
         val ticket = identity
         val revision = ++detailRevision
         detailJob?.cancel()
-        mutable.value = mutable.value.copy(selectedAlbum = canonical, albumSongs = emptyList(), albumLoading = true, albumNotice = null)
-        detailJob = viewModelScope.launch {
+        val previousSongs = mutable.value.albumSongs.takeIf { mutable.value.selectedAlbum?.id == canonical.id }.orEmpty()
+        mutable.value = mutable.value.copy(selectedAlbum = canonical, albumSongs = previousSongs, albumLoading = true, albumNotice = null)
+        detailJob = launchRefreshWork(LibraryRefreshSection.DETAIL) {
             try {
                 val detail = withContext(ioDispatcher) { connection.api.album(canonical.id) }
-                if (!valid(ticket, connection) || revision != detailRevision) return@launch
+                if (!valid(ticket, connection) || revision != detailRevision) return@launchRefreshWork
                 if (detail.album.id != canonical.id) throw ApiFailure(Failure.INVALID_RESPONSE)
                 mutable.value = mutable.value.copy(selectedAlbum = detail.album, albumSongs = detail.songs, albumLoading = false)
+                cacheBrowsing(connection) { it.copy(albumDetails = it.albumDetails + (canonical.id to detail),
+                    catalogSlices = it.catalogSlices + (detailKey to CatalogSlice(catalogRevision))) }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == detailRevision)
@@ -1687,50 +2485,45 @@ class ClientViewModel(
     }
 
     override fun closeAlbum() {
+        browseDetailJob?.cancel()
         detailRevision++; detailJob?.cancel()
         mutable.value = mutable.value.copy(selectedAlbum = null, albumSongs = emptyList(), albumLoading = false, albumNotice = null)
     }
 
     private fun loadHomeLibrarySongs() {
         val connection = current() ?: return
+        if (!online(connection)) return
+        val existing = homeLibraryJob?.takeIf { it.isActive }
+        if (existing != null) {
+            LibraryRefresh.run.get()?.joinExisting(LibraryRefreshSection.CATALOG, existing)
+            return
+        }
         val ticket = identity
         val revision = ++homeLibraryRevision
-        homeLibraryJob?.cancel()
+        val catalogRevision = browsing.observedSync?.catalogRevision
         mutable.value = mutable.value.copy(homeLibraryLoading = true)
-        homeLibraryJob = viewModelScope.launch {
+        homeLibraryJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val mixed = withContext(ioDispatcher) {
-                    val counts = runCatching { connection.api.languageCounts(includeUntagged = true) }.getOrNull()
-                    if (counts.isNullOrEmpty()) {
-                        connection.api.songs("", 0, "all", "desc").songs.take(HOME_LIBRARY_LIMIT)
-                    } else {
-                        val quotas = allocateHomeLibraryQuotas(counts, HOME_LIBRARY_LIMIT)
-                        val fetched = coroutineScope {
-                            quotas.keys.associateWith { lang ->
-                                async {
-                                    runCatching { connection.api.songs("", 0, lang, "desc").songs }.getOrNull()
-                                }
-                            }.mapValues { (_, deferred) -> deferred.await() }
-                        }
-                        val tracksByLang = fetched.mapNotNull { (lang, list) ->
-                            list?.let { lang to it }
-                        }.toMap()
-                        val anyFailed = fetched.values.any { it == null }
-                        val targetCount = minOf(HOME_LIBRARY_LIMIT, counts.values.filter { it > 0 }.sum())
-                        val pre = interleaveProportionalTracks(tracksByLang, quotas, limit = HOME_LIBRARY_LIMIT)
-                        val fallback = if (anyFailed || pre.size < targetCount) {
-                            runCatching { connection.api.songs("", 0, "all", "desc").songs }.getOrDefault(emptyList())
-                        } else emptyList()
-                        if (fallback.isEmpty()) pre
-                        else interleaveProportionalTracks(tracksByLang, quotas, fallbackSongs = fallback, limit = HOME_LIBRARY_LIMIT)
-                    }
+                val page = withContext(ioDispatcher) { connection.api.recentLibrarySongs() }
+                if (!valid(ticket, connection) || revision != homeLibraryRevision) return@launchRefreshWork
+                val tracks = page.songs.take(HOME_LIBRARY_LIMIT)
+                val snapshot = mutable.value
+                if (page.partialSources) {
+                    attemptedCatalogSlices[HOME_CATALOG_SLICE] = accountSyncEpoch
+                    LibraryRefresh.fail()
+                    mutable.value = snapshot.copy(homeLibrarySongs = snapshot.homeLibrarySongs.ifEmpty { tracks },
+                        homeLibraryLoading = false, homeLibraryNotice = ClientNotice.SOME_SOURCES_UNAVAILABLE)
+                    return@launchRefreshWork
                 }
-                if (!valid(ticket, connection) || revision != homeLibraryRevision) return@launch
-                mutable.value = mutable.value.copy(homeLibrarySongs = mixed, homeLibraryLoading = false)
+                mutable.value = snapshot.copy(homeLibrarySongs = tracks, homeLibraryLoading = false, homeLibraryNotice = null)
+                cacheBrowsing(connection) { it.copy(homeLibrarySongs = tracks,
+                    catalogSlices = it.catalogSlices + (HOME_CATALOG_SLICE to CatalogSlice(catalogRevision))) }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == homeLibraryRevision) {
-                    mutable.value = mutable.value.copy(homeLibraryLoading = false)
+                    attemptedCatalogSlices[HOME_CATALOG_SLICE] = accountSyncEpoch
+                    val warning = browseNotice(connection, error) ?: ClientNotice.REQUEST_FAILED
+                    mutable.value = mutable.value.copy(homeLibraryLoading = false, homeLibraryNotice = warning)
                 }
             }
         }
@@ -1747,11 +2540,26 @@ class ClientViewModel(
         val query = snapshot.query
         val tab = snapshot.tab
         val language = if (snapshot.destination == MainDestination.SEARCH && tab == LibraryTab.CATALOG) "all" else snapshot.songLanguage
+        val key = songCatalogSlice(language, snapshot.songSort)
+        val catalogRevision = if (reset) browsing.observedSync?.catalogRevision else browsing.catalogSlices[key]?.revision
+        if (!online(connection)) {
+            if (query.isNotBlank()) applyLocalSearch(keepCurrent = true)
+            else if (snapshot.songs.isEmpty()) {
+                val saved = if (tab == LibraryTab.FAVORITES) snapshot.favoriteSongs
+                else browsing.songsByLanguage[language].orEmpty()
+                mutable.value = snapshot.copy(songs = saved)
+            }
+            mutable.value = mutable.value.copy(loading = false, loadingMore = false, hasMore = false)
+            return
+        }
         val requestedOffset = if (reset) 0 else offset
+        val requestedCursor = if (reset) null else songsNextCursor
         val revision = ++requestRevision
         requestJob?.cancel()
-        mutable.value = snapshot.copy(loading = reset, loadingMore = !reset, notice = null)
-        requestJob = viewModelScope.launch {
+        retrySongContinuation = false
+        mutable.value = snapshot.copy(loading = reset, loadingMore = !reset,
+            notice = ClientNotice.SOME_SOURCES_UNAVAILABLE.takeIf { songSourceGap })
+        requestJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
                 val page = withContext(ioDispatcher) {
                     if (tab == LibraryTab.FAVORITES) {
@@ -1760,47 +2568,102 @@ class ClientViewModel(
                                 (query.isBlank() || listOf(it.title, it.artist, it.album).any { value -> value.contains(query, true) })
                         }
                         SongPage(songs, 0, false)
-                    } else connection.api.songs(query, requestedOffset, language, snapshot.songSort)
+                    } else if (requestedCursor != null) {
+                        connection.api.songs(query, requestedOffset, language, snapshot.songSort, cursor = requestedCursor)
+                    } else {
+                        connection.api.songs(query, requestedOffset, language, snapshot.songSort)
+                    }
                 }
-                if (!valid(ticket, connection) || revision != requestRevision) return@launch
+                if (!valid(ticket, connection) || revision != requestRevision) return@launchRefreshWork
+                // A short continuation can finish on the next page. An unavailable source can
+                // leave a hole behind the shared offset, which only a fresh search can fill.
+                val newSourceGap = query.isNotBlank() && page.partialSources && !page.retryContinuation
+                if (page.partialSources) {
+                    if (reset && query.isBlank() && tab == LibraryTab.CATALOG) attemptedCatalogSlices[key] = accountSyncEpoch
+                    LibraryRefresh.fail()
+                    if (reset && LibraryRefresh.run.get() != null && mutable.value.songs.isNotEmpty()) {
+                        songSourceGap = songSourceGap || newSourceGap
+                        mutable.value = mutable.value.copy(loading = false, notice = ClientNotice.SOME_SOURCES_UNAVAILABLE)
+                        return@launchRefreshWork
+                    }
+                }
+                songSourceGap = newSourceGap || (!reset && songSourceGap)
                 offset = page.nextOffset
+                songsNextCursor = page.nextCursor
+                retrySongContinuation = page.retryContinuation
+                val incomplete = page.partialSources || songSourceGap || page.hasMore || page.capped
+                val songs = songPages.merge(mutable.value.songs, page.songs, reset,
+                    preserveCached = offlineMedia != null && incomplete)
                 mutable.value = mutable.value.copy(
-                    songs = (if (reset) page.songs else mutable.value.songs + page.songs).distinctBy { it.id },
+                    songs = songs,
                     loading = false, loadingMore = false, hasMore = page.hasMore,
-                    notice = when { page.capped -> ClientNotice.PAGE_LIMIT
-                        page.partialSources -> ClientNotice.SOME_SOURCES_UNAVAILABLE
+                    notice = when { page.partialSources || songSourceGap -> ClientNotice.SOME_SOURCES_UNAVAILABLE
+                        page.capped -> ClientNotice.PAGE_LIMIT
                         else -> null })
+                if (tab == LibraryTab.CATALOG) cacheBrowsing(connection) { saved ->
+                    if (query.isNotBlank()) saved.copy(searchSongs = (page.songs + saved.searchSongs).distinctBy { it.id })
+                    else {
+                        val retained = saved.songsByLanguage[language].orEmpty().takeIf { incomplete }.orEmpty()
+                        val slices = saved.catalogSlices.filterKeys { it == key || !it.startsWith("song:$language:") }
+                        saved.copy(songsByLanguage = saved.songsByLanguage + (language to (songs + retained).distinctBy { it.id }),
+                            catalogSlices = if (page.partialSources) slices else slices + (key to CatalogSlice(catalogRevision, page.nextCursor, page.nextOffset)))
+                    }
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (valid(ticket, connection) && revision == requestRevision)
-                    mutable.value = mutable.value.copy(loading = false, loadingMore = false, notice = notice(error))
+                if (valid(ticket, connection) && revision == requestRevision) {
+                    if (reset && query.isBlank() && tab == LibraryTab.CATALOG) attemptedCatalogSlices[key] = accountSyncEpoch
+                    retrySongContinuation = !reset
+                    val warning = browseNotice(connection, error)
+                        ?: ClientNotice.SOME_SOURCES_UNAVAILABLE.takeIf { songSourceGap }
+                    mutable.value = mutable.value.copy(loading = false, loadingMore = false, notice = warning)
+                }
             }
         }
     }
 
     override fun refreshPlaylists() {
         val connection = current() ?: return
+        if (offlineMedia != null) {
+            if (!online(connection) || playlistsJob?.isActive == true || mutable.value.libraryRefreshing) return
+            pendingPersonalSync = false
+            val ticket = identity
+            val observed = browsing.observedSync?.libraryRevision
+            playlistsJob = launchRefreshWork(LibraryRefreshSection.PLAYLISTS) {
+                try { syncPersonalLibrary(connection, verifyAudioVersions = false) }
+                finally {
+                    if (valid(ticket, connection)) {
+                        playlistsJob = null
+                        resumePersonalSync()
+                        if (observed != browsing.observedSync?.libraryRevision) checkAccountSync()
+                    }
+                }
+            }
+            return
+        }
+        refreshPersonalLibrary()
         val ticket = identity
         val revision = ++playlistsRevision
         playlistsJob?.cancel()
         mutable.value = mutable.value.copy(playlistsLoading = true, playlistsNotice = null)
-        playlistsJob = viewModelScope.launch {
+        playlistsJob = launchRefreshWork(LibraryRefreshSection.PLAYLISTS) {
             try {
                 val (items, shelf) = withContext(ioDispatcher) {
                     val rows = connection.api.playlists()
                     val order = try { connection.api.playlistShelf() } catch (error: Exception) {
                         if (error is CancellationException) throw error
+                        LibraryRefresh.fail(error)
                         null
                     }
                     rows to order
                 }
-                if (!valid(ticket, connection) || revision != playlistsRevision) return@launch
+                if (!valid(ticket, connection) || revision != playlistsRevision) return@launchRefreshWork
                 val retainedItems = retainFavoriteSummary(items)
                 val selected = mutable.value.selectedPlaylist
                 val updated = selected?.let { detail ->
                     retainedItems.firstOrNull { it.id == detail.id }?.let { summary ->
                         // Keep the editable revision paired with the members from that response.
-                        if (summary.revision == detail.revision) summary else detail
+                        if (summary.revision == detail.revision) detail.mergeRevisions(summary) else detail.mergeCoverRevision(summary)
                     }
                 }
                 if (selected != null && updated == null) closePlaylist()
@@ -1819,25 +2682,178 @@ class ClientViewModel(
         }
     }
 
+    private fun ensurePersonalLibrary() {
+        if (offlineMedia != null) return
+        if (!personalLibraryUnsupported && mutable.value.personalLibrary == null && personalLibraryJob?.isActive != true) {
+            refreshPersonalLibrary()
+        }
+    }
+
+    private fun refreshAfterLibraryMutation() {
+        if (offlineMedia == null) refreshPlaylists()
+        else {
+            pendingPersonalSync = true
+            resumePersonalSync()
+        }
+    }
+
+    private fun resumePersonalSync() {
+        if (pendingPersonalSync) refreshPlaylists()
+    }
+
+    override fun refreshPersonalLibrary() {
+        if (offlineMedia != null) {
+            refreshPlaylists()
+            return
+        }
+        val connection = current() ?: return
+        if (!online(connection) || mutable.value.libraryMutationBusy) {
+            LibraryRefresh.run.get()?.report(LibraryRefreshSection.PLAYLISTS, false)
+            return
+        }
+        val ticket = identity
+        val request = ++personalLibraryRequest
+        personalLibraryJob?.cancel()
+        personalLibraryJob = launchRefreshWork(LibraryRefreshSection.PLAYLISTS) {
+            try {
+                val result = withContext(ioDispatcher) { connection.api.personalLibrary() }
+                if (!valid(ticket, connection) || request != personalLibraryRequest) return@launchRefreshWork
+                personalLibraryUnsupported = result == null
+                mutable.value = mutable.value.copy(personalLibrary = result, personalLibraryNotice = null)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (valid(ticket, connection) && request == personalLibraryRequest) {
+                    mutable.value = mutable.value.copy(personalLibraryNotice = notice(error))
+                }
+            }
+        }
+    }
+
+    private suspend fun syncPersonalLibrary(connection: ActiveConnection, verifyAudioVersions: Boolean): OfflineMediaRepository.LibrarySyncResult {
+        val media = requireNotNull(offlineMedia)
+        val ticket = identity
+        val mutationVersion = mutable.value.libraryMutationVersion
+        val previousBrowsing = browsing
+        val previousFavorite = knownFavoriteSummary
+        val libraryRevision = browsing.observedSync?.libraryRevision
+        try {
+            browsingWrites.withLock { if (!valid(ticket, connection)) return OfflineMediaRepository.LibrarySyncResult(false, false) }
+            val result = try {
+                media.refreshLibrary(connection, verifyAudioVersions, onlyChangedPlaylists = !verifyAudioVersions,
+                    observedLibraryRevision = libraryRevision)
+            }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                LibraryRefresh.fail(error)
+                return OfflineMediaRepository.LibrarySyncResult(false, false)
+            }
+            if (result.temporarilyUnavailable) recheckBrowsingConnection(connection)
+            if (result.needsSessionVerification) (connections as? ConnectionManager)?.requestVerification(connection)
+            val saved = readBrowsing(connection)
+            if (!valid(ticket, connection) || mutable.value.libraryMutationBusy || mutable.value.libraryMutationVersion != mutationVersion) return result
+
+            evictDeletedPlaylists(saved.deletedPlaylistIds)
+            val currentSummaries = (browsing.playlists.orEmpty() + mutable.value.playlists).groupBy { it.id }
+            val merged = saved.playlists?.filterNot { it.id in deletedPlaylistIds }?.map { row ->
+                (listOf(row) + currentSummaries[row.id].orEmpty()).reduce(PlaylistSummary::mergeRevisions)
+            }
+            val confirmedSummaries = result.summariesUpdated && merged != null
+            val summaryById = merged.orEmpty().associateBy { it.id }
+            val details = (saved.playlistDetails + browsing.playlistDetails).asSequence()
+                .filterNot { it.playlist.id in deletedPlaylistIds }
+                .groupBy { it.playlist.id }.values.map { sameId ->
+                    val detail = sameId.reduce(PlaylistDetail::mergeDetail)
+                    val summary = summaryById[detail.playlist.id]
+                    if (summary == null) detail else detail.copy(playlist = detail.playlist.mergeCoverRevision(summary))
+                }
+            browsing = browsing.copy(
+                playlists = if (confirmedSummaries) merged else browsing.playlists,
+                playlistShelf = saved.playlistShelf ?: browsing.playlistShelf,
+                personalLibrary = saved.personalLibrary?.let { library -> library.copy(items = library.items.filterNot { item ->
+                    item.ref.kind == LibraryItemKind.PLAYLIST && item.ref.id in deletedPlaylistIds
+                }) } ?: browsing.personalLibrary,
+                personalLibraryUnsupported = saved.personalLibraryUnsupported,
+                playlistDetails = details,
+                albumDetails = browsing.albumDetails + saved.albumDetails + browsing.albumDetails.filter { (id, detail) ->
+                    previousBrowsing.albumDetails[id] !== detail
+                },
+                artistDetails = browsing.artistDetails + saved.artistDetails + browsing.artistDetails.filter { (id, detail) ->
+                    previousBrowsing.artistDetails[id] !== detail
+                },
+            )
+            if (confirmedSummaries) {
+                playlistsLoadedOnce = true
+                val current = mutable.value
+                mutable.value = current.copy(playlists = browsing.playlists.orEmpty(), playlistShelf = browsing.playlistShelf,
+                    personalLibrary = browsing.personalLibrary.takeUnless { browsing.personalLibraryUnsupported },
+                    playlistsNotice = null, personalLibraryNotice = null)
+            }
+            val favorite = browsing.playlistDetails.firstOrNull { it.playlist.kind == "favorite" }
+            when {
+                result.favoriteDetail != null -> publishFavorites(result.favoriteDetail, persist = false)
+                favorite != null -> showCachedFavorites(favorite)
+                confirmedSummaries && browsing.playlists?.none { it.kind == "favorite" } == true &&
+                    knownFavoriteSummary === previousFavorite -> {
+                    knownFavoriteSummary = null
+                    knownFavoriteDetail = null
+                    publishFavorites(null, persist = false)
+                }
+            }
+            mutable.value.selectedPlaylist?.let { selected ->
+                val detail = cachedPlaylist(selected.id)
+                    ?.let { it.copy(playlist = it.playlist.mergeCoverRevision(selected)) }
+                val summary = summaryById[selected.id] ?: detail?.playlist
+                if (detail != null && (detail.playlist.revision > selected.revision ||
+                        detail.playlist.revision == selected.revision && mutable.value.playlistFromCache)) {
+                    mutable.value = mutable.value.showCachedPlaylist(detail)
+                } else if (summary != null) {
+                    mutable.value = mutable.value.copy(selectedPlaylist = selected.mergeCoverRevision(summary))
+                }
+            }
+            applyLocalSearch(keepCurrent = true, playlistsOnly = online(connection))
+            if (result.playlists && confirmedSummaries && libraryRevision != null &&
+                result.observedLibraryRevision == libraryRevision) {
+                cacheBrowsing(connection) { it.copy(appliedLibraryRevision = libraryRevision) }
+            }
+            return result
+        } finally {
+            if (valid(ticket, connection)) {
+                favoritesLoadedOnce = true
+                favoritesReadyForContinue = true
+                maybeUpdateContinueListeningSnapshot(homeSnapshotEpoch)
+            }
+        }
+    }
+
     override fun openPlaylist(playlist: PlaylistSummary) {
         val connection = current() ?: return
+        if (offlineMedia != null) {
+            openBrowsingPlaylist(connection, playlist, explicit = true)
+            return
+        }
         val canonical = mutable.value.playlists.find { it.id == playlist.id }
-            ?: mutable.value.selectedPlaylist?.takeIf { it.id == playlist.id } ?: return
-        closeAlbum()
-        closeArtist()
-        closePlaylistSongPicker()
+            ?: mutable.value.selectedPlaylist?.takeIf { it.id == playlist.id }
+            ?: mutable.value.offline.playlists.firstOrNull { it.playlist.id == playlist.id }?.playlist ?: return
+        val samePlaylist = mutable.value.selectedPlaylist?.id == canonical.id
+        if (!samePlaylist) {
+            closeAlbum()
+            closeArtist()
+            closePlaylistSongPicker()
+        }
         val ticket = identity
         val revision = ++playlistRevision
         playlistJob?.cancel()
-        val samePlaylist = mutable.value.selectedPlaylist?.id == canonical.id
-        mutable.value = mutable.value.copy(selectedPlaylist = canonical, playlistSongs = emptyList(), selectedPlaylistEntries = emptyList(),
+        val previous = mutable.value
+        mutable.value = previous.copy(selectedPlaylist = if (samePlaylist) previous.selectedPlaylist else canonical,
+            playlistSongs = previous.playlistSongs.takeIf { samePlaylist }.orEmpty(),
+            selectedPlaylistEntries = previous.selectedPlaylistEntries.takeIf { samePlaylist }.orEmpty(),
             playlistSongSort = if (samePlaylist) mutable.value.playlistSongSort else PlaylistSongSortMode.DEFAULT,
             playlistLoading = true, playlistNotice = null)
-        playlistJob = viewModelScope.launch {
+        playlistJob = launchRefreshWork(LibraryRefreshSection.DETAIL) {
             try {
                 val detail = withContext(ioDispatcher) { connection.api.playlist(canonical.id) }
                 if (!valid(ticket, connection) || revision != playlistRevision ||
-                    mutable.value.selectedPlaylist?.id != canonical.id) return@launch
+                    mutable.value.selectedPlaylist?.id != canonical.id) return@launchRefreshWork
                 publishPlaylist(detail)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -1847,11 +2863,88 @@ class ClientViewModel(
         }
     }
 
+    private fun cachedPlaylist(id: String): PlaylistDetail? {
+        if (id in deletedPlaylistIds) return null
+        return browsing.playlistDetails.firstOrNull { it.playlist.id == id }
+            ?: mutable.value.offline.playlists.firstOrNull { it.playlist.id == id }
+    }
+
+    private fun openBrowsingPlaylist(connection: ActiveConnection, playlist: PlaylistSummary, explicit: Boolean, force: Boolean = false) {
+        if (playlist.id in deletedPlaylistIds) return
+        val same = mutable.value.selectedPlaylist?.id == playlist.id
+        fun select() {
+            if (mutable.value.selectedPlaylist?.id == playlist.id) return
+            closeAlbum(); closeArtist(); closePlaylistSongPicker()
+            mutable.value = mutable.value.copy(selectedPlaylist = playlist, playlistSongs = emptyList(),
+                selectedPlaylistEntries = emptyList(), playlistFromCache = false, playlistSongSort = PlaylistSongSortMode.DEFAULT)
+        }
+        val audioReadVersion = offlineMedia?.playlistAudioReadVersion(connection)
+        val cached = cachedPlaylist(playlist.id)
+        val libraryRevision = browsing.observedSync?.libraryRevision
+        if (cached != null && !force && cached.playlist.revision >= playlist.revision && libraryRevision != null &&
+            browsing.appliedLibraryRevision == libraryRevision) {
+            select()
+            mutable.value = mutable.value.showCachedPlaylist(cached)
+            checkAccountSync()
+            return
+        }
+        openBrowsingDetail(connection, cached.takeUnless { same }, same, explicit, playlistId = playlist.id,
+            fetch = {
+                connection.api.playlist(playlist.id).also { if (it.playlist.id != playlist.id) throw ApiFailure(Failure.INVALID_RESPONSE) }
+            },
+            show = show@{ detail, cached ->
+                if (playlist.id in deletedPlaylistIds) return@show
+                select()
+                if (cached) mutable.value = mutable.value.showCachedPlaylist(detail)
+                else publishPlaylist(detail, audioReadVersion = audioReadVersion)
+            },
+            fail = fail@{ warning ->
+                if (playlist.id in deletedPlaylistIds) return@fail
+                if (warning != null) select()
+                mutable.value = mutable.value.copy(playlistLoading = false, playlistNotice = warning)
+            },
+        )
+    }
+
+    private fun <Detail> openBrowsingDetail(
+        connection: ActiveConnection, saved: Detail?, alreadyOpen: Boolean, explicit: Boolean, playlistId: String? = null,
+        fetch: (() -> Detail)?, show: (Detail, cached: Boolean) -> Unit, fail: (ClientNotice?) -> Unit,
+    ): Job? {
+        browseDetailJob?.cancel()
+        if (saved != null) show(saved, true)
+        if (fetch == null || !online(connection)) {
+            if (saved == null && !alreadyOpen && explicit) emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+            return null
+        }
+        val ticket = identity
+        browseDetailPlaylistId = playlistId
+        val job = launchRefreshWork(LibraryRefreshSection.DETAIL) {
+            try {
+                val result = withContext(ioDispatcher) { fetch() }
+                if (!valid(ticket, connection)) return@launchRefreshWork
+                browseDetailJob = null
+                browseDetailPlaylistId = null
+                show(result, false)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (!valid(ticket, connection)) return@launchRefreshWork
+                browseDetailJob = null
+                browseDetailPlaylistId = null
+                val warning = browseNotice(connection, error)
+                if (warning != null || alreadyOpen || saved != null) fail(warning)
+                else if (explicit) emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+            }
+        }
+        browseDetailJob = job
+        return job
+    }
+
     override fun closePlaylist() {
+        browseDetailJob?.cancel()
         playlistRevision++; playlistJob?.cancel()
         closePlaylistSongPicker()
         mutable.value = mutable.value.copy(selectedPlaylist = null, playlistSongs = emptyList(), selectedPlaylistEntries = emptyList(),
-            playlistSongSort = PlaylistSongSortMode.DEFAULT, playlistLoading = false, playlistNotice = null)
+            playlistFromCache = false, playlistSongSort = PlaylistSongSortMode.DEFAULT, playlistLoading = false, playlistNotice = null)
     }
 
     override fun selectPlaylistSort(mode: PlaylistSortMode) {
@@ -1870,20 +2963,35 @@ class ClientViewModel(
         mutable.value = mutable.value.copy(playlistSongSort = mode)
     }
 
-    override fun refreshPlaylist() { mutable.value.selectedPlaylist?.let(::openPlaylist) }
+    override fun refreshPlaylist() {
+        val connection = current() ?: return
+        val playlist = mutable.value.selectedPlaylist ?: return
+        if (offlineMedia != null) openBrowsingPlaylist(connection, playlist, explicit = true, force = true)
+        else openPlaylist(playlist)
+    }
     override fun refreshFavorites() { loadFavorites(false) }
-    override fun playFavorites() { loadFavorites(true) }
-
-    private fun rememberFavoriteSummary(summary: PlaylistSummary): Boolean {
-        if (current() !== favoriteOwner || favoriteOwner == null || summary.kind != "favorite") return false
-        val known = knownFavoriteSummary
-        if (known != null && (summary.id != known.id || summary.revision < known.revision)) return false
-        knownFavoriteSummary = summary
-        return true
+    override fun playFavorites() {
+        if (allowLocalPlayback()) loadFavorites(true)
     }
 
-    private fun currentFavoriteDetail(): PlaylistDetail? = knownFavoriteDetail?.takeIf {
-        it.playlist.id == knownFavoriteSummary?.id && it.playlist.revision >= (knownFavoriteSummary?.revision ?: -1L)
+    private fun rememberFavoriteSummary(summary: PlaylistSummary): PlaylistSummary? {
+        if (current() !== favoriteOwner || favoriteOwner == null || summary.kind != "favorite") return null
+        val known = knownFavoriteSummary
+        if (known != null && summary.id != known.id) return null
+        return (known?.mergeRevisions(summary) ?: summary).also { knownFavoriteSummary = it }
+    }
+
+    private fun currentFavoriteDetail(): PlaylistDetail? {
+        val known = knownFavoriteSummary ?: return null
+        return knownFavoriteDetail?.takeIf {
+            it.playlist.id == known.id && it.playlist.revision >= known.revision
+        }?.let { it.copy(playlist = it.playlist.mergeCoverRevision(known)) }
+    }
+
+    private fun showCachedFavorites(detail: PlaylistDetail) {
+        if (!mergePlaylist(detail.playlist) || currentFavoriteDetail() != null) return
+        mutable.value = mutable.value.copy(favoriteSongs = detail.entries.map { it.song },
+            favoriteSongIds = detail.songIds.toSet(), latestFavoriteCoverUrl = detail.latestFavoriteCoverUrl(), favoritesNotice = null)
     }
 
     private fun retainFavoriteSummary(items: List<PlaylistSummary>): List<PlaylistSummary> {
@@ -1902,8 +3010,10 @@ class ClientViewModel(
     }
 
     /** One monotonic publication gate for GETs, writes and system acknowledgements. */
-    private fun publishFavorites(detail: PlaylistDetail?, notifySystem: Boolean = true): PlaylistDetail? {
-        val accepted = detail != null && rememberFavoriteSummary(detail.playlist)
+    private fun publishFavorites(
+        incoming: PlaylistDetail?, notifySystem: Boolean = true, persist: Boolean = true, audioReadVersion: Long? = null,
+    ): PlaylistDetail? {
+        val accepted = incoming != null && mergePlaylist(incoming.playlist)
         if (!accepted && knownFavoriteSummary != null) {
             val retained = currentFavoriteDetail()
             val snapshot = mutable.value
@@ -1917,42 +3027,52 @@ class ClientViewModel(
                 playlistNotice = if (selectedFavorite) { if (retained == null) ClientNotice.REQUEST_FAILED else null } else snapshot.playlistNotice)
             return retained
         }
-        if (detail != null && !accepted) return null
-        if (detail != null) { knownFavoriteDetail = detail; mergePlaylist(detail.playlist) }
-        val latest = detail?.entries?.maxWithOrNull(compareBy<PlaylistSong> { it.addedAt }.thenBy { it.sortOrder })
+        if (incoming != null && !accepted) return null
+        val detail = incoming?.let { it.copy(playlist = it.playlist.mergeCoverRevision(requireNotNull(knownFavoriteSummary))) }
+        if (detail != null) {
+            knownFavoriteDetail = detail
+            if (persist) rememberOfflinePlaylist(detail, audioReadVersion)
+        }
         val snapshot = mutable.value
         val selectedFavorite = detail != null && snapshot.selectedPlaylist?.id == detail.playlist.id
-        mutable.value = snapshot.copy(favoriteSongs = detail?.songs.orEmpty(),
+        mutable.value = snapshot.copy(favoriteSongs = detail?.entries?.map { it.song }.orEmpty(),
             favoriteSongIds = detail?.entries?.map { it.song.id }?.toSet().orEmpty(),
-            latestFavoriteCoverUrl = latest?.song?.coverUrl, favoritesLoading = false, favoritesNotice = null,
-            selectedPlaylist = if (selectedFavorite) detail!!.playlist else snapshot.selectedPlaylist,
-            selectedPlaylistEntries = if (selectedFavorite) detail!!.entries else snapshot.selectedPlaylistEntries,
-            playlistSongs = if (selectedFavorite) detail!!.songs else snapshot.playlistSongs,
+            latestFavoriteCoverUrl = detail?.latestFavoriteCoverUrl(), favoritesLoading = false, favoritesNotice = null,
+            selectedPlaylist = if (selectedFavorite) detail.playlist else snapshot.selectedPlaylist,
+            selectedPlaylistEntries = if (selectedFavorite) detail.entries else snapshot.selectedPlaylistEntries,
+            playlistSongs = if (selectedFavorite) detail.songs else snapshot.playlistSongs,
+            playlistFromCache = !selectedFavorite && snapshot.playlistFromCache,
             playlistLoading = if (selectedFavorite) false else snapshot.playlistLoading,
             playlistNotice = if (selectedFavorite) null else snapshot.playlistNotice)
-        if (notifySystem && detail != null) current()?.let { systemMediaFavorites?.publish(it, detail) }
+        if (notifySystem && detail != null) current()?.let { systemMediaFavorites?.publish(it, detail, favoritePublisher) }
         favoritesLoadedOnce = true
         favoritesReadyForContinue = true
         maybeUpdateContinueListeningSnapshot(homeSnapshotEpoch)
         return detail
     }
 
+    private data class PlaylistPlaybackRead(val detail: PlaylistDetail, val audioReadVersion: Long?)
+
     private suspend fun favoriteForPlayback(connection: ActiveConnection, detail: PlaylistDetail?,
-        ticket: Long, revision: Long): PlaylistDetail? {
-        var complete = publishFavorites(detail)
-        if (complete == null && knownFavoriteSummary != null) {
-            val retry = withContext(ioDispatcher) { readFavorites(connection, knownFavoriteSummary) }
-            if (!valid(ticket, connection) || revision != playRevision) return null
-            complete = publishFavorites(retry)
-            if (complete == null) throw ApiFailure(Failure.REQUEST)
-        }
-        return complete
+        ticket: Long, revision: Long, audioReadVersion: Long?): PlaylistPlaybackRead? {
+        publishFavorites(detail, audioReadVersion = audioReadVersion)?.let { return PlaylistPlaybackRead(it, audioReadVersion) }
+        val known = knownFavoriteSummary ?: return null
+        val retryAudioReadVersion = offlineMedia?.playlistAudioReadVersion(connection)
+        val retry = withContext(ioDispatcher) { readFavorites(connection, known) }
+        if (!valid(ticket, connection) || revision != playRevision) return null
+        val complete = publishFavorites(retry, audioReadVersion = retryAudioReadVersion) ?: throw ApiFailure(Failure.REQUEST)
+        return PlaylistPlaybackRead(complete, retryAudioReadVersion)
     }
 
     private fun loadFavorites(playAfter: Boolean) {
         val connection = current() ?: return
+        val known = mutable.value.playlists.find { it.kind == "favorite" } ?: knownFavoriteSummary
+        if (!online(connection)) {
+            if (playAfter) playLocalCollection(mutable.value.favoriteSongs, playlistId = known?.id)
+            return
+        }
         val ticket = identity
-        val known = mutable.value.playlists.find { it.kind == "favorite" }
+        val audioReadVersion = offlineMedia?.playlistAudioReadVersion(connection)
         mutable.value = mutable.value.copy(favoritesLoading = true, favoritesNotice = null)
         if (playAfter) {
             val revision = beginPlaybackCommand()
@@ -1961,39 +3081,41 @@ class ClientViewModel(
                 try {
                     val detail = withContext(ioDispatcher) { readFavorites(connection, known) }
                     if (!valid(ticket, connection) || revision != playRevision) return@launch
-                    val complete = favoriteForPlayback(connection, detail, ticket, revision)
-                    if (!complete?.songs.isNullOrEmpty()) {
+                    val complete = favoriteForPlayback(connection, detail, ticket, revision, audioReadVersion)
+                    if (complete != null && complete.detail.songs.isNotEmpty()) {
                         connectPlayer(connection)
                         if (valid(ticket, connection) && revision == playRevision) {
                             val latest = currentFavoriteDetail() ?: throw ApiFailure(Failure.REQUEST)
-                            if (latest.songs.isNotEmpty()) {
-                                captureQueueSnapshotBeforeReplacement(latest.songs)
-                                recordPlaylistCollection(latest.playlist, latest.songs)
-                                activeQueueOriginType = "favorites"
-                                activeQueueOriginLabel = latest.playlist.name
-                                player.play(latest.songs, 0)
-                            }
+                            val songs = playbackRecordings(connection, latest.songs, complete.audioReadVersion)
+                            if (songs.isNotEmpty()) startPlaylist(latest.playlist, songs, shuffle = false)
                         }
                     }
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
-                    if (valid(ticket, connection) && revision == playRevision)
-                        mutable.value = mutable.value.copy(favoritesLoading = false, favoritesNotice = notice(error))
+                    if (valid(ticket, connection) && revision == playRevision) {
+                        val fallback = offlineMedia != null && error.isBrowsingUnavailable()
+                        val warning = browseNotice(connection, error)
+                        mutable.value = mutable.value.copy(favoritesLoading = false, favoritesNotice = warning)
+                        if (fallback) {
+                            val favoriteId = mutable.value.playlists.find { it.kind == "favorite" }?.id ?: known?.id
+                            playLocalCollection(mutable.value.favoriteSongs, playlistId = favoriteId)
+                        }
+                    }
                 }
             }
             return
         }
         val revision = ++favoritesRevision
         favoritesJob?.cancel()
-        favoritesJob = viewModelScope.launch {
+        favoritesJob = launchRefreshWork(LibraryRefreshSection.PLAYLISTS) {
             try {
                 val detail = withContext(ioDispatcher) { readFavorites(connection, known) }
-                if (!valid(ticket, connection) || revision != favoritesRevision) return@launch
-                publishFavorites(detail)
+                if (!valid(ticket, connection) || revision != favoritesRevision) return@launchRefreshWork
+                publishFavorites(detail, audioReadVersion = audioReadVersion)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == favoritesRevision) {
-                    mutable.value = mutable.value.copy(favoritesLoading = false, favoritesNotice = notice(error))
+                    mutable.value = mutable.value.copy(favoritesLoading = false, favoritesNotice = browseNotice(connection, error))
                 }
             } finally {
                 if (valid(ticket, connection) && revision == favoritesRevision && !favoritesReadyForContinue) {
@@ -2013,6 +3135,8 @@ class ClientViewModel(
         homeHistoryPreviewLocked = true
         queueRestoreRevision++
         queueRestoreJob?.cancel()
+        startupPreviewPlayback = null
+        playOnRestoreComplete = false
         mutable.value = mutable.value.copy(queueRestoring = false)
         return ++playRevision
     }
@@ -2050,17 +3174,20 @@ class ClientViewModel(
             }
         }
         val artistIdCovers = buildMap {
-            snapshot.artists.forEach { a -> if (!a.id.isNullOrBlank() && !a.coverUrl.isNullOrBlank()) put(a.id, a.coverUrl) }
+            for (artist in browsing.artistDetails.values.map { it.artist } + snapshot.artists) {
+                val id = artist.id ?: continue
+                if (id !in this) artist.preferredArtistCover()?.let { put(id, it) }
+            }
         }
         val visitedArtists = historyExtrasSnapshot.artists.map { entry ->
             val key = entry.canonicalKey()
             val cover = artistCoverCache[key]
                 ?: entry.id?.let { artistIdCovers[it] }
-                ?: artistNameCovers[entry.name.lowercase()]
+                ?: artistNameCovers[entry.name.lowercase()].takeIf { entry.id == null }
                 ?: allSongs.firstOrNull { song ->
                     !song.coverUrl.isNullOrBlank() &&
-                        ((entry.id != null && (song.artistId == entry.id || song.artists.any { it.id == entry.id })) ||
-                            song.artist.equals(entry.name, ignoreCase = true))
+                        (if (entry.id != null) song.artistId == entry.id || song.artists.any { it.id == entry.id }
+                        else song.artist.equals(entry.name, ignoreCase = true))
                 }?.coverUrl
             VisitedArtist(
                 id = entry.id,
@@ -2168,7 +3295,7 @@ class ClientViewModel(
         if (current() == null) return
         val snapshot = mutable.value
         val groups = listOf(snapshot.playlistSongs, snapshot.albumSongs, snapshot.artistSongs,
-            snapshot.continueListeningSongs, snapshot.discoverySongs, snapshot.spotlightArtist?.songs.orEmpty(),
+            snapshot.continueListeningSongs, snapshot.discoverySongs, snapshot.homeLibrarySongs, snapshot.spotlightArtist?.songs.orEmpty(),
             snapshot.playStats?.songs.orEmpty().map { it.song }, snapshot.songs, snapshot.favoriteSongs)
         // A row's current-session list and album edition are stronger evidence than a same-ID cache.
         val songs = groups.firstOrNull { group -> group.any { it === song } }
@@ -2184,8 +3311,36 @@ class ClientViewModel(
         if (index >= 0) playSongs(songs, index)
     }
 
+    override fun playPlaylistSong(playlistId: String, song: Song) {
+        val connection = current() ?: return
+        val ui = mutable.value
+        if (ui.selectedPlaylist?.id != playlistId) return
+        val checkLocal = ui.playlistFromCache || !online(connection)
+        val entries = ui.selectedPlaylistEntries
+        val members = entries.mapNotNull { it.song.takeIf { checkLocal || it.canPlay } }
+        val index = members.indexOfFirst { it.id == song.id }
+        if (index >= 0) {
+            playPlaylistSongs(playlistId, members, index)
+        } else if (entries.any { it.song.id == song.id }) {
+            beginPlaybackCommand()
+            playJob?.cancel()
+            unavailableTrack(connection)
+        }
+    }
+
+    override fun playPlaylistSongs(playlistId: String, songs: List<Song>, startIndex: Int) {
+        if (mutable.value.selectedPlaylist?.id != playlistId) return
+        playSongsInternal(songs, startIndex, recordSearchEntity = false, playlistId = playlistId)
+    }
+
     private var secondaryOverlayActive = false
     private var playbackFeedbackNonce = 0L
+
+    private fun allowLocalPlayback(): Boolean {
+        if (speakerPlayback?.requiresStopBeforeLocalPlayback != true) return true
+        emitPlaybackFeedback(PlaybackFeedbackKind.SPEAKER_OUTPUT_STOP_FIRST)
+        return false
+    }
 
     override fun setSecondaryOverlayActive(active: Boolean) {
         secondaryOverlayActive = active
@@ -2203,7 +3358,12 @@ class ClientViewModel(
         )
     }
 
+    private fun unavailableTrack(connection: ActiveConnection) = emitPlaybackFeedback(
+        if (online(connection)) PlaybackFeedbackKind.TRACK_UNAVAILABLE else PlaybackFeedbackKind.NETWORK_REQUIRED,
+    )
+
     override fun playHistorySong(song: Song) {
+        if (!allowLocalPlayback()) return
         val connection = current() ?: return
         val entries = historyEntries.toList()
         val clickedIndex = entries.indexOfFirst { it.id == song.id }.takeIf { it >= 0 } ?: return
@@ -2214,9 +3374,15 @@ class ClientViewModel(
         playJob = viewModelScope.launch {
             try {
                 // Stored history never supplies an authenticated or temporary playback URL.
-                val received = withContext(ioDispatcher) { connection.api.song(stored.id) }
+                val lookupId = connection.api.storedTrackIdForResolve(stored.id)
+                val received = if (offlineMedia == null) lookupId?.let { withContext(ioDispatcher) { connection.api.song(it) } }
+                    else preparePlaybackSongs(connection, listOf(stored)).firstOrNull()?.second
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
-                if (received.id != stored.id) throw ApiFailure(Failure.INVALID_RESPONSE)
+                if (received == null) {
+                    unavailableTrack(connection)
+                    return@launch
+                }
+                if (received.id != stored.id && received.id != lookupId) throw ApiFailure(Failure.INVALID_RESPONSE)
                 val freshClicked = songContext(received, stored, preserveCover = false)
                 if (!freshClicked.canPlay) {
                     mutable.value = mutable.value.copy(historyNotice = ClientNotice.PLAYBACK_FAILED)
@@ -2236,8 +3402,11 @@ class ClientViewModel(
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (valid(ticket, connection) && revision == playRevision)
-                    mutable.value = mutable.value.copy(historyNotice = notice(error))
+                if (valid(ticket, connection) && revision == playRevision) {
+                    val warning = browseNotice(connection, error)
+                    if (warning == null) emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+                    else mutable.value = mutable.value.copy(historyNotice = warning)
+                }
             }
         }
     }
@@ -2245,7 +3414,11 @@ class ClientViewModel(
     private suspend fun resolveStoredSongs(connection: ActiveConnection, ids: List<String>,
         contexts: Map<String, Song> = emptyMap()): List<Song> =
         withContext(ioDispatcher) {
-            val eligible = ids.distinct().filter { id ->
+            if (!online(connection)) {
+                val local = offlineMedia?.localSongs(connection, ids).orEmpty()
+                return@withContext ids.distinct().mapNotNull { local[it] }
+            }
+            val eligible = ids.mapNotNull(connection.api::storedTrackIdForResolve).distinct().filter { id ->
                 id.isNotBlank() && id.length <= 256 && id == id.trim() && id !in setOf(".", "..") &&
                     id.none { it.code < 32 || it.code == 127 }
             }
@@ -2311,12 +3484,27 @@ class ClientViewModel(
                     return@launch
                 }
                 val saved = repository.state.value ?: return@launch
-                val songs = resolveStoredSongs(connection, saved.entries.map { it.id }).associateBy { it.id }
+                val ids = saved.entries.map { it.id }
+                var offline = !online(connection)
+                val songs = if (offline) offlineMedia?.localSongs(connection, ids).orEmpty() else try {
+                    resolveStoredSongs(connection, ids).associateBy { it.id }
+                } catch (error: ApiFailure) {
+                    if (offlineMedia == null || !error.isBrowsingUnavailable()) throw error
+                    offline = true
+                    offlineMedia.localSongs(connection, ids)
+                }
+                offline = offline || !online(connection)
                 if (!valid(ticket, connection) || revision != queueRestoreRevision ||
                     playTicket != playRevision || player.state.value.queue.isNotEmpty()) return@launch
-                val indexed = saved.entries.mapIndexedNotNull { index, entry -> songs[entry.id]?.let {
-                    index to songContext(it, entry.toSong(), preserveCover = false)
-                } }
+                val indexed = saved.entries.mapIndexedNotNull { index, entry ->
+                    val resolved = songs[entry.id] ?: connection.api.storedTrackIdForResolve(entry.id)?.let(songs::get)
+                    when {
+                        resolved != null -> index to songContext(resolved, entry.toSong(), preserveCover = false)
+                        offline -> index to entry.toSong().copy(audioUrl = Uri.Builder().scheme("flaretune")
+                            .authority("pending").appendPath(entry.id).build().toString())
+                        else -> null
+                    }
+                }
                 if (indexed.isEmpty()) {
                     queueRestoreNotice = ClientNotice.REQUEST_FAILED
                     updateQueueNotice(repository)
@@ -2341,8 +3529,15 @@ class ClientViewModel(
                     updateQueueNotice(repository)
                 }
             } finally {
-                if (valid(ticket, connection) && revision == queueRestoreRevision)
+                if (valid(ticket, connection) && revision == queueRestoreRevision) {
+                    startupPreviewPlayback = null
+                    val shouldAutoPlay = playOnRestoreComplete
+                    playOnRestoreComplete = false
                     mutable.value = mutable.value.copy(queueRestoring = false, playback = player.state.value)
+                    if (shouldAutoPlay && player.state.value.current != null && !player.state.value.playing) {
+                        player.togglePlay()
+                    }
+                }
             }
         }
     }
@@ -2353,7 +3548,6 @@ class ClientViewModel(
 
     private suspend fun connectPlayer(connection: ActiveConnection) {
         player.connect(connection)
-        if (connection.network.isActive && connections.current === connection) player.setVolume(preferredVolume)
     }
 
     private fun listeningIdentity(connection: ActiveConnection) =
@@ -2372,7 +3566,7 @@ class ClientViewModel(
         }
         if (editId != null) publishSearchHistory()
 
-        viewModelScope.launch {
+        launchRefreshWork(LibraryRefreshSection.LOCAL) {
             searchMutex.withLock {
                 if (!valid(ticket, connection)) return@withLock
                 var failure: ClientNotice? = null
@@ -2437,121 +3631,100 @@ class ClientViewModel(
         when (entry.type) {
             "song" -> playSingleAsNextInternal(entry.toSong(), recordSearchEntity = false)
             "artist" -> openArtistInternal(
-                Artist(entry.name, id = entry.id.takeIf { it.matches(Regex("yt:artist:UC[A-Za-z0-9_-]{1,126}")) }),
+                Artist(entry.name, id = entry.id.takeIf { it.isNotBlank() && it != entry.name }, source = entry.relations.source),
                 recordSearchEntity = false,
             )
         }
     }
 
     private fun loadListeningOverview() {
-        updateSearchHistory { store, key -> store.load(key) }
-        refreshContinueSearchSongs()
-        loadDiscovery(false)
-        refreshPlayStats()
-        refreshRecentPlayStats()
-        val connection = current() ?: return
-        val ticket = identity
-        viewModelScope.launch {
-            try {
-                val counts = withContext(ioDispatcher) { connection.api.languageCounts() }
-                if (valid(ticket, connection)) mutable.value = mutable.value.copy(languageCounts = counts)
-            } catch (error: Exception) { if (error is CancellationException) throw error }
+        val first = !homeListeningLoaded
+        val expired = !browsing.hasRecentContinueListening(System.currentTimeMillis())
+        if (!first && (!expired || continueAutoAttemptEpoch == accountSyncEpoch)) return
+        homeListeningLoaded = true
+        continueAutoAttemptEpoch = accountSyncEpoch
+        if (!first) beginHomeSnapshotRefresh(unlockHistoryPreview = false)
+        if (first) updateSearchHistory { store, key -> store.load(key) }
+        if (!homeContinueLocked) {
+            refreshContinueSearchSongs()
+            refreshRecentPlayStats()
+            refreshHomeStats()
+        } else if (mutable.value.homePlayStats == null) {
+            refreshHomeStats()
+        }
+        if (first) {
+            loadDiscovery(false)
         }
     }
 
     private fun today(): String = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date())
     override fun refreshDiscovery() = loadDiscovery(true)
-    private fun loadDiscovery(force: Boolean) {
+    private fun loadDiscovery(force: Boolean, revalidate: Boolean = false) {
         val connection = current() ?: return
-        if (mutable.value.discoveryLoading) return
+        val existing = discoveryJob?.takeIf { it.isActive }
+        if (existing != null) {
+            LibraryRefresh.run.get()?.joinExisting(LibraryRefreshSection.LISTENING, existing)
+            return
+        }
+        if (!online(connection)) {
+            if (force) emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+            return
+        }
+        val key = listeningIdentity(connection)
+        if (force && (discoveryCache?.remainingCooldownMs(key, "daily") ?: 0L) > 0L) return
+        val day = today()
+        if (!force && !revalidate && mutable.value.discoverySongs.isNotEmpty()) {
+            discoveryCheckedDate = day
+            return
+        }
         val ticket = identity
         val revision = ++discoveryRevision
-        val key = listeningIdentity(connection)
-        val day = today()
-        discoveryJob?.cancel()
         mutable.value = mutable.value.copy(discoveryLoading = true, discoveryNotice = null)
-        discoveryJob = viewModelScope.launch {
-            var failure: ClientNotice? = null
+        discoveryJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
             try {
-                val cached = try { withContext(ioDispatcher) { discoveryCache?.load(key) } }
-                catch (error: Exception) {
+                if (!force) {
+                    val restored = try {
+                        val cachedSongs = mutable.value.discoverySongs.ifEmpty {
+                            withContext(ioDispatcher) { discoveryCache?.load(key)?.songs.orEmpty().map { it.toSong() } }
+                        }
+                        val contexts = cachedSongs.associateBy { it.id }
+                        if (contexts.isEmpty()) emptyList()
+                        else resolveStoredSongs(connection, contexts.keys.toList(), contexts).filter { it.canPlay }
+                    } catch (error: Exception) {
+                        if (error is CancellationException) throw error
+                        if (revalidate) throw error
+                        DiagnosticEvents.record(DiagnosticOperation.LISTENING, DiagnosticEvents.failure(error))
+                        emptyList()
+                    }
+                    if (!valid(ticket, connection) || revision != discoveryRevision) return@launchRefreshWork
+                    if (restored.isNotEmpty()) {
+                        mutable.value = mutable.value.copy(discoverySongs = restored)
+                        cacheBrowsing(connection) { it.copy(discoverySongs = restored) }
+                        discoveryCheckedDate = day
+                        return@launchRefreshWork
+                    }
+                }
+
+                val exclude = if (force) mutable.value.discoverySongs.take(20).map { it.id } else emptyList()
+                val songs = withContext(ioDispatcher) { connection.api.randomSongs(limit = 20, exclude = exclude) }
+                    .filter { it.canPlay }.distinctBy { it.id }.take(20)
+                if (!valid(ticket, connection) || revision != discoveryRevision) return@launchRefreshWork
+                discoveryCheckedDate = day
+                mutable.value = mutable.value.copy(discoverySongs = songs)
+                cacheBrowsing(connection) { it.copy(discoverySongs = songs) }
+                discoveryCache?.markRefreshed(key, "daily")
+                try {
+                    withContext(ioDispatcher) { discoveryCache?.saveDaily(key, day, songs) }
+                } catch (error: Exception) {
                     if (error is CancellationException) throw error
-                    failure = notice(error); null
+                    DiagnosticEvents.record(DiagnosticOperation.LISTENING, DiagnosticEvents.failure(error))
                 }
-                if (!valid(ticket, connection) || revision != discoveryRevision) return@launch
-                // Hydrate metadata in the active session; no temporary media/image URL is read from disk.
-                if (!force && cached != null) {
-                    try {
-                        val ids = cached.songs.map { it.id } + cached.spotlight?.songs.orEmpty().map { it.id }
-                        val resolved = resolveStoredSongs(connection, ids).associateBy { it.id }
-                        if (!valid(ticket, connection) || revision != discoveryRevision) return@launch
-                        val songs = cached.songs.mapNotNull { entry -> resolved[entry.id]?.let {
-                            songContext(it, entry.toSong(), preserveCover = false)
-                        } }
-                        val spotlight = cached.spotlight?.let { item ->
-                            SpotlightArtist(item.artist, item.songCount, item.songs.mapNotNull { entry -> resolved[entry.id]?.let {
-                                songContext(it, entry.toSong(), preserveCover = false)
-                            } }, coverUrl = item.songs.firstNotNullOfOrNull { resolved[it.id]?.coverUrl })
-                        }
-                        mutable.value = mutable.value.copy(
-                            discoverySongs = mutable.value.discoverySongs.ifEmpty { songs },
-                            spotlightArtist = spotlight,
-                        )
-                        spotlight?.artist?.let { seenSpotlightArtists.add(0, it) }
-                    } catch (error: Exception) {
-                        if (error is CancellationException) throw error
-                        failure = notice(error)
-                    }
-                }
-                val spotlightFresh = cached?.date == day && cached.spotlightLoaded
-                val refreshDaily = (force || (cached?.dailyLoaded != true && mutable.value.discoverySongs.isEmpty())) &&
-                    (!force || (discoveryCache?.remainingCooldownMs(key, "daily") ?: 0) == 0L)
-                val refreshSpotlight = (!spotlightFresh || force) &&
-                    (!force || (discoveryCache?.remainingCooldownMs(key, "spotlight") ?: 0) == 0L)
-                if (refreshDaily) {
-                    try {
-                        val exclude = mutable.value.discoverySongs.map { it.id }.ifEmpty { cached?.songs.orEmpty().map { it.id } }.take(20)
-                        val songs = withContext(ioDispatcher) { connection.api.randomSongs(limit = 20, exclude = exclude) }
-                            .filter { it.canPlay }.distinctBy { it.id }.take(20)
-                        if (!valid(ticket, connection) || revision != discoveryRevision) return@launch
-                        mutable.value = mutable.value.copy(discoverySongs = songs)
-                        try { withContext(ioDispatcher) {
-                            discoveryCache?.saveDaily(key, day, songs)
-                            discoveryCache?.markRefreshed(key, "daily")
-                        } } catch (error: Exception) {
-                            if (error is CancellationException) throw error
-                            failure = notice(error)
-                        }
-                    } catch (error: Exception) {
-                        if (error is CancellationException) throw error
-                        failure = notice(error)
-                    }
-                }
-                if (refreshSpotlight) {
-                    try {
-                        val exclude = (listOfNotNull(mutable.value.spotlightArtist?.artist) + seenSpotlightArtists).distinct().take(15)
-                        val spotlight = withContext(ioDispatcher) { connection.api.spotlightArtist(exclude) }
-                        if (!valid(ticket, connection) || revision != discoveryRevision) return@launch
-                        mutable.value = mutable.value.copy(spotlightArtist = spotlight)
-                        spotlight?.artist?.let {
-                            seenSpotlightArtists.remove(it); seenSpotlightArtists.add(0, it)
-                            while (seenSpotlightArtists.size > 15) seenSpotlightArtists.removeAt(seenSpotlightArtists.lastIndex)
-                        }
-                        try { withContext(ioDispatcher) {
-                            discoveryCache?.saveSpotlight(key, day, spotlight)
-                            discoveryCache?.markRefreshed(key, "spotlight")
-                        } } catch (error: Exception) {
-                            if (error is CancellationException) throw error
-                            failure = notice(error)
-                        }
-                    } catch (error: Exception) {
-                        if (error is CancellationException) throw error
-                        failure = notice(error)
-                    }
-                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == discoveryRevision) {
-                    discoveryCheckedDate = day
+                    val failure = browseNotice(connection, error)
                     mutable.value = mutable.value.copy(discoveryNotice = failure)
+                    if (force && failure == null) emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
                 }
             } finally {
                 if (valid(ticket, connection) && revision == discoveryRevision)
@@ -2572,7 +3745,7 @@ class ClientViewModel(
 
     override fun selectSongSort(sort: String) {
         if (sort !in setOf("asc", "desc") || sort == mutable.value.songSort) return
-        requestRevision++; requestJob?.cancel(); offset = 0
+        requestRevision++; requestJob?.cancel(); offset = 0; songsNextCursor = null
         mutable.value = mutable.value.copy(songSort = sort, songs = emptyList(), hasMore = false, loadingMore = false)
         load(true)
     }
@@ -2619,8 +3792,11 @@ class ClientViewModel(
 
     override fun searchAlbums(query: String) {
         val normalized = query.trim().take(200)
-        if (normalized != mutable.value.albumSearchQuery) mutable.value = mutable.value.copy(
-            albumSearchQuery = normalized, searchAlbums = emptyList(), albumSearchHasMore = false)
+        if (normalized != mutable.value.albumSearchQuery) {
+            albumSearchRevision++; albumSearchJob?.cancel()
+            mutable.value = mutable.value.copy(
+                albumSearchQuery = normalized, searchAlbums = emptyList(), albumSearchHasMore = false)
+        }
         loadAlbumSearch(true)
     }
     override fun loadMoreSearchAlbums() {
@@ -2629,32 +3805,48 @@ class ClientViewModel(
     }
     private fun loadAlbumSearch(reset: Boolean) {
         val connection = current() ?: return
+        if (!online(connection)) {
+            val ui = mutable.value
+            val matches = browsing.search(ui.albumSearchQuery)
+            mutable.value = ui.copy(searchAlbums = (ui.searchAlbums + matches.albums).distinctBy { it.id },
+                albumSearchLoading = false, albumSearchLoadingMore = false, albumSearchHasMore = false)
+            return
+        }
         val ticket = identity
         val revision = ++albumSearchRevision
         val query = mutable.value.albumSearchQuery
         val nextOffset = if (reset) 0 else albumSearchOffset
+        val cursor = albumSearchCursor.takeUnless { reset }
         albumSearchJob?.cancel()
         mutable.value = mutable.value.copy(albumSearchLoading = reset, albumSearchLoadingMore = !reset, albumSearchNotice = null)
-        albumSearchJob = viewModelScope.launch {
+        albumSearchJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val page = withContext(ioDispatcher) { connection.api.browseAlbums(query = query, offset = nextOffset) }
-                if (!valid(ticket, connection) || revision != albumSearchRevision) return@launch
+                val page = withContext(ioDispatcher) { connection.api.browseAlbums(query, nextOffset, "all", null, cursor) }
+                if (!valid(ticket, connection) || revision != albumSearchRevision) return@launchRefreshWork
                 albumSearchOffset = page.nextOffset
-                mutable.value = mutable.value.copy(searchAlbums = (if (reset) page.albums else mutable.value.searchAlbums + page.albums).distinctBy { it.id },
+                albumSearchCursor = page.nextCursor
+                val albums = albumSearchPages.merge(mutable.value.searchAlbums, page.albums, reset,
+                    preserveCached = offlineMedia != null && (page.hasMore || page.capped))
+                mutable.value = mutable.value.copy(searchAlbums = albums,
                     albumSearchLoading = false, albumSearchLoadingMore = false, albumSearchHasMore = page.hasMore,
                     albumSearchNotice = if (page.capped) ClientNotice.PAGE_LIMIT else null)
+                if (query.isNotBlank()) cacheBrowsing(connection) { saved ->
+                    saved.copy(searchAlbums = (page.albums + saved.searchAlbums).distinctBy { it.id })
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == albumSearchRevision) mutable.value = mutable.value.copy(
-                    albumSearchLoading = false, albumSearchLoadingMore = false, albumSearchNotice = notice(error))
+                    albumSearchLoading = false, albumSearchLoadingMore = false, albumSearchNotice = browseNotice(connection, error))
             }
         }
     }
 
     override fun refreshArtists(query: String) {
         val normalized = query.trim().take(200)
-        if (normalized != mutable.value.artistQuery) mutable.value = mutable.value.copy(
-            artistQuery = normalized, artists = emptyList(), artistsHasMore = false)
+        if (normalized != mutable.value.artistQuery) {
+            artistsRevision++; artistsJob?.cancel()
+            mutable.value = mutable.value.copy(artistQuery = normalized, artists = emptyList(), artistsHasMore = false)
+        }
         loadArtists(true)
     }
     override fun loadMoreArtists() {
@@ -2666,83 +3858,338 @@ class ClientViewModel(
         val revision = ++artistsRevision
         val query = mutable.value.artistQuery
         val language = if (mutable.value.destination == MainDestination.SEARCH && query.isNotBlank()) "all" else mutable.value.discoverLanguage
+        val key = "artist:$language"
+        val catalogRevision = if (reset) browsing.observedSync?.catalogRevision else browsing.catalogSlices[key]?.revision
+        if (!online(connection)) {
+            val ui = mutable.value
+            val artists = if (query.isNotBlank()) (ui.artists + browsing.search(query).artists).distinctBy { it.libraryRef().key }
+                else ui.artists.ifEmpty { browsing.artistsByLanguage[language].orEmpty() }
+            mutable.value = ui.copy(artists = artists, artistsLoading = false, artistsLoadingMore = false, artistsHasMore = false)
+            return
+        }
         val nextOffset = if (reset) 0 else artistsOffset
+        val cursor = artistsCursor.takeUnless { reset }
         artistsJob?.cancel()
         mutable.value = mutable.value.copy(artistsLoading = reset, artistsLoadingMore = !reset, artistsNotice = null)
-        artistsJob = viewModelScope.launch {
+        artistsJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val page = withContext(ioDispatcher) { connection.api.artists(query, nextOffset, language) }
-                if (!valid(ticket, connection) || revision != artistsRevision) return@launch
+                val page = withContext(ioDispatcher) { connection.api.artists(query, nextOffset, language, cursor) }
+                if (!valid(ticket, connection) || revision != artistsRevision) return@launchRefreshWork
                 artistsOffset = page.nextOffset
-                mutable.value = mutable.value.copy(artists = (if (reset) page.artists else mutable.value.artists + page.artists).distinctBy { it.name },
+                artistsCursor = page.nextCursor
+                val artists = artistPages.merge(mutable.value.artists, page.artists, reset,
+                    preserveCached = offlineMedia != null && (page.hasMore || page.capped))
+                    .distinctBy { it.canonicalArtistId ?: it.id ?: it.libraryRef().key }
+                mutable.value = mutable.value.copy(artists = artists,
                     artistsLoading = false, artistsLoadingMore = false, artistsHasMore = page.hasMore,
                     artistsNotice = if (page.capped) ClientNotice.PAGE_LIMIT else null)
+                cacheBrowsing(connection) { saved ->
+                    if (query.isNotBlank()) saved.copy(searchArtists = (page.artists + saved.searchArtists).distinctBy { it.libraryRef().key })
+                    else {
+                        val retained = saved.artistsByLanguage[language].orEmpty().takeIf { page.hasMore || page.capped }.orEmpty()
+                        saved.copy(artistsByLanguage = saved.artistsByLanguage + (language to (artists + retained).distinctBy { it.libraryRef().key }),
+                            catalogSlices = saved.catalogSlices + (key to CatalogSlice(catalogRevision, page.nextCursor, page.nextOffset)))
+                    }
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (valid(ticket, connection) && revision == artistsRevision) mutable.value = mutable.value.copy(
-                    artistsLoading = false, artistsLoadingMore = false, artistsNotice = notice(error))
+                if (valid(ticket, connection) && revision == artistsRevision) {
+                    if (reset && query.isBlank()) attemptedCatalogSlices[key] = accountSyncEpoch
+                    mutable.value = mutable.value.copy(artistsLoading = false, artistsLoadingMore = false,
+                        artistsNotice = browseNotice(connection, error))
+                }
             }
         }
     }
 
     override fun openArtist(artist: Artist) = openArtistInternal(artist, recordSearchEntity = true)
 
+    private suspend fun <T> artistLinksRequest(request: (AccountApi) -> T): T {
+        val connection = current() ?: throw ApiFailure(Failure.RETIRED)
+        if (!online(connection)) throw ApiFailure(Failure.NETWORK)
+        val ticket = identity
+        val result = withContext(ioDispatcher) { request(connection.api) }
+        if (!valid(ticket, connection)) throw ApiFailure(Failure.RETIRED)
+        return result
+    }
+
+    override suspend fun loadArtistLinks(query: String): ArtistLinkIndex =
+        artistLinksRequest { it.artistLinks(query) }.also(::publishArtistLinkIndex)
+
+    private fun publishArtistLinkIndex(index: ArtistLinkIndex) {
+        if (index.revision < artistLinksRevision) return
+        artistLinksRevision = index.revision
+        mutable.value = mutable.value.copy(artistLinks = index.links)
+        current()?.let { connection ->
+            cacheBrowsing(connection) { it.copy(artistLinks = index.links, artistLinksRevision = index.revision) }
+        }
+    }
+
+    private fun refreshArtistLinkIndex() {
+        val connection = current() ?: return
+        if (!online(connection)) return
+        val existing = artistLinksJob?.takeIf { it.isActive }
+        if (existing != null) {
+            LibraryRefresh.run.get()?.joinExisting(LibraryRefreshSection.LISTENING, existing)
+            return
+        }
+        val ticket = identity
+        val catalogRevision = browsing.observedSync?.catalogRevision
+        artistLinksJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
+            try {
+                val index = artistLinksRequest { it.artistLinkMap() }
+                if (!valid(ticket, connection) || index.revision < artistLinksRevision) return@launchRefreshWork
+                publishArtistLinkIndex(index)
+                cacheBrowsing(connection) { it.copy(catalogSlices = it.catalogSlices +
+                    (ARTIST_LINKS_SLICE to CatalogSlice(catalogRevision))) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: ApiFailure) {
+                if (valid(ticket, connection)) attemptedCatalogSlices[ARTIST_LINKS_SLICE] = accountSyncEpoch
+                if (error.httpStatus != 404) LibraryRefresh.fail(error)
+            }
+        }
+    }
+
+    override suspend fun previewArtistLink(artistId: String): List<Song> = artistLinksRequest {
+        it.artist(artistId, 0, null).songs.take(3)
+    }
+
+    override suspend fun saveArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex {
+        val index = artistLinksRequest { it.updateArtistLink(artistId, canonicalArtistId, expectedRevision) }
+        publishArtistLinkIndex(index)
+        val ui = mutable.value
+        if (ui.selectedArtist != null) loadArtist(true, recordVisit = false)
+        if (ui.destination == MainDestination.DISCOVER || (ui.destination == MainDestination.SEARCH && ui.query.isNotBlank())) {
+            loadArtists(true)
+        }
+        return index
+    }
+
+    override suspend fun loadArtistPhoto(artistId: String): ArtistPhoto? {
+        val connection = current() ?: return null
+        val isLocal = artistId.isLocalArtistPhotoId()
+        if ((!isLocal && !artistId.isYouTubeArtistId()) || !online(connection)) return null
+        val now = android.os.SystemClock.elapsedRealtime()
+        artistPhotoCache.remove(artistId)?.let { cached ->
+            if (cached.first > now) {
+                artistPhotoCache[artistId] = cached
+                return cached.second
+            }
+        }
+        artistPhotoRequests[artistId]?.let { return it.await() }
+        if (artistPhotoRequests.size >= 20) return null
+        val ticket = identity
+        val lookup = viewModelScope.async(start = CoroutineStart.LAZY) {
+            try {
+                artistPhotoSlots.withPermit {
+                    if (!valid(ticket, connection) || !online(connection)) return@withPermit null
+                    val photo = withContext(ioDispatcher) {
+                        val result = try {
+                            connection.api.artistPhotosById(artistId)
+                        } catch (failure: ApiFailure) {
+                            if (isLocal || failure.httpStatus !in setOf(400, 404)) throw failure
+                            null
+                        }
+                        result?.primary?.let { primary ->
+                            result.photos.firstOrNull { it.url == primary } ?: ArtistPhoto(primary)
+                        } ?: result?.photos?.firstOrNull() ?: if (!isLocal) {
+                            connection.api.artistCoverById(artistId)?.let { ArtistPhoto(it) }
+                        } else null
+                    }
+                    if (!valid(ticket, connection)) return@withPermit null
+                    artistPhotoCache[artistId] = (android.os.SystemClock.elapsedRealtime() + 5 * 60_000) to photo
+                    if (artistPhotoCache.size > 80) artistPhotoCache.remove(artistPhotoCache.keys.first())
+                    if (photo != null && artistCoverCache.put("id:$artistId", photo.url) != photo.url &&
+                        historyExtrasSnapshot.artists.any { it.id == artistId }) renderHistoryExtras()
+                    photo
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: ApiFailure) {
+                null
+            } finally {
+                if (valid(ticket, connection)) artistPhotoRequests.remove(artistId)
+            }
+        }
+        artistPhotoRequests[artistId] = lookup
+        return lookup.await()
+    }
+
     private fun openArtistInternal(artist: Artist, recordSearchEntity: Boolean) {
-        if (current() == null || artist.name.isBlank()) return
+        val connection = current() ?: return
+        if (artist.name.isBlank()) return
+        ensurePersonalLibrary()
         val searchOrigin = recordSearchEntity && isSearchRootActive(mutable.value)
+        val visitId = artist.visitId()
+        if (offlineMedia != null) {
+            val artistId = artist.id?.takeIf(::validOpaqueEntityId)
+            val key = artist.libraryRef().key
+            val same = mutable.value.selectedArtist?.libraryRef()?.key == key
+            val reopenRevision = if (same) {
+                val revision = ++artistRevision
+                artistJob?.cancel()
+                pendingArtistVisitId = visitId
+                mutable.value = mutable.value.copy(artistLoading = false, artistLoadingMore = false)
+                revision
+            } else null
+            fun prepare() {
+                if (same) return
+                closeAlbum(); closePlaylist(); closeArtist()
+                pendingArtistVisitId = visitId
+                mutable.value = mutable.value.copy(selectedArtist = artist)
+            }
+            var recordedVisit = false
+            val job = openBrowsingDetail(connection, browsing.artistDetails[key].takeUnless { same }, same, explicit = true,
+                fetch = artistId?.let { id ->
+                    {
+                        connection.api.artist(id, 0, null, visit = id == visitId).also {
+                            if (it.artist.id != id) throw ApiFailure(Failure.INVALID_RESPONSE)
+                        }
+                    }
+                },
+                show = { detail, cached ->
+                    if (reopenRevision != null && reopenRevision != artistRevision) return@openBrowsingDetail
+                    if (!recordedVisit) prepare()
+                    applyArtistPage(detail, reset = true, recordVisit = !recordedVisit, cached = cached)
+                    if (!recordedVisit && searchOrigin) rememberSearchEntity(SearchEntity.fromArtist(detail.artist.name, detail.artist.id), allowed = true)
+                    recordedVisit = true
+                    if (!cached) {
+                        if (pendingArtistVisitId == visitId) pendingArtistVisitId = null
+                        rememberArtistDetail(connection, key, detail)
+                        if (detail.artist.id == null) loadArtistAlbums(true)
+                    }
+                },
+                fail = { warning ->
+                    if (reopenRevision != null && reopenRevision != artistRevision) return@openBrowsingDetail
+                    if (warning != null && !recordedVisit) prepare()
+                    mutable.value = mutable.value.copy(artistLoading = false, artistNotice = warning)
+                },
+            )
+            artistReopenJob = job.takeIf { same }
+            return
+        }
         if (searchOrigin) rememberSearchEntity(SearchEntity.fromArtist(artist.name, artist.id), allowed = true)
         closeAlbum(); closePlaylist(); closeArtist()
+        pendingArtistVisitId = visitId
         mutable.value = mutable.value.copy(selectedArtist = artist)
         loadArtist(true)
         if (artist.id == null) loadArtistAlbums(true)
     }
     override fun closeArtist() {
+        browseDetailJob?.cancel()
         artistRevision++; artistJob?.cancel(); artistOffset = 0
+        pendingArtistVisitId = null
         artistAlbumsRevision++; artistAlbumsJob?.cancel(); artistAlbumsOffset = 0
         mutable.value = mutable.value.copy(selectedArtist = null, artistSongs = emptyList(), artistLoading = false,
+            artistAliases = emptyList(),
             artistLoadingMore = false, artistHasMore = false, artistNotice = null, artistAlbums = emptyList(),
             artistAlbumsLoading = false, artistAlbumsLoadingMore = false, artistAlbumsHasMore = false, artistAlbumsNotice = null)
     }
+
+    private fun Artist.visitId(): String? = id?.takeIf { it.isLocalArtistPhotoId() || it.isYouTubeArtistId() }
+
     override fun loadMoreArtistSongs() {
-        if (mutable.value.artistHasMore && !mutable.value.artistLoading && !mutable.value.artistLoadingMore) loadArtist(false)
+        val ui = mutable.value
+        if (ui.artistHasMore && !ui.artistLoading && !ui.artistLoadingMore && artistReopenJob?.isActive != true) {
+            loadArtist(false)
+        }
     }
-    private fun loadArtist(reset: Boolean) {
+    private fun loadArtist(reset: Boolean, recordVisit: Boolean = reset) {
         val connection = current() ?: return
         val selected = mutable.value.selectedArtist ?: return
+        if (!online(connection)) return
         val ticket = identity
         val revision = ++artistRevision
         val nextOffset = if (reset) 0 else artistOffset
+        val cursor = artistCursor.takeUnless { reset }
+        val visitId = pendingArtistVisitId?.takeIf { reset && it == selected.id }
+        val key = selected.libraryRef().key
+        val detailKey = "artist-detail:$key"
+        val catalogRevision = if (reset) browsing.observedSync?.catalogRevision else browsing.catalogSlices[detailKey]?.revision
+        if (reset) artistReopenJob?.cancel()
         artistJob?.cancel()
         mutable.value = mutable.value.copy(artistLoading = reset, artistLoadingMore = !reset, artistNotice = null)
-        artistJob = viewModelScope.launch {
+        artistJob = launchRefreshWork(LibraryRefreshSection.DETAIL) {
             try {
-                val detail = withContext(ioDispatcher) { connection.api.artist(selected.id ?: selected.name, nextOffset) }
-                if (!valid(ticket, connection) || revision != artistRevision || mutable.value.selectedArtist?.name != selected.name ||
-                    mutable.value.selectedArtist?.id != selected.id) return@launch
-                artistOffset = detail.nextOffset
-                if (reset) {
-                    val artistEntry = VisitedArtistEntry(
-                        id = detail.artist.id,
-                        name = detail.artist.name,
-                        source = if (detail.artist.id != null) "youtube" else "local",
-                        visitedAtMs = System.currentTimeMillis(),
-                    )
-                    detail.artist.coverUrl?.takeIf(String::isNotBlank)?.let { artistCoverCache[artistEntry.canonicalKey()] = it }
-                    historyExtras?.recordArtist(artistEntry)
+                val detail = withContext(ioDispatcher) {
+                    connection.api.artist(selected.id ?: selected.name, nextOffset, cursor, visit = visitId != null)
                 }
-                mutable.value = mutable.value.copy(selectedArtist = detail.artist,
-                    artistSongs = (if (reset) detail.songs else mutable.value.artistSongs + detail.songs).distinctBy { it.id },
-                    artistLoading = false, artistLoadingMore = false, artistHasMore = detail.hasMore,
-                    artistNotice = if (detail.capped) ClientNotice.PAGE_LIMIT else null,
-                    artistAlbums = if (selected.id != null) detail.albums else mutable.value.artistAlbums,
-                    artistAlbumsLoading = if (selected.id != null) false else mutable.value.artistAlbumsLoading,
-                    artistAlbumsLoadingMore = if (selected.id != null) false else mutable.value.artistAlbumsLoadingMore,
-                    artistAlbumsHasMore = if (selected.id != null) false else mutable.value.artistAlbumsHasMore)
+                if (!valid(ticket, connection) || revision != artistRevision || mutable.value.selectedArtist?.name != selected.name ||
+                    mutable.value.selectedArtist?.id != selected.id) return@launchRefreshWork
+                if (pendingArtistVisitId == visitId) pendingArtistVisitId = null
+                applyArtistPage(detail, reset, recordVisit)
+                rememberArtistDetail(connection, key, detail)
+                cacheBrowsing(connection) { it.copy(catalogSlices = it.catalogSlices + (detailKey to CatalogSlice(catalogRevision)) +
+                    ("artist-detail:${detail.artist.libraryRef().key}" to CatalogSlice(catalogRevision))) }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (valid(ticket, connection) && revision == artistRevision) mutable.value = mutable.value.copy(
-                    artistLoading = false, artistLoadingMore = false, artistNotice = notice(error))
+                if (valid(ticket, connection) && revision == artistRevision) {
+                    if (reset) attemptedCatalogSlices[detailKey] = accountSyncEpoch
+                    mutable.value = mutable.value.copy(artistLoading = false, artistLoadingMore = false,
+                        artistNotice = browseNotice(connection, error))
+                }
             }
+        }
+    }
+
+    private fun applyArtistPage(detail: ArtistDetail, reset: Boolean, recordVisit: Boolean, cached: Boolean = false) {
+        artistOffset = detail.nextOffset
+        artistCursor = detail.nextCursor.takeUnless { cached }
+        val ui = mutable.value
+        val aliases = if (reset) detail.artistAliases else detail.artistAliases.ifEmpty { ui.artistAliases }
+        val incoming = detail.artist
+        val previous = ui.selectedArtist?.takeIf {
+            !reset && aliases.isNotEmpty() && it.id == incoming.id && it.canonicalArtistId == incoming.canonicalArtistId
+        }
+        val canUpgradePortrait = incoming.hasDurablePortrait(aliases) && previous?.hasDurablePortrait(ui.artistAliases) == false
+        val artist = if (previous != null && !previous.coverUrl.isNullOrBlank() && !canUpgradePortrait) {
+            incoming.copy(coverUrl = previous.coverUrl, photoAttribution = previous.photoAttribution)
+        } else incoming
+        val entry = VisitedArtistEntry(id = artist.id, name = artist.name,
+            source = artist.source.orEmpty(), visitedAtMs = System.currentTimeMillis())
+        val coverChanged = artist.preferredArtistCover()?.let { cover ->
+            artistCoverCache.put(entry.canonicalKey(), cover) != cover
+        } == true
+        if (recordVisit) historyExtras?.recordArtist(entry)
+        val includedAlbums = detail.artist.id != null || cached
+        val albums = when {
+            !includedAlbums -> ui.artistAlbums
+            reset -> detail.albums
+            else -> (ui.artistAlbums + detail.albums).distinctBy { it.id }
+        }
+        val songs = if (cached) detail.songs else artistSongPages.merge(ui.artistSongs, detail.songs, reset,
+            preserveCached = offlineMedia != null && (detail.hasMore || detail.capped))
+        mutable.value = ui.copy(selectedArtist = artist, artistSongs = songs, artistAliases = aliases,
+            artistLoading = false, artistLoadingMore = false, artistHasMore = !cached && detail.hasMore,
+            artistNotice = if (!cached && detail.capped) ClientNotice.PAGE_LIMIT else null,
+            artistAlbums = albums,
+            artistAlbumsLoading = !includedAlbums && ui.artistAlbumsLoading,
+            artistAlbumsLoadingMore = !includedAlbums && ui.artistAlbumsLoadingMore,
+            artistAlbumsHasMore = !includedAlbums && ui.artistAlbumsHasMore)
+        if (coverChanged && historyExtras != null) renderHistoryExtras()
+    }
+
+    private fun Artist.hasDurablePortrait(aliases: List<Artist>): Boolean {
+        val cover = coverUrl?.takeIf(String::isNotBlank) ?: return false
+        val path = android.net.Uri.parse(cover).path.orEmpty()
+        return photoAttribution != null || path.startsWith("/media/artist-photos/") ||
+            (path.startsWith("/media/covers/") && path != "/media/covers/youtube" &&
+                aliases.any { it.id == canonicalArtistId && it.source == "youtube" && it.coverUrl == cover })
+    }
+
+    private fun rememberArtistDetail(connection: ActiveConnection, key: String, detail: ArtistDetail) {
+        val ui = mutable.value
+        cacheBrowsing(connection) { saved ->
+            val previous = saved.artistDetails[key]
+            val retained = previous?.songs.orEmpty().takeIf { detail.hasMore || detail.capped }.orEmpty()
+            val complete = detail.copy(
+                artist = ui.selectedArtist ?: detail.artist,
+                songs = (ui.artistSongs + retained).distinctBy { it.id },
+                albums = if (detail.artist.id != null) ui.artistAlbums else ui.artistAlbums.ifEmpty { previous?.albums.orEmpty() },
+                artistAliases = ui.artistAliases,
+            )
+            saved.copy(artistDetails = saved.artistDetails + (key to complete) + (detail.artist.libraryRef().key to complete))
         }
     }
     override fun loadMoreArtistAlbums() {
@@ -2751,48 +4198,96 @@ class ClientViewModel(
     private fun loadArtistAlbums(reset: Boolean) {
         val connection = current() ?: return
         val selected = mutable.value.selectedArtist ?: return
-        if (selected.id != null) return
+        if (selected.id != null || !online(connection)) return
         val ticket = identity
         val revision = ++artistAlbumsRevision
         val nextOffset = if (reset) 0 else artistAlbumsOffset
         artistAlbumsJob?.cancel()
         mutable.value = mutable.value.copy(artistAlbumsLoading = reset, artistAlbumsLoadingMore = !reset, artistAlbumsNotice = null)
-        artistAlbumsJob = viewModelScope.launch {
+        artistAlbumsJob = launchRefreshWork(LibraryRefreshSection.DETAIL) {
             try {
                 val page = withContext(ioDispatcher) { connection.api.browseAlbums(offset = nextOffset, artist = selected.name) }
-                if (!valid(ticket, connection) || revision != artistAlbumsRevision || mutable.value.selectedArtist?.name != selected.name) return@launch
+                if (!valid(ticket, connection) || revision != artistAlbumsRevision || mutable.value.selectedArtist?.name != selected.name) return@launchRefreshWork
                 artistAlbumsOffset = page.nextOffset
-                mutable.value = mutable.value.copy(artistAlbums = (if (reset) page.albums else mutable.value.artistAlbums + page.albums).distinctBy { it.id },
+                val albums = artistAlbumPages.merge(mutable.value.artistAlbums, page.albums, reset,
+                    preserveCached = offlineMedia != null && (page.hasMore || page.capped))
+                mutable.value = mutable.value.copy(artistAlbums = albums,
                     artistAlbumsLoading = false, artistAlbumsLoadingMore = false, artistAlbumsHasMore = page.hasMore,
                     artistAlbumsNotice = if (page.capped) ClientNotice.PAGE_LIMIT else null)
+                val key = selected.libraryRef().key
+                cacheBrowsing(connection) { saved ->
+                    val item = saved.artistDetails[key] ?: return@cacheBrowsing saved
+                    val retained = item.albums.takeIf { page.hasMore || page.capped }.orEmpty()
+                    saved.copy(artistDetails = saved.artistDetails + (key to item.copy(albums = (albums + retained).distinctBy { it.id })))
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == artistAlbumsRevision) mutable.value = mutable.value.copy(
-                    artistAlbumsLoading = false, artistAlbumsLoadingMore = false, artistAlbumsNotice = notice(error))
+                    artistAlbumsLoading = false, artistAlbumsLoadingMore = false, artistAlbumsNotice = browseNotice(connection, error))
             }
         }
     }
+    private fun refreshHomeStats() {
+        val connection = current() ?: return
+        if (!online(connection)) return
+        val existing = homeStatsJob?.takeIf { it.isActive }
+        if (existing != null) {
+            LibraryRefresh.run.get()?.joinExisting(LibraryRefreshSection.LISTENING, existing)
+            return
+        }
+        val ticket = identity
+        mutable.value = mutable.value.copy(statsLoading = true, statsNotice = null)
+        homeStatsJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
+            try {
+                val stats = withContext(ioDispatcher) { connection.api.playStats(limit = 50, summaryOnly = true) }
+                if (!valid(ticket, connection)) return@launchRefreshWork
+                val state = mutable.value
+                mutable.value = state.copy(homePlayStats = stats,
+                    playStats = state.playStats?.takeUnless(PlayStats::summaryOnly) ?: stats)
+                cacheBrowsing(connection) { it.copy(homePlayStats = stats) }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (valid(ticket, connection)) mutable.value = mutable.value.copy(statsNotice = browseNotice(connection, error))
+            } finally {
+                if (valid(ticket, connection)) {
+                    if (statsJob?.isActive != true) mutable.value = mutable.value.copy(statsLoading = false)
+                    allStatsReady = true
+                    maybeUpdateContinueListeningSnapshot(homeSnapshotEpoch)
+                }
+            }
+        }
+    }
+
     override fun refreshPlayStats() {
         val connection = current() ?: return
+        if (!online(connection)) {
+            allStatsReady = true
+            maybeUpdateContinueListeningSnapshot(homeSnapshotEpoch)
+            return
+        }
+        val existing = statsJob?.takeIf { it.isActive }
+        if (existing != null) {
+            LibraryRefresh.run.get()?.joinExisting(LibraryRefreshSection.LISTENING, existing)
+            return
+        }
         val ticket = identity
-        val epoch = homeSnapshotEpoch
         val revision = ++statsRevision
-        statsJob?.cancel()
         mutable.value = mutable.value.copy(statsLoading = true, statsNotice = null)
-        statsJob = viewModelScope.launch {
+        statsJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
             try {
                 val stats = withContext(ioDispatcher) { connection.api.playStats(limit = 50) }
                 if (valid(ticket, connection) && revision == statsRevision) {
-                    mutable.value = mutable.value.copy(playStats = stats, statsLoading = false)
+                    mutable.value = mutable.value.copy(playStats = stats, homePlayStats = stats, statsLoading = false)
+                    cacheBrowsing(connection) { it.copy(homePlayStats = stats) }
                     allStatsReady = true
-                    maybeUpdateContinueListeningSnapshot(epoch)
+                    maybeUpdateContinueListeningSnapshot(homeSnapshotEpoch)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == statsRevision) {
-                    mutable.value = mutable.value.copy(statsLoading = false, statsNotice = notice(error))
+                    mutable.value = mutable.value.copy(statsLoading = false, statsNotice = browseNotice(connection, error))
                     allStatsReady = true
-                    maybeUpdateContinueListeningSnapshot(epoch)
+                    maybeUpdateContinueListeningSnapshot(homeSnapshotEpoch)
                 }
             }
         }
@@ -2812,7 +4307,7 @@ class ClientViewModel(
             return
         }
         val key = listeningIdentity(connection)
-        continueSearchJob = viewModelScope.launch {
+        continueSearchJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
             var failure: ClientNotice? = null
             val songs = try {
                 // Read committed history and resolve the songs under the current account.
@@ -2822,7 +4317,7 @@ class ClientViewModel(
                 resolveStoredSongs(connection, entries.map { it.id }, contexts)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                failure = notice(error)
+                if (valid(ticket, connection)) failure = browseNotice(connection, error)
                 emptyList()
             }
             if (valid(ticket, connection) && revision == continueSearchRevision && epoch == homeSnapshotEpoch) {
@@ -2836,17 +4331,23 @@ class ClientViewModel(
 
     private fun refreshRecentPlayStats() {
         val connection = current() ?: return
+        if (!online(connection)) {
+            recentStatsReady = true
+            maybeUpdateContinueListeningSnapshot(homeSnapshotEpoch)
+            return
+        }
         val ticket = identity
         val epoch = homeSnapshotEpoch
         val revision = ++recentStatsRevision
         recentStatsJob?.cancel()
-        recentStatsJob = viewModelScope.launch {
+        recentStatsJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
             try {
                 val windows = coroutineScope {
                     listOf(7, 1).map { days -> async(ioDispatcher) {
                         try { connection.api.playStats(limit = 50, summaryOnly = true, days = days) }
                         catch (error: Exception) {
                             if (error is CancellationException) throw error
+                            LibraryRefresh.fail(error)
                             null
                         }
                     } }.awaitAll()
@@ -2877,6 +4378,7 @@ class ClientViewModel(
         val results: List<PlaylistTargetResult> = emptyList(),
         val complete: Boolean = true,
         val refreshRemote: Boolean = true,
+        val personalLibrary: PersonalLibrary? = null,
     )
 
     override fun dismissLibraryMutationNotice() {
@@ -2886,12 +4388,18 @@ class ClientViewModel(
             libraryMutationConflict = false, libraryMutationResults = emptyList())
     }
 
-    private fun mutateLibrary(operation: suspend (ActiveConnection) -> LibraryUpdate) {
+    private fun mutateLibrary(itemRef: LibraryItemRef? = null, operation: suspend (ActiveConnection) -> LibraryUpdate) {
         val connection = current() ?: return
+        if (!online(connection)) {
+            emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+            return
+        }
         if (mutable.value.libraryMutationBusy) return
         val ticket = identity
+        personalLibraryRequest++
+        personalLibraryJob?.cancel()
         mutable.value = mutable.value.copy(libraryMutationBusy = true, libraryMutationNotice = null,
-            libraryMutationConflict = false, libraryMutationResults = emptyList())
+            libraryMutationConflict = false, libraryMutationResults = emptyList(), libraryItemMutationRef = itemRef)
         mutationJob = viewModelScope.launch {
             try {
                 val result = withContext(ioDispatcher) { operation(connection) }
@@ -2899,9 +4407,28 @@ class ClientViewModel(
                 result.summary?.let(::mergePlaylist)
                 result.detail?.let(::publishPlaylist)
                 result.shelf?.let { mutable.value = mutable.value.copy(playlistShelf = it) }
+                result.personalLibrary?.let {
+                    mutable.value = mutable.value.copy(personalLibrary = it, personalLibraryNotice = null)
+                }
+                if (result.deletedId == null && (result.summary != null || result.shelf != null || result.personalLibrary != null)) {
+                    cacheBrowsing(connection) { saved ->
+                        val summary = result.summary
+                        val playlists = saved.playlists?.let { known ->
+                            if (summary == null) known
+                            else if (known.any { it.id == summary.id }) known.map { if (it.id == summary.id) it.mergeRevisions(summary) else it }
+                            else known + summary
+                        }
+                        saved.copy(
+                            playlists = playlists,
+                            playlistShelf = result.shelf ?: saved.playlistShelf,
+                            personalLibrary = result.personalLibrary ?: saved.personalLibrary,
+                            personalLibraryUnsupported = result.personalLibrary == null && saved.personalLibraryUnsupported,
+                        )
+                    }
+                }
                 if (result.deletedId != null) {
-                    if (mutable.value.selectedPlaylist?.id == result.deletedId) closePlaylist()
-                    mutable.value = mutable.value.copy(playlists = mutable.value.playlists.filterNot { it.id == result.deletedId })
+                    removeDeletedPlaylist(connection, result.deletedId, result.shelf)
+                    if (!valid(ticket, connection)) return@launch
                 }
                 if (result.complete) pendingCreate = null
                 mutable.value = mutable.value.copy(libraryMutationBusy = false,
@@ -2910,13 +4437,13 @@ class ClientViewModel(
                     libraryMutationConflict = result.results.any { it.error == "REVISION_CONFLICT" },
                     libraryMutationVersion = mutable.value.libraryMutationVersion + if (result.complete) 1 else 0)
                 if (result.refreshRemote) {
-                    refreshPlaylists()
+                    refreshAfterLibraryMutation()
                     mutable.value.selectedPlaylist?.let(::openPlaylist)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (!valid(ticket, connection)) return@launch
-                val conflict = (error as? ApiFailure)?.httpStatus == 409 && (error as? ApiFailure)?.code in setOf("REVISION_CONFLICT", "revision_conflict")
+                val conflict = (error as? ApiFailure)?.httpStatus == 409 && error.code in setOf("REVISION_CONFLICT", "revision_conflict")
                 (error as? ApiFailure)?.details?.let { details ->
                     details.playlist?.let(::mergePlaylist)
                     details.shelf?.let { mutable.value = mutable.value.copy(playlistShelf = it) }
@@ -2924,31 +4451,108 @@ class ClientViewModel(
                 mutable.value = mutable.value.copy(libraryMutationBusy = false,
                     libraryMutationNotice = notice(error), libraryMutationConflict = conflict)
                 if (conflict) {
-                    refreshPlaylists()
+                    refreshAfterLibraryMutation()
                     mutable.value.selectedPlaylist?.let(::openPlaylist)
                 }
             }
         }
     }
 
-    private fun mergePlaylist(playlist: PlaylistSummary): Boolean {
-        if (playlist.kind == "favorite") {
-            if (!rememberFavoriteSummary(playlist)) return false
-        } else if (playlist.id == knownFavoriteSummary?.id) return false
-        val snapshot = mutable.value
-        val exists = snapshot.playlists.any { it.id == playlist.id }
-        mutable.value = snapshot.copy(playlists = if (exists)
-            snapshot.playlists.map { if (it.id == playlist.id) playlist else it } else snapshot.playlists + playlist)
-        return true
+    private suspend fun removeDeletedPlaylist(connection: ActiveConnection, id: String, shelf: PlaylistShelf?) {
+        evictDeletedPlaylists(setOf(id))
+        browsing = browsing.copy(playlistShelf = shelf ?: browsing.playlistShelf)
+        browsingWrites.withLock {
+            if (current() === connection) offlineMedia?.removePlaylist(connection, id, shelf)
+        }
     }
 
-    private fun publishPlaylist(detail: PlaylistDetail, notifySystem: Boolean = true): PlaylistDetail? {
-        if (detail.playlist.kind == "favorite") return publishFavorites(detail, notifySystem)
-        if (!mergePlaylist(detail.playlist)) return null
-        if (mutable.value.selectedPlaylist?.id == detail.playlist.id) mutable.value = mutable.value.copy(
+    private fun evictDeletedPlaylists(deleted: Set<String>) {
+        val newlyDeleted = deleted - deletedPlaylistIds
+        if (newlyDeleted.isEmpty()) return
+        deletedPlaylistIds += newlyDeleted
+        if (browseDetailPlaylistId in newlyDeleted) {
+            browseDetailJob?.cancel()
+            browseDetailPlaylistId = null
+        }
+        if (mutable.value.selectedPlaylist?.id in newlyDeleted) closePlaylist()
+        val before = mutable.value
+        mutable.value = before.copy(
+            playlists = before.playlists.filterNot { it.id in newlyDeleted },
+            playlistShelf = before.playlistShelf?.let { it.copy(items = it.items.filterNot { row -> row.id in newlyDeleted }) },
+            personalLibrary = before.personalLibrary?.withoutPlaylists(newlyDeleted),
+            searchPlaylists = before.searchPlaylists.filterNot { it.id in newlyDeleted },
+            offline = before.offline.copy(playlists = before.offline.playlists.filterNot { it.playlist.id in newlyDeleted }),
+        )
+        browsing = browsing.copy(
+            playlists = browsing.playlists?.filterNot { it.id in newlyDeleted },
+            playlistShelf = browsing.playlistShelf?.let { it.copy(items = it.items.filterNot { row -> row.id in newlyDeleted }) },
+            personalLibrary = browsing.personalLibrary?.withoutPlaylists(newlyDeleted),
+            playlistDetails = browsing.playlistDetails.filterNot { it.playlist.id in newlyDeleted },
+        )
+    }
+
+    override fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean) {
+        val library = mutable.value.personalLibrary ?: return
+        if (ref.kind == LibraryItemKind.PLAYLIST || library.hasItem(ref) == saved) return
+        mutateLibrary(itemRef = ref) {
+            LibraryUpdate(personalLibrary = it.api.setLibraryItemSaved(ref, saved), refreshRemote = false)
+        }
+    }
+
+    override fun replacePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long) {
+        val library = mutable.value.personalLibrary ?: return
+        val original = library.items.map { it.ref }
+        if (library.revision != expectedRevision || items == original ||
+            items.size != original.size || items.toSet() != original.toSet()) return
+        mutateLibrary {
+            LibraryUpdate(personalLibrary = it.api.updatePersonalLibraryOrder(items.toList(), expectedRevision))
+        }
+    }
+
+    private fun mergePlaylist(playlist: PlaylistSummary): Boolean {
+        if (playlist.id in deletedPlaylistIds) return false
+        val received = if (playlist.kind == "favorite") rememberFavoriteSummary(playlist) ?: return false else playlist
+        if (playlist.kind != "favorite" && playlist.id == knownFavoriteSummary?.id) return false
+        val snapshot = mutable.value
+        val old = snapshot.playlists.firstOrNull { it.id == playlist.id }
+        val merged = old?.mergeRevisions(received) ?: received
+        val selected = snapshot.selectedPlaylist?.let { if (it.id == playlist.id) it.mergeCoverRevision(merged) else it }
+        mutable.value = snapshot.copy(selectedPlaylist = selected, playlists = if (old != null)
+            snapshot.playlists.map { if (it.id == playlist.id) merged else it } else snapshot.playlists + merged)
+        return playlist.revision >= merged.revision
+    }
+
+    private fun publishPlaylist(
+        incoming: PlaylistDetail, notifySystem: Boolean = true, audioReadVersion: Long? = null,
+    ): PlaylistDetail? {
+        if (incoming.playlist.kind == "favorite") return publishFavorites(incoming, notifySystem, audioReadVersion = audioReadVersion)
+        val id = incoming.playlist.id
+        if (id in deletedPlaylistIds || id == knownFavoriteSummary?.id) return null
+        val accepted = mergePlaylist(incoming.playlist)
+        val summary = mutable.value.playlists.firstOrNull { it.id == id } ?: return null
+        val detail = incoming.copy(playlist = incoming.playlist.mergeCoverRevision(summary))
+        rememberOfflinePlaylist(detail, audioReadVersion)
+        if (!accepted) {
+            if (mutable.value.selectedPlaylist?.id == id) mutable.value = mutable.value.copy(playlistLoading = false)
+            return null
+        }
+        if (mutable.value.selectedPlaylist?.id == id) mutable.value = mutable.value.copy(
             selectedPlaylist = detail.playlist, selectedPlaylistEntries = detail.entries, playlistSongs = detail.songs,
-            playlistLoading = false, playlistNotice = null)
+            playlistFromCache = false, playlistLoading = false, playlistNotice = null)
         return detail
+    }
+
+    private fun rememberOfflinePlaylist(detail: PlaylistDetail, audioReadVersion: Long?) {
+        val repository = offlineMedia ?: return
+        val active = current() ?: return
+        val previous = browsing.playlistDetails.firstOrNull { it.playlist.id == detail.playlist.id }
+        val merged = previous?.mergeDetail(detail) ?: detail
+        browsing = browsing.copy(playlistDetails = browsing.playlistDetails.filterNot { it.playlist.id == detail.playlist.id } + merged)
+        persistBrowsing(active) {
+            if (detail.playlist.id !in deletedPlaylistIds) {
+                repository.savePlaylist(merged, active, cacheCovers = false, audioReadVersion = audioReadVersion)
+            }
+        }
     }
 
 
@@ -2976,12 +4580,18 @@ class ClientViewModel(
         if (playlist.kind == "favorite") return
         mutateLibrary {
             val result = it.api.deletePlaylist(playlist.id, playlist.revision)
-            LibraryUpdate(shelf = result.shelf, deletedId = result.deletedPlaylistId,
-                complete = result.outcome in setOf("applied", "noop"))
+            val complete = result.outcome in setOf("applied", "noop")
+            if (complete && result.deletedPlaylistId != playlist.id) throw ApiFailure(Failure.INVALID_RESPONSE)
+            LibraryUpdate(shelf = result.shelf, deletedId = result.deletedPlaylistId.takeIf { complete }, complete = complete)
         }
     }
 
     override fun toggleFavorite(song: Song) {
+        val connection = current() ?: return
+        if (!online(connection)) {
+            emitPlaybackFeedback(PlaybackFeedbackKind.FAVORITE_NEEDS_NETWORK)
+            return
+        }
         val remove = song.id in mutable.value.favoriteSongIds
         val known = mutable.value.playlists.find { it.kind == "favorite" }
         mutateLibrary {
@@ -2996,6 +4606,11 @@ class ClientViewModel(
     }
 
     override fun addFavorites(songs: List<Song>) {
+        val connection = current() ?: return
+        if (!online(connection)) {
+            emitPlaybackFeedback(PlaybackFeedbackKind.FAVORITE_NEEDS_NETWORK)
+            return
+        }
         val ids = songs.map { it.id }.distinct()
         if (ids.isEmpty() || mutable.value.libraryMutationBusy) return
         val snapshot = mutable.value
@@ -3086,51 +4701,96 @@ class ClientViewModel(
 
 
     private fun sameSongContext(left: Song, right: Song): Boolean = left.id == right.id &&
-        left.isYouTube == right.isYouTube && left.albumId == right.albumId && left.title == right.title &&
+        left.albumId == right.albumId && left.title == right.title &&
         left.artist == right.artist && left.album == right.album && left.coverUrl == right.coverUrl
 
     private fun songContext(fresh: Song, selected: Song, preserveCover: Boolean): Song {
-        if (fresh.id != selected.id || fresh.isYouTube != selected.isYouTube) return fresh
+        if (fresh.id != selected.id) return fresh
         return mergeSongRelations(fresh, selected, preferPrevious = true).copy(
             title = selected.title.ifBlank { fresh.title }, artist = selected.artist.ifBlank { fresh.artist },
             album = selected.album.ifBlank { fresh.album },
             coverUrl = if (preserveCover) selected.coverUrl ?: fresh.coverUrl else fresh.coverUrl)
     }
 
-    private suspend fun preparePlaybackSongs(connection: ActiveConnection, requested: List<Song>): List<Pair<Int, Song>> {
+    private suspend fun preparePlaybackSongs(
+        connection: ActiveConnection, requested: List<Song>, localOnly: Boolean = false, playlistId: String? = null,
+    ): List<Pair<Int, Song>> {
+        val media = offlineMedia
+        val activePlaylistId = playlistId ?: mutable.value.let { ui ->
+            ui.selectedPlaylist?.id?.takeIf {
+                val members = ui.selectedPlaylistEntries.associateBy { it.song.id }
+                requested.all { song -> members[song.id]?.song === song }
+            }
+        }
+        if (localOnly || !online(connection)) return media?.localQueueEntries(connection, requested, activePlaylistId).orEmpty()
+        val recordings = activePlaylistId?.let { media?.playlistRecordings(connection, it) }.orEmpty()
+        return try {
+            prepareOnlineSongs(connection, requested, recordings, playlist = activePlaylistId != null)
+        } catch (error: ApiFailure) {
+            if (media == null || !error.isBrowsingUnavailable()) throw error
+            browseNotice(connection, error)
+            media.localQueueEntries(connection, requested, activePlaylistId)
+        }
+    }
+
+    private suspend fun prepareOnlineSongs(
+        connection: ActiveConnection, requested: List<Song>, recordings: Map<String, Song>, playlist: Boolean,
+    ): List<Pair<Int, Song>> {
         val snapshot = mutable.value
         // Only account-owned current state may supply the selected context. Caller URLs are never used.
         val owned = snapshot.albumSongs + snapshot.playlistSongs + snapshot.artistSongs + snapshot.songs +
             snapshot.homeLibrarySongs + snapshot.favoriteSongs + snapshot.continueListeningSongs + snapshot.discoverySongs + snapshot.spotlightArtist?.songs.orEmpty() +
-            snapshot.playback.queue + snapshot.playStats?.songs.orEmpty().map { it.song } + snapshot.playHistory
+            snapshot.playback.queue + snapshot.playStats?.songs.orEmpty().map { it.song } + snapshot.playHistory +
+            snapshot.offline.playableSongs + snapshot.offline.downloadedSongs + snapshot.offline.playlists.flatMap { it.songs }
         val stored = snapshot.recentSearches.filter { it.type == "song" }.map { it.toSong() } +
             historyEntries.map { it.toSong() }
-        val contexts = requested.map { requestedSong ->
+        val localSelections = requested.map { song -> OfflineMediaRepository.localMediaUri(song)?.takeIf { it == song.audioUrl } }
+        val contexts = requested.mapIndexed { index, requestedSong ->
             val matches = owned.filter { it.id == requestedSong.id }
+            val local = localSelections[index]
+            if (local != null) {
+                return@mapIndexed matches.firstOrNull { it.audioUrl == local }?.let { it to true }
+            }
             val live = matches.firstOrNull { it === requestedSong }
                 ?: matches.firstOrNull { sameSongContext(it, requestedSong) }
                 ?: matches.firstOrNull { requestedSong.albumId != null && it.albumId == requestedSong.albumId }
                 ?: matches.firstOrNull()
             live?.let { it to true } ?: stored.firstOrNull { sameSongContext(it, requestedSong) }?.let { it to false }
         }
-        // Current-session media is trusted; restored or unknown entries must resolve in this connection.
-        val missing = requested.mapIndexedNotNull { index, song ->
-            song.id.takeUnless { contexts[index]?.let { it.second && it.first.canPlay } == true }
+        fun playableContext(index: Int): Song? {
+            val context = contexts[index] ?: return null
+            val song = context.first
+            val version = recordings[song.id]?.recordingVersion
+            return song.takeIf { context.second && it.canPlay &&
+                !it.audioUrl.startsWith("flaretune://pending/") && (version == null || song.recordingVersion == version) }
         }
-        val fresh = if (missing.isEmpty()) emptyMap() else resolveStoredSongs(connection, missing).associateBy { it.id }
+        // Current-session media must still match the recording verified for this playlist.
+        val missing = requested.mapIndexedNotNull { index, song -> song.id.takeIf { playableContext(index) == null } }
+        val fresh = if (missing.isEmpty()) emptyMap() else {
+            val readVersion = if (playlist) offlineMedia?.playlistAudioReadVersion(connection) else null
+            val resolved = resolveStoredSongs(connection, missing)
+            playbackRecordings(connection, resolved, readVersion).associateBy { it.id }
+        }
         return requested.mapIndexedNotNull { index, song ->
+            playableContext(index)?.let { return@mapIndexedNotNull index to it }
             val context = contexts[index]
-            if (context != null && context.second && context.first.canPlay) index to context.first
-            else fresh[song.id]?.let { received ->
-                index to if (context == null) received else songContext(received, context.first, context.second)
+            val received = fresh[song.id] ?: connection.api.storedTrackIdForResolve(song.id)?.let(fresh::get)
+                ?: return@mapIndexedNotNull null
+            if (!playlist && localSelections[index]?.let { it != OfflineMediaRepository.localMediaUri(received) } == true) {
+                return@mapIndexedNotNull null
             }
+            index to if (context == null) received else songContext(received, context.first, context.second)
         }
     }
+
+    private fun playbackRecordings(connection: ActiveConnection, songs: List<Song>, readVersion: Long?): List<Song> =
+        if (readVersion == null) songs else offlineMedia?.playbackRecordings(connection, songs, readVersion).orEmpty()
 
     override fun playSingleAsNext(song: Song, fromSearch: Boolean) =
         playSingleAsNextInternal(song, recordSearchEntity = fromSearch && isSearchRootActive(mutable.value))
 
     private fun playSingleAsNextInternal(song: Song, recordSearchEntity: Boolean) {
+        if (!allowLocalPlayback()) return
         val connection = current() ?: return
         val ticket = identity
         val revision = beginPlaybackCommand()
@@ -3140,8 +4800,8 @@ class ClientViewModel(
                 val resolved = preparePlaybackSongs(connection, listOf(song)).singleOrNull()?.second
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
                 if (resolved == null || !resolved.canPlay) {
-                    mutable.value = mutable.value.copy(notice = ClientNotice.PLAYBACK_FAILED)
-                    emitPlaybackFeedback(PlaybackFeedbackKind.TRACK_UNAVAILABLE)
+                    if (offlineMedia == null) mutable.value = mutable.value.copy(notice = ClientNotice.PLAYBACK_FAILED)
+                    unavailableTrack(connection)
                     return@launch
                 }
                 connectPlayer(connection)
@@ -3166,7 +4826,9 @@ class ClientViewModel(
     override fun playSongs(songs: List<Song>, startIndex: Int, shuffle: Boolean) =
         playSongsInternal(songs, startIndex, shuffle, recordSearchEntity = isSearchRootActive(mutable.value))
 
-    private fun playSongsInternal(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false, recordSearchEntity: Boolean) {
+    private fun playSongsInternal(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false, recordSearchEntity: Boolean,
+        localCollection: Boolean = false, playlistId: String? = null) {
+        if (!allowLocalPlayback()) return
         val connection = current() ?: return
         if (startIndex !in songs.indices) return
         val captured = songs.toList()
@@ -3177,9 +4839,14 @@ class ClientViewModel(
         playJob?.cancel()
         playJob = viewModelScope.launch {
             try {
-                val indexed = preparePlaybackSongs(connection, captured)
-                val target = indexed.indexOfFirst { it.first == startIndex }
-                if (!valid(ticket, connection) || revision != playRevision || target < 0) return@launch
+                val indexed = preparePlaybackSongs(connection, captured, localOnly = localCollection, playlistId = playlistId)
+                val target = if (localCollection && indexed.isNotEmpty()) 0 else indexed.indexOfFirst { it.first == startIndex }
+                if (!valid(ticket, connection) || revision != playRevision) return@launch
+                if (target < 0) {
+                    if (localCollection) emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+                    else unavailableTrack(connection)
+                    return@launch
+                }
                 if (recordSearchEntity) rememberSearchEntity(SearchEntity.fromSong(indexed[target].second), allowed = true)
                 connectPlayer(connection)
                 if (valid(ticket, connection) && revision == playRevision) {
@@ -3190,6 +4857,9 @@ class ClientViewModel(
                     activeQueueOriginType = originType
                     activeQueueOriginLabel = originLabel
                     player.play(resolvedSongs, target, shuffle)
+                    if (playlistId != null && online(connection) && indexed.size < captured.size) {
+                        emitPlaybackFeedback(PlaybackFeedbackKind.TRACK_SKIPPED)
+                    }
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -3199,51 +4869,128 @@ class ClientViewModel(
         }
     }
 
+    private fun playLocalCollection(songs: List<Song>, shuffle: Boolean = false, playlistId: String? = null) {
+        if (songs.isEmpty()) emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+        else playSongsInternal(songs, shuffle = shuffle, recordSearchEntity = false, localCollection = true, playlistId = playlistId)
+    }
+
+    private suspend fun localPlaylistQueue(
+        connection: ActiveConnection,
+        playlistId: String,
+        displayedSongs: List<Song>? = null,
+    ): List<Song> {
+        if (playlistId in deletedPlaylistIds) return emptyList()
+        val members = displayedSongs ?: cachedPlaylist(playlistId)?.entries.orEmpty().map { it.song }
+        return offlineMedia?.localQueueEntries(connection, members, playlistId).orEmpty().map { it.second }
+    }
+
     override fun playPlaylist(playlist: PlaylistSummary, shuffle: Boolean) {
+        if (!allowLocalPlayback()) return
         val connection = current() ?: return
+        val display = mutable.value
+        val displayedSongs = display.selectedPlaylistEntries.takeIf {
+            !shuffle && display.selectedPlaylist?.id == playlist.id && (display.playlistFromCache || !online(connection)) &&
+                it.isNotEmpty()
+        }?.let { entries -> sortPlaylistEntries(entries, display.playlistSongSort).map { it.song } }
         val ticket = identity
         val revision = beginPlaybackCommand()
+        val audioReadVersion = offlineMedia?.playlistAudioReadVersion(connection)
         playJob?.cancel()
         playJob = viewModelScope.launch {
+            var useLocal = !online(connection)
             try {
-                val received = withContext(ioDispatcher) { connection.api.playlist(playlist.id) }
+                val received = if (useLocal) null else try {
+                    withContext(ioDispatcher) { connection.api.playlist(playlist.id) }
+                } catch (error: Exception) {
+                    if (!error.isBrowsingUnavailable() || offlineMedia == null) throw error
+                    if (!valid(ticket, connection) || revision != playRevision) return@launch
+                    browseNotice(connection, error)
+                    useLocal = true
+                    null
+                }
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
-                val detail = if (received.playlist.kind == "favorite")
-                    favoriteForPlayback(connection, received, ticket, revision) else publishPlaylist(received)
-                if (detail == null || detail.songs.isEmpty()) return@launch
+                if (received == null) {
+                    val songs = localPlaylistQueue(connection, playlist.id, displayedSongs)
+                    if (!valid(ticket, connection) || revision != playRevision) return@launch
+                    if (songs.isEmpty()) {
+                        emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+                        return@launch
+                    }
+                    connectPlayer(connection)
+                    if (valid(ticket, connection) && revision == playRevision) startPlaylist(playlist, songs, shuffle)
+                    return@launch
+                }
+                val read = if (received.playlist.kind == "favorite")
+                    favoriteForPlayback(connection, received, ticket, revision, audioReadVersion)
+                else publishPlaylist(received, audioReadVersion = audioReadVersion)?.let { PlaylistPlaybackRead(it, audioReadVersion) }
+                if (read == null) return@launch
+                if (read.detail.songs.isEmpty()) {
+                    if (read.detail.entries.isNotEmpty()) unavailableTrack(connection)
+                    return@launch
+                }
                 connectPlayer(connection)
                 if (valid(ticket, connection) && revision == playRevision) {
-                    val latest = if (received.playlist.kind == "favorite") currentFavoriteDetail() ?: throw ApiFailure(Failure.REQUEST) else detail
-                    if (latest.songs.isNotEmpty()) {
-                        captureQueueSnapshotBeforeReplacement(latest.songs)
-                        recordPlaylistCollection(latest.playlist, latest.songs)
-                        activeQueueOriginType = if (latest.playlist.kind == "favorite") "favorites" else "playlist"
-                        activeQueueOriginLabel = latest.playlist.name
-                        player.play(latest.songs, 0, shuffle)
+                    val latest = if (received.playlist.kind == "favorite") currentFavoriteDetail() ?: throw ApiFailure(Failure.REQUEST) else read.detail
+                    val songs = playbackRecordings(connection, latest.songs, read.audioReadVersion)
+                    val ordered = if (displayedSongs == null) songs else {
+                        val byId = songs.associateBy { it.id }
+                        displayedSongs.mapNotNull { byId[it.id] }
+                    }
+                    if (ordered.isEmpty()) {
+                        unavailableTrack(connection)
+                    } else {
+                        startPlaylist(latest.playlist, ordered, shuffle)
+                        if (online(connection) && ordered.size < (displayedSongs?.size ?: latest.entries.size)) {
+                            emitPlaybackFeedback(PlaybackFeedbackKind.TRACK_SKIPPED)
+                        }
                     }
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (valid(ticket, connection) && revision == playRevision)
-                    mutable.value = mutable.value.copy(playlistNotice = notice(error))
+                if (valid(ticket, connection) && revision == playRevision) {
+                    val warning = browseNotice(connection, error)
+                    if (warning != null) mutable.value = mutable.value.copy(playlistNotice = warning)
+                    if (useLocal || warning == null) emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+                }
             }
         }
+    }
+
+    private fun startPlaylist(playlist: PlaylistSummary, songs: List<Song>, shuffle: Boolean) {
+        captureQueueSnapshotBeforeReplacement(songs)
+        recordPlaylistCollection(playlist, songs)
+        activeQueueOriginType = if (playlist.kind == "favorite") "favorites" else "playlist"
+        activeQueueOriginLabel = playlist.name
+        player.play(songs, 0, shuffle)
     }
 
     override fun enqueuePlaylist(playlist: PlaylistSummary) {
         val connection = current() ?: return
         val ticket = identity
         val revision = beginPlaybackCommand()
+        val audioReadVersion = offlineMedia?.playlistAudioReadVersion(connection)
         playJob?.cancel()
         playJob = viewModelScope.launch {
+            var useLocal = !online(connection)
             try {
-                val received = withContext(ioDispatcher) { connection.api.playlist(playlist.id) }
+                val read = if (useLocal) null else try {
+                    val received = withContext(ioDispatcher) { connection.api.playlist(playlist.id) }
+                    if (!valid(ticket, connection) || revision != playRevision) return@launch
+                    if (received.playlist.kind == "favorite")
+                        favoriteForPlayback(connection, received, ticket, revision, audioReadVersion)
+                    else publishPlaylist(received, audioReadVersion = audioReadVersion)?.let { PlaylistPlaybackRead(it, audioReadVersion) }
+                } catch (error: Exception) {
+                    if (!error.isBrowsingUnavailable()) throw error
+                    if (!valid(ticket, connection) || revision != playRevision) return@launch
+                    browseNotice(connection, error)
+                    useLocal = true
+                    null
+                }
+                val songs = if (useLocal) localPlaylistQueue(connection, playlist.id)
+                else playbackRecordings(connection, read?.detail?.songs.orEmpty(), read?.audioReadVersion)
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
-                val detail = if (received.playlist.kind == "favorite")
-                    favoriteForPlayback(connection, received, ticket, revision) else publishPlaylist(received)
-                val songs = detail?.songs.orEmpty()
                 if (songs.isEmpty()) {
-                    emitPlaybackFeedback(PlaybackFeedbackKind.TRACK_UNAVAILABLE)
+                    emitPlaybackFeedback(if (useLocal) PlaybackFeedbackKind.NETWORK_REQUIRED else PlaybackFeedbackKind.TRACK_UNAVAILABLE)
                     return@launch
                 }
                 connectPlayer(connection)
@@ -3253,8 +5000,10 @@ class ClientViewModel(
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (valid(ticket, connection) && revision == playRevision)
+                if (valid(ticket, connection) && revision == playRevision) {
                     mutable.value = mutable.value.copy(playlistNotice = notice(error))
+                    emitPlaybackFeedback(if (useLocal) PlaybackFeedbackKind.NETWORK_REQUIRED else PlaybackFeedbackKind.TRACK_UNAVAILABLE)
+                }
             }
         }
     }
@@ -3271,7 +5020,7 @@ class ClientViewModel(
                 val playable = preparePlaybackSongs(connection, songs.toList()).map { it.second }
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
                 if (playable.isEmpty()) {
-                    emitPlaybackFeedback(PlaybackFeedbackKind.TRACK_UNAVAILABLE)
+                    unavailableTrack(connection)
                     return@launch
                 }
                 connectPlayer(connection)
@@ -3287,7 +5036,12 @@ class ClientViewModel(
         }
     }
     override fun enqueue(songs: List<Song>) = appendToQueue(songs, false)
-    private fun appendToQueue(songs: List<Song>, next: Boolean) {
+    override fun enqueuePlaylistSongs(playlistId: String, songs: List<Song>, next: Boolean) {
+        if (mutable.value.selectedPlaylist?.id != playlistId) return
+        appendToQueue(songs, next, playlistId)
+    }
+
+    private fun appendToQueue(songs: List<Song>, next: Boolean, playlistId: String? = null) {
         val connection = current() ?: return
         if (songs.isEmpty()) return
         val ticket = identity
@@ -3295,10 +5049,21 @@ class ClientViewModel(
         playJob?.cancel()
         playJob = viewModelScope.launch {
             try {
-                val playable = preparePlaybackSongs(connection, songs.toList()).map { it.second }
-                if (!valid(ticket, connection) || revision != playRevision || playable.isEmpty()) return@launch
+                val playable = preparePlaybackSongs(connection, songs.toList(), playlistId = playlistId).map { it.second }
+                if (!valid(ticket, connection) || revision != playRevision) return@launch
+                if (playable.isEmpty()) {
+                    unavailableTrack(connection)
+                    return@launch
+                }
                 connectPlayer(connection)
-                if (valid(ticket, connection) && revision == playRevision) player.enqueue(playable, next)
+                if (valid(ticket, connection) && revision == playRevision) {
+                    player.enqueue(playable, next)
+                    if (playlistId != null) emitPlaybackFeedback(when {
+                        !next -> PlaybackFeedbackKind.ENQUEUED_BATCH
+                        playable.size == 1 -> PlaybackFeedbackKind.PLAYED_SINGLE_NEXT
+                        else -> PlaybackFeedbackKind.PLAYED_BATCH_NEXT
+                    })
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == playRevision)
@@ -3318,6 +5083,12 @@ class ClientViewModel(
     override fun removeHistory(songId: String) {
         val repository = history ?: return
         mutateLibrary { if (!repository.remove(songId)) throw ApiFailure(Failure.STORAGE); LibraryUpdate(refreshRemote = false) }
+    }
+    override fun removeHistorySongs(songIds: List<String>) {
+        val ids = songIds.filter { it.isNotBlank() }.toSet()
+        if (ids.isEmpty()) return
+        val repository = history ?: return
+        mutateLibrary { if (!repository.removeAll(ids)) throw ApiFailure(Failure.STORAGE); LibraryUpdate(refreshRemote = false) }
     }
     override fun clearHistory() {
         val repository = history ?: return
@@ -3381,6 +5152,7 @@ class ClientViewModel(
     }
 
     override fun playPlayedCollection(collection: PlayedCollection) {
+        if (!allowLocalPlayback()) return
         val connection = current() ?: return
         when (collection.type) {
             PlayedCollectionType.ALBUM -> {
@@ -3424,6 +5196,7 @@ class ClientViewModel(
     }
 
     override fun restoreQueueSnapshot(snapshotId: String) {
+        if (!allowLocalPlayback()) return
         val connection = current() ?: return
         val stored = historyExtrasSnapshot.queueSnapshots.find { it.id == snapshotId } ?: return
         if (stored.entries.isEmpty()) return
@@ -3436,7 +5209,8 @@ class ClientViewModel(
                 val resolved = resolveStoredSongs(connection, stored.entries.map { it.id }, contexts).associateBy { it.id }
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
                 val indexed = stored.entries.mapIndexedNotNull { index, entry ->
-                    resolved[entry.id]?.let { fresh -> index to songContext(fresh, entry.toSong(), preserveCover = false) }
+                    val fresh = resolved[entry.id] ?: connection.api.storedTrackIdForResolve(entry.id)?.let(resolved::get)
+                    fresh?.let { index to songContext(it, entry.toSong(), preserveCover = false) }
                 }
                 val playableIndexed = indexed.filter { it.second.canPlay }
                 if (playableIndexed.isEmpty()) {
@@ -3542,7 +5316,7 @@ class ClientViewModel(
     }
 
     private fun recordAlbumCollection(album: Album, songs: List<Song>) {
-        val source = if (album.id.startsWith("yt:")) "youtube" else "local"
+        val source = album.source.orEmpty()
         val entry = PlayedCollectionEntry(
             type = PlayedCollectionType.ALBUM,
             id = album.id,
@@ -3576,6 +5350,12 @@ class ClientViewModel(
         }
         if (previews.isNotEmpty()) collectionPreviewCoversCache[key] = previews
         historyExtras?.recordCollection(entry)
+    }
+
+    override fun setPlaylistCoverForOwner(playlist: PlaylistSummary, sourceUri: String, expectedOwner: String) {
+        val connection = current() ?: return
+        if (mutable.value.navigationIdentity != expectedOwner || ClientNavigationState.identity(connection) != expectedOwner) return
+        setPlaylistCover(playlist, sourceUri)
     }
 
     override fun setPlaylistCover(playlist: PlaylistSummary, sourceUri: String) {
@@ -3759,28 +5539,245 @@ class ClientViewModel(
     }
     override fun retryLyrics() = lyrics.retry()
     override fun requestLyricTranslation() = lyrics.requestTranslation()
-    override fun setVolume(volume: Float) {
-        if (!volume.isFinite()) return
-        val gain = volume.coerceIn(0f, 1f)
-        preferredVolume = gain
-        player.setVolume(gain)
-        mutable.value = mutable.value.copy(playback = mutable.value.playback.copy(volume = gain))
-        val revision = ++volumeSaveRevision
-        volumeSaveJob?.cancel()
-        volumeSaveJob = viewModelScope.launch {
-            delay(180)
+
+    private val publishedLyricMutex = Mutex()
+
+    private fun currentLyricConnection(song: Song): ActiveConnection {
+        val connection = current() ?: throw ApiFailure(Failure.SESSION_EXPIRED)
+        if (!online(connection)) throw ApiFailure(Failure.NETWORK)
+        val playing = mutable.value.playback.current
+        if (playing?.id != song.id || playing.recordingVersion != song.recordingVersion) throw ApiFailure(Failure.RETIRED)
+        return connection
+    }
+
+    override suspend fun loadLyricTimeline(song: Song): LyricTimeline {
+        val connection = currentLyricConnection(song)
+        val preview = withContext(ioDispatcher) { connection.api.lyricTimeline(song.id) }
+        if (currentLyricConnection(song) !== connection) throw ApiFailure(Failure.RETIRED)
+        return preview
+    }
+
+    private suspend fun readCurrentLyricWorkspace(song: Song, connection: ActiveConnection): LyricWorkspace {
+        val workspace = withContext(ioDispatcher) { connection.api.lyricWorkspace(song.id) }
+        if (currentLyricConnection(song) !== connection) throw ApiFailure(Failure.RETIRED)
+        if (song.recordingVersion != null && workspace.recordingVersion != song.recordingVersion) {
+            throw ApiFailure(Failure.REQUEST, 409, "LYRIC_RESULT_CHANGED")
+        }
+        return workspace
+    }
+
+    override suspend fun refreshPublishedLyrics(song: Song): Boolean {
+        val connection = currentLyricConnection(song)
+        return publishedLyricMutex.withLock {
+            if (currentLyricConnection(song) !== connection) throw ApiFailure(Failure.RETIRED)
+            val document = readCurrentLyricWorkspace(song, connection).document
+            val offlineCopyUpdated = updateOfflineLyrics(connection, song, document)
+            lyrics.showPublishedLyrics(connection, song, document)
+            offlineCopyUpdated
+        }
+    }
+
+    override suspend fun rescrapeLyrics(song: Song): Boolean =
+        savePublishedLyrics(song, refreshCalibrationReference = false) { connection ->
+            val workspace = readCurrentLyricWorkspace(song, connection)
+            withContext(ioDispatcher) { connection.api.rescrapeLyrics(song.id, workspace) }
+        }
+
+    override suspend fun searchLyricCandidates(song: Song, query: LyricSearchQuery): LyricCandidateSession {
+        val connection = currentLyricConnection(song)
+        val ticket = identity
+        val workspace = readCurrentLyricWorkspace(song, connection)
+        if (!valid(ticket, connection)) throw ApiFailure(Failure.RETIRED)
+        val results = withContext(ioDispatcher) { connection.api.searchLyricCandidates(song.id, query) }
+        if (!valid(ticket, connection) || currentLyricConnection(song) !== connection) throw ApiFailure(Failure.RETIRED)
+        return LyricCandidateSession(song.id, query, workspace, results, ticket)
+    }
+
+    override suspend fun inspectLyricCandidates(
+        song: Song,
+        session: LyricCandidateSession,
+        candidates: List<LyricCandidate>,
+    ): Map<LyricCandidate, Result<LyricCandidatePreview>> {
+        val connection = currentLyricConnection(song)
+        candidates.forEach { requireLyricCandidateSession(song, session, it, connection) }
+        val previews = withContext(ioDispatcher) { connection.api.inspectLyricCandidates(song.id, session.query, candidates) }
+        if (currentLyricConnection(song) !== connection || !valid(session.ownerGeneration, connection)) {
+            throw ApiFailure(Failure.RETIRED)
+        }
+        return previews
+    }
+
+    override suspend fun applyLyricCandidate(
+        song: Song,
+        session: LyricCandidateSession,
+        candidate: LyricCandidate,
+    ): Boolean = savePublishedLyrics(song, refreshCalibrationReference = false) { connection ->
+        requireLyricCandidateSession(song, session, candidate, connection)
+        withContext(ioDispatcher) { connection.api.applyLyricCandidate(song.id, session.workspace, session.query, candidate) }
+    }
+
+    private fun requireLyricCandidateSession(
+        song: Song,
+        session: LyricCandidateSession,
+        candidate: LyricCandidate,
+        connection: ActiveConnection,
+    ) {
+        if (!valid(session.ownerGeneration, connection) || session.songId != song.id ||
+            (song.recordingVersion != null && session.workspace.recordingVersion != song.recordingVersion) ||
+            candidate !in session.results.candidates
+        ) throw ApiFailure(Failure.RETIRED)
+    }
+
+    override suspend fun saveLyricTimeline(song: Song, deltaMs: Int, etag: String): LyricTimelineSave {
+        return LyricTimelineSave(savePublishedLyrics(song, refreshCalibrationReference = true) { connection ->
+            withContext(ioDispatcher) { connection.api.saveLyricTimeline(song.id, deltaMs, etag) }.document
+        })
+    }
+
+    private suspend fun savePublishedLyrics(
+        song: Song,
+        refreshCalibrationReference: Boolean,
+        save: suspend (ActiveConnection) -> LyricDocument,
+    ): Boolean {
+        val connection = currentLyricConnection(song)
+        val ticket = identity
+        // A confirmed write must refresh its offline copy even if the player advances.
+        val pending = viewModelScope.async {
             try {
-                withContext(ioDispatcher) { volumeMutex.withLock {
-                    if (revision == volumeSaveRevision) translationPreferences?.writeVolume(gain)
-                } }
+                publishedLyricMutex.withLock {
+                    if (!valid(ticket, connection) || currentLyricConnection(song) !== connection) throw ApiFailure(Failure.RETIRED)
+                    val document = save(connection)
+                    if (!valid(ticket, connection)) throw ApiFailure(Failure.RETIRED)
+                    val offlineCopyUpdated = updateOfflineLyrics(connection, song, document)
+                    if (refreshCalibrationReference) lyrics.refreshAfterCalibration(connection, song, document)
+                    else lyrics.showPublishedLyrics(connection, song, document)
+                    Result.success(offlineCopyUpdated)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Result.failure(error)
+            }
+        }
+        return pending.await().getOrThrow()
+    }
+
+    private suspend fun updateOfflineLyrics(connection: ActiveConnection, song: Song, document: LyricDocument): Boolean =
+        try {
+            offlineMedia?.lyricRequests?.invalidateCalibratedSong(connection, song.id)
+            offlineMedia?.saveCalibratedLyrics(connection, song, document)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+
+    private data class PendingDownload(val id: Long, val owner: ActiveConnection, val songs: List<Song>)
+
+    override fun requestDownload(target: DownloadTarget) {
+        val media = offlineMedia ?: return
+        val owner = current() ?: return
+        val id = ++downloadRequestId
+        val ticket = identity
+        val snapshot = mutable.value
+        val connected = online(owner)
+        downloadRequestJob?.cancel()
+        downloadIntent = null
+        mutable.value = snapshot.copy(downloadPrompt = DownloadPrompt(id, target), offlineNotice = null)
+        downloadRequestJob = viewModelScope.launch {
+            try {
+                val songs = withContext(ioDispatcher) { resolveDownloadTarget(target, owner, snapshot, connected) }
+                if (!valid(ticket, owner) || mutable.value.downloadPrompt?.id != id) return@launch
+                val preview = media.previewDownload(songs, owner)
+                if (!valid(ticket, owner) || mutable.value.downloadPrompt?.id != id) return@launch
+                downloadIntent = PendingDownload(id, owner, preview.songs)
+                mutable.value = mutable.value.copy(downloadPrompt = DownloadPrompt(id, target, preview.estimate))
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
-                if (revision == volumeSaveRevision && current() != null)
-                    mutable.value = mutable.value.copy(notice = ClientNotice.STORAGE_FAILED)
+                if (valid(ticket, owner) && mutable.value.downloadPrompt?.id == id) {
+                    mutable.value = mutable.value.copy(downloadPrompt = DownloadPrompt(id, target, failed = true))
+                }
             }
         }
     }
-    override fun togglePlay() = player.togglePlay()
+
+    override fun confirmDownload(requestId: Long, allowMobileOnce: Boolean) {
+        val pending = downloadIntent?.takeIf { it.id == requestId && it.owner === current() } ?: return
+        val estimate = mutable.value.downloadPrompt?.takeIf { it.id == requestId }?.estimate ?: return
+        if (!estimate.hasEnoughSpace) return
+        dismissDownload(requestId)
+        offlineAction { enqueueDownloads(pending.songs, allowMobileOnce, pending.owner) }
+    }
+
+    override fun dismissDownload(requestId: Long) {
+        if (mutable.value.downloadPrompt?.id != requestId) return
+        downloadRequestJob?.cancel()
+        downloadIntent = null
+        mutable.value = mutable.value.copy(downloadPrompt = null)
+    }
+
+    override fun pauseDownload(songId: String) = ownedOfflineAction { owner -> pauseDownload(songId, owner) }
+    override fun retryDownload(songId: String, allowMobileOnce: Boolean) = ownedOfflineAction { owner -> retryDownload(songId, allowMobileOnce, owner) }
+    override fun cancelDownload(songId: String) = ownedOfflineAction { owner -> cancelDownload(songId, owner) }
+    override fun deleteDownload(songId: String) = ownedOfflineAction { owner -> deleteDownload(songId, owner) }
+    override fun retryOfflineLyrics() = ownedOfflineAction { owner -> retryLyricsQueue(owner) }
+    override fun setAudioCachePolicy(enabled: Boolean, limitBytes: Long) = offlineAction { setCachePolicy(enabled, limitBytes) }
+    override fun clearAudioCache() = ownedOfflineAction { owner -> clearCache(owner) }
+    override fun clearRetainedDownloads(storageKey: String) = offlineAction {
+        if (!clearRetainedDownloads(storageKey)) throw ApiFailure(Failure.STORAGE)
+    }
+
+    private fun ownedOfflineAction(action: suspend OfflineMediaRepository.(ActiveConnection) -> Unit) {
+        val owner = current() ?: return
+        offlineAction { action(owner) }
+    }
+
+    private fun offlineAction(action: suspend OfflineMediaRepository.() -> Unit) {
+        val media = offlineMedia ?: return
+        val ticket = identity
+        mutable.value = mutable.value.copy(offlineNotice = null)
+        viewModelScope.launch {
+            if (ticket != identity) return@launch
+            try { media.action() }
+            catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (ticket == identity) mutable.value = mutable.value.copy(offlineNotice = ClientNotice.STORAGE_FAILED)
+            }
+        }
+    }
+
+    override fun setAudioSettings(settings: AudioPlaybackSettings) {
+        mutable.value = mutable.value.copy(audioSettingsNotice = null)
+        viewModelScope.launch {
+            try { withContext(ioDispatcher) { player.setAudioSettings(settings) } }
+            catch (error: Exception) {
+                if (error is CancellationException) throw error
+                mutable.value = mutable.value.copy(audioSettingsNotice = ClientNotice.STORAGE_FAILED)
+            }
+        }
+    }
+
+    override fun exportCrashLogs() {
+        mutable.value = mutable.value.copy(crashLogNotice = null)
+        viewModelScope.launch {
+            val shared = try { shareCrashLogs() }
+            catch (error: Exception) {
+                if (error is CancellationException) throw error
+                false
+            }
+            if (!shared) mutable.value = mutable.value.copy(crashLogNotice = ClientNotice.STORAGE_FAILED,
+                crashLogAvailable = hasCrashLogs())
+        }
+    }
+    override fun togglePlay() {
+        if (!allowLocalPlayback()) return
+        if (startupPreviewPlayback != null && player.state.value.current == null && mutable.value.queueRestoring) {
+            playOnRestoreComplete = true
+            return
+        }
+        player.togglePlay()
+    }
     override fun next() { beginPlaybackCommand(); playJob?.cancel(); player.next() }
     override fun previous() { beginPlaybackCommand(); playJob?.cancel(); player.previous() }
     override fun seekTo(positionMs: Long) = player.seekTo(positionMs)
@@ -3788,13 +5785,21 @@ class ClientViewModel(
     override fun cycleRepeat() = player.cycleRepeat()
     override fun setPlaybackMode(shuffle: Boolean, repeatMode: Int, currentShuffle: Boolean, currentRepeatMode: Int) =
         player.setPlaybackMode(shuffle, repeatMode)
-    override fun selectQueueItem(index: Int) { beginPlaybackCommand(); playJob?.cancel(); player.select(index) }
-    override fun retryPlayback() = player.retry()
+    override fun selectQueueItem(index: Int) {
+        if (!allowLocalPlayback()) return
+        beginPlaybackCommand()
+        playJob?.cancel()
+        player.select(index)
+    }
+    override fun retryPlayback() {
+        if (allowLocalPlayback()) player.retry()
+    }
     fun saveNavigationState() { current()?.let { navigation.save(it, mutable.value) } }
 
     fun setUiVisible(visible: Boolean) {
         player.setUiVisible(visible)
-        if (visible && current() != null && discoveryCheckedDate != today()) loadDiscovery(false)
+        offlineMedia?.setUiVisible(visible)
+        if (visible) checkAccountSync()
     }
     override fun onCleared() {
         appUpdateJob?.cancel()
@@ -3807,20 +5812,24 @@ class ClientViewModel(
         const val KEY_GOOGLE_VERIFIER = "ft.pending_google_verifier"
         const val KEY_GOOGLE_STARTED_AT = "ft.pending_google_started_at"
         const val PENDING_GOOGLE_TTL_MS = 15 * 60 * 1000L
-        val languages = setOf("all", "zh", "en", "ja", "ko", "instrumental", "ru", "es", "fr", "de",
-            "sv", "vi", "yue", "it", "th", "pt", "other")
+        const val HOME_CATALOG_SLICE = "home"
+        const val ARTIST_LINKS_SLICE = "artist-links"
+        const val ACCOUNT_SYNC_INTERVAL_MS = 5 * 60_000L
+        val languages = setOf("all", "zh", "en", "ja", "ko", "instrumental", "other")
     }
 }
 
 private fun limitNotice(code: String?): ClientNotice? = when (code) {
     "PLAYLIST_LIMIT_REACHED" -> ClientNotice.PLAYLIST_LIMIT
     "PLAYLIST_SONG_LIMIT_REACHED" -> ClientNotice.PLAYLIST_SONG_LIMIT
+    "EXTERNAL_TRACK_BATCH_LIMIT" -> ClientNotice.EXTERNAL_TRACK_BATCH_LIMIT
     "image_upload_limit" -> ClientNotice.IMAGE_UPLOAD_LIMIT
     "image_too_large" -> ClientNotice.IMAGE_TOO_LARGE
     else -> null
 }
 
 private fun notice(error: Exception): ClientNotice {
+    LibraryRefresh.fail(error)
     limitNotice((error as? ApiFailure)?.code)?.let { return it }
     return when ((error as? ApiFailure)?.failure) {
         Failure.INVALID_URL -> ClientNotice.INVALID_URL
