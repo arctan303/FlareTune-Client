@@ -53,6 +53,90 @@ class ClientApiContractsTest {
             .setHeader("Set-Cookie", "$SESSION_COOKIE_NAME=$token; Path=/; Secure; HttpOnly; Max-Age=3600"))
         return FlareTuneApi(network).also { it.login("listener", "not-saved"); take() }
     }
+
+    @Test fun wrongCurrentPasswordDoesNotInvalidateSessionButExpiredSessionDoes() {
+        var invalidations = 0
+        network.retire()
+        network = SessionNetwork(InstanceAddress.parse(server.url("/").toString()), baseClient = base,
+            onInvalidated = { invalidations++ })
+        val api = api()
+        server.enqueue(response(JSONObject().put("ok", false).put("error", "CURRENT_PASSWORD_INCORRECT"), 401))
+        val rejected = assertThrows(ApiFailure::class.java) { api.changePassword("wrong", "replacement") }
+        assertEquals("CURRENT_PASSWORD_INCORRECT", rejected.code)
+        assertEquals(0, invalidations)
+        val request = take()
+        assertEquals("/api/auth/change-password", request.path)
+        assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
+        assertEquals("client-api-csrf", request.getHeader("X-CSRF-Token"))
+        assertEquals("wrong", JSONObject(request.body.readUtf8()).getString("currentPassword"))
+        server.enqueue(response(JSONObject().put("ok", false).put("error", "UNAUTHORIZED")
+            .put("message", "CURRENT_PASSWORD_INCORRECT"), 401))
+        assertEquals(Failure.SESSION_EXPIRED,
+            assertThrows(ApiFailure::class.java) { api.changePassword("wrong", "replacement") }.failure)
+        assertEquals(1, invalidations)
+    }
+
+    @Test fun siteAccessUsesMatchingNormalServerSessionAndReadsExistingAdminEndpoints() {
+        val api = api()
+        for ((role, account, restricted) in listOf(
+            Triple("member", "client-account", false),
+            Triple("admin", "another-account", false),
+            Triple("admin", "client-account", true),
+            Triple("admin", "client-account", false),
+        )) {
+            server.enqueue(response(member(JSONObject().put("authenticated", true).put("mustChangePassword", restricted)
+                .put("user", JSONObject().put("accountId", account).put("role", role)))))
+            assertEquals(role == "admin" && account == "client-account" && !restricted, api.canManageSiteSettings())
+            val request = take()
+            assertEquals("/api/auth/session", request.path)
+            assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
+        }
+        server.enqueue(response(JSONObject("""{"ok":true,"data":{"settings":{"instance.name":{"value":"Listening Room"}}}}""")))
+        server.enqueue(response(JSONObject("""{"ok":true,"data":{"enabled":true,"connected":false,"needsReconnect":true}}""")))
+        server.enqueue(response(JSONObject("""{"ok":true,"data":{"value":{"onlineEnabled":true,"completionEnabled":true,"automaticCompletionEnabled":false}}}""")))
+        assertEquals(SiteSettingsStatus("Listening Room", true, false, true, true, false), api.readSiteSettings())
+        for (path in listOf("/api/admin/settings", "/api/admin/extensions/youtube", "/api/admin/lyrics/settings")) {
+            val request = take()
+            assertEquals(path, request.path)
+            assertEquals("GET", request.method)
+            assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
+        }
+    }
+
+    @Test fun speakerListAndRefreshReuseAccountScopedWebEndpoints() {
+        val api = api()
+        val data = """{"ok":true,"data":{"connected":true,"needsReconnect":false,"devices":[{"id":"speaker-one","name":"Desk","hardware":"L05B","supported":true}]}}"""
+        server.enqueue(response(JSONObject(data)))
+        val status = api.readSpeakerSettings()
+        assertEquals(SpeakerSettingsStatus(true, false, listOf(SpeakerSettingsDevice("speaker-one", "Desk", "L05B", true))), status)
+        assertEquals("/api/speakers", take().path)
+        server.enqueue(response(JSONObject(data)))
+        assertEquals(status, api.refreshSpeakerDevices())
+        val request = take()
+        assertEquals("/api/speakers/devices", request.path)
+        assertEquals("POST", request.method)
+        assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
+        assertEquals("client-api-csrf", request.getHeader("X-CSRF-Token"))
+    }
+
+    @Test fun speakerCommandsUseWebReceiptsAndStartWithoutAnOffset() {
+        val api = api()
+        server.enqueue(response(JSONObject("""{"ok":true,"data":{"outcome":"sent","playback":{"audioId":"audio-one"}}}""")))
+        assertEquals(SpeakerCommandReceipt(SpeakerCommandOutcome.SENT, "audio-one"),
+            api.playOnSpeaker("desk", "track-one", 0.0))
+        val play = take()
+        assertEquals("/api/speakers/play", play.path)
+        assertEquals("client-account", play.getHeader("X-FlareTune-Expected-Account"))
+        assertEquals("client-api-csrf", play.getHeader("X-CSRF-Token"))
+        val body = JSONObject(play.body.readUtf8())
+        assertEquals("desk", body.getString("speakerId"))
+        assertEquals("track-one", body.getString("songId"))
+        assertFalse(body.has("positionSeconds"))
+
+        server.enqueue(response(JSONObject("""{"ok":true,"data":{"playback":{"matched":true,"audioId":"audio-one","status":"paused"}}}""")))
+        assertEquals(SpeakerStatusReceipt(true, "audio-one", SpeakerTransportStatus.PAUSED), api.readSpeakerPlayback("desk"))
+        assertEquals("/api/speakers/state", take().path)
+    }
     @Test fun lyricConflictMessageCannotInvalidateTheAccountButExactAccountCodeDoes() {
         var invalidations = 0
         network.retire()
@@ -100,8 +184,7 @@ class ClientApiContractsTest {
         assertEquals("yue", api.songs("", 0, "all").songs.single().language)
         var request = take()
         assertEquals("/api/tracks", request.requestUrl!!.encodedPath)
-        assertTrue(request.requestUrl!!.queryParameter("language")!!.contains("instrumental"))
-        assertFalse(request.requestUrl!!.queryParameter("language")!!.contains("all"))
+        assertNull(request.requestUrl!!.queryParameter("language"))
         assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
         assertEquals("$SESSION_COOKIE_NAME=$token", request.getHeader("Cookie"))
         server.enqueue(response(songPage(nextCursor = "catalog-next")))

@@ -74,6 +74,7 @@ class ConnectionManager(
     private var selectionSet = false
     private var selectedKey: String? = null
     private var addReturnKey: String? = null
+    private var legacyReauthOrigin: String? = null
     // Storage failures must not make an explicitly removed/expired credential usable again in this process.
     private val quarantined = mutableSetOf<String>()
     private val localRecovery = mutableSetOf<SessionNetwork>()
@@ -90,7 +91,7 @@ class ConnectionManager(
             field = value
             mutableActiveConnections.value = value
         }
-    override val lastOrigin get() = store.lastOrigin
+    override val lastOrigin get() = synchronized(lock) { legacyReauthOrigin ?: store.lastOrigin }
     override val activeAccountKey: String? get() = synchronized(lock) {
         current?.takeIf { it.network.isActive }?.let { SavedAccount.key(it.network.address.origin, it.auth.account.id) }
     }
@@ -106,7 +107,17 @@ class ConnectionManager(
     override val invalidations: SharedFlow<ClientNotice> = events
 
     private fun selected(): String? = if (selectionSet) selectedKey else store.readAccounts().activeAccountKey
-    private fun select(key: String?) { selectionSet = true; selectedKey = key }
+    private fun select(key: String?) {
+        selectionSet = true
+        selectedKey = key
+        legacyReauthOrigin = null
+    }
+
+    private fun restoreKey(snapshot: SavedAccountsSnapshot): String? {
+        if (selectionSet) return selectedKey
+        legacyReauthOrigin = snapshot.legacyReauthOrigin
+        return snapshot.activeAccountKey
+    }
     private fun newNetwork(address: InstanceAddress, cookie: String? = null) =
         SessionNetwork(address, cookie, httpClient, ::invalidate)
 
@@ -307,8 +318,10 @@ class ConnectionManager(
     override suspend fun restore(): ActiveConnection? {
         val captured = synchronized(lock) {
             current?.takeIf { it.network.isActive }?.let { return it }
-            val key = selected() ?: return null
-            prepareRestore(key)
+            if (selectionSet && selectedKey == null) return null
+            val accounts = store.readAccounts()
+            val key = restoreKey(accounts) ?: return null
+            prepareRestore(key, accounts)
         }
         return restoreCaptured(captured)
     }
@@ -322,7 +335,7 @@ class ConnectionManager(
                     current?.takeIf { it.network.isActive }?.let { return@withContext it }
                     if (requestedGeneration != generation) return@withContext null
                     val accounts = store.readAccounts()
-                    val key = (if (selectionSet) selectedKey else accounts.activeAccountKey) ?: return@withContext null
+                    val key = restoreKey(accounts) ?: return@withContext null
                     val pending = prepareRestore(key, accounts)
                     val (saved, _) = pending
                     if (saved.mustChangePassword) return@synchronized pending

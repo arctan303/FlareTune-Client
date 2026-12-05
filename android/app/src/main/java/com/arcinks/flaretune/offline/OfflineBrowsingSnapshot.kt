@@ -1,6 +1,7 @@
 package com.arcinks.flaretune.offline
 
 import com.arcinks.flaretune.data.InstanceAddress
+import com.arcinks.flaretune.data.AccountSyncState
 import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.AlbumDetail
 import com.arcinks.flaretune.model.Artist
@@ -19,6 +20,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 
 /** The already read catalog for one bound account. Media availability comes from the media repository. */
+internal data class CatalogSlice(val revision: Long?, val nextCursor: String? = null, val nextOffset: Int = 0)
+
 internal data class OfflineBrowsingSnapshot(
     val playlists: List<PlaylistSummary>? = null,
     val playlistShelf: PlaylistShelf? = null,
@@ -28,6 +31,7 @@ internal data class OfflineBrowsingSnapshot(
     val deletedPlaylistIds: Set<String> = emptySet(),
     val homeLibrarySongs: List<Song> = emptyList(),
     val continueListeningSongs: List<Song> = emptyList(),
+    val continueListeningUpdatedAtMs: Long? = null,
     val discoverySongs: List<Song> = emptyList(),
     val spotlightArtist: SpotlightArtist? = null,
     val homePlayStats: PlayStats? = null,
@@ -40,7 +44,19 @@ internal data class OfflineBrowsingSnapshot(
     val searchSongs: List<Song> = emptyList(),
     val searchAlbums: List<Album> = emptyList(),
     val searchArtists: List<Artist> = emptyList(),
+    val observedSync: AccountSyncState? = null,
+    val syncCheckedAtMs: Long? = null,
+    val catalogSlices: Map<String, CatalogSlice> = emptyMap(),
+    val appliedLibraryRevision: Long? = null,
+    val artistLinks: Map<String, String> = emptyMap(),
+    val artistLinksRevision: Long? = null,
 ) {
+    fun hasRecentContinueListening(nowMs: Long): Boolean {
+        val updatedAt = continueListeningUpdatedAtMs ?: return false
+        return continueListeningSongs.isNotEmpty() && updatedAt > 0 && nowMs >= updatedAt &&
+            nowMs - updatedAt < CONTINUE_LISTENING_REFRESH_INTERVAL_MS
+    }
+
     fun search(query: String, localSongs: List<Song> = emptyList()): OfflineBrowsingSearch {
         val terms = query.trim().lowercase(Locale.ROOT).split(WHITESPACE).filter(String::isNotEmpty)
         if (terms.isEmpty()) return OfflineBrowsingSearch()
@@ -137,6 +153,7 @@ internal data class OfflineBrowsingSearch(
 )
 
 private const val MAX_SEARCH_ROWS = 2_000
+private const val CONTINUE_LISTENING_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1_000L
 private val WHITESPACE = Regex("\\s+")
 private val IMAGE_REVISIONS = setOf("v", "rev", "revision")
 private val YOUTUBE_IMAGE_HOSTS = setOf("lh3.googleusercontent.com", "i.ytimg.com", "yt3.ggpht.com", "yt3.googleusercontent.com")

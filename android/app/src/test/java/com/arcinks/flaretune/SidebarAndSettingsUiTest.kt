@@ -34,6 +34,9 @@ import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.PlayStats
 import com.arcinks.flaretune.model.RankedSong
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.SiteSettingsStatus
+import com.arcinks.flaretune.model.SpeakerSettingsDevice
+import com.arcinks.flaretune.model.SpeakerSettingsStatus
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performScrollToNode
@@ -49,6 +52,7 @@ import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.MainDestination
 import com.arcinks.flaretune.ui.NowPlayingScreen
 import com.arcinks.flaretune.ui.PlaybackSnapshot
+import com.arcinks.flaretune.ui.SettingsScreen
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -117,6 +121,20 @@ class SidebarAndSettingsUiTest {
         var refreshCalls = 0
         var updatedNickname: String? = null
         var clearedAvatarCalls = 0
+        var siteAdmin = false
+        var changedPassword: Pair<String, String>? = null
+
+        override suspend fun canManageSiteSettings() = siteAdmin
+
+        override suspend fun loadSiteSettings() = SiteSettingsStatus(
+            name = "Listening Room", youtubeEnabled = true, youtubeConnected = true,
+            youtubeNeedsReconnect = false, onlineLyricsEnabled = true, automaticTranslationEnabled = false,
+        )
+
+        override suspend fun loadSpeakerSettings() = SpeakerSettingsStatus(
+            connected = true, needsReconnect = false,
+            devices = listOf(SpeakerSettingsDevice("desk", "Desk speaker", "L05B", true)),
+        )
 
         override fun switchAccount(accountKey: String) {
             switchedTo = accountKey
@@ -195,7 +213,9 @@ class SidebarAndSettingsUiTest {
         override fun openAlbum(album: Album) {}
         override fun closeAlbum() {}
         override fun login(instanceUrl: String, username: String, password: String) {}
-        override fun changePassword(currentPassword: String, newPassword: String) {}
+        override fun changePassword(currentPassword: String, newPassword: String) {
+            changedPassword = currentPassword to newPassword
+        }
         override fun search(query: String) {}
         override fun selectTab(tab: LibraryTab) {}
         override fun loadMore() {}
@@ -756,6 +776,49 @@ class SidebarAndSettingsUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("settings_category_about").assertIsSelected()
         rule.onNodeWithTag("settings_check_updates").assertIsDisplayed()
+    }
+
+    @Test
+    fun connectedSettingsAreScopedToTheCurrentAccountAndPasswordIsExplicit() {
+        val actions = FakeSidebarActions().apply { siteAdmin = true }
+        var state by mutableStateOf(ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            instanceUrl = "https://music.example.com",
+            username = "alice",
+            navigationIdentity = "first",
+        ))
+        rule.setContent {
+            FlareTuneTheme {
+                SettingsScreen(state, actions, 0.dp, 0.dp, onBack = {}, onOpenSleepTimer = {})
+            }
+        }
+        rule.onNodeWithTag("settings_category_site").performScrollTo().performClick()
+        rule.onNodeWithText("Listening Room").assertIsDisplayed()
+        rule.onNodeWithTag("settings_open_sources_web").assertIsDisplayed()
+
+        rule.runOnIdle {
+            actions.siteAdmin = false
+            state = state.copy(navigationIdentity = "second", username = "bob")
+        }
+        rule.onNodeWithTag("settings_category_site").assertDoesNotExist()
+        rule.onNodeWithText("Listening Room").assertDoesNotExist()
+        rule.onNodeWithTag("settings_category_connections").performScrollTo().performClick()
+        rule.onNodeWithText("Desk speaker").assertIsDisplayed()
+        rule.onNodeWithTag("settings_open_connections_web").assertIsDisplayed()
+
+        rule.runOnIdle { state = state.copy(navigationIdentity = "third") }
+        rule.onNodeWithTag("settings_category_profile_accounts").performScrollTo().performClick()
+        rule.onNodeWithTag("settings_change_password").performScrollTo().performClick()
+        rule.onNodeWithTag("change_own_password_dialog").assertIsDisplayed()
+        rule.onNodeWithTag("settings_submit_password").assertIsNotEnabled()
+        rule.onNodeWithTag("settings_current_password").performTextInput("old-password")
+        rule.onNodeWithTag("settings_new_password").performTextInput("new-password")
+        rule.onNodeWithTag("settings_password_confirmation").performTextInput("mismatch")
+        rule.onNodeWithTag("settings_submit_password").performScrollTo().performClick()
+        rule.runOnIdle { assertNull(actions.changedPassword) }
+        rule.onNodeWithTag("settings_password_confirmation").performTextReplacement("new-password")
+        rule.onNodeWithTag("settings_submit_password").performScrollTo().performClick()
+        rule.runOnIdle { assertEquals("old-password" to "new-password", actions.changedPassword) }
     }
 
     @Test

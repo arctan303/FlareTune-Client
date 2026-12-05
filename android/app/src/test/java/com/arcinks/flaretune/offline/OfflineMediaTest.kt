@@ -159,7 +159,8 @@ class OfflineMediaTest {
             assertEquals(listOf(external.id, track.id), repo.readBrowsing(owner).playlistDetails.single().songIds)
             repo.updateBrowsing(owner) { before -> before.copy(
                 playlists = listOf(playlist), playlistShelf = shelf, personalLibrary = personal,
-                homeLibrarySongs = listOf(track), continueListeningSongs = listOf(track), discoverySongs = discovery,
+                homeLibrarySongs = listOf(track), continueListeningSongs = listOf(track),
+                continueListeningUpdatedAtMs = 1_800_000_000_000L, discoverySongs = discovery,
                 albumDetails = mapOf(album.id to AlbumDetail(album, listOf(external, track))),
                 artistDetails = mapOf(artist.libraryRef().key to ArtistDetail(artist, listOf(track), 50, false, albums = listOf(album))),
                 searchSongs = listOf(external), languageCounts = mapOf("en" to 2), songsByLanguage = mapOf("en" to listOf(track)),
@@ -174,6 +175,12 @@ class OfflineMediaTest {
                 assertEquals(listOf(playlist), saved.playlists)
                 assertEquals(listOf(external.id, track.id), saved.playlistDetails.single().songIds)
                 assertEquals(listOf(track.id), saved.continueListeningSongs.map { it.id })
+                val snapshotTime = 1_800_000_000_000L
+                val day = java.util.concurrent.TimeUnit.HOURS.toMillis(24)
+                assertEquals(snapshotTime, saved.continueListeningUpdatedAtMs)
+                assertTrue(saved.hasRecentContinueListening(snapshotTime + day - 1))
+                assertFalse(saved.hasRecentContinueListening(snapshotTime + day))
+                assertFalse(saved.hasRecentContinueListening(snapshotTime - 1))
                 assertEquals(cover, saved.homeLibrarySongs.single().coverUrl)
                 assertEquals(listOf(null, ytImage, null, null, publicYoutubeCover.toString(), null, null),
                     saved.discoverySongs.map { it.coverUrl })
@@ -451,6 +458,60 @@ class OfflineMediaTest {
         } finally {
             release.countDown()
             lateRelease.countDown()
+            repo.detach()
+        }
+    }
+
+    @Test fun newerObservedRevisionDoesNotInheritAnOlderInFlightLibrarySnapshot() = runBlocking<Unit> {
+        setNetwork(NetworkCapabilities.TRANSPORT_WIFI)
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val api = BrowseTestApi()
+        val owner = connection("d1-sync-revision-race", api)
+        val before = PlaylistSummary("p", "Older list", "regular", revision = 1)
+        val after = before.copy(name = "Changed on another client", revision = 2)
+        val requests = AtomicInteger()
+        val detailRequests = AtomicInteger()
+        val firstStarted = CountDownLatch(1)
+        val releaseOld = CountDownLatch(1)
+        api.summaries = {
+            if (requests.incrementAndGet() == 1) {
+                firstStarted.countDown()
+                check(releaseOld.await(5, TimeUnit.SECONDS))
+                listOf(before)
+            } else listOf(after)
+        }
+        api.loadPlaylist = {
+            detailRequests.incrementAndGet()
+            PlaylistDetail(if (requests.get() == 1) before else after, emptyList())
+        }
+        try {
+            repo.attach(owner)
+            withTimeout(5_000) { repo.networkAvailable.first { it } }
+            withContext(Dispatchers.IO) {
+                val older = async(start = CoroutineStart.UNDISPATCHED) {
+                    repo.refreshLibrary(owner, verifyAudioVersions = false, onlyChangedPlaylists = true, observedLibraryRevision = 1)
+                }
+                assertTrue(firstStarted.await(5, TimeUnit.SECONDS))
+                val newer = async(start = CoroutineStart.UNDISPATCHED) {
+                    repo.refreshLibrary(owner, verifyAudioVersions = false, onlyChangedPlaylists = true, observedLibraryRevision = 2)
+                }
+                releaseOld.countDown()
+                assertEquals(1L, older.await().observedLibraryRevision)
+                val applied = newer.await()
+                assertTrue(applied.playlists)
+                assertEquals(2L, applied.observedLibraryRevision)
+                assertEquals(2, requests.get())
+                assertEquals(listOf(after), repo.readBrowsing(owner).playlists)
+                assertEquals(2, detailRequests.get())
+
+                val repeated = repo.refreshLibrary(owner, verifyAudioVersions = false, onlyChangedPlaylists = true,
+                    observedLibraryRevision = 2)
+                assertTrue(repeated.playlists)
+                assertEquals(3, requests.get())
+                assertEquals(2, detailRequests.get())
+            }
+        } finally {
+            releaseOld.countDown()
             repo.detach()
         }
     }

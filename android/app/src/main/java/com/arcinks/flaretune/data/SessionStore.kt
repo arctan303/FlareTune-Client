@@ -43,7 +43,11 @@ data class SavedAccountSummary(
     val avatarUrl: String? = null,
 )
 
-data class SavedAccountsSnapshot(val accounts: List<SavedAccount> = emptyList(), val activeAccountKey: String? = null)
+data class SavedAccountsSnapshot(
+    val accounts: List<SavedAccount> = emptyList(),
+    val activeAccountKey: String? = null,
+    internal val legacyReauthOrigin: String? = null,
+)
 
 interface SessionStore {
     fun clear()
@@ -96,10 +100,10 @@ class AndroidSessionStore private constructor(
             val json = decode(blob)
             require(json.getInt("version") == 2)
             val source = json.getJSONArray("accounts")
-            val accounts = (0 until source.length()).map { index ->
+            val stored = (0 until source.length()).map { index ->
                 val row = source.getJSONObject(index)
                 val origin = InstanceAddress.parse(row.getString("origin")).origin
-                val id = row.getString("accountId").also { require(it.isNotBlank()) }
+                val id = row.getString("accountId").also { require(it.isEmpty() || it.isNotBlank()) }
                 val key = SavedAccount.key(origin, id)
                 require(row.getString("accountKey") == key)
                 SavedAccount(key, origin, id, row.getString("username"), row.getString("displayName"),
@@ -108,10 +112,14 @@ class AndroidSessionStore private constructor(
                     row.optString("offlineDeviceToken").takeIf { it.isOfflineDeviceToken() },
                     row.optBoolean("mustChangePassword"))
             }
-            require(accounts.map { it.accountKey }.distinct().size == accounts.size)
+            require(stored.map { it.accountKey }.distinct().size == stored.size)
             val active = json.optString("activeAccountKey").takeIf { it.isNotEmpty() }
-            require(active == null || accounts.any { it.accountKey == active })
-            return SavedAccountsSnapshot(accounts, active)
+            require(active == null || stored.any { it.accountKey == active })
+            // v1.0.0 could write an origin-only credential as an empty ID in a v2 envelope.
+            // Keep the sign-in origin if it was selected, but only expose identified accounts.
+            val legacy = stored.firstOrNull { it.accountKey == active && it.accountId.isEmpty() }
+            return SavedAccountsSnapshot(stored.filter { it.accountId.isNotEmpty() },
+                active.takeUnless { legacy != null }, legacy?.origin)
         } catch (_: Exception) {
             // A corrupt envelope is not an instruction to erase unrelated recoverable ciphertext.
             throw ApiFailure(Failure.STORAGE)

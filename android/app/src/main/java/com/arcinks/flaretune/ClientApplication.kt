@@ -90,7 +90,7 @@ class ClientApplication : Application() {
                             break
                         }
                         if (verdict != OfflineSessionVerification.UNREACHABLE) break
-                        delay(wait)
+                        delay(maxOf(wait, active.network.quotaRetryAfterMs() ?: 0L))
                         wait = (wait * 2).coerceAtMost(120_000L)
                     }
                 }
@@ -113,7 +113,7 @@ class ClientApplication : Application() {
             cacheDir = cacheDir,
             expectedPackageName = packageName,
             currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
-            supportsInAppDownload = !BuildConfig.DEBUG,
+            supportsInAppDownload = !BuildConfig.IS_DEBUG_PACKAGE,
             archiveValidator = GitHubAppUpdateRepository.androidArchiveValidator(
                 context = this,
                 expectedPackageName = packageName,

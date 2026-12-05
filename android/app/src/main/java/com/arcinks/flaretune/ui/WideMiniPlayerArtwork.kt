@@ -3,14 +3,17 @@ package com.arcinks.flaretune.ui
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -40,15 +43,39 @@ import kotlinx.coroutines.withContext
 internal val WideMiniPlayerFallbackTone = Color(0xFF333740)
 private val WideMiniPlayerInk = Color(0xFF13151B)
 
-internal fun Modifier.wideMiniPlayerBackdrop(tone: State<Color>): Modifier = drawWithCache {
-    val leftToRight = layoutDirection == LayoutDirection.Ltr
-    val edge = tone.value
-    val brush = Brush.linearGradient(
-        colors = listOf(edge, lerp(WideMiniPlayerInk, edge, 0.7f)),
-        start = Offset(if (leftToRight) 0f else size.width, 0f),
-        end = Offset(if (leftToRight) size.width else 0f, size.height * 0.32f),
-    )
-    onDrawBehind { drawRect(brush) }
+@Composable
+internal fun rememberWideMiniPlayerBackdrop(tone: Color): Modifier {
+    val progress = remember { Animatable(1f) }
+    val tones = remember { mutableStateOf(tone to tone) }
+    LaunchedEffect(tone) {
+        val (from, to) = tones.value
+        if (tone == to) return@LaunchedEffect
+        val displayedTone = lerp(from, to, progress.value)
+        progress.snapTo(0f)
+        tones.value = displayedTone to tone
+        progress.animateTo(1f, tween(360))
+    }
+    return remember {
+        Modifier.drawWithCache {
+            val leftToRight = layoutDirection == LayoutDirection.Ltr
+            val start = Offset(if (leftToRight) 0f else size.width, 0f)
+            val end = Offset(if (leftToRight) size.width else 0f, size.height * 0.32f)
+            fun brush(edge: Color) = Brush.linearGradient(
+                colors = listOf(edge, lerp(WideMiniPlayerInk, edge, 0.7f)),
+                start = start,
+                end = end,
+            )
+            // The two shaders stay cached while the tint animates. Each tick only redraws.
+            val (from, to) = tones.value
+            val toBrush = brush(to)
+            val fromBrush = if (from == to) toBrush else brush(from)
+            onDrawBehind {
+                val fraction = progress.value
+                if (fraction < 1f) drawRect(fromBrush)
+                if (fraction > 0f) drawRect(toBrush, alpha = fraction)
+            }
+        }
+    }
 }
 
 @Composable
@@ -63,7 +90,6 @@ internal fun WideMiniPlayerArtwork(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
     val reportTone by rememberUpdatedState(onCoverTone)
     val toneKnown by rememberUpdatedState(cachedTone != null)
     val targetPx = quantizeArtworkDecodePx(with(LocalDensity.current) { artworkSize.roundToPx() })
@@ -93,11 +119,9 @@ internal fun WideMiniPlayerArtwork(
         Icon(ClientIcons.Music, contentDescription = null, modifier = Modifier.size(26.dp), tint = Color.White.copy(alpha = 0.72f))
         if (loader != null && !coverUrl.isNullOrBlank()) {
             val allowHardwareForLoad = remember(coverUrl) { cachedTone != null }
-            val request = remember(context, coverUrl, targetPx, loader, allowHardwareForLoad, animatorsEnabled) {
+            val request = remember(context, coverUrl, targetPx, loader, allowHardwareForLoad) {
+                // SessionArtwork already animates the first loaded frame.
                 buildCoverImageRequest(context, coverUrl, targetPx, loader, allowHardware = allowHardwareForLoad)
-                    .newBuilder()
-                    .apply { if (animatorsEnabled) crossfade(220) }
-                    .build()
             }
             SessionArtwork(
                 model = request,

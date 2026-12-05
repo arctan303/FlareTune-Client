@@ -18,11 +18,13 @@ import com.arcinks.flaretune.model.AuthSession
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.playback.PlaybackRuntime
 import com.arcinks.flaretune.playback.PlaybackService
+import com.arcinks.flaretune.playback.SpeakerPlaybackState
 import com.arcinks.flaretune.playback.item
 import com.arcinks.flaretune.playback.playSingleAsNext
 import com.arcinks.flaretune.playback.playbackSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -149,6 +151,8 @@ class PlaybackServiceQueueTest {
         val f = fixture()
         try {
             flushMain()
+            assertEquals(SpeakerPlaybackState.LOCAL,
+                f.runtime.speakerPlayback.state.first { it != SpeakerPlaybackState.CHECKING_CHECKPOINT })
             val volume = f.player.deviceVolume
             f.player.playWhenReady = true
             f.runtime.sleepTimer.setSleepTimer(1)

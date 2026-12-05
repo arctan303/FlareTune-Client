@@ -1,5 +1,7 @@
 package com.arcinks.flaretune.ui
 
+import android.graphics.drawable.ColorDrawable
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -21,6 +23,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -65,9 +68,14 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -269,6 +277,216 @@ class FlareSheetDismissHandle {
             handler(afterHide)
         } else {
             afterHide()
+        }
+    }
+}
+
+internal val LocalFlareDialogDismiss = compositionLocalOf<((() -> Unit) -> Unit)?> { null }
+
+/**
+ * Unified animated modal dialog shell with hardware-composited scrim fade and subtle scale/lift
+ * enter and exit transitions. Always registers with [LocalModalOverlayHost] so top feedback toasts
+ * render above the dialog scrim.
+ */
+@Composable
+internal fun FlareDialog(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
+    dismissHandle: FlareSheetDismissHandle? = null,
+    maxWidth: Dp = 560.dp,
+    scrimAlpha: Float = 0.52f,
+    content: @Composable (dismiss: (() -> Unit) -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
+    val scope = rememberCoroutineScope()
+    val latestOnDismiss by rememberUpdatedState(onDismissRequest)
+    val progress = remember { Animatable(if (animatorsEnabled) 0f else 1f) }
+    var dismissing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        if (animatorsEnabled) {
+            progress.animateTo(1f, FlareMotion.standardTween())
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+
+    val animatedDismiss: (() -> Unit) -> Unit = { afterClose ->
+        if (!dismissing) {
+            dismissing = true
+            scope.launch {
+                try {
+                    if (animatorsEnabled && progress.value > 0.01f) {
+                        progress.animateTo(0f, FlareMotion.fastTween())
+                    }
+                } finally {
+                    dismissing = false
+                    afterClose()
+                }
+            }
+        }
+    }
+
+    SideEffect {
+        dismissHandle?.dismissWithAction = animatedDismiss
+    }
+    RegisterModalOverlay()
+    DisposableEffect(dismissHandle) {
+        onDispose {
+            dismissHandle?.dismissWithAction = null
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { if (dismissOnBackPress) animatedDismiss(latestOnDismiss) },
+        properties = DialogProperties(
+            dismissOnBackPress = dismissOnBackPress,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+        ),
+    ) {
+        val dialogView = LocalView.current
+        SideEffect {
+            (dialogView.parent as? DialogWindowProvider)?.window?.apply {
+                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setDimAmount(0f)
+                setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                if (attributes.width != WindowManager.LayoutParams.MATCH_PARENT ||
+                    attributes.height != WindowManager.LayoutParams.MATCH_PARENT
+                ) {
+                    setLayout(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                    )
+                }
+                setWindowAnimations(0)
+            }
+        }
+        Box(Modifier.fillMaxSize()) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = progress.value }
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .then(
+                        if (dismissOnClickOutside) {
+                            Modifier.pointerInput(Unit) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = true)
+                                    var allUp = false
+                                    while (!allUp) {
+                                        val event = awaitPointerEvent()
+                                        if (event.changes.all { !it.pressed }) {
+                                            allUp = true
+                                            if (event.changes.none { it.isConsumed }) {
+                                                animatedDismiss(latestOnDismiss)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 24.dp, vertical = 24.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier
+                        .widthIn(max = maxWidth)
+                        .graphicsLayer {
+                            val p = progress.value.coerceIn(0f, 1f)
+                            alpha = p
+                            val s = 0.94f + 0.06f * p
+                            scaleX = s
+                            scaleY = s
+                            translationY = (1f - p) * 10.dp.toPx()
+                        }
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = true)
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    event.changes.forEach { if (!it.isConsumed) it.consume() }
+                                    if (event.changes.none { it.pressed }) break
+                                }
+                            }
+                        },
+                ) {
+                    CompositionLocalProvider(LocalFlareDialogDismiss provides animatedDismiss) {
+                        content(animatedDismiss)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Unified Material 3 alert dialog with smooth open/close animations and consistent spacing.
+ */
+@Composable
+internal fun FlareAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    dismissOnBackPress: Boolean = true,
+    dismissOnClickOutside: Boolean = true,
+    dismissHandle: FlareSheetDismissHandle? = null,
+) {
+    FlareDialog(
+        onDismissRequest = onDismissRequest,
+        dismissOnBackPress = dismissOnBackPress,
+        dismissOnClickOutside = dismissOnClickOutside,
+        dismissHandle = dismissHandle,
+        maxWidth = 420.dp,
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier = modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (title != null) {
+                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                        ProvideTextStyle(MaterialTheme.typography.headlineSmall) {
+                            title()
+                        }
+                    }
+                }
+                if (text != null) {
+                    Box(Modifier.fillMaxWidth().weight(1f, fill = false)) {
+                        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurfaceVariant) {
+                            ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                                text()
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    dismissButton?.invoke()
+                    confirmButton()
+                }
+            }
         }
     }
 }
@@ -2001,14 +2219,16 @@ internal fun PlayHistoryPage(
             PlayHistoryTab.QUEUES -> R.string.ft_history_clear_queues_title to R.string.ft_history_clear_queues_message
             PlayHistoryTab.SONGS -> R.string.ft_listening_clear_history to R.string.ft_listening_clear_history_message
         }
-        AlertDialog(
+        val clearDismiss = remember { FlareSheetDismissHandle() }
+        FlareAlertDialog(
             onDismissRequest = { pendingClearTab = null },
+            dismissHandle = clearDismiss,
             modifier = Modifier.testTag("history_clear_dialog"),
             title = { Text(stringResource(titleRes)) },
             text = { Text(stringResource(messageRes)) },
             dismissButton = {
                 TextButton(
-                    onClick = { pendingClearTab = null },
+                    onClick = { clearDismiss.dismiss { pendingClearTab = null } },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("history_clear_cancel"),
                 ) {
                     Text(stringResource(R.string.ft_cancel))
@@ -2023,7 +2243,7 @@ internal fun PlayHistoryPage(
                             PlayHistoryTab.QUEUES -> actions.clearQueueSnapshots()
                             PlayHistoryTab.SONGS -> actions.clearHistory()
                         }
-                        pendingClearTab = null
+                        clearDismiss.dismiss { pendingClearTab = null }
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                     modifier = Modifier.heightIn(min = 48.dp).testTag("history_clear_confirm"),

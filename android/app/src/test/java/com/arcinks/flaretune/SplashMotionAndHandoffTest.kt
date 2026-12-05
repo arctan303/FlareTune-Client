@@ -19,6 +19,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.core.content.ContextCompat
 import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.model.Album
@@ -30,6 +31,7 @@ import com.arcinks.flaretune.ui.ClientUiState
 import com.arcinks.flaretune.ui.ColdOpenSplashOverlay
 import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.MainDestination
+import com.arcinks.flaretune.ui.PlaybackSnapshot
 import com.arcinks.flaretune.ui.SplashExitMath
 import com.arcinks.flaretune.ui.SplashHandoffMetrics
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
@@ -93,24 +95,32 @@ class SplashMotionAndHandoffTest {
         val start = SplashExitMath.evaluate(progress = 0f)
         assertEquals(1f, start.scrimAlpha, 0.001f)
         assertEquals(1f, start.emblemAlpha, 0.001f)
+        assertEquals(0f, start.emblemTranslationYDp, 0.001f)
+        assertTrue(start.homeTranslationYDp > 0f)
 
         var prevScrim = start.scrimAlpha
         var prevEmblem = start.emblemAlpha
+        var prevHomeY = start.homeTranslationYDp
         for (step in 1..20) {
             val frame = SplashExitMath.evaluate(progress = step / 20f)
             assertTrue("Scrim alpha must decrease monotonically, got ${frame.scrimAlpha}", frame.scrimAlpha <= prevScrim)
             assertTrue("Emblem alpha must decrease monotonically, got ${frame.emblemAlpha}", frame.emblemAlpha <= prevEmblem)
+            assertTrue("Home lift offset must decrease monotonically, got ${frame.homeTranslationYDp}", frame.homeTranslationYDp <= prevHomeY)
             prevScrim = frame.scrimAlpha
             prevEmblem = frame.emblemAlpha
+            prevHomeY = frame.homeTranslationYDp
         }
 
-        val mid = SplashExitMath.evaluate(progress = 0.5f)
+        val mid = SplashExitMath.evaluate(progress = 0.4f)
         assertTrue(mid.scrimAlpha in 0.05f..0.95f)
         assertTrue(mid.emblemAlpha in 0.05f..0.95f)
+        assertTrue(mid.emblemTranslationYDp < 0f)
 
         val end = SplashExitMath.evaluate(progress = 1f)
         assertEquals(0f, end.scrimAlpha, 0.001f)
         assertEquals(0f, end.emblemAlpha, 0.001f)
+        assertEquals(0f, end.homeTranslationYDp, 0.001f)
+        assertEquals(1f, end.homeAlpha, 0.001f)
     }
 
     @Test
@@ -181,10 +191,10 @@ class SplashMotionAndHandoffTest {
         rule.runOnIdle { destinationDrawn = true }
         rule.mainClock.advanceTimeByFrame()
         rule.waitForIdle()
-        rule.mainClock.advanceTimeBy(144)
+        rule.mainClock.advanceTimeBy(260)
         val mid = AndroidColor.red(drawDecorAndSamplePixel())
         assertTrue("Both the scrim and the first screen must appear during the fade ($held → $mid)", mid in 70..245)
-        rule.mainClock.advanceTimeBy(160)
+        rule.mainClock.advanceTimeBy(420)
         assertEquals(AndroidColor.MAGENTA, drawDecorAndSamplePixel())
     }
 
@@ -218,10 +228,42 @@ class SplashMotionAndHandoffTest {
         }
         rule.mainClock.advanceTimeByFrame()
         rule.waitForIdle()
-        rule.mainClock.advanceTimeBy(600)
+        rule.mainClock.advanceTimeBy(950)
         rule.waitForIdle()
         val remaining = rule.onAllNodesWithTag("cold_open_splash").fetchSemanticsNodes()
         assertTrue("Expected splash dismissed, remaining=${remaining.size} clock=${rule.mainClock.currentTime}", remaining.isEmpty())
+    }
+
+    @Test
+    fun coldHomeShowsRestoredMiniPlayerWithoutMountingTheFullPlayerUntilOpened() {
+        var state by mutableStateOf(ClientUiState(screen = ClientScreen.RESTORING))
+        val song = Song("recovered", "Recovered track", audioUrl = "https://example.invalid/recovered.mp3")
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            FlareTuneTheme {
+                ClientApp(state = state, actions = NoopSplashActions(), playColdOpenSplash = true)
+            }
+        }
+        rule.mainClock.advanceTimeBy(96)
+        rule.runOnIdle {
+            state = state.copy(
+                screen = ClientScreen.LIBRARY,
+                navigationIdentity = "cold-account",
+                playback = PlaybackSnapshot(current = song, queue = listOf(song)),
+            )
+        }
+        rule.mainClock.advanceTimeByFrame()
+        rule.waitForIdle()
+        rule.mainClock.advanceTimeBy(2600)
+        rule.waitForIdle()
+        rule.onNodeWithTag("cold_open_splash").assertDoesNotExist()
+        rule.onNodeWithTag("mini_player").assertExists()
+        rule.onNodeWithTag("full_player_content_host", useUnmergedTree = true).assertDoesNotExist()
+
+        rule.mainClock.autoAdvance = true
+        rule.onNodeWithTag("mini_player").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("player_mode").assertExists()
     }
 
     @Test
@@ -257,7 +299,7 @@ class SplashMotionAndHandoffTest {
         }
         rule.mainClock.advanceTimeByFrame()
         rule.waitForIdle()
-        rule.mainClock.advanceTimeBy(600)
+        rule.mainClock.advanceTimeBy(950)
         rule.waitForIdle()
         assertTrue(rule.onAllNodesWithTag("cold_open_splash").fetchSemanticsNodes().isEmpty())
     }

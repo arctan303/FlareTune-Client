@@ -20,6 +20,7 @@ import com.arcinks.flaretune.offline.OfflineDownloadEstimate
 import com.arcinks.flaretune.offline.OfflineLibraryState
 import com.arcinks.flaretune.playback.AudioPlaybackSettings
 import com.arcinks.flaretune.playback.SleepTimerState
+import com.arcinks.flaretune.playback.SpeakerPlaybackController
 import com.arcinks.flaretune.playback.isPendingMedia
 import kotlinx.coroutines.flow.StateFlow
 
@@ -168,6 +169,7 @@ data class ClientUiState(
     val artistHasMore: Boolean = false,
     val artistNotice: ClientNotice? = null,
     val playStats: PlayStats? = null,
+    val homePlayStats: PlayStats? = null,
     val statsLoading: Boolean = false,
     val statsNotice: ClientNotice? = null,
     val languageCounts: Map<String, Int> = emptyMap(),
@@ -189,7 +191,9 @@ data class ClientUiState(
     val artistAlbumsNotice: ClientNotice? = null,
     val discoverySongs: List<Song> = emptyList(),
     val homeLibrarySongs: List<Song> = emptyList(),
+    val homeLibraryNotice: ClientNotice? = null,
     val homeLibraryLoading: Boolean = false,
+    val homeHydrating: Boolean = false,
     val playlistSortMode: PlaylistSortMode = PlaylistSortMode.CUSTOM,
     val playlistSongSort: PlaylistSongSortMode = PlaylistSongSortMode.DEFAULT,
     val continueListeningSongs: List<Song> = emptyList(),
@@ -247,6 +251,7 @@ enum class PlaybackFeedbackKind {
     FAVORITE_NEEDS_NETWORK,
     NETWORK_REQUIRED,
     QUEUE_RESTORE_UNAVAILABLE,
+    SPEAKER_OUTPUT_STOP_FIRST,
 }
 
 data class PlaybackFeedbackEvent(
@@ -329,6 +334,11 @@ interface ClientActions {
     fun reportGoogleAuthLaunchFailed() {}
     fun login(instanceUrl: String, username: String, password: String)
     fun changePassword(currentPassword: String, newPassword: String)
+    suspend fun canManageSiteSettings(): Boolean = false
+    suspend fun loadSiteSettings(): SiteSettingsStatus = throw ApiFailure(Failure.REQUEST)
+    suspend fun loadSpeakerSettings(): SpeakerSettingsStatus = throw ApiFailure(Failure.REQUEST)
+    suspend fun refreshSpeakerDevices(): SpeakerSettingsStatus = throw ApiFailure(Failure.REQUEST)
+    val speakerPlayback: SpeakerPlaybackController? get() = null
     fun beginAddAccount() {}
     fun cancelAddAccount() {}
     fun switchAccount(accountKey: String) {}
@@ -373,6 +383,7 @@ interface ClientActions {
     fun retrySearchArtists() {}
     fun retrySearchAlbums() {}
     fun selectTab(tab: LibraryTab)
+    fun prepareSongCatalog() {}
     fun refresh()
     fun refreshHome() = refresh()
     fun loadMore()

@@ -92,10 +92,11 @@ class GoogleLoginContractsTest {
         assertEquals("music.example.com", uri.host)
         assertEquals("/auth/google/native/start", uri.path)
         assertEquals(challenge, uri.getQueryParameter("challenge"))
-        assertEquals("android-debug".takeIf { BuildConfig.DEBUG }, uri.getQueryParameter("client"))
+        val hasDebugPackage = BuildConfig.APPLICATION_ID.endsWith(".debug")
+        assertEquals("android-debug".takeIf { hasDebugPackage }, uri.getQueryParameter("client"))
 
-        val scheme = if (BuildConfig.DEBUG) "flaretune-debug" else "flaretune"
-        val otherScheme = if (BuildConfig.DEBUG) "flaretune" else "flaretune-debug"
+        val scheme = if (hasDebugPackage) "flaretune-debug" else "flaretune"
+        val otherScheme = if (hasDebugPackage) "flaretune" else "flaretune-debug"
         val registeredUri = Uri.parse("$scheme://auth/google/callback?code=abc")
         val otherUri = Uri.parse("$otherScheme://auth/google/callback?code=abc")
         assertTrue(GoogleAuthPkce.isCallbackUri(registeredUri))
@@ -127,7 +128,7 @@ class GoogleLoginContractsTest {
         val statusReq = server.takeRequest(5, TimeUnit.SECONDS)!!
         val googleReq = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/instance/status", statusReq.path)
-        val expectedClient = if (BuildConfig.DEBUG) "android-debug" else "android"
+        val expectedClient = if (BuildConfig.APPLICATION_ID.endsWith(".debug")) "android-debug" else "android"
         assertEquals("/api/auth/google/status?client=$expectedClient", googleReq.path)
 
         server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))

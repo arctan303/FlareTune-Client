@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_settings_section_connections">接続とデバイス</string>
+    <string name="ft_settings_section_site">サイト管理</string>
+    <string name="ft_settings_change_password">パスワードを変更</string>
+    <string name="ft_settings_change_password_effect">パスワードを変更すると、すべてのデバイスで再ログインが必要になり、Subsonic 接続は無効になります。</string>
+    <string name="ft_settings_current_password_incorrect">現在のパスワードが正しくありません。</string>
+    <string name="ft_settings_password_length">パスワードは8文字以上、1024バイト以下で入力してください。</string>
+    <string name="ft_settings_password_reused">現在のパスワードとは異なるものを設定してください。</string>
+    <string name="ft_settings_working">処理中…</string>
+    <string name="ft_settings_online_required">インスタンスに接続してからこの設定を使用してください。</string>
+    <string name="ft_settings_connection_expired">認証の有効期限が切れました。ウェブ版で接続し直してください。</string>
+    <string name="ft_settings_connected">接続済み</string>
+    <string name="ft_settings_disconnected">未接続</string>
+    <string name="ft_settings_xiaomi_speaker">XiaoAi スピーカー</string>
+    <string name="ft_settings_no_speakers">スピーカーが見つかりません。</string>
+    <string name="ft_settings_speaker_unsupported">この機種には対応していません。</string>
+    <string name="ft_settings_refresh_speakers">スピーカー一覧を更新</string>
+    <string name="ft_settings_open_connections_web">ウェブ版で接続を管理</string>
+    <string name="ft_settings_status_on">オン</string>
+    <string name="ft_settings_status_off">オフ</string>
+    <string name="ft_settings_online_lyrics">オンライン歌詞検索</string>
+    <string name="ft_settings_automatic_translation">歌詞の自動翻訳</string>
+    <string name="ft_settings_open_sources_web">ウェブ版で外部音源を管理</string>
+    <string name="ft_settings_open_lyrics_web">ウェブ版で歌詞を管理</string>
+    <string name="ft_settings_open_site_web">ウェブ版でサイト設定を開く</string>
+</resources>

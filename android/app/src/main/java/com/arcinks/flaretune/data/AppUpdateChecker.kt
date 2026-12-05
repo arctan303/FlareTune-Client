@@ -106,7 +106,25 @@ data class AppUpdateRelease(
     val apkSizeBytes: Long,
     val apkSha256: String?,
     val supportsInAppDownload: Boolean = true,
-)
+) {
+    internal fun notesFor(language: String?): String {
+        val headings = releaseNotesHeading.findAll(body).toList()
+        if (headings.isEmpty()) return body
+
+        val notes = headings.mapIndexed { index, heading ->
+            val end = headings.getOrNull(index + 1)?.range?.first ?: body.length
+            heading.groupValues[1] to body.substring(heading.range.last + 1, end).trim()
+        }.toMap()
+
+        val chinese = notes["中文更新日志"].orEmpty()
+        val english = notes["English release notes"].orEmpty()
+        return if (language == "zh") chinese.ifBlank { english } else english.ifBlank { chinese }
+    }
+
+    private companion object {
+        val releaseNotesHeading = Regex("(?m)^## (中文更新日志|English release notes)[ \\t]*\\r?$")
+    }
+}
 
 enum class AppUpdateError {
     NETWORK,

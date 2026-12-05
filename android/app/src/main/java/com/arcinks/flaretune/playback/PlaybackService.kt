@@ -156,7 +156,19 @@ class PlaybackService : MediaSessionService() {
             this.focus = it
             player.focus = it
         }
+        runtime.attachSpeakerTransport(this, object : SpeakerLocalTransport {
+            override fun currentSong() = player.currentMediaItem?.song()?.takeIf { isCurrent() }
+
+            override fun lockLocalOutput(locked: Boolean) {
+                if (!isCurrent()) return
+                if (locked) crossfade.localOutputLocked = true
+                if (locked || player.localOutputLocked) player.pause()
+                player.localOutputLocked = locked
+                if (!locked) crossfade.localOutputLocked = false
+            }
+        })
         runtime.registerAuthorityRevocation(this) {
+            runtime.detachSpeakerTransport(this)
             localSources?.close()
             recovery.close()
             crossfade.close()
@@ -398,7 +410,10 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        (application as ClientApplication).playbackRuntime.unregisterAuthorityRevocation(this)
+        (application as ClientApplication).playbackRuntime.let {
+            it.detachSpeakerTransport(this)
+            it.unregisterAuthorityRevocation(this)
+        }
         offlineSources?.close()
         offlineSources = null
         connectivity?.close()

@@ -120,8 +120,10 @@ internal fun RetainedDownloadsLoginEntry(state: ClientUiState, actions: ClientAc
         modifier = Modifier.heightIn(min = 48.dp).testTag("login_retained_downloads"),
     ) { Text(stringResource(R.string.ft_offline_retained_title)) }
     if (open) {
-        AlertDialog(
+        val retainedDismiss = remember { FlareSheetDismissHandle() }
+        FlareAlertDialog(
             onDismissRequest = { open = false },
+            dismissHandle = retainedDismiss,
             title = { Text(stringResource(R.string.ft_offline_retained_title)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -129,7 +131,7 @@ internal fun RetainedDownloadsLoginEntry(state: ClientUiState, actions: ClientAc
                 }
             },
             confirmButton = {
-                TextButton(onClick = { open = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                TextButton(onClick = { retainedDismiss.dismiss { open = false } }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(stringResource(R.string.ft_close))
                 }
             },
@@ -187,18 +189,22 @@ internal fun OfflineStorageConfirmation(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    AlertDialog(
+    val confirmDismiss = remember { FlareSheetDismissHandle() }
+    FlareAlertDialog(
         onDismissRequest = onDismiss,
+        dismissHandle = confirmDismiss,
         title = { Text(title) },
         text = { Text(description, Modifier.verticalScroll(rememberScrollState())) },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.ft_cancel)) }
+            TextButton(onClick = { confirmDismiss.dismiss(onDismiss) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.ft_cancel)) }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    onDismiss()
-                    onConfirm()
+                    confirmDismiss.dismiss {
+                        onDismiss()
+                        onConfirm()
+                    }
                 },
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 modifier = Modifier.heightIn(min = 48.dp).testTag(tag),
@@ -211,8 +217,10 @@ internal fun OfflineStorageConfirmation(
 internal fun RemoveSavedAccountDialog(account: SavedAccountSummary, actions: ClientActions, onDismiss: () -> Unit) {
     var deleteDownloads by rememberSaveable(account.accountKey) { mutableStateOf(false) }
     val label = account.displayName.ifBlank { account.username }
-    AlertDialog(
+    val removeDismiss = remember { FlareSheetDismissHandle() }
+    FlareAlertDialog(
         onDismissRequest = onDismiss,
+        dismissHandle = removeDismiss,
         title = { Text(stringResource(R.string.ft_remove_account_confirm)) },
         text = {
             Column(
@@ -232,13 +240,15 @@ internal fun RemoveSavedAccountDialog(account: SavedAccountSummary, actions: Cli
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.ft_cancel)) }
+            TextButton(onClick = { removeDismiss.dismiss(onDismiss) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.ft_cancel)) }
         },
         confirmButton = {
             TextButton(
                 onClick = {
-                    onDismiss()
-                    actions.removeSavedAccount(account.accountKey, deleteDownloads)
+                    removeDismiss.dismiss {
+                        onDismiss()
+                        actions.removeSavedAccount(account.accountKey, deleteDownloads)
+                    }
                 },
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 modifier = Modifier.heightIn(min = 48.dp).testTag("settings_confirm_remove_account"),

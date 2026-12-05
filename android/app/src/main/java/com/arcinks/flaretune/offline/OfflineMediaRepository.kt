@@ -117,6 +117,8 @@ class OfflineMediaRepository(context: Context) {
         var audioObservationRevision = 0L
         val observedAudio = mutableMapOf<String, ObservedAudio>()
         var playlistSync: Deferred<LibrarySyncResult>? = null
+        var playlistSyncOnlyChanged = false
+        var playlistSyncObservedRevision: Long? = null
         var audioVersionSync: Deferred<LibrarySyncResult>? = null
     }
 
@@ -558,13 +560,22 @@ class OfflineMediaRepository(context: Context) {
         val needsSessionVerification: Boolean = false,
         val favoriteDetail: PlaylistDetail? = null,
         val summariesUpdated: Boolean = false,
+        val observedLibraryRevision: Long? = null,
     )
 
-    internal suspend fun refreshLibrary(connection: ActiveConnection? = null, verifyAudioVersions: Boolean = true): LibrarySyncResult {
+    internal suspend fun refreshLibrary(
+        connection: ActiveConnection? = null,
+        verifyAudioVersions: Boolean = true,
+        onlyChangedPlaylists: Boolean = false,
+        observedLibraryRevision: Long? = null,
+    ): LibrarySyncResult {
         val active = capture(connection) ?: return LibrarySyncResult(false, false)
         return withContext(Dispatchers.IO) {
             var failure: ApiFailure? = null
-            val playlists = try { joinLibrarySync(active, audioVersions = false) } catch (error: ApiFailure) {
+            val playlists = try {
+                joinLibrarySync(active, audioVersions = false, onlyChangedPlaylists = onlyChangedPlaylists,
+                    observedLibraryRevision = observedLibraryRevision)
+            } catch (error: ApiFailure) {
                 failure = error
                 null
             }
@@ -581,28 +592,51 @@ class OfflineMediaRepository(context: Context) {
                 }
             }
             LibrarySyncResult(playlists?.playlists == true, versions, unavailable, verifySession, favorite,
-                summariesUpdated = playlists?.summariesUpdated == true && capture(connection) === active)
+                summariesUpdated = playlists?.summariesUpdated == true && capture(connection) === active,
+                observedLibraryRevision = playlists?.observedLibraryRevision)
         }
     }
 
-    private suspend fun joinLibrarySync(active: Binding, audioVersions: Boolean): LibrarySyncResult? {
+    private suspend fun joinLibrarySync(
+        active: Binding,
+        audioVersions: Boolean,
+        onlyChangedPlaylists: Boolean = false,
+        observedLibraryRevision: Long? = null,
+        allowFollowup: Boolean = true,
+    ): LibrarySyncResult? {
         val context = currentCoroutineContext().minusKey(Job)
-        val work = synchronized(lock) {
+        val (work, needsFollowup) = synchronized(lock) {
             if (!authorized(active)) return null
             val existing = if (audioVersions) active.audioVersionSync else active.playlistSync
-            existing?.takeUnless { it.isCompleted } ?: scope.async(context, start = CoroutineStart.LAZY) {
-                if (audioVersions) LibrarySyncResult(false, syncAudioVersions(active)) else syncPlaylists(active)
+            if (existing != null && !existing.isCompleted) {
+                val older = observedLibraryRevision != null && active.playlistSyncObservedRevision != observedLibraryRevision
+                val narrower = !onlyChangedPlaylists && active.playlistSyncOnlyChanged
+                return@synchronized existing to (!audioVersions && allowFollowup && (older || narrower))
+            }
+            scope.async(context, start = CoroutineStart.LAZY) {
+                if (audioVersions) LibrarySyncResult(false, syncAudioVersions(active))
+                else syncPlaylists(active, onlyChangedPlaylists).copy(observedLibraryRevision = observedLibraryRevision)
             }.also { started ->
-                if (audioVersions) active.audioVersionSync = started else active.playlistSync = started
+                if (audioVersions) active.audioVersionSync = started
+                else {
+                    active.playlistSync = started
+                    active.playlistSyncOnlyChanged = onlyChangedPlaylists
+                    active.playlistSyncObservedRevision = observedLibraryRevision
+                }
                 started.invokeOnCompletion {
                     synchronized(lock) {
                         if (active.audioVersionSync === started) active.audioVersionSync = null
                         if (active.playlistSync === started) active.playlistSync = null
                     }
                 }
-            }
+            } to false
         }
-        return try { work.await() } catch (_: CancellationException) {
+        return try {
+            val result = work.await()
+            if (needsFollowup) joinLibrarySync(active, audioVersions = false, onlyChangedPlaylists = onlyChangedPlaylists,
+                observedLibraryRevision = observedLibraryRevision, allowFollowup = false)
+            else result
+        } catch (_: CancellationException) {
             // Cancellation of a detached binding is distinct from cancellation of the caller.
             currentCoroutineContext().ensureActive()
             null
@@ -611,13 +645,14 @@ class OfflineMediaRepository(context: Context) {
 
     private data class ReadSection<T>(val data: T?)
 
-    private suspend fun syncPlaylists(active: Binding): LibrarySyncResult {
+    private suspend fun syncPlaylists(active: Binding, onlyChangedPlaylists: Boolean): LibrarySyncResult {
         val failed = LibrarySyncResult(false, false)
         if (!online(active)) return failed
         val api = active.connection.api
-        val (writeRevision, deletedIds) = synchronized(lock) {
+        val (writeRevision, deletedIds, cachedDetails) = synchronized(lock) {
             if (!authorized(active)) return failed
-            active.playlistWriteRevision to browsing(active).deletedPlaylistIds
+            Triple(active.playlistWriteRevision, browsing(active).deletedPlaylistIds,
+                if (onlyChangedPlaylists) index(active).playlists.associateBy { it.playlist.id } else emptyMap())
         }
         val summaries = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS, propagateApiFailure = true) { api.playlists() }
             ?.filterNot { it.id in deletedIds } ?: return failed
@@ -633,6 +668,11 @@ class OfflineMediaRepository(context: Context) {
         val coversFromOlderDetails = mutableMapOf<String, PlaylistSummary>()
         for (summary in summaries) {
             if (!online(active)) return failed
+            val cached = cachedDetails[summary.id]
+            if (cached != null && cached.playlist.kind == summary.kind && cached.playlist.revision >= summary.revision) {
+                if (summary.kind == "favorite") favorite = cached.copy(playlist = cached.playlist.mergeCoverRevision(summary))
+                continue
+            }
             val saved = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) {
                 val audioReadVersion = playlistAudioReadVersion(active.connection)
                 val detail = api.playlist(summary.id)
@@ -682,7 +722,8 @@ class OfflineMediaRepository(context: Context) {
             accepted
         }
         if (pruned != true) return failed
-        val detailsSynced = syncSavedDetails(active, writeRevision)
+        val detailsSynced = personal?.data == null ||
+            syncSavedDetails(active, writeRevision, refreshExisting = !onlyChangedPlaylists)
         val currentFavorite = synchronized(lock) {
             favorite?.takeIf { authorized(active) && active.playlistWriteRevision == writeRevision }
         }
@@ -690,7 +731,7 @@ class OfflineMediaRepository(context: Context) {
             summariesUpdated = true)
     }
 
-    private suspend fun syncSavedDetails(active: Binding, expectedWriteRevision: Long): Boolean {
+    private suspend fun syncSavedDetails(active: Binding, expectedWriteRevision: Long, refreshExisting: Boolean): Boolean {
         val saved = synchronized(lock) {
             if (!authorized(active) || active.playlistWriteRevision != expectedWriteRevision) return false
             browsing(active)
@@ -703,11 +744,11 @@ class OfflineMediaRepository(context: Context) {
             if (!online(active)) return false
             val ref = item.ref
             when {
-                ref.kind == LibraryItemKind.ALBUM && ref.id !in saved.albumDetails -> {
+                ref.kind == LibraryItemKind.ALBUM && (refreshExisting || ref.id !in saved.albumDetails) -> {
                     val detail = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) { api.album(ref.id) }
                     if (detail != null && detail.album.libraryRef().key == ref.key) albums[ref.id] = detail else complete = false
                 }
-                ref.kind == LibraryItemKind.ARTIST && ref.key !in saved.artistDetails -> {
+                ref.kind == LibraryItemKind.ARTIST && (refreshExisting || ref.key !in saved.artistDetails) -> {
                     val detail = syncStep(DiagnosticOperation.OFFLINE_PLAYLISTS) { api.artist(ref.id) }
                     if (detail != null && detail.artist.libraryRef().key == ref.key) artists[ref.key] = detail else complete = false
                 }
@@ -718,8 +759,8 @@ class OfflineMediaRepository(context: Context) {
                 if (!online(active) || active.playlistWriteRevision != expectedWriteRevision) return@synchronized false
                 val before = browsing(active)
                 writeBrowsing(active, before, before.copy(
-                    albumDetails = albums + before.albumDetails,
-                    artistDetails = artists + before.artistDetails,
+                    albumDetails = before.albumDetails + albums.filterKeys { before.albumDetails[it] === saved.albumDetails[it] },
+                    artistDetails = before.artistDetails + artists.filterKeys { before.artistDetails[it] === saved.artistDetails[it] },
                 ))
                 complete
             }

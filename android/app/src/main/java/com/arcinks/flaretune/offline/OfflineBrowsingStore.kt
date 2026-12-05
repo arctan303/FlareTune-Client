@@ -1,6 +1,7 @@
 package com.arcinks.flaretune.offline
 
 import com.arcinks.flaretune.data.InstanceAddress
+import com.arcinks.flaretune.data.AccountSyncState
 import com.arcinks.flaretune.data.readArtistPhotoAttribution
 import com.arcinks.flaretune.data.toJson
 import com.arcinks.flaretune.data.writeAtomically
@@ -42,6 +43,7 @@ internal class OfflineBrowsingStore(directory: File, private val address: Instan
             }.orEmpty(),
             homeLibrarySongs = json.rows("homeLibrarySongs").map(::readSong),
             continueListeningSongs = json.rows("continueListeningSongs").map(::readSong),
+            continueListeningUpdatedAtMs = json.optLong("continueListeningUpdatedAtMs").takeIf { it > 0 },
             discoverySongs = json.rows("discoverySongs").map(::readSong),
             spotlightArtist = json.optJSONObject("spotlightArtist")?.let(::readSpotlight),
             homePlayStats = json.optJSONObject("homePlayStats")?.let(::readStats),
@@ -54,6 +56,20 @@ internal class OfflineBrowsingStore(directory: File, private val address: Instan
             searchSongs = json.rows("searchSongs").map(::readSong),
             searchAlbums = json.rows("searchAlbums").map(::readAlbum),
             searchArtists = json.rows("searchArtists").map(::readArtist),
+            observedSync = json.optJSONObject("observedSync")?.let {
+                val catalog = it.optLong("catalogRevision", -1)
+                val library = it.optLong("libraryRevision", -1)
+                if (catalog >= 0 && library >= 0) AccountSyncState(catalog, library) else null
+            },
+            syncCheckedAtMs = json.optLong("syncCheckedAtMs").takeIf { it > 0 },
+            catalogSlices = json.optJSONObject("catalogSlices").decodeValues {
+                val slice = getJSONObject(it)
+                CatalogSlice(slice.optLong("revision", -1).takeIf { value -> value >= 0 },
+                    slice.optString("nextCursor").takeIf(String::isNotBlank), slice.optInt("nextOffset"))
+            },
+            appliedLibraryRevision = json.optLong("appliedLibraryRevision", -1).takeIf { it >= 0 },
+            artistLinks = json.optJSONObject("artistLinks").decodeValues { key -> getString(key) },
+            artistLinksRevision = json.optLong("artistLinksRevision", -1).takeIf { it >= 0 },
         ).forStorage(address)
     }
 
@@ -67,6 +83,7 @@ internal class OfflineBrowsingStore(directory: File, private val address: Instan
             .put("deletedPlaylistIds", JSONArray(saved.deletedPlaylistIds.toList()))
             .put("homeLibrarySongs", rows(saved.homeLibrarySongs, ::writeSong))
             .put("continueListeningSongs", rows(saved.continueListeningSongs, ::writeSong))
+            .put("continueListeningUpdatedAtMs", saved.continueListeningUpdatedAtMs)
             .put("discoverySongs", rows(saved.discoverySongs, ::writeSong))
             .put("spotlightArtist", saved.spotlightArtist?.let(::writeSpotlight))
             .put("homePlayStats", saved.homePlayStats?.let(::writeStats))
@@ -79,6 +96,16 @@ internal class OfflineBrowsingStore(directory: File, private val address: Instan
             .put("searchSongs", rows(saved.searchSongs, ::writeSong))
             .put("searchAlbums", rows(saved.searchAlbums, ::writeAlbum))
             .put("searchArtists", rows(saved.searchArtists, ::writeArtist))
+            .put("observedSync", saved.observedSync?.let {
+                JSONObject().put("catalogRevision", it.catalogRevision).put("libraryRevision", it.libraryRevision)
+            })
+            .put("syncCheckedAtMs", saved.syncCheckedAtMs)
+            .put("catalogSlices", saved.catalogSlices.encodeValues {
+                JSONObject().put("revision", it.revision).put("nextCursor", it.nextCursor).put("nextOffset", it.nextOffset)
+            })
+            .put("appliedLibraryRevision", saved.appliedLibraryRevision)
+            .put("artistLinks", JSONObject(saved.artistLinks))
+            .put("artistLinksRevision", saved.artistLinksRevision)
         file.writeAtomically(json.toString().toByteArray(Charsets.UTF_8))
     }
 }

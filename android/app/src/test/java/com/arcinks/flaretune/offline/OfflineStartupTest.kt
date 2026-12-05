@@ -352,6 +352,8 @@ class OfflineStartupTest {
         repo.updateBrowsing(connection) { it.copy(songsByLanguage = mapOf("all" to listOf(second, deleted, first))) }
         val model = ClientViewModel(OfflineConnections(connection), OfflinePlayer(), offlineMedia = repo)
         try {
+            withTimeout(6_000) { model.state.first { it.playbackReady } }
+            withContext(dispatcher) { model.prepareSongCatalog() }
             val partial = withTimeout(6_000) { model.state.first { it.hasMore && !it.loading } }
             assertEquals(listOf(first, second, deleted), partial.songs)
             withContext(dispatcher) { model.loadMore() }
@@ -927,6 +929,109 @@ class OfflineStartupTest {
             repo.detach()
             connection.network.retire()
             Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun coldStartKeepsExistingContinueListeningUntilExplicitRefresh() = runBlocking<Unit> {
+        val repo = connectedRepository()
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(dispatcher)
+        val origin = "https://music.example"
+        val identity = HistoryIdentity(origin, "continue-listening-refresh")
+        val savedSong = Song("saved", "Previous batch", audioUrl = "$origin/media/saved")
+        val freshSong = Song("fresh", "New batch", audioUrl = "$origin/media/fresh")
+        val recentQueries = AtomicInteger()
+        val startupReads = CompletableDeferred<Unit>()
+        val api = object : AccountApi by NoRemoteCalls() {
+            override fun playlists() = emptyList<PlaylistSummary>()
+            override fun playlistShelf() = PlaylistShelf(0)
+            override fun personalLibrary(): PersonalLibrary? = null
+            override fun resolveSongs(ids: List<String>) = listOf(savedSong, freshSong).filter { it.id in ids }
+            override fun playStats(limit: Int, summaryOnly: Boolean) = playStats(limit, summaryOnly, null)
+            override fun playStats(limit: Int, summaryOnly: Boolean, days: Int?): PlayStats {
+                if (days != null) recentQueries.incrementAndGet()
+                return PlayStats(songs = listOf(RankedSong(freshSong, 4, 1)), totalPlays = 4)
+            }
+            override fun recentLibrarySongs(): SongPage {
+                startupReads.complete(Unit)
+                return SongPage(listOf(freshSong), 1, false)
+            }
+            override fun randomSongs(limit: Int, exclude: List<String>) = listOf(freshSong)
+        }
+        val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse(origin)), api,
+            AuthSession(Account(identity.accountId, "listener", "Listener"), "", false))
+        val disk = OfflineBrowsingStore(mediaStore(identity).directory, connection.network.address)
+        disk.write(OfflineBrowsingSnapshot(continueListeningSongs = listOf(savedSong)))
+        val player = OfflinePlayer()
+        val model = ClientViewModel(OfflineConnections(connection), player, ioDispatcher = dispatcher, offlineMedia = repo)
+        try {
+            withTimeout(6_000) {
+                startupReads.await()
+                model.state.first { it.playbackReady && it.playStats?.totalPlays == 4L }
+            }
+            assertEquals(listOf(savedSong.id), model.state.value.continueListeningSongs.map(Song::id))
+            assertEquals(0, recentQueries.get())
+            withContext(dispatcher) { model.playSongs(model.state.value.continueListeningSongs, 0, false) }
+            assertEquals(savedSong.id, withTimeout(6_000) { player.state.first { it.playing } }.current?.id)
+
+            withContext(dispatcher) { model.refreshHome() }
+            val refreshed = withTimeout(6_000) { model.state.first {
+                !it.homeRefreshing && it.continueListeningSongs.any { song -> song.id == freshSong.id }
+            } }
+            assertEquals(listOf(freshSong.id), refreshed.continueListeningSongs.map(Song::id))
+            assertEquals(2, recentQueries.get())
+        } finally {
+            model.viewModelScope.cancel()
+            repo.detach()
+            connection.network.retire()
+            Dispatchers.resetMain()
+            dispatcher.close()
+        }
+    }
+
+    @Test fun warmHomeWithMatchingAccountRevisionsUsesItsStoredContentWithoutRefreshingLists() = runBlocking<Unit> {
+        val repo = connectedRepository()
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        Dispatchers.setMain(dispatcher)
+        val identity = HistoryIdentity("https://music.example", "d1-warm-start")
+        val recent = Song("recent", "Cached recent", audioUrl = "")
+        val random = Song("random", "Cached random", audioUrl = "https://music.example/media/random")
+        val probe = CompletableDeferred<Unit>()
+        val requests = AtomicInteger()
+        val now = System.currentTimeMillis()
+        val revision = AccountSyncState(4, 7)
+        val api = object : AccountApi by NoRemoteCalls() {
+            override fun syncState() = revision.also { probe.complete(Unit) }
+            override fun recentLibrarySongs() = SongPage(emptyList(), 0, false).also { requests.incrementAndGet() }
+            override fun playlists() = emptyList<PlaylistSummary>().also { requests.incrementAndGet() }
+            override fun playStats(limit: Int, summaryOnly: Boolean) = PlayStats(summaryOnly = summaryOnly)
+            override fun randomSongs(limit: Int, exclude: List<String>) = emptyList<Song>().also { requests.incrementAndGet() }
+        }
+        val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse(identity.origin)), api,
+            AuthSession(Account(identity.accountId, "listener", "Listener"), "", false))
+        val disk = OfflineBrowsingStore(mediaStore(identity).directory, connection.network.address)
+        disk.write(OfflineBrowsingSnapshot(playlists = emptyList(), homeLibrarySongs = listOf(recent),
+            continueListeningSongs = listOf(recent), continueListeningUpdatedAtMs = now,
+            discoverySongs = listOf(random), homePlayStats = PlayStats(summaryOnly = true),
+            observedSync = revision, syncCheckedAtMs = now - 600_000,
+            catalogSlices = mapOf("home" to CatalogSlice(4), "artist-links" to CatalogSlice(4)),
+            artistLinksRevision = 1, appliedLibraryRevision = 7))
+        val model = ClientViewModel(OfflineConnections(connection), OfflinePlayer(), ioDispatcher = dispatcher,
+            offlineMedia = repo, accountSyncClock = { now })
+        try {
+            withTimeout(6_000) {
+                probe.await()
+                model.state.first { it.playbackReady && !it.homeHydrating }
+            }
+            assertEquals(listOf(recent.id), model.state.value.homeLibrarySongs.map(Song::id))
+            assertEquals(listOf(random.id), model.state.value.discoverySongs.map(Song::id))
+            assertEquals(0, requests.get())
+        } finally {
+            model.viewModelScope.cancel()
+            repo.detach()
+            connection.network.retire()
+            Dispatchers.resetMain()
+            dispatcher.close()
         }
     }
 

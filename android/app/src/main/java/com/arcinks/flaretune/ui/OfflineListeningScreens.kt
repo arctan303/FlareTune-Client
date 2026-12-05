@@ -95,11 +95,10 @@ internal fun DownloadConfirmation(state: ClientUiState, actions: ClientActions) 
     val onWifi = state.offline.wifi
     val dismiss = { actions.dismissDownload(request.id) }
 
-    BasicAlertDialog(
+    FlareDialog(
         onDismissRequest = dismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(horizontal = 24.dp),
-    ) {
+        maxWidth = 440.dp,
+    ) { dismissDialog ->
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -145,7 +144,6 @@ internal fun DownloadConfirmation(state: ClientUiState, actions: ClientActions) 
                         .animateContentSize(FlareMotion.standardTween()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    RegisterModalOverlay()
                     when {
                         request.failed -> {
                             Surface(
@@ -256,13 +254,13 @@ internal fun DownloadConfirmation(state: ClientUiState, actions: ClientActions) 
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             TextButton(
-                                onClick = dismiss,
+                                onClick = { dismissDialog(dismiss) },
                                 modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
                             ) {
                                 Text(stringResource(R.string.ft_cancel))
                             }
                             Button(
-                                onClick = { actions.confirmDownload(request.id, false) },
+                                onClick = { dismissDialog { actions.confirmDownload(request.id, false) } },
                                 shape = CircleShape,
                                 modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("download_wifi"),
                             ) {
@@ -275,21 +273,21 @@ internal fun DownloadConfirmation(state: ClientUiState, actions: ClientActions) 
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Button(
-                                onClick = { actions.confirmDownload(request.id, false) },
+                                onClick = { dismissDialog { actions.confirmDownload(request.id, false) } },
                                 shape = CircleShape,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin).testTag("download_wifi"),
                             ) {
                                 Text(stringResource(R.string.ft_offline_download_wifi))
                             }
                             OutlinedButton(
-                                onClick = { actions.confirmDownload(request.id, true) },
+                                onClick = { dismissDialog { actions.confirmDownload(request.id, true) } },
                                 shape = CircleShape,
                                 modifier = Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin).testTag("download_mobile_once"),
                             ) {
                                 Text(stringResource(R.string.ft_offline_mobile_once))
                             }
                             TextButton(
-                                onClick = dismiss,
+                                onClick = { dismissDialog(dismiss) },
                                 modifier = Modifier.align(Alignment.End).heightIn(min = FlareTokens.TouchTargetMin),
                             ) {
                                 Text(stringResource(R.string.ft_cancel))
@@ -299,7 +297,7 @@ internal fun DownloadConfirmation(state: ClientUiState, actions: ClientActions) 
                 } else {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                         TextButton(
-                            onClick = dismiss,
+                            onClick = { dismissDialog(dismiss) },
                             modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
                         ) {
                             Text(stringResource(if (estimate == null && !request.failed) R.string.ft_cancel else R.string.ft_close))

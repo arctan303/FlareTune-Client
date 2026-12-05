@@ -455,6 +455,12 @@ internal fun NowPlayingScreen(
     val isMotionActive by remember(unifiedMode, sheetVisible, expandProgress) {
         derivedStateOf { !unifiedMode || sheetVisible || expandProgress() > 0.001f }
     }
+    // The hidden player can warm its controls and artwork without shaping lyrics for an invisible rail.
+    var wideLyricsMounted by remember { mutableStateOf(false) }
+    val mountWideLyrics = isMotionActive || wideLyricsMounted
+    LaunchedEffect(isMotionActive) {
+        if (isMotionActive) wideLyricsMounted = true
+    }
     val keepAwake = sheetVisible && state.playing && keepScreenOnEnabled
     DisposableEffect(hostView, keepAwake) {
         val previous = hostView.keepScreenOn
@@ -762,7 +768,7 @@ internal fun NowPlayingScreen(
                                 }
                             },
                             {
-                                ClassicLyricsViewport(
+                                if (mountWideLyrics) ClassicLyricsViewport(
                                     song = song,
                                     lyricState = effectiveLyricState,
                                     translationEnabled = effectiveTranslationEnabled,
@@ -784,7 +790,7 @@ internal fun NowPlayingScreen(
                                         .widthIn(max = (artSize * 1.38f).coerceAtLeast(440.dp))
                                         .fillMaxWidth()
                                         .fillMaxHeight(),
-                                )
+                                ) else Spacer(Modifier.fillMaxSize())
                             },
                         ),
                     ) { measurables, constraints ->
@@ -4453,6 +4459,8 @@ private object PreblurredCoverCache {
 
 private val PreblurredCoverInFlight = ConcurrentHashMap<String, CompletableDeferred<ImageBitmap?>>()
 
+private fun preblurredCoverKey(cover: String, targetSize: Int, radius: Int) = "$cover|$targetSize|$radius"
+
 internal suspend fun loadPreblurredCoverBitmap(
     context: Context,
     coverUrl: String?,
@@ -4462,7 +4470,7 @@ internal suspend fun loadPreblurredCoverBitmap(
 ): ImageBitmap? {
     val cover = coverUrl?.trim().orEmpty()
     if (cover.isBlank() || imageLoader == null) return null
-    val cacheKey = "$cover|$targetSize|$radius"
+    val cacheKey = preblurredCoverKey(cover, targetSize, radius)
     while (true) {
         PreblurredCoverCache.get(cacheKey)?.let { return it }
         val created = CompletableDeferred<ImageBitmap?>()
@@ -4515,7 +4523,11 @@ internal fun PreblurredCoverBackdrop(
 ) {
     val context = LocalContext.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
-    val blurred by produceState<ImageBitmap?>(null, coverUrl, imageLoader, targetSize, radius) {
+    val blurred by produceState(
+        initialValue = if (imageLoader == null || coverUrl.isNullOrBlank()) null
+        else PreblurredCoverCache.get(preblurredCoverKey(coverUrl.trim(), targetSize, radius)),
+        coverUrl, imageLoader, targetSize, radius,
+    ) {
         value = loadPreblurredCoverBitmap(
             context = context,
             coverUrl = coverUrl,

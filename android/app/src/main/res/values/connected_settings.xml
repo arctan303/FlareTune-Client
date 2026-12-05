@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_settings_section_connections">Connections &amp; devices</string>
+    <string name="ft_settings_section_site">Site management</string>
+    <string name="ft_settings_change_password">Change password</string>
+    <string name="ft_settings_change_password_effect">Changing your password signs you out on all devices and turns off Subsonic access.</string>
+    <string name="ft_settings_current_password_incorrect">The current password is incorrect.</string>
+    <string name="ft_settings_password_length">Use at least 8 characters and no more than 1,024 bytes.</string>
+    <string name="ft_settings_password_reused">Choose a password different from your current one.</string>
+    <string name="ft_settings_working">Working…</string>
+    <string name="ft_settings_online_required">Connect to your instance to use this setting.</string>
+    <string name="ft_settings_connection_expired">Connection expired. Reconnect on the web.</string>
+    <string name="ft_settings_connected">Connected</string>
+    <string name="ft_settings_disconnected">Disconnected</string>
+    <string name="ft_settings_xiaomi_speaker">XiaoAi speakers</string>
+    <string name="ft_settings_no_speakers">No speakers found.</string>
+    <string name="ft_settings_speaker_unsupported">This model is unsupported.</string>
+    <string name="ft_settings_refresh_speakers">Refresh speakers</string>
+    <string name="ft_settings_open_connections_web">Manage connections on the web</string>
+    <string name="ft_settings_status_on">On</string>
+    <string name="ft_settings_status_off">Off</string>
+    <string name="ft_settings_online_lyrics">Online lyric lookup</string>
+    <string name="ft_settings_automatic_translation">Automatic lyric translation</string>
+    <string name="ft_settings_open_sources_web">Manage audio sources on the web</string>
+    <string name="ft_settings_open_lyrics_web">Manage lyrics on the web</string>
+    <string name="ft_settings_open_site_web">Open site settings on the web</string>
+</resources>

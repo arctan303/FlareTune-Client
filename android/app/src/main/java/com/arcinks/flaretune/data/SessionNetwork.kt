@@ -9,11 +9,15 @@ import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
+import java.text.SimpleDateFormat
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 const val SESSION_COOKIE_NAME = "__Host-ft_session"
 internal const val PLAYBACK_VERIFICATION_HEADER = "X-FlareTune-Android-Verify-Playback"
+internal const val D1_READ_QUOTA_EXCEEDED = "D1_READ_QUOTA_EXCEEDED"
 internal object OfflineReadyProbe
 
 class SessionCookieJar(private val address: InstanceAddress, saved: String? = null) : CookieJar {
@@ -54,6 +58,14 @@ class SessionNetwork(
     internal fun setOnlineVerified(value: Boolean) { verified.value = value }
     internal fun bindAccount(accountId: String) { expectedAccount = accountId }
 
+    internal fun quotaRetryAfterMs(now: Long = System.currentTimeMillis()): Long? {
+        val until = quotaDeadlines[address.origin] ?: return null
+        return (until - now).takeIf { it > 0 } ?: run {
+            quotaDeadlines.remove(address.origin, until)
+            null
+        }
+    }
+
     private val common = baseClient.newBuilder()
         .dispatcher(Dispatcher()).connectionPool(ConnectionPool())
         .cookieJar(jar).connectTimeout(15, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS)
@@ -61,6 +73,9 @@ class SessionNetwork(
             if (!isActive) throw ApiFailure(Failure.RETIRED)
             val request = chain.request()
             if (!request.url.isHttps) throw IOException("HTTPS required")
+            if (address.sameOrigin(request.url)) quotaRetryAfterMs()?.let {
+                throw ApiFailure(Failure.RATE_LIMITED, 503, D1_READ_QUOTA_EXCEEDED, retryAfterMs = it)
+            }
             val verification = address.sameOrigin(request.url) && (
                 (request.url.encodedPath == "/api/auth/session" && request.header("X-FlareTune-Offline-Device") != null) ||
                     (request.url.encodedPath == "/api/instance/status" && request.tag(OfflineReadyProbe::class.java) != null)
@@ -68,12 +83,22 @@ class SessionNetwork(
             if (!onlineVerified.value && !verification) throw ApiFailure(Failure.NETWORK)
             val response = chain.proceed(request)
             val sameOrigin = address.sameOrigin(response.request.url)
+            if (sameOrigin && response.code == 503 && responseErrorCode(response) == D1_READ_QUOTA_EXCEEDED) {
+                val now = System.currentTimeMillis()
+                val until = now + quotaRetryDelayMs(response.header("Retry-After"), now)
+                synchronized(quotaDeadlines) {
+                    quotaDeadlines[address.origin] = maxOf(quotaDeadlines[address.origin] ?: 0, until)
+                }
+            }
             val markedMediaConflict = response.request.url.encodedPath.startsWith("/media/") &&
                 (expectedAccount != null || request.header("X-FlareTune-Expected-Account") != null) &&
                 response.header("X-FlareTune-Session-State") in setOf("account_changed", "ACCOUNT_MISMATCH")
             val identityChanged = sameOrigin && response.code == 409 &&
                 (markedMediaConflict || isAccountChanged(response))
-            val invalidSession = !verification && sameOrigin &&
+            val rejectedPassword = sameOrigin && response.code == 401 &&
+                response.request.url.encodedPath == "/api/auth/change-password" &&
+                responseErrorCode(response) == "CURRENT_PASSWORD_INCORRECT"
+            val invalidSession = !verification && sameOrigin && !rejectedPassword &&
                 response.request.url.encodedPath !in setOf("/api/auth/login", "/api/auth/google/exchange", "/api/auth/google/status") &&
                 (response.code == 401 || identityChanged)
             if (invalidSession) {
@@ -115,9 +140,32 @@ class SessionNetwork(
             // Executor already shutting down; jar retirement has already invalidated this session.
         }
     }
+
+    private companion object {
+        val quotaDeadlines = ConcurrentHashMap<String, Long>()
+    }
 }
 
 private object PlaybackRequest
+
+private fun responseErrorCode(response: okhttp3.Response): String? = try {
+    val json = JSONObject(response.peekBody(4096).string())
+    (json.opt("error") as? String) ?: (json.opt("code") as? String)
+} catch (_: Exception) {
+    null
+}
+
+internal fun quotaRetryDelayMs(header: String?, now: Long): Long {
+    val maximum = 24 * 60 * 60_000L
+    val seconds = header?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
+    if (seconds != null) return (seconds.coerceAtMost(maximum / 1_000) * 1_000).coerceAtLeast(1_000)
+    val date = header?.takeIf { it.length <= 40 }?.let {
+        try {
+            SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply { isLenient = false }.parse(it)
+        } catch (_: java.text.ParseException) { null }
+    }
+    return date?.let { (it.time - now).coerceIn(1_000, maximum) } ?: 5 * 60_000L
+}
 
 private fun isAccountChanged(response: okhttp3.Response): Boolean = try {
     val body = JSONObject(response.peekBody(4096).string())

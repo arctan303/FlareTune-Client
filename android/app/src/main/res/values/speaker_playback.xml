@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_speaker_output_checking_checkpoint">Checking the last speaker output…</string>
+    <string name="ft_speaker_output_arm_failed">Speaker setup couldn’t be saved. Try sending the song again.</string>
+    <string name="ft_speaker_output_clearing_checkpoint">Switching back to this device…</string>
+    <string name="ft_speaker_output_clear_failed">The switch couldn’t be saved. Tap Try again.</string>
+    <string name="ft_speaker_output_stop_first">Stop speaker output before playing on this device.</string>
+    <string name="ft_speaker_output_manage">Speaker output</string>
+    <string name="ft_speaker_output_title">Play on XiaoAi</string>
+    <string name="ft_speaker_output_one_song">Plays this song from the start. Your device stays paused while the speaker is active.</string>
+    <string name="ft_speaker_output_unsupported">This song can’t be sent. XiaoAi accepts MP3s from this instance’s local library.</string>
+    <string name="ft_speaker_output_load_failed">Couldn’t load speakers.</string>
+    <string name="ft_speaker_output_connect">Connect your XiaoAi account in Settings → Connections &amp; devices.</string>
+    <string name="ft_speaker_output_no_devices">No supported XiaoAi speakers are connected.</string>
+    <string name="ft_speaker_output_unavailable">Playback changed. Reopen this menu from the current song.</string>
+    <string name="ft_speaker_output_rejected">The speaker rejected the request.</string>
+    <string name="ft_speaker_output_starting">Sending to the speaker…</string>
+    <string name="ft_speaker_output_started">The speaker confirmed playback.</string>
+    <string name="ft_speaker_output_start_unverified">Playback couldn’t be verified. Check the speaker before playing on this device.</string>
+    <string name="ft_speaker_output_stop">Stop speaker and return to this device</string>
+    <string name="ft_speaker_output_stopping">Checking that the speaker is quiet…</string>
+    <string name="ft_speaker_output_stop_unverified">The speaker couldn’t be verified as quiet. Stop it directly before returning to this device.</string>
+    <string name="ft_speaker_output_confirm_quiet">I stopped the speaker</string>
+    <string name="ft_speaker_output_local_paused">This device is paused. Press Play to resume here.</string>
+    <string name="ft_speaker_output_local_ticket_unknown">The speaker was quiet, but closing its stream couldn’t be verified. This device is paused.</string>
+</resources>

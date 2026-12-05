@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
@@ -98,7 +99,6 @@ import com.arcinks.flaretune.data.sortPlaylistEntries
 import com.arcinks.flaretune.data.sortPlaylists
 import com.arcinks.flaretune.model.*
 import com.arcinks.flaretune.ui.theme.FlareTokens
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import java.text.DateFormat
 import java.text.Collator
@@ -326,6 +326,45 @@ internal fun ListeningArtistCard(artist: Artist, loader: ImageLoader?, modifier:
 }
 
 @Composable
+internal fun SubmittedCatalogSearchField(
+    committed: String,
+    label: String,
+    modifier: Modifier,
+    onSubmit: (String) -> Unit,
+    clearTag: String? = null,
+) {
+    var draft by rememberSaveable(committed) { mutableStateOf(committed) }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val submit = {
+        focus.clearFocus()
+        keyboard?.hide()
+        onSubmit(draft.trim())
+    }
+    OutlinedTextField(
+        value = draft,
+        onValueChange = { draft = it },
+        singleLine = true,
+        shape = RoundedCornerShape(16.dp),
+        label = { Text(label) },
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { submit() }),
+        trailingIcon = {
+            Row {
+                if (draft.isNotEmpty()) {
+                    ActionIcon(ClientIcons.Close, stringResource(R.string.ft_clear_search), {
+                        draft = ""
+                        if (committed.isNotBlank()) onSubmit("")
+                    }, modifier = clearTag?.let { Modifier.testTag(it) } ?: Modifier)
+                }
+                ActionIcon(ClientIcons.Search, stringResource(R.string.ft_search_action), submit)
+            }
+        },
+        modifier = modifier,
+    )
+}
+
+@Composable
 internal fun ArtistBrowseSheet(state: ClientUiState, actions: ClientActions, loader: ImageLoader?, close: () -> Unit) {
     val closeAndReset = {
         if (state.artistQuery.isNotBlank()) actions.refreshArtists("")
@@ -339,23 +378,10 @@ internal fun ArtistBrowseSheet(state: ClientUiState, actions: ClientActions, loa
                 title = stringResource(R.string.ft_listening_artists),
                 onClose = closeAndReset,
             )
-            OutlinedTextField(
-                value = state.artistQuery,
-                onValueChange = actions::refreshArtists,
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                label = { Text(stringResource(R.string.ft_listening_search_artists)) },
-                trailingIcon = if (state.artistQuery.isNotEmpty()) {
-                    {
-                        ActionIcon(
-                            icon = ClientIcons.Close,
-                            description = stringResource(R.string.ft_clear_search),
-                            onClick = { actions.refreshArtists("") },
-                        )
-                    }
-                } else {
-                    null
-                },
+            SubmittedCatalogSearchField(
+                committed = state.artistQuery,
+                label = stringResource(R.string.ft_listening_search_artists),
+                onSubmit = actions::refreshArtists,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("artist_search"),
             )
             ListeningRetry(state.artistsNotice.browseNotice(), { actions.refreshArtists(state.artistQuery) })
@@ -402,23 +428,10 @@ internal fun ListeningAlbumSearchSheet(state: ClientUiState, actions: ClientActi
                 title = stringResource(R.string.ft_albums),
                 onClose = close,
             )
-            OutlinedTextField(
-                value = state.albumSearchQuery,
-                onValueChange = actions::searchAlbums,
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                label = { Text(stringResource(R.string.ft_listening_search_albums)) },
-                trailingIcon = if (state.albumSearchQuery.isNotEmpty()) {
-                    {
-                        ActionIcon(
-                            icon = ClientIcons.Close,
-                            description = stringResource(R.string.ft_clear_search),
-                            onClick = { actions.searchAlbums("") },
-                        )
-                    }
-                } else {
-                    null
-                },
+            SubmittedCatalogSearchField(
+                committed = state.albumSearchQuery,
+                label = stringResource(R.string.ft_listening_search_albums),
+                onSubmit = actions::searchAlbums,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("album_search_query"),
             )
             ListeningRetry(state.albumSearchNotice.browseNotice(), { actions.searchAlbums(state.albumSearchQuery) })
@@ -1306,19 +1319,8 @@ internal fun ListeningSearchPage(
             sectionDetail = "overview"
         }
     }
-    LaunchedEffect(query) {
-        val cleaned = query.trim()
-        if (cleaned.isEmpty() || cleaned == submittedQuery) return@LaunchedEffect
-        delay(350)
-        if (cleaned == submittedQuery) return@LaunchedEffect
-        submittedQuery = cleaned
-        sectionDetail = "overview"
-        actions.search(cleaned)
-    }
-
     val activeSearching = submittedQuery.isNotBlank()
-    val waitingForQuery = query.isNotBlank() &&
-        (query.trim() != submittedQuery || submittedQuery != state.query.trim())
+    val waitingForQuery = activeSearching && submittedQuery != state.query.trim()
     val songNotice = state.notice.browseNotice()
     val artistNotice = state.artistsNotice.browseNotice()
     val albumNotice = state.albumSearchNotice.browseNotice()
@@ -3299,13 +3301,20 @@ private fun PlaylistTrackSortButton(
 
 @Composable
 internal fun ListeningDiscoverySection(
-    state: ClientUiState,
+    state: HomeDiscoveryUiState,
     actions: ClientActions,
     loader: ImageLoader?,
+    currentSongId: String?,
+    playing: Boolean,
+    buffering: Boolean,
     availableWidth: Dp = Dp.Unspecified,
 ) {
-    val notice = state.discoveryNotice.browseNotice()
-    if (state.discoverySongs.isEmpty() && !state.discoveryLoading && notice == null) return
+    if (!state.visible) return
+    val fallbackCardWidth = if (availableWidth != Dp.Unspecified) {
+        ((availableWidth - 48.dp) / 2.15f).coerceIn(148.dp, 208.dp)
+    } else {
+        168.dp
+    }
     Column(Modifier.fillMaxWidth().testTag("home_discovery")) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 16.dp, bottom = 8.dp),
@@ -3320,27 +3329,39 @@ internal fun ListeningDiscoverySection(
                 ClientIcons.Refresh,
                 stringResource(R.string.ft_random_change_batch),
                 actions::refreshDiscovery,
-                enabled = !state.discoveryLoading,
+                enabled = !state.loading,
                 modifier = Modifier.testTag("discovery_refresh"),
             )
         }
         Box(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth()) {
-                notice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-                if (state.discoverySongs.isNotEmpty()) {
-                    UnifiedSongSectionList(
-                        songs = state.discoverySongs,
-                        currentSongId = state.playback.current?.id,
-                        playing = state.playback.playing,
-                        buffering = state.playback.buffering,
-                        loader = loader,
-                        limit = 16,
-                        tagPrefix = "discovery_song_",
-                        availableWidth = availableWidth,
-                    ) { _, index -> actions.playSongs(state.discoverySongs, index) }
+                state.notice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                Crossfade(
+                    targetState = state.showSkeleton,
+                    animationSpec = tween(durationMillis = 300, easing = FlareMotion.StandardDecelerate),
+                    label = "discovery_songs_skeleton_crossfade",
+                ) { showSkeleton ->
+                    if (showSkeleton) {
+                        ShelfLoading(
+                            width = fallbackCardWidth,
+                            kind = ShelfSkeletonKind.SONG_ROWS,
+                            availableWidth = availableWidth,
+                        )
+                    } else if (state.songs.isNotEmpty()) {
+                        UnifiedSongSectionList(
+                            songs = state.songs,
+                            currentSongId = currentSongId,
+                            playing = playing,
+                            buffering = buffering,
+                            loader = loader,
+                            limit = 16,
+                            tagPrefix = "discovery_song_",
+                            availableWidth = availableWidth,
+                        ) { _, index -> actions.playSongs(state.songs, index) }
+                    }
                 }
             }
-            if (state.discoveryLoading) {
+            if (state.loading && state.songs.isNotEmpty()) {
                 LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
             }
         }

@@ -59,6 +59,26 @@ class PlayEventRepositoryTest {
         } finally { repository.clear(); connection.network.retire() }
     }
 
+    @Test fun unknownLegacyEventStaysOnDiskAndDoesNotBlockLaterEvents() = runTest {
+        val store = JsonPlayEventStore(Memory())
+        val unknown = PlayEvent("old_unknown", "old:unrecognized", 1000)
+        val known = PlayEvent("old_youtube", "yt:abcDEF123_4", 1001)
+        val current = PlayEvent("new_local", "trk_loc_new", 1002)
+        store.write(a, listOf(unknown, known, current))
+        val api = Api().apply { uploadId = { id -> id.takeUnless { it.startsWith("old:") } } }
+        val connection = connection("account-A", api)
+        val repository = PlayEventRepository(store, backgroundScope, StandardTestDispatcher(testScheduler), { 2000 })
+        try {
+            repository.bind(a, connection) { true }; runCurrent()
+            repository.flush(); runCurrent()
+            assertEquals(listOf(known, current), api.calls.single())
+            assertEquals(listOf(unknown), store.read(a))
+            advanceTimeBy(600_000); runCurrent()
+            assertEquals(1, api.calls.size)
+            assertEquals(listOf(unknown), repository.pending.value)
+        } finally { repository.clear(); connection.network.retire() }
+    }
+
     @Test fun retirementPreservesOwnerPendingForLaterLoginAndNeverLoadsItIntoAnotherAccount() = runTest {
         val backend = Memory(); val store = JsonPlayEventStore(backend)
         val api = Api(); val ca = connection("account-A", api); val cb = connection("account-B", Api())
@@ -238,7 +258,9 @@ class PlayEventRepositoryTest {
     }
     private class Api : AccountApi {
         val calls = CopyOnWriteArrayList<List<PlayEvent>>()
+        var uploadId: (String) -> String? = { it }
         var reply: (List<PlayEvent>) -> PlayEventReceipt = { PlayEventReceipt(it.size, it.map { event -> event.eventId }) }
+        override fun storedTrackIdForPlayEvent(id: String): String? = uploadId(id)
         override fun submitPlayEvents(events: List<PlayEvent>): PlayEventReceipt { calls += events.toList(); return reply(events) }
         override fun songs(query: String, offset: Int) = SongPage(emptyList(), offset, false)
         override fun favorites() = emptyList<Song>()

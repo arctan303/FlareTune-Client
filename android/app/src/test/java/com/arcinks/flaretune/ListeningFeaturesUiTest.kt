@@ -46,12 +46,19 @@ class ListeningFeaturesUiTest {
     private fun fixture(destination: MainDestination = MainDestination.LIBRARY) = ClientUiState(
         screen = ClientScreen.LIBRARY, instanceUrl = "https://music.example", username = "listener", accountName = "Listener",
         destination = destination, songs = songs.filter { it.canPlay }, albums = listOf(album), searchAlbums = listOf(album), artists = listOf(artist),
+        homeLibrarySongs = songs.filter { it.canPlay },
         playlists = listOf(favorites, regular), playlistShelf = PlaylistShelf(4, items = listOf(ShelfItem(favorites.id), ShelfItem(regular.id))),
         favoriteSongIds = setOf(songs.first().id), favoriteSongs = listOf(songs.first()),
         playHistory = listOf(songs.first()), playHistoryPlayedAt = mapOf(songs.first().id to 1_700_000_000_000L),
         playback = PlaybackSnapshot(songs.first(), listOf(songs.first(), songs.last()), 0, true, positionMs = 30_000, durationMs = 180_000),
     )
     private lateinit var controller: FeatureActions
+
+    @Composable
+    private fun ObserveHomeFeedComposition(state: HomeFeedUiState, onCompose: (HomeFeedUiState) -> Unit) {
+        SideEffect { onCompose(state) }
+    }
+
     private fun render(
         initial: ClientUiState = fixture(),
         largeText: Boolean = false,
@@ -292,6 +299,8 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("playlist_more_commute").performClick()
         rule.onNodeWithTag("playlist_menu_add").performClick()
         rule.onNodeWithTag("playlist_song_picker_query").performTextInput("light")
+        rule.runOnIdle { assertEquals("", controller.pickerQuery) }
+        rule.onNodeWithTag("playlist_song_picker_query").performImeAction()
         rule.onNodeWithTag("picker_song_first").performClick()
         rule.onNodeWithTag("picker_song_last").performClick()
         rule.onNodeWithTag("playlist_picker_submit").performClick()
@@ -671,12 +680,12 @@ class ListeningFeaturesUiTest {
             favoriteSongs = listOf(queue[1]),
             continueListeningSongs = listOf(songs.first()),
         ))
-        rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_continue_song_first"))
+        rule.onNodeWithTag("home_continue_song_first").performScrollTo()
         rule.onNodeWithTag("home_continue_song_queued-0").assertDoesNotExist()
         rule.onNodeWithTag("home_continue_song_queued-1").assertDoesNotExist()
         rule.onNodeWithTag("home_continue_song_first").performClick()
         rule.runOnIdle { assertEquals(songs.first().id, controller.state.value.playback.current?.id) }
-        rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_featured_cards"))
+        rule.onNodeWithTag("home_featured_cards").performScrollTo()
         rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
         rule.onNodeWithTag("home_history").performClick()
         rule.onNodeWithTag("history_song_first").assertExists()
@@ -760,7 +769,7 @@ class ListeningFeaturesUiTest {
             fixture(MainDestination.HOME).copy(
                 latestFavoriteCoverUrl = "https://fixture.invalid/cover/latest-fav.jpg",
                 continueListeningSongs = sampleSongs,
-                songs = sampleSongs,
+                homeLibrarySongs = sampleSongs,
             ),
         )
         val favBounds = rule.onNodeWithTag("home_favorites").fetchSemanticsNode().boundsInRoot
@@ -786,9 +795,9 @@ class ListeningFeaturesUiTest {
                 kotlin.math.abs(miniCoverBounds.bottom - miniBounds.bottom) <= 1f,
         )
         rule.onNodeWithTag("favorite_heart_cover").assertDoesNotExist()
-        rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_continue_song_song-0"))
+        rule.onNodeWithTag("home_continue_song_song-0").performScrollTo()
         val continueCardBounds = rule.onNodeWithTag("home_continue_song_song-0").fetchSemanticsNode().boundsInRoot
-        rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_song_song-3"))
+        rule.onNodeWithTag("home_song_song-3").performScrollTo()
         rule.onNodeWithTag("home_feed").performTouchInput { swipeUp() }
         rule.waitForIdle()
         val rootWidth = rule.onNodeWithTag("home_page").fetchSemanticsNode().boundsInRoot.width
@@ -810,6 +819,26 @@ class ListeningFeaturesUiTest {
         assertTrue("Column width (~2/5 of screen) should be 0.35..0.44, was $colWidthFraction", colWidthFraction in 0.35f..0.44f)
         val col3VisibleFraction = (rootWidth - col3Row0.left) / rootWidth
         assertTrue("Column 3 should peek ~1/5 of screen (0.14..0.24), was $col3VisibleFraction", col3VisibleFraction in 0.14f..0.24f)
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w1070dp-h790dp-mdpi")
+    fun continuingShelfKeepsCurrentPageWhenStartupSnapshotChanges() {
+        val initial = (0 until 18).map { index ->
+            songs.first().copy(id = "continue-$index", title = "Continue $index")
+        }
+        render(fixture(MainDestination.HOME).copy(continueListeningSongs = initial, homeListeningSnapshotRevision = 1))
+        val secondPage = "home_continue_dot_1"
+        rule.onNodeWithTag(secondPage).performScrollTo()
+        rule.onNodeWithTag(secondPage).performClick().assertIsSelected()
+
+        rule.runOnIdle {
+            val replacement = initial.first().copy(id = "continue-replacement", title = "Refreshed first track")
+            controller.state.value = controller.state.value.copy(
+                continueListeningSongs = listOf(replacement) + initial.drop(1),
+                homeListeningSnapshotRevision = 2,
+            )
+        }
+        rule.onNodeWithTag(secondPage).assertIsSelected()
     }
 
     @Test @Config(qualifiers = "zh-rCN-w412dp-h915dp-mdpi")
@@ -845,14 +874,14 @@ class ListeningFeaturesUiTest {
 
         rule.onNodeWithTag("home_filter_all").assertDoesNotExist()
         rule.onNodeWithTag("home_filter_continue").assertDoesNotExist()
-        rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_discovery"))
+        rule.onNodeWithTag("home_discovery").performScrollTo()
         rule.onNodeWithTag("home_discovery").assertIsDisplayed()
         rule.onNodeWithTag("nav_home").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("home_favorites").assertIsDisplayed()
     }
 
-    @Test fun continueListeningOpensArtistAndAlbumByTheirOriginalIds() {
+    @Test fun continueListeningOpensTheOriginalArtistAndOmitsTheRelatedAlbum() {
         val externalArtistId = "art_youtube_slow_hours"
         val externalAlbumId = "alb_youtube_blue_hour"
         val track = songs.first().copy(source = "youtube", artistId = externalArtistId, albumId = externalAlbumId)
@@ -863,19 +892,40 @@ class ListeningFeaturesUiTest {
 
         val artistTag = "home_continue_artist_$externalArtistId"
         rule.onNodeWithTag("home_continue_shelf").performScrollToNode(hasTestTag(artistTag))
+        rule.onNodeWithTag("home_continue_song_${track.id}").assertIsDisplayed()
+        rule.onNodeWithTag("home_continue_playlist_${regular.id}").assertIsDisplayed()
+        rule.onNodeWithTag("home_continue_album_$externalAlbumId").assertDoesNotExist()
         rule.onNodeWithTag(artistTag).assertIsDisplayed().performClick()
         rule.runOnIdle {
             assertEquals(externalArtistId, controller.state.value.selectedArtist?.id)
             assertEquals("youtube", controller.state.value.selectedArtist?.source)
-            controller.state.value = controller.state.value.copy(selectedArtist = null)
         }
+    }
 
-        val albumTag = "home_continue_album_$externalAlbumId"
-        rule.onNodeWithTag("home_continue_shelf").performScrollToNode(hasTestTag(albumTag))
-        rule.onNodeWithTag(albumTag).assertIsDisplayed().performClick()
+    @Test fun homeProjectionSkipsUnrelatedSnapshotsButUpdatesVisiblePlayback() {
+        val source = mutableStateOf(fixture(MainDestination.HOME))
+        val compositions = mutableListOf<HomeFeedUiState>()
+        val onCompose: (HomeFeedUiState) -> Unit = { compositions += it }
+        rule.setContent { ObserveHomeFeedComposition(rememberHomeFeedUiState(source.value), onCompose) }
+
         rule.runOnIdle {
-            assertEquals(externalAlbumId, controller.state.value.selectedAlbum?.id)
-            assertEquals("youtube", controller.state.value.selectedAlbum?.source)
+            assertEquals(1, compositions.size)
+            val original = source.value
+            source.value = original.copy(
+                playback = original.playback.copy(positionMs = original.playback.positionMs + 1_000),
+                lyricState = LyricState(songId = "updated-lyric"),
+                selectedAlbum = album,
+                query = "unrelated search",
+            )
+        }
+        rule.runOnIdle {
+            assertEquals(1, compositions.size)
+            val original = source.value
+            source.value = original.copy(playback = original.playback.copy(playing = false))
+        }
+        rule.runOnIdle {
+            assertEquals(2, compositions.size)
+            assertFalse(compositions.last().playing)
         }
     }
 
@@ -926,16 +976,21 @@ class ListeningFeaturesUiTest {
     }
 
     @Test
-    fun searchDebouncePreservesTrailingSpaceWhileTypingAndSyncsExternalReset() {
+    fun searchDraftPreservesTrailingSpaceAndOnlySubmitsFromTheKeyboardOrButton() {
         render(fixture(MainDestination.SEARCH))
         rule.onNodeWithTag("search_field").performTextInput("rain ")
         rule.mainClock.advanceTimeBy(450)
         rule.waitForIdle()
-        rule.runOnIdle { assertEquals("rain", controller.query) }
+        rule.runOnIdle { assertEquals("", controller.query) }
         rule.onNodeWithTag("search_field").assert(hasText("rain "))
+        rule.onNodeWithTag("search_field").performImeAction()
+        rule.runOnIdle { assertEquals("rain", controller.query) }
         rule.runOnIdle { controller.search("") }
         rule.waitForIdle()
         rule.onNodeWithTag("search_field").assert(hasText(""))
+        rule.onNodeWithTag("search_field").performTextInput("blue")
+        rule.onNodeWithTag("search_submit").performClick()
+        rule.runOnIdle { assertEquals("blue", controller.query) }
     }
 
     @Test @Config(qualifiers = "zh-rCN-w412dp-h915dp-mdpi")
@@ -949,7 +1004,7 @@ class ListeningFeaturesUiTest {
                 discoverySongs = emptyList(),
                 discoveryLoading = false,
                 discoveryNotice = null,
-                songs = sampleSongs,
+                homeLibrarySongs = sampleSongs,
             ),
         )
         rule.onNodeWithTag("home_filter_discovery").assertDoesNotExist()
@@ -958,7 +1013,7 @@ class ListeningFeaturesUiTest {
             swipeDown(startY = height * 0.20f, endY = height * 0.80f, durationMillis = 500)
         }
         rule.runOnIdle { assertEquals(1, controller.homeRefreshCalls) }
-        rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_song_song-0"))
+        rule.onNodeWithTag("home_song_song-0").performScrollTo()
         rule.onNodeWithTag("home_song_song-0").assertIsDisplayed()
     }
 
@@ -995,7 +1050,7 @@ class ListeningFeaturesUiTest {
             ),
         )
         // 1. Home "From your library": clicking single song uses playSingleAsNext; Play All replaces queue.
-        rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_library_play_all"))
+        rule.onNodeWithTag("home_library_play_all").performScrollTo()
         rule.onNodeWithTag("home_song_last").performClick()
         rule.runOnIdle {
             assertEquals("last", controller.insertedNext?.id)

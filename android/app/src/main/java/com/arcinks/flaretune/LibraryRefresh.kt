@@ -39,6 +39,10 @@ internal class LibraryRefresh {
         }.also { jobs += section to it }
     }
 
+    fun joinExisting(section: LibraryRefreshSection, job: Job) {
+        if (jobs.none { it.second === job }) jobs += section to job
+    }
+
     suspend fun awaitLoads() {
         // Refreshing the playlist summaries can launch a dependent favorites load.
         while (joined < jobs.size) {

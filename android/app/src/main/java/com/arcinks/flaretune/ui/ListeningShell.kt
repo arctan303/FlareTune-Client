@@ -13,6 +13,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.expandHorizontally
@@ -65,6 +66,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,6 +80,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.referentialEqualityPolicy
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -225,12 +228,15 @@ internal fun ListeningShell(
     }
 
     val dockMultiSelectHost = remember { DockMultiSelectHost() }
-
-    CompositionLocalProvider(
-        LocalOpenAccountDrawer provides {
+    val openAccountDrawer: () -> Unit = remember {
+        {
             pendingDrawerTarget = null
             drawerOpen = true
-        },
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalOpenAccountDrawer provides openAccountDrawer,
         LocalAccountImageLoader provides imageLoader,
         LocalListeningInteractions provides updatedInteractions,
         LocalDockMultiSelectHost provides dockMultiSelectHost,
@@ -594,20 +600,30 @@ internal fun ListeningShell(
                                 .background(pageBackground),
                         ) {
                             when (tab) {
-                                MainDestination.HOME -> HomeScreen(
-                                    state = state,
-                                    actions = actions,
-                                    loader = imageLoader,
-                                    openHistory = {
-                                        historyTabIndex = 0
-                                        historyOpen = true
-                                    },
-                                    openQueue = openQueue,
-                                    openAllSongs = { homeSubpage = HomeSubpage.ALL_SONGS },
-                                    topInset = topInset,
-                                    bottomInset = contentBottomInset,
-                                    scrollToTopNonce = homeScrollNonce,
-                                )
+                                MainDestination.HOME -> {
+                                    val openHomeHistory: () -> Unit = remember {
+                                        {
+                                            historyTabIndex = 0
+                                            historyOpen = true
+                                        }
+                                    }
+                                    val openHomeSongs: () -> Unit = remember(actions) {
+                                        { actions.prepareSongCatalog(); homeSubpage = HomeSubpage.ALL_SONGS }
+                                    }
+                                    val latestOpenQueue by rememberUpdatedState(openQueue)
+                                    val openHomeQueue: () -> Unit = remember { { latestOpenQueue() } }
+                                    HomeScreen(
+                                        state = rememberHomeFeedUiState(state),
+                                        actions = actions,
+                                        loader = imageLoader,
+                                        openHistory = openHomeHistory,
+                                        openQueue = openHomeQueue,
+                                        openAllSongs = openHomeSongs,
+                                        topInset = topInset,
+                                        bottomInset = contentBottomInset,
+                                        scrollToTopNonce = homeScrollNonce,
+                                    )
+                                }
                                 MainDestination.DISCOVER -> DiscoverScreen(
                                     state = state,
                                     actions = actions,
@@ -792,6 +808,7 @@ internal fun ListeningShell(
                         .padding(horizontal = FlareTokens.FloatingDockHorizontalPadding, vertical = 10.dp),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
+                    val coldRevealFinished = LocalColdHomeRevealFinished.current
                     val wideDockTotalWidth = ((shellMaxWidth - 40.dp) * 0.86f).coerceIn(760.dp, 1020.dp)
                     val wideDockGap = 12.dp
                     val wideNavWithMiniWidth = ((wideDockTotalWidth - wideDockGap) * 0.58f).coerceIn(440.dp, 580.dp)
@@ -802,7 +819,7 @@ internal fun ListeningShell(
                     }
                     val wideNavWidth by animateDpAsState(
                         targetValue = wideNavTargetWidth,
-                        animationSpec = FlareMotion.standardTween(),
+                        animationSpec = if (coldRevealFinished) FlareMotion.gentleSpring() else snap(),
                         label = "wide_nav_width",
                     )
                     val wideMiniWidth = (wideDockTotalWidth - wideDockGap - wideNavWithMiniWidth).coerceIn(308.dp, 428.dp)
@@ -830,7 +847,11 @@ internal fun ListeningShell(
                         AnimatedVisibility(
                             visible = state.playback.current != null,
                             enter = fadeIn(FlareMotion.standardTween()) +
-                                expandHorizontally(FlareMotion.standardTween(), expandFrom = Alignment.Start),
+                                if (coldRevealFinished) {
+                                    expandHorizontally(FlareMotion.gentleSpring(), expandFrom = Alignment.Start)
+                                } else {
+                                    slideInHorizontally(FlareMotion.standardTween()) { it / 12 }
+                                },
                             exit = fadeOut(FlareMotion.fastTween()) +
                                 shrinkHorizontally(FlareMotion.standardTween(), shrinkTowards = Alignment.Start),
                         ) {
@@ -1212,8 +1233,31 @@ internal fun FrostedHeaderScaffold(
     }
 }
 
+@Immutable
+internal data class AccountAvatarUiState(
+    val accountName: String,
+    val username: String,
+    val instanceUrl: String,
+    val avatarUrl: String?,
+    val libraryRefreshing: Boolean,
+    val busy: Boolean,
+)
+
+internal fun ClientUiState.accountAvatarUiState() = AccountAvatarUiState(
+    accountName = accountName,
+    username = username,
+    instanceUrl = instanceUrl,
+    avatarUrl = avatarUrl,
+    libraryRefreshing = libraryRefreshing,
+    busy = busy,
+)
+
 @Composable
-internal fun AccountAvatar(state: ClientUiState, actions: ClientActions) {
+internal fun AccountAvatar(state: ClientUiState, actions: ClientActions) =
+    AccountAvatar(state.accountAvatarUiState(), actions)
+
+@Composable
+internal fun AccountAvatar(state: AccountAvatarUiState, actions: ClientActions) {
     val openDrawer = LocalOpenAccountDrawer.current
     var expanded by remember { mutableStateOf(false) }
     val label = stringResource(R.string.ft_account)

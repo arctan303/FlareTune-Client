@@ -2,7 +2,6 @@ package com.arcinks.flaretune.ui
 
 import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -244,7 +243,7 @@ internal fun ShellMiniPlayer(
             if (cover == latestCover) targetTone = tone ?: WideMiniPlayerFallbackTone
         }
     }
-    val animatedTone = if (coverTones != null) {
+    if (coverTones != null) {
         LaunchedEffect(currentCover, coverTones) {
             // Keep the previous tone while the new artwork is loading.
             if (currentCover.isBlank() || loader == null) {
@@ -253,9 +252,6 @@ internal fun ShellMiniPlayer(
                 coverTones.get(currentCover)?.let { targetTone = it }
             }
         }
-        animateColorAsState(targetTone, animationSpec = tween(360), label = "pad mini player cover tone")
-    } else {
-        null
     }
     val miniCornerDp = if (wideStyle) 22.dp else 0.dp
     val compactShape = RoundedCornerShape(miniCornerDp)
@@ -264,9 +260,9 @@ internal fun ShellMiniPlayer(
     } else {
         if (dark) Color(0xFF16171B) else Color(0xFFF3F4F7)
     }
-    val surfaceModifier = if (animatedTone != null) {
+    val surfaceModifier = if (wideStyle) {
         Modifier.floatingDockSurface(shape = compactShape, dark = dark, elevation = 14.dp)
-            .wideMiniPlayerBackdrop(animatedTone)
+            .then(rememberWideMiniPlayerBackdrop(targetTone))
     } else {
         Modifier.background(miniSurfaceColor)
     }

@@ -25,6 +25,7 @@ internal class PersistentTransportPlayer(player: Player) : ForwardingSimpleBaseP
     var recovery: PlaybackRecovery? = null
     var crossfade: PlaybackCrossfade? = null
     var focus: PlaybackAudioFocus? = null
+    var localOutputLocked = false
     private var systemMetadataTransform: ((MediaItem?, MediaMetadata, Boolean) -> MediaMetadata)? = null
 
     fun setSystemMetadataTransform(transform: ((MediaItem?, MediaMetadata, Boolean) -> MediaMetadata)?) {
@@ -108,6 +109,7 @@ internal class PersistentTransportPlayer(player: Player) : ForwardingSimpleBaseP
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
+        if (playWhenReady && localOutputLocked) return Futures.immediateVoidFuture()
         if (!playWhenReady) {
             recovery?.cancel()
             crossfade?.invalidate()

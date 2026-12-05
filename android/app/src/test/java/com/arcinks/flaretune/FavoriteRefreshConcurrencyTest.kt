@@ -142,8 +142,7 @@ class FavoriteRefreshConcurrencyTest {
                 AuthSession(Account("second-account", "second", "Second"), "fixture-csrf", false))
             f.connections.nextLogin = second
             f.model.login("https://music.example", "second", "password")
-            f.model.state.first { it.screen == ClientScreen.LIBRARY && it.playbackReady }
-            f.request("playlistsJob").join(); f.request("favoritesJob").join()
+            f.ready()
             assertLatest(f, 1, "other-account")
             f.changes.publish(f.connection, detail(99, "late-old-account")); runCurrent()
             assertLatest(f, 1, "other-account")
@@ -216,6 +215,7 @@ class FavoriteRefreshConcurrencyTest {
         lateinit var observer: Job
         suspend fun ready() {
             model.state.first { it.screen == ClientScreen.LIBRARY && it.playbackReady }
+            request("accountSyncJob").join()
             request("playlistsJob").join(); request("favoritesJob").join()
             broadcasts.clear()
         }

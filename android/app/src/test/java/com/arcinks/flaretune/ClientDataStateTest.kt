@@ -193,6 +193,39 @@ class ClientDataStateTest {
         } finally { fixture.close(); queueScope.cancel() }
     }
 
+    @Test fun savedLegacyQueueKeepsCurrentPositionAndRepeatedTracksWhenOneIdIsUnrecognized() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val queueScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val store = InMemoryPlaybackQueueStore()
+        val legacy = "yt:abcDEF123_4"
+        val canonical = "trk_youtube_abcDEF123_4"
+        val local = "trk_loc_current"
+        store.write(
+            HistoryIdentity("https://music.example", "data-account"),
+            SavedPlaybackQueue(
+                listOf(QueueEntry(legacy, "A"), QueueEntry("unknown:id", "B"), QueueEntry(local, "C"), QueueEntry(legacy, "A")),
+                currentIndex = 3, positionMs = 4500, shuffle = true, repeatMode = 2,
+            ),
+        )
+        val fixture = DataFixture(this, queue = PlaybackQueueRepository(store, queueScope, dispatcher))
+        fixture.api.storedResolveId = { id ->
+            when (id) {
+                legacy -> canonical
+                "unknown:id" -> null
+                else -> id
+            }
+        }
+        try {
+            advanceUntilIdle()
+            val restored = fixture.model.state.value.playback
+            assertEquals(listOf(canonical, local), fixture.api.lastResolveIds)
+            assertEquals(listOf(canonical, local, canonical), restored.queue.map { it.id })
+            assertEquals(2, restored.currentIndex)
+            assertEquals(4500L, restored.positionMs)
+            assertFalse(restored.playing)
+        } finally { fixture.close(); queueScope.cancel() }
+    }
+
     @Test fun savedQueueDropsMissingCurrentTrackAndStartsNearestFollowingTrackAtZero() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val queueScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -325,9 +358,12 @@ class ClientDataStateTest {
         val fixture = DataFixture(this)
         try {
             advanceUntilIdle()
+            fixture.model.navigate(MainDestination.DISCOVER)
+            advanceUntilIdle()
             fixture.model.loadMore()
             advanceUntilIdle()
             assertEquals(50, fixture.api.songRequests.last().second)
+            assertEquals(listOf("all-0", "all-50"), fixture.model.state.value.songs.map { it.id })
             fixture.api.onSongs = { language ->
                 if (language == "zh") fixture.model.selectSongLanguage("ja")
             }
@@ -341,9 +377,11 @@ class ClientDataStateTest {
             assertEquals("en", fixture.model.state.value.albumLanguage)
             assertEquals("ja", fixture.model.state.value.songLanguage)
             assertEquals("en" to 0, fixture.api.albumRequests.last())
+            val readsBeforeReturning = fixture.api.songRequests.size
             fixture.model.selectSongLanguage("all")
             advanceUntilIdle()
-            assertEquals("all" to 0, fixture.api.songRequests.last())
+            assertEquals(listOf("all-0", "all-50"), fixture.model.state.value.songs.map { it.id })
+            assertEquals(readsBeforeReturning, fixture.api.songRequests.size)
         } finally { fixture.close() }
     }
 
@@ -729,6 +767,7 @@ private class DataApi : AccountApi {
     var onPlaylist: (() -> Unit)? = null
     var onPlaylists: (() -> Unit)? = null
     var onResolve: (() -> Unit)? = null
+    var storedResolveId: (String) -> String? = { it }
     var lastResolveIds = emptyList<String>()
     val singleSongIds = mutableListOf<String>()
     val missingIds = mutableSetOf<String>()
@@ -762,6 +801,7 @@ private class DataApi : AccountApi {
             LyricLine("second", timeSeconds = 2.0)), syncMode = "line")
     }
     override fun translateLyrics(resultRef: String): LyricDocument { translationRequests++; return translationDocument ?: LyricDocument() }
+    override fun storedTrackIdForResolve(id: String): String? = storedResolveId(id)
     override fun resolveSongs(ids: List<String>): List<Song> {
         resolveRequests++
         if (ids.any { it.length > 80 }) throw ApiFailure(Failure.REQUEST)

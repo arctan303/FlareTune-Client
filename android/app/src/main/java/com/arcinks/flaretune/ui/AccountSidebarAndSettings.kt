@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Build
@@ -12,6 +13,7 @@ import android.os.Environment
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.text.format.Formatter
+import android.view.WindowManager
 import android.widget.Toast
 import com.arcinks.flaretune.BuildConfig
 import androidx.activity.compose.BackHandler
@@ -84,6 +86,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -101,6 +104,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -120,6 +124,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.createBitmap
+import androidx.core.os.ConfigurationCompat
 import coil.ImageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -881,8 +886,10 @@ private enum class SettingsCategory {
     PROFILE_ACCOUNTS,
     GENERAL,
     PLAYBACK,
+    CONNECTIONS,
     STORAGE,
     ABOUT,
+    SITE,
 }
 
 /**
@@ -902,10 +909,25 @@ internal fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val listeningInteractions = LocalListeningInteractions.current
-    var activeCategory by rememberSaveable { mutableStateOf(if (startInStorage) SettingsCategory.STORAGE else null) }
+    var activeCategory by rememberSaveable(state.navigationIdentity) {
+        mutableStateOf(if (startInStorage) SettingsCategory.STORAGE else null)
+    }
     var pendingRemove by remember { mutableStateOf<SavedAccountSummary?>(null) }
     var editingNickname by remember { mutableStateOf(false) }
+    var changingPassword by remember(state.navigationIdentity) { mutableStateOf(false) }
     var showAvatarViewer by remember { mutableStateOf(false) }
+    var siteAccess by remember(state.navigationIdentity) { mutableStateOf(false) }
+    val settingsActive = LocalSecondaryPageActive.current
+    val browserReturns = rememberSettingsResumeCount()
+    LaunchedEffect(actions, settingsActive, state.navigationIdentity, state.offline.connected, browserReturns) {
+        if (!settingsActive) return@LaunchedEffect
+        siteAccess = state.offline.connected && connectedSettingResult { actions.canManageSiteSettings() }.getOrDefault(false)
+        if (!siteAccess && activeCategory == SettingsCategory.SITE) activeCategory = null
+    }
+    val hideSite = {
+        siteAccess = false
+        if (activeCategory == SettingsCategory.SITE) activeCategory = null
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -931,6 +953,7 @@ internal fun SettingsScreen(
             enabled = LocalSecondaryPageActive.current && !splitPane &&
                 activeCategory != null &&
                 !editingNickname &&
+                !changingPassword &&
                 !showAvatarViewer &&
                 pendingRemove == null &&
                 !state.appUpdate.dialogVisible,
@@ -946,8 +969,10 @@ internal fun SettingsScreen(
                 SettingsCategory.PROFILE_ACCOUNTS -> stringResource(R.string.ft_settings_section_accounts)
                 SettingsCategory.GENERAL -> stringResource(R.string.ft_settings_section_general)
                 SettingsCategory.PLAYBACK -> stringResource(R.string.ft_settings_section_playback)
+                SettingsCategory.CONNECTIONS -> stringResource(R.string.ft_settings_section_connections)
                 SettingsCategory.STORAGE -> stringResource(R.string.ft_settings_section_storage)
                 SettingsCategory.ABOUT -> stringResource(R.string.ft_settings_section_about)
+                SettingsCategory.SITE -> stringResource(R.string.ft_settings_section_site)
             }
         }
 
@@ -1018,6 +1043,7 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         selectedCategory = effectiveDetailCategory,
                                         showChevrons = false,
+                                        siteAccess = siteAccess,
                                         onSelectCategory = { activeCategory = it },
                                     )
                                 }
@@ -1066,6 +1092,9 @@ internal fun SettingsScreen(
                                                     editingNickname = true
                                                 },
                                                 onPendingRemove = { pendingRemove = it },
+                                                onChangePassword = { changingPassword = true },
+                                                siteAccess = siteAccess,
+                                                onSiteAccessDenied = hideSite,
                                             )
                                         }
                                     }
@@ -1105,6 +1134,7 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         selectedCategory = null,
                                         showChevrons = true,
+                                        siteAccess = siteAccess,
                                         onSelectCategory = { activeCategory = it },
                                     )
                                 } else {
@@ -1123,6 +1153,9 @@ internal fun SettingsScreen(
                                             editingNickname = true
                                         },
                                         onPendingRemove = { pendingRemove = it },
+                                        onChangePassword = { changingPassword = true },
+                                        siteAccess = siteAccess,
+                                        onSiteAccessDenied = hideSite,
                                     )
                                 }
                             }
@@ -1135,6 +1168,9 @@ internal fun SettingsScreen(
 
     pendingRemove?.let { target ->
         RemoveSavedAccountDialog(target, actions) { pendingRemove = null }
+    }
+    if (changingPassword) {
+        ChangeOwnPasswordDialog(state, actions) { changingPassword = false }
     }
 
     if (editingNickname) {
@@ -1175,7 +1211,6 @@ internal fun SettingsScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun EditNicknameDialog(
     initialValue: String,
@@ -1183,13 +1218,7 @@ private fun EditNicknameDialog(
     onSave: (String) -> Unit,
 ) {
     var draft by remember(initialValue) { mutableStateOf(initialValue) }
-    // Bound dialog width via BasicAlertDialog instead of AlertDialog's text-slot measurement
-    // so OutlinedTextField layout does not trigger repeated intrinsic remeasurement passes.
-    BasicAlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 24.dp),
-    ) {
+    FlareDialog(onDismissRequest = onDismiss) { dismiss ->
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1211,7 +1240,7 @@ private fun EditNicknameDialog(
                     label = { Text(stringResource(R.string.ft_profile_nickname_label)) },
                     supportingText = { Text(stringResource(R.string.ft_profile_nickname_hint)) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { onSave(draft.trim()) }),
+                    keyboardActions = KeyboardActions(onDone = { dismiss { onSave(draft.trim()) } }),
                     modifier = Modifier.fillMaxWidth().testTag("edit_nickname_input"),
                 )
                 Row(
@@ -1219,13 +1248,13 @@ private fun EditNicknameDialog(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     TextButton(
-                        onClick = onDismiss,
+                        onClick = { dismiss(onDismiss) },
                         modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(stringResource(R.string.ft_cancel))
                     }
                     TextButton(
-                        onClick = { onSave(draft.trim()) },
+                        onClick = { dismiss { onSave(draft.trim()) } },
                         modifier = Modifier.heightIn(min = 48.dp).testTag("edit_nickname_confirm"),
                     ) {
                         Text(stringResource(R.string.ft_library_save))
@@ -1284,12 +1313,10 @@ private fun AppUpdateDialog(
     val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val currentVersion = state.currentVersion.ifBlank { fallbackVersionName }
+    val language = ConfigurationCompat.getLocales(LocalConfiguration.current)[0]?.language
+    val releaseNotes = remember(release.body, language) { release.notesFor(language) }
 
-    BasicAlertDialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 24.dp),
-    ) {
+    FlareDialog(onDismissRequest = onDismiss) { dismissDialog ->
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1456,7 +1483,7 @@ private fun AppUpdateDialog(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = release.body.ifBlank { stringResource(R.string.ft_update_notes_empty) },
+                            text = releaseNotes.ifBlank { stringResource(R.string.ft_update_notes_empty) },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.testTag("app_update_notes"),
@@ -1525,7 +1552,7 @@ private fun AppUpdateDialog(
                             Spacer(Modifier.width(1.dp))
                         }
                         TextButton(
-                            onClick = onDismiss,
+                            onClick = { dismissDialog(onDismiss) },
                             modifier = Modifier.testTag("app_update_dismiss_button"),
                         ) {
                             Text(
@@ -1578,6 +1605,20 @@ private fun AvatarViewerDialog(
         onDismissRequest = dismissAnimated,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        val dialogView = androidx.compose.ui.platform.LocalView.current
+        SideEffect {
+            (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.apply {
+                clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                setDimAmount(0f)
+                setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+                if (attributes.width != WindowManager.LayoutParams.MATCH_PARENT ||
+                    attributes.height != WindowManager.LayoutParams.MATCH_PARENT
+                ) {
+                    setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+                }
+                setWindowAnimations(0)
+            }
+        }
         Box(
             Modifier
                 .fillMaxSize()
@@ -1786,6 +1827,7 @@ private fun SettingsDirectoryPane(
     actions: ClientActions,
     selectedCategory: SettingsCategory?,
     showChevrons: Boolean,
+    siteAccess: Boolean,
     onSelectCategory: (SettingsCategory) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
@@ -1814,6 +1856,14 @@ private fun SettingsDirectoryPane(
             onClick = { onSelectCategory(SettingsCategory.PLAYBACK) },
         )
         SettingsCategoryRow(
+            icon = ClientIcons.VolumeHigh,
+            title = stringResource(R.string.ft_settings_section_connections),
+            selected = selectedCategory == SettingsCategory.CONNECTIONS,
+            showChevron = showChevrons,
+            tag = "settings_category_connections",
+            onClick = { onSelectCategory(SettingsCategory.CONNECTIONS) },
+        )
+        SettingsCategoryRow(
             icon = ClientIcons.Trash,
             title = stringResource(R.string.ft_settings_section_storage),
             selected = selectedCategory == SettingsCategory.STORAGE,
@@ -1829,6 +1879,16 @@ private fun SettingsDirectoryPane(
             tag = "settings_category_about",
             onClick = { onSelectCategory(SettingsCategory.ABOUT) },
         )
+        if (siteAccess) {
+            SettingsCategoryRow(
+                icon = ClientIcons.Globe,
+                title = stringResource(R.string.ft_settings_section_site),
+                selected = selectedCategory == SettingsCategory.SITE,
+                showChevron = showChevrons,
+                tag = "settings_category_site",
+                onClick = { onSelectCategory(SettingsCategory.SITE) },
+            )
+        }
 
         if (selectedCategory == null) {
             state.profileNotice?.let { notice ->
@@ -1864,6 +1924,9 @@ private fun SettingsDetailPane(
     onShowAvatarViewer: () -> Unit,
     onEditNickname: () -> Unit,
     onPendingRemove: (SavedAccountSummary) -> Unit,
+    onChangePassword: () -> Unit,
+    siteAccess: Boolean,
+    onSiteAccessDenied: () -> Unit,
 ) {
     val activeDisplayName = state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
     val activeMeta = remember(state.username, state.instanceUrl) {
@@ -1940,6 +2003,14 @@ private fun SettingsDetailPane(
                     enabled = !state.profileBusy && !state.busy,
                     tag = "settings_edit_nickname",
                     onClick = onEditNickname,
+                )
+                SettingsDivider()
+                SettingsActionRow(
+                    icon = ClientIcons.Settings,
+                    title = stringResource(R.string.ft_settings_change_password),
+                    enabled = !state.busy && state.offline.connected,
+                    tag = "settings_change_password",
+                    onClick = onChangePassword,
                 )
             }
 
@@ -2116,6 +2187,11 @@ private fun SettingsDetailPane(
                 SettingsDivider()
                 SettingsSleepTimerRow(onClick = onOpenSleepTimer)
             }
+        }
+
+        SettingsCategory.CONNECTIONS -> SpeakerConnectionSettings(state, actions)
+        SettingsCategory.SITE -> if (siteAccess) {
+            SiteOverviewSettings(state, actions, onSiteAccessDenied)
         }
 
         SettingsCategory.STORAGE -> {

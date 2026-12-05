@@ -1,15 +1,26 @@
 package com.arcinks.flaretune.ui
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas as BitmapCanvas
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Shader
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,7 +52,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -70,13 +80,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,6 +101,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -103,6 +120,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -110,21 +129,159 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import androidx.compose.ui.util.lerp
 import coil.ImageLoader
+import coil.request.SuccessResult
+import androidx.core.graphics.drawable.toBitmap
 import com.arcinks.flaretune.R
-import com.arcinks.flaretune.data.PlayedCollectionType
 import com.arcinks.flaretune.model.Album
+import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.preferredArtistCover
 import com.arcinks.flaretune.model.validOpaqueEntityId
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
+
+private const val HOME_QUICK_ART_STAGE = 3
+private const val HOME_WALL_ART_STAGE = 4
+private const val HOME_ARTWORK_WAVE_MS = 90L
+private const val HOME_WALL_WIDTH = 512
+private const val HOME_WALL_HEIGHT = 158
+
+@Immutable
+internal data class HomeFeedUiState(
+    val account: AccountAvatarUiState,
+    val songs: List<Song>,
+    val loading: Boolean,
+    val catalogNotice: ClientNotice?,
+    val discovery: HomeDiscoveryUiState,
+    val continueSongs: List<Song>,
+    val continueItems: List<ContinueListeningCardItem>,
+    val continueArtistCovers: Map<String, String>,
+    val continueLoading: Boolean,
+    val refreshing: Boolean,
+    val refreshNotice: ClientNotice?,
+    val favoritePlaylist: PlaylistSummary?,
+    val favoriteCount: Int,
+    val favoriteCovers: List<String>,
+    val fallbackCover: String?,
+    val historyTitle: String?,
+    val historyCovers: List<String>,
+    val queueTitle: String?,
+    val queueSize: Int,
+    val queueCovers: List<String>,
+    val statsTitle: String?,
+    val totalPlays: Long,
+    val statsCovers: List<String>,
+    val currentSongId: String?,
+    val playing: Boolean,
+    val buffering: Boolean,
+)
+
+@Immutable
+internal data class HomeDiscoveryUiState(
+    val songs: List<Song>,
+    val loading: Boolean,
+    val showSkeleton: Boolean,
+    val notice: ClientNotice?,
+) {
+    val visible: Boolean get() = songs.isNotEmpty() || showSkeleton || notice != null
+}
+
+@Composable
+internal fun rememberHomeFeedUiState(state: ClientUiState): HomeFeedUiState {
+    val songs = state.homeLibrarySongs
+    val loading = state.homeLibraryLoading || (songs.isEmpty() && state.homeHydrating)
+    val favoritePlaylist = remember(state.playlists) { state.playlists.firstOrNull { it.kind == "favorite" } }
+    val fallbackCovers = remember(songs) {
+        songs.asSequence().mapNotNull { it.coverUrl.cleanCoverUrl() }.distinct().take(8).toList()
+    }
+    val favoriteCovers = remember(state.latestFavoriteCoverUrl, favoritePlaylist, state.favoriteSongs, fallbackCovers) {
+        (sequenceOf(state.latestFavoriteCoverUrl, favoritePlaylist?.customCoverUrl) +
+            favoritePlaylist?.previewCovers.orEmpty().asSequence() +
+            state.favoriteSongs.asSequence().map { it.coverUrl } +
+            fallbackCovers.asSequence())
+            .mapNotNull { it.cleanCoverUrl() }.distinct().take(8).toList()
+    }
+    val historySong = state.homeHistoryPreviewSong ?: state.playHistory.firstOrNull()
+    val historyCovers = remember(state.navigationIdentity, historySong, state.homeListeningSnapshotRevision) {
+        (sequenceOf(historySong?.coverUrl) + state.playHistory.asSequence().map { it.coverUrl })
+            .mapNotNull { it.cleanCoverUrl() }.distinct().take(4).toList()
+    }
+    val queue = state.playback.queue
+    val currentSong = state.playback.current
+    val queueCover = (currentSong ?: queue.firstOrNull())?.coverUrl
+    val queueCovers = remember(queueCover, queue) {
+        (sequenceOf(queueCover) + queue.asSequence().map { it.coverUrl })
+            .mapNotNull { it.cleanCoverUrl() }.distinct().take(4).toList()
+    }
+    val previewStats = state.homePlayStats ?: state.playStats
+    val topPlayed = previewStats?.songs?.firstOrNull()?.song
+    val statsCovers = remember(previewStats) {
+        previewStats?.songs.orEmpty().asSequence().mapNotNull { it.song.coverUrl.cleanCoverUrl() }
+            .distinct().take(4).toList()
+    }
+    // A successful refresh replaces the snapshot. Other reference data can enrich its artwork
+    // without rebuilding its cards or taking the reader back to the first page.
+    val continueItems = remember(state.navigationIdentity, state.homeListeningSnapshotRevision, state.continueListeningSongs, state.artistLinks) {
+        buildContinueListeningCardItems(state)
+    }
+    val artistCovers = rememberArtistCoversById(state)
+    val continueArtistCovers = remember(continueItems, artistCovers) {
+        continueItems.filterIsInstance<ContinueListeningCardItem.ArtistCard>().mapNotNull { item ->
+            val id = item.artist.id ?: return@mapNotNull null
+            artistCovers[id]?.let { id to it }
+        }.toMap()
+    }
+    val projection = HomeFeedUiState(
+        account = state.accountAvatarUiState(),
+        songs = songs,
+        loading = loading,
+        catalogNotice = state.homeLibraryNotice.browseNotice(),
+        discovery = HomeDiscoveryUiState(
+            songs = state.discoverySongs,
+            loading = state.discoveryLoading,
+            showSkeleton = state.discoverySongs.isEmpty() && (state.discoveryLoading || state.homeHydrating),
+            notice = state.discoveryNotice.browseNotice(),
+        ),
+        continueSongs = state.continueListeningSongs,
+        continueItems = continueItems,
+        continueArtistCovers = continueArtistCovers,
+        continueLoading = continueItems.isEmpty() &&
+            (state.statsLoading || state.favoritesLoading || state.homeRefreshing || state.homeHydrating),
+        refreshing = state.homeRefreshing,
+        refreshNotice = state.homeRefreshNotice.browseNotice(),
+        favoritePlaylist = favoritePlaylist,
+        favoriteCount = state.favoriteSongs.size.takeIf { it > 0 } ?: favoritePlaylist?.songCount ?: 0,
+        favoriteCovers = favoriteCovers,
+        fallbackCover = fallbackCovers.firstOrNull(),
+        historyTitle = historySong?.title,
+        historyCovers = historyCovers,
+        queueTitle = currentSong?.title,
+        queueSize = queue.size,
+        queueCovers = queueCovers,
+        statsTitle = topPlayed?.title,
+        totalPlays = previewStats?.totalPlays ?: 0L,
+        statsCovers = statsCovers,
+        currentSongId = currentSong?.id,
+        playing = state.playback.playing,
+        buffering = state.playback.buffering,
+    )
+    return remember(projection) { projection }
+}
+
+private fun String?.cleanCoverUrl(): String? = this?.trim()?.takeIf(String::isNotEmpty)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun HomeScreen(
-    state: ClientUiState,
+    state: HomeFeedUiState,
     actions: ClientActions,
     loader: ImageLoader?,
     openHistory: () -> Unit,
@@ -135,13 +292,26 @@ internal fun HomeScreen(
     scrollToTopNonce: Int = 0,
 ) {
     val listeningInteractions = LocalListeningInteractions.current
+    val revealFinished = LocalColdHomeRevealFinished.current
+    val context = LocalContext.current
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
+    var artworkStage by remember { mutableIntStateOf(if (revealFinished) HOME_WALL_ART_STAGE else 0) }
+    LaunchedEffect(revealFinished) {
+        if (!revealFinished || artworkStage == HOME_WALL_ART_STAGE) return@LaunchedEffect
+        // Submit one visible row at a time, then mount the decorative collage separately.
+        for (wave in 1..HOME_WALL_ART_STAGE) {
+            if (wave > 1) delay(HOME_ARTWORK_WAVE_MS)
+            withFrameNanos { }
+            artworkStage = wave
+        }
+    }
     val scrollState = rememberScrollState()
+    val photoWall = remember(loader, state.account.instanceUrl, state.account.username) { HomePhotoWallCache() }
     val pullState = rememberPullToRefreshState()
     val scope = rememberCoroutineScope()
-    val homeSongs = state.homeLibrarySongs.ifEmpty { state.songs }
-    val homeLoading = state.homeLibraryLoading || (state.loading && homeSongs.isEmpty())
-    val catalogNotice = state.notice.browseNotice()
-    val hasDiscoverySection = state.discoverySongs.isNotEmpty() || state.discoveryLoading || state.discoveryNotice.browseNotice() != null
+    val homeSongs = state.songs
+    val homeLoading = state.loading
+    val catalogNotice = state.catalogNotice
 
     LaunchedEffect(scrollToTopNonce) {
         if (scrollToTopNonce > 0) scrollState.animateScrollTo(0)
@@ -165,7 +335,7 @@ internal fun HomeScreen(
             maxWidth >= 600.dp -> (quickCardWidth * 0.58f).coerceIn(174.dp, 208.dp)
             else -> (quickCardWidth * 0.54f).coerceIn(176.dp, 204.dp)
         }
-        val favoritePlaylist = state.playlists.firstOrNull { it.kind == "favorite" }
+        val favoritePlaylist = state.favoritePlaylist
         val toFavorites = remember(actions, favoritePlaylist) {
             {
                 actions.navigate(MainDestination.LIBRARY)
@@ -176,27 +346,100 @@ internal fun HomeScreen(
                 }
             }
         }
-        // Keep the mixed shelf stable while live history, favorites and search results change.
-        val continueListeningItems = remember(state.navigationIdentity, state.homeListeningSnapshotRevision, state.continueListeningSongs, state.artistLinks) {
-            buildContinueListeningCardItems(state)
+        val continueListeningItems = state.continueItems
+        val continueLoading = state.continueLoading
+        val hasContinueSection = continueListeningItems.isNotEmpty() || continueLoading
+        val favoriteCount = state.favoriteCount
+        val favoriteSubtitle = if (favoriteCount > 0) {
+            pluralStringResource(R.plurals.ft_track_count, favoriteCount, favoriteCount)
+        } else {
+            stringResource(R.string.ft_favorites)
         }
-        val continueArtistCovers = rememberArtistCoversById(state)
+        val queueSubtitle = state.queueTitle
+            ?: if (state.queueSize > 0) {
+                pluralStringResource(R.plurals.ft_track_count, state.queueSize, state.queueSize)
+            } else {
+                stringResource(R.string.ft_queue_empty)
+            }
+        val statsSubtitle = state.statsTitle ?: if (state.totalPlays > 0L) {
+            pluralStringResource(R.plurals.ft_listening_play_count, state.totalPlays.toInt(), state.totalPlays.toInt())
+        } else {
+            stringResource(R.string.ft_listening_empty_stats)
+        }
+        val openStatistics: () -> Unit = remember(listeningInteractions) {
+            { listeningInteractions?.statistics?.invoke() }
+        }
+
+        // Order: 1. Favorites -> 2. Queue -> 3. History -> 4. Stats
+        val heroCardSpecs = listOf(
+            HomeHeroCardSpec(
+                key = "card-favorites",
+                tag = "home_favorites",
+                title = stringResource(R.string.ft_liked_songs),
+                subtitle = favoriteSubtitle,
+                icon = ClientIcons.StarFilled,
+                accentColor = Color(0xFFEF3150),
+                coverUrls = state.favoriteCovers,
+                backdropCoverUrl = state.favoriteCovers.firstOrNull(),
+                showFavoriteStarCover = true,
+                onClick = toFavorites,
+                quickActionIcon = ClientIcons.Play,
+                quickActionDescription = stringResource(R.string.ft_play_favorites),
+                quickActionTag = "home_favorites_play",
+                onQuickAction = actions::playFavorites,
+                quickActionContainerColor = Color.White,
+                quickActionContentColor = Color(0xFFEF3150),
+            ),
+            HomeHeroCardSpec(
+                key = "card-queue",
+                tag = "home_queue_card",
+                title = stringResource(R.string.ft_queue),
+                subtitle = queueSubtitle,
+                icon = ClientIcons.Queue,
+                accentColor = Color(0xFF14B8A6),
+                coverUrls = state.queueCovers,
+                backdropCoverUrl = state.queueCovers.firstOrNull() ?: state.fallbackCover,
+                onClick = openQueue,
+            ),
+            HomeHeroCardSpec(
+                key = "card-history",
+                tag = "home_history",
+                title = stringResource(R.string.ft_play_history),
+                subtitle = state.historyTitle ?: stringResource(R.string.ft_continue_listening),
+                icon = ClientIcons.History,
+                accentColor = Color(0xFF38BDF8),
+                coverUrls = state.historyCovers,
+                backdropCoverUrl = state.historyCovers.firstOrNull() ?: state.fallbackCover,
+                onClick = openHistory,
+            ),
+            HomeHeroCardSpec(
+                key = "card-stats",
+                tag = "home_stats_card",
+                title = stringResource(R.string.ft_listening_statistics),
+                subtitle = statsSubtitle,
+                icon = ClientIcons.Stats,
+                accentColor = Color(0xFFA855F7),
+                coverUrls = state.statsCovers,
+                backdropCoverUrl = state.statsCovers.firstOrNull() ?: state.fallbackCover,
+                onClick = openStatistics,
+            ),
+        )
 
         PullToRefreshBox(
-            isRefreshing = state.homeRefreshing,
+            isRefreshing = state.refreshing,
             onRefresh = actions::refreshHome,
             state = pullState,
             modifier = Modifier.fillMaxSize(),
             indicator = {
                 PullToRefreshDefaults.Indicator(
                     state = pullState,
-                    isRefreshing = state.homeRefreshing,
+                    isRefreshing = state.refreshing,
                     modifier = Modifier.align(Alignment.TopCenter).padding(top = topInset),
                 )
             },
         ) {
-            // Home has a fixed number of sections. Keep their compositions mounted while
-            // scrolling vertically, and let each shelf virtualize its horizontal content.
+            // Home has a fixed number of sections. Keep them composed vertically while
+            // each shelf arranges and virtualizes its own horizontal content.
             Column(
                 modifier = Modifier.fillMaxSize()
                     .testTag("home_feed")
@@ -204,125 +447,8 @@ internal fun HomeScreen(
                     .padding(bottom = bottomInset),
             ) {
                 ShellTopHeaderRow(topInset = topInset, modifier = Modifier.padding(bottom = 2.dp)) {
-                    AccountAvatar(state, actions)
+                    AccountAvatar(state.account, actions)
                 }
-
-                val favoriteCount = state.favoriteSongs.size.takeIf { it > 0 } ?: favoritePlaylist?.songCount ?: 0
-                val favoriteSubtitle = if (favoriteCount > 0) {
-                    pluralStringResource(R.plurals.ft_track_count, favoriteCount, favoriteCount)
-                } else {
-                    stringResource(R.string.ft_favorites)
-                }
-                val libraryCoverPool = remember(state.songs) {
-                    state.songs.mapNotNull { it.coverUrl?.trim()?.takeIf(String::isNotEmpty) }
-                        .distinct()
-                        .take(8)
-                }
-                val favoriteCovers = remember(
-                    state.latestFavoriteCoverUrl,
-                    favoritePlaylist?.customCoverUrl,
-                    favoritePlaylist?.previewCovers,
-                    state.favoriteSongs,
-                    libraryCoverPool,
-                ) {
-                    (listOfNotNull(
-                        state.latestFavoriteCoverUrl?.trim()?.takeIf(String::isNotEmpty),
-                        favoritePlaylist?.customCoverUrl?.trim()?.takeIf(String::isNotEmpty),
-                    ) +
-                        favoritePlaylist?.previewCovers.orEmpty().mapNotNull { it.trim().takeIf(String::isNotEmpty) } +
-                        state.favoriteSongs.mapNotNull { it.coverUrl?.trim()?.takeIf(String::isNotEmpty) } +
-                        libraryCoverPool)
-                        .distinct()
-                        .take(8)
-                }
-                val historyCoverSong = state.homeHistoryPreviewSong ?: state.playHistory.firstOrNull()
-                val historyCovers = remember(state.navigationIdentity, historyCoverSong, state.homeListeningSnapshotRevision) {
-                    (listOfNotNull(historyCoverSong?.coverUrl?.trim()?.takeIf(String::isNotEmpty)) +
-                        state.playHistory.mapNotNull { it.coverUrl?.trim()?.takeIf(String::isNotEmpty) })
-                        .distinct()
-                        .take(4)
-                }
-                val queueCoverSong = state.playback.current ?: state.playback.queue.firstOrNull()
-                val queueCovers = remember(queueCoverSong?.coverUrl, state.playback.queue) {
-                    (listOfNotNull(queueCoverSong?.coverUrl?.trim()?.takeIf(String::isNotEmpty)) +
-                        state.playback.queue.mapNotNull { it.coverUrl?.trim()?.takeIf(String::isNotEmpty) })
-                        .distinct()
-                        .take(4)
-                }
-                val queueSubtitle = state.playback.current?.title
-                    ?: if (state.playback.queue.isNotEmpty()) {
-                        pluralStringResource(R.plurals.ft_track_count, state.playback.queue.size, state.playback.queue.size)
-                    } else {
-                        stringResource(R.string.ft_queue_empty)
-                    }
-                val topPlayed = state.playStats?.songs?.firstOrNull()
-                val totalPlays = state.playStats?.totalPlays ?: 0L
-                val statsSubtitle = topPlayed?.song?.title ?: if (totalPlays > 0L) {
-                    pluralStringResource(R.plurals.ft_listening_play_count, totalPlays.toInt(), totalPlays.toInt())
-                } else {
-                    stringResource(R.string.ft_listening_empty_stats)
-                }
-                val statsCovers = remember(topPlayed?.song?.coverUrl, state.playStats) {
-                    (listOfNotNull(topPlayed?.song?.coverUrl?.trim()?.takeIf(String::isNotEmpty)) +
-                        state.playStats?.songs?.mapNotNull { it.song.coverUrl?.trim()?.takeIf(String::isNotEmpty) }.orEmpty())
-                        .distinct()
-                        .take(4)
-                }
-
-                // Order: 1. Favorites -> 2. Queue -> 3. History -> 4. Stats
-                val heroCardSpecs = listOf(
-                    HomeHeroCardSpec(
-                        key = "card-favorites",
-                        tag = "home_favorites",
-                        title = stringResource(R.string.ft_liked_songs),
-                        subtitle = favoriteSubtitle,
-                        icon = ClientIcons.StarFilled,
-                        accentColor = Color(0xFFEF3150),
-                        coverUrls = favoriteCovers,
-                        backdropCoverUrl = favoriteCovers.firstOrNull(),
-                        showFavoriteStarCover = true,
-                        onClick = toFavorites,
-                        quickActionIcon = ClientIcons.Play,
-                        quickActionDescription = stringResource(R.string.ft_play_favorites),
-                        quickActionTag = "home_favorites_play",
-                        onQuickAction = actions::playFavorites,
-                        quickActionContainerColor = Color.White,
-                        quickActionContentColor = Color(0xFFEF3150),
-                    ),
-                    HomeHeroCardSpec(
-                        key = "card-queue",
-                        tag = "home_queue_card",
-                        title = stringResource(R.string.ft_queue),
-                        subtitle = queueSubtitle,
-                        icon = ClientIcons.Queue,
-                        accentColor = Color(0xFF14B8A6),
-                        coverUrls = queueCovers,
-                        backdropCoverUrl = queueCovers.firstOrNull() ?: libraryCoverPool.firstOrNull(),
-                        onClick = openQueue,
-                    ),
-                    HomeHeroCardSpec(
-                        key = "card-history",
-                        tag = "home_history",
-                        title = stringResource(R.string.ft_play_history),
-                        subtitle = historyCoverSong?.title ?: stringResource(R.string.ft_continue_listening),
-                        icon = ClientIcons.History,
-                        accentColor = Color(0xFF38BDF8),
-                        coverUrls = historyCovers,
-                        backdropCoverUrl = historyCovers.firstOrNull() ?: libraryCoverPool.firstOrNull(),
-                        onClick = openHistory,
-                    ),
-                    HomeHeroCardSpec(
-                        key = "card-stats",
-                        tag = "home_stats_card",
-                        title = stringResource(R.string.ft_listening_statistics),
-                        subtitle = statsSubtitle,
-                        icon = ClientIcons.Stats,
-                        accentColor = Color(0xFFA855F7),
-                        coverUrls = statsCovers,
-                        backdropCoverUrl = statsCovers.firstOrNull() ?: libraryCoverPool.firstOrNull(),
-                        onClick = { listeningInteractions?.statistics?.invoke() },
-                    ),
-                )
 
                 if (isCompactPhone) {
                     val pagerState = rememberPagerState(pageCount = { heroCardSpecs.size })
@@ -341,6 +467,10 @@ internal fun HomeScreen(
                                 width = quickCardWidth,
                                 height = quickCardHeight,
                                 cornerSize = heroCorner,
+                                animateChanges = animatorsEnabled && revealFinished && artworkStage >= HOME_WALL_ART_STAGE,
+                                showDecorativeArtwork = artworkStage >= HOME_QUICK_ART_STAGE,
+                                showCoverWall = artworkStage >= HOME_WALL_ART_STAGE,
+                                photoWall = photoWall,
                                 modifier = Modifier.testTag(spec.tag),
                             )
                         }
@@ -363,6 +493,10 @@ internal fun HomeScreen(
                                 width = quickCardWidth,
                                 height = quickCardHeight,
                                 cornerSize = heroCorner,
+                                animateChanges = animatorsEnabled && revealFinished && artworkStage >= HOME_WALL_ART_STAGE,
+                                showDecorativeArtwork = artworkStage >= HOME_QUICK_ART_STAGE,
+                                showCoverWall = artworkStage >= HOME_WALL_ART_STAGE,
+                                photoWall = photoWall,
                                 modifier = Modifier.testTag(spec.tag),
                             )
                         }
@@ -370,72 +504,110 @@ internal fun HomeScreen(
                 }
 
                 catalogNotice?.let { notice ->
-                    InlineNotice(notice, actions::refresh)
+                    InlineNotice(notice, actions::refreshHome)
                 }
-                state.homeRefreshNotice.browseNotice()?.let { notice ->
+                state.refreshNotice?.let { notice ->
                     InlineNotice(notice, actions::refreshHome, tag = "home_refresh_retry")
                 }
-                if (continueListeningItems.isNotEmpty()) {
-                    ShelfHeading(stringResource(R.string.ft_continue_listening))
-                    ContinueListeningMixedShelf(
-                        items = continueListeningItems,
-                        artistCovers = continueArtistCovers,
-                        currentSongId = state.playback.current?.id,
-                        loader = loader,
-                        layout = continueShelfLayout,
-                        onPlaySong = { indexInContinue ->
-                            actions.playSongs(state.continueListeningSongs, indexInContinue)
-                        },
-                        onOpenPlaylist = actions::openPlaylist,
-                        onOpenArtist = actions::openArtist,
-                        onOpenAlbum = actions::openAlbum,
-                    )
-                }
-                if (hasDiscoverySection) {
-                    ListeningDiscoverySection(state, actions, loader, availableWidth = shelfAvailableWidth)
-                }
-                if (homeSongs.isNotEmpty() || homeLoading) {
-                    ShelfHeading(
-                        title = stringResource(R.string.ft_from_your_library),
-                        showAll = openAllSongs,
-                        actionTag = "home_all_songs",
-                        playAll = if (homeSongs.isNotEmpty()) {{ actions.playSongs(homeSongs, 0) }} else null,
-                        playAllTag = "home_library_play_all",
-                    )
-                    Crossfade(
-                        targetState = homeLoading && homeSongs.isEmpty(),
-                        animationSpec = FlareMotion.standardTween(),
-                        label = "home_songs_skeleton_crossfade",
-                    ) { loadingEmpty ->
-                        when {
-                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.SONG_ROWS)
-                            homeSongs.isEmpty() -> EmptyContent(
-                                message = stringResource(R.string.ft_empty_catalog),
-                                retry = null,
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                            )
-                            else -> UnifiedSongSectionList(
-                                songs = homeSongs,
-                                currentSongId = state.playback.current?.id,
-                                playing = state.playback.playing,
-                                buffering = state.playback.buffering,
-                                loader = loader,
-                                limit = 16,
-                                tagPrefix = "home_song_",
-                                availableWidth = shelfAvailableWidth,
-                            ) { song, _ ->
-                                actions.playSingleAsNext(song)
+
+                if (hasContinueSection) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth(),
+                    ) {
+                        ShelfHeading(stringResource(R.string.ft_continue_listening))
+                        Crossfade(
+                            targetState = continueLoading,
+                            animationSpec = if (animatorsEnabled && revealFinished) {
+                                tween(durationMillis = 300, easing = FlareMotion.StandardDecelerate)
+                            } else snap(),
+                            label = "home_continue_skeleton_crossfade",
+                        ) { loadingEmpty ->
+                            if (loadingEmpty) {
+                                ContinueListeningSkeleton(continueShelfLayout)
+                            } else if (continueListeningItems.isNotEmpty()) {
+                                ContinueListeningMixedShelf(
+                                    items = continueListeningItems,
+                                    artistCovers = state.continueArtistCovers,
+                                    currentSongId = state.currentSongId,
+                                    loader = loader,
+                                    artworkStage = artworkStage,
+                                    layout = continueShelfLayout,
+                                    onPlaySong = { indexInContinue ->
+                                        actions.playSongs(state.continueSongs, indexInContinue)
+                                    },
+                                    onOpenPlaylist = actions::openPlaylist,
+                                    onOpenArtist = actions::openArtist,
+                                )
                             }
                         }
                     }
                 }
-                if (!homeLoading && !state.discoveryLoading && state.continueListeningSongs.isEmpty() &&
-                    state.discoverySongs.isEmpty() && homeSongs.isEmpty()
+
+                if (state.discovery.visible) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(),
+                    ) {
+                        ListeningDiscoverySection(
+                            state.discovery, actions, loader, state.currentSongId, state.playing, state.buffering,
+                            availableWidth = shelfAvailableWidth,
+                        )
+                    }
+                }
+
+                if (homeSongs.isNotEmpty() || homeLoading) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth(),
+                    ) {
+                        ShelfHeading(
+                            title = stringResource(R.string.ft_from_your_library),
+                            showAll = openAllSongs,
+                            actionTag = "home_all_songs",
+                            playAll = if (homeSongs.isNotEmpty()) {{ actions.playSongs(homeSongs, 0) }} else null,
+                            playAllTag = "home_library_play_all",
+                        )
+                        Crossfade(
+                            targetState = homeLoading && homeSongs.isEmpty(),
+                            animationSpec = if (animatorsEnabled && revealFinished) {
+                                tween(durationMillis = 300, easing = FlareMotion.StandardDecelerate)
+                            } else snap(),
+                            label = "home_songs_skeleton_crossfade",
+                        ) { loadingEmpty ->
+                            when {
+                                loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.SONG_ROWS, availableWidth = shelfAvailableWidth)
+                                homeSongs.isEmpty() -> EmptyContent(
+                                    message = stringResource(R.string.ft_empty_catalog),
+                                    retry = null,
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                )
+                                else -> UnifiedSongSectionList(
+                                    songs = homeSongs,
+                                    currentSongId = state.currentSongId,
+                                    playing = state.playing,
+                                    buffering = state.buffering,
+                                    loader = loader,
+                                    limit = 16,
+                                    tagPrefix = "home_song_",
+                                    availableWidth = shelfAvailableWidth,
+                                ) { song, _ ->
+                                    actions.playSingleAsNext(song)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!homeLoading && !state.discovery.showSkeleton && !continueLoading && state.continueSongs.isEmpty() &&
+                    state.discovery.songs.isEmpty() && homeSongs.isEmpty()
                 ) {
                     EmptyContent(
                         message = stringResource(if (catalogNotice != null) R.string.ft_unavailable else R.string.ft_empty_catalog),
-                        retry = if (catalogNotice != null) actions::refresh else null,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 200.dp),
+                        retry = if (catalogNotice != null) actions::refreshHome else null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 200.dp),
                     )
                 }
             }
@@ -482,12 +654,10 @@ internal fun DiscoverScreen(
                     LanguageFilterRow(
                         selected = state.discoverLanguage,
                         tagPrefix = "discover_lang",
-                        counts = state.languageCounts,
                         onSelect = actions::selectDiscoverLanguage,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 2.dp),
                         primaryHighlight = true,
-                        showCounts = false,
                     )
                 }
             }
@@ -515,7 +685,7 @@ internal fun DiscoverScreen(
                         label = "discover_artists_skeleton_crossfade",
                     ) { loadingEmpty ->
                         when {
-                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.ARTIST_CIRCLES)
+                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.ARTIST_CIRCLES, availableWidth = discoverAvailableWidth)
                             state.artists.isNotEmpty() -> LazyRow(
                                 Modifier.fillMaxWidth().testTag("discover_artist_shelf"),
                                 contentPadding = PaddingValues(horizontal = 12.dp),
@@ -544,7 +714,7 @@ internal fun DiscoverScreen(
                         label = "discover_albums_skeleton_crossfade",
                     ) { loadingEmpty ->
                         when {
-                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.SQUARE_CARDS)
+                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.SQUARE_CARDS, availableWidth = discoverAvailableWidth)
                             state.albums.isNotEmpty() -> LazyRow(
                                 Modifier.fillMaxWidth().testTag("discover_album_shelf"),
                                 contentPadding = PaddingValues(horizontal = 16.dp),
@@ -573,7 +743,7 @@ internal fun DiscoverScreen(
                         label = "discover_songs_skeleton_crossfade",
                     ) { loadingEmpty ->
                         when {
-                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.SONG_ROWS)
+                            loadingEmpty -> ShelfLoading(cardWidth, ShelfSkeletonKind.SONG_ROWS, availableWidth = discoverAvailableWidth)
                             state.songs.isNotEmpty() -> UnifiedSongSectionList(
                                 songs = state.songs,
                                 currentSongId = state.playback.current?.id,
@@ -609,11 +779,9 @@ internal fun LanguageFilterRow(
     selected: String,
     tagPrefix: String,
     onSelect: (String) -> Unit,
-    counts: Map<String, Int> = emptyMap(),
     modifier: Modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
     primaryHighlight: Boolean = false,
-    showCounts: Boolean = true,
     wrap: Boolean = false,
 ) {
     val allLabel = stringResource(R.string.ft_all)
@@ -623,31 +791,10 @@ internal fun LanguageFilterRow(
     val koLabel = stringResource(R.string.ft_lang_ko)
     val instrumentalLabel = stringResource(R.string.ft_lang_instrumental)
     val otherLabel = stringResource(R.string.ft_lang_other)
-    val categories = buildList {
-        add("all" to allLabel)
-        add("zh" to zhLabel)
-        add("en" to enLabel)
-        add("ja" to jaLabel)
-        if ((counts["ko"] ?: 0) > 0 || selected == "ko") add("ko" to koLabel)
-        add("instrumental" to instrumentalLabel)
-        if ((counts["other"] ?: 0) > 0 || selected == "other") add("other" to otherLabel)
-    }
+    val categories = listOf("all" to allLabel, "zh" to zhLabel, "en" to enLabel,
+        "ja" to jaLabel, "ko" to koLabel, "instrumental" to instrumentalLabel, "other" to otherLabel)
     @Composable
-    fun CategoryPillItem(key: String, baseLabel: String) {
-        val count = if (showCounts) {
-            when {
-                counts.isEmpty() -> null
-                key == "all" -> counts["all"] ?: counts.values.sum().takeIf { it > 0 }
-                else -> counts[key]
-            }
-        } else {
-            null
-        }
-        val label = if (count != null && count > 0) {
-            stringResource(R.string.ft_lang_count_label, baseLabel, count)
-        } else {
-            baseLabel
-        }
+    fun CategoryPillItem(key: String, label: String) {
         CompactCategoryPill(
             label = label,
             selected = selected == key,
@@ -790,7 +937,6 @@ internal fun HomeAllSongsScreen(
                             selected = state.songLanguage,
                             tagPrefix = "all_songs_lang",
                             onSelect = actions::selectSongLanguage,
-                            counts = state.languageCounts,
                             modifier = Modifier.fillMaxWidth(),
                             wrap = true,
                         )
@@ -820,7 +966,6 @@ internal fun HomeAllSongsScreen(
                     selected = state.songLanguage,
                     tagPrefix = "all_songs_lang",
                     onSelect = actions::selectSongLanguage,
-                    counts = state.languageCounts,
                 )
                 ListeningSongSortRow(state, actions)
                 state.notice.browseNotice()?.let { InlineNotice(it, actions::refresh, "list_retry") }
@@ -868,7 +1013,6 @@ internal fun HomeAllAlbumsScreen(
             selected = state.albumLanguage,
             tagPrefix = "all_albums_lang",
             onSelect = actions::selectAlbumLanguage,
-            counts = state.languageCounts,
         )
         AlbumGrid(state = state, actions = actions, loader = loader, bottomInset = bottomInset, modifier = Modifier.weight(1f))
     }
@@ -930,6 +1074,7 @@ private fun CompactCategoryPill(
     }
 }
 
+@Immutable
 private data class HomeHeroCardSpec(
     val key: String,
     val tag: String,
@@ -1040,6 +1185,10 @@ private fun FeaturedHeroCard(
     width: Dp,
     height: Dp,
     cornerSize: Dp,
+    animateChanges: Boolean,
+    showDecorativeArtwork: Boolean,
+    showCoverWall: Boolean,
+    photoWall: HomePhotoWallCache,
     modifier: Modifier = Modifier,
 ) {
     val largeCard = width >= 272.dp
@@ -1082,7 +1231,8 @@ private fun FeaturedHeroCard(
         )
 
         // Layer B: Pre-blurred 64x64 ambient cover backdrop (scaled softly instead of live GPU blur)
-        if (loader != null && !spec.backdropCoverUrl.isNullOrBlank()) {
+        // Keep decorative image decoding and layout clear of the first home frame.
+        if (showDecorativeArtwork && loader != null && !spec.backdropCoverUrl.isNullOrBlank()) {
             PreblurredCoverBackdrop(
                 coverUrl = spec.backdropCoverUrl,
                 imageLoader = loader,
@@ -1098,37 +1248,52 @@ private fun FeaturedHeroCard(
             )
         }
 
-        // Layer C: Card-specific artwork stage
-        if (spec.showFavoriteStarCover) {
-            if (spec.coverUrls.size >= 3) {
-                HeroCardPhotoWallBackdrop(
-                    coverUrls = spec.coverUrls,
-                    loader = loader,
-                    modifier = Modifier.fillMaxSize(),
-                )
+        // Layer C: Card-specific artwork stage with smooth empty -> populated crossfade
+        Crossfade(
+            targetState = spec.showFavoriteStarCover || spec.coverUrls.isNotEmpty(),
+            animationSpec = if (animateChanges) {
+                tween(durationMillis = 280, easing = FlareMotion.StandardDecelerate)
+            } else snap(),
+            modifier = Modifier.fillMaxSize(),
+            label = "hero_card_stage_crossfade",
+        ) { hasArtworkStage ->
+            Box(Modifier.fillMaxSize()) {
+                if (spec.showFavoriteStarCover) {
+                    if (showCoverWall && spec.coverUrls.size >= 3 && loader != null) {
+                        HeroCardPhotoWallBackdrop(
+                            coverUrls = spec.coverUrls,
+                            loader = loader,
+                            cache = photoWall,
+                            animatorsEnabled = animateChanges,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    HeroCardFavoritesStack(
+                        coverUrls = spec.coverUrls,
+                        loader = loader,
+                        showRearTiles = showDecorativeArtwork,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 18.dp, end = 18.dp),
+                    )
+                } else if (hasArtworkStage && spec.coverUrls.isNotEmpty()) {
+                    HeroCardFanoutArtworkStack(
+                        coverUrls = spec.coverUrls,
+                        loader = loader,
+                        showRearTiles = showDecorativeArtwork,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 16.dp, end = 16.dp),
+                    )
+                } else {
+                    HeroCardEmptyEmblem(
+                        icon = spec.icon,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 16.dp, end = 20.dp),
+                    )
+                }
             }
-            HeroCardFavoritesStack(
-                coverUrls = spec.coverUrls,
-                loader = loader,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 18.dp, end = 18.dp),
-            )
-        } else if (spec.coverUrls.isNotEmpty()) {
-            HeroCardFanoutArtworkStack(
-                coverUrls = spec.coverUrls,
-                loader = loader,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 16.dp, end = 16.dp),
-            )
-        } else {
-            HeroCardEmptyEmblem(
-                icon = spec.icon,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 16.dp, end = 20.dp),
-            )
         }
 
         // Layer D: Directional dark editorial scrim for foreground typography contrast
@@ -1188,14 +1353,24 @@ private fun FeaturedHeroCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    spec.subtitle,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = if (largeCard) 14.sp else 13.sp),
-                    color = Color.White.copy(alpha = 0.84f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
+                AnimatedContent(
+                    targetState = spec.subtitle,
+                    transitionSpec = {
+                        if (animateChanges) {
+                            fadeIn(FlareMotion.standardTween()) togetherWith fadeOut(FlareMotion.fastTween())
+                        } else EnterTransition.None togetherWith ExitTransition.None
+                    },
+                    label = "hero_card_subtitle",
+                ) { subtitleText ->
+                    Text(
+                        subtitleText,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = if (largeCard) 14.sp else 13.sp),
+                        color = Color.White.copy(alpha = 0.84f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
             }
             if (spec.quickActionIcon != null && spec.onQuickAction != null) {
                 FilledIconButton(
@@ -1228,59 +1403,113 @@ private fun FeaturedHeroCard(
     }
 }
 
+private class HomePhotoWallCache {
+    var coverUrls: List<String> = emptyList()
+    var verified = false
+    var bitmap: ImageBitmap? = null
+
+    fun get(urls: List<String>, connectionVerified: Boolean): ImageBitmap? =
+        bitmap.takeIf { coverUrls == urls && verified == connectionVerified }
+}
+
 @Composable
 private fun HeroCardPhotoWallBackdrop(
     coverUrls: List<String>,
-    loader: ImageLoader?,
+    loader: ImageLoader,
+    cache: HomePhotoWallCache,
+    animatorsEnabled: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    if (coverUrls.isEmpty()) return
-    val tileShape = RoundedCornerShape(12.dp)
-    Box(
+    val context = LocalContext.current
+    val verified = LocalArtworkConnectionVerified.current
+    val loaded by produceState(cache.get(coverUrls, verified), coverUrls, cache, verified) {
+        cache.get(coverUrls, verified)?.let {
+            value = it
+            return@produceState
+        }
+        val tiles = coroutineScope {
+            coverUrls.distinct().associateWith { url ->
+                async {
+                    val request = buildCoverImageRequest(context, url, ThumbArtworkPx, loader)
+                        .newBuilder()
+                        .allowHardware(false)
+                        .build()
+                    (loader.execute(request) as? SuccessResult)?.drawable
+                }
+            }.mapValues { it.value.await() }
+        }
+        if (tiles.values.any { it != null }) {
+            val composed = withContext(Dispatchers.Default) {
+                val bitmaps = tiles.mapValues { (_, drawable) -> drawable?.toBitmap(config = Bitmap.Config.ARGB_8888) }
+                createHeroPhotoWall(coverUrls, bitmaps)
+            }
+            // Keep the completed wall across lazy item disposal. Incomplete loads can retry.
+            if (tiles.values.all { it != null }) {
+                cache.coverUrls = coverUrls
+                cache.verified = verified
+                cache.bitmap = composed
+            }
+            value = composed
+        }
+    }
+    var displayed by remember(cache) { mutableStateOf(cache.get(coverUrls, verified)) }
+    var outgoing by remember { mutableStateOf<ImageBitmap?>(null) }
+    val fade = remember { Animatable(1f) }
+    LaunchedEffect(loaded, animatorsEnabled) {
+        val next = loaded ?: return@LaunchedEffect
+        if (next === displayed) return@LaunchedEffect
+        outgoing = displayed
+        fade.snapTo(if (animatorsEnabled) 0f else 1f)
+        displayed = next
+        if (animatorsEnabled) fade.animateTo(1f, tween(260, easing = FlareMotion.StandardDecelerate))
+        outgoing = null
+    }
+    Spacer(
         modifier = modifier
             .graphicsLayer {
                 rotationZ = -7f
                 scaleX = 1.12f
                 scaleY = 1.12f
-                alpha = 0.42f
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier.wrapContentWidth(unbounded = true),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            repeat(2) { rowIdx ->
-                val rowOffset = if (rowIdx == 0) 0 else coverUrls.size / 2
-                Row(
-                    modifier = Modifier
-                        .offset(x = if (rowIdx == 1) (-26).dp else 0.dp)
-                        .wrapContentWidth(unbounded = true),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    repeat(6) { colIdx ->
-                        val url = coverUrls[(rowOffset + colIdx) % coverUrls.size]
-                        Box(
-                            modifier = Modifier
-                                .size(76.dp)
-                                .clip(tileShape)
-                                .background(Color(0xFF1E2631)),
-                        ) {
-                            if (loader != null) {
-                                SessionArtwork(
-                                    model = buildCoverImageRequest(LocalContext.current, url, ThumbArtworkPx, loader),
-                                    imageLoader = loader,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize(),
-                                )
-                            }
-                        }
-                    }
-                }
             }
+            .drawWithCache {
+                val wallSize = IntSize(HOME_WALL_WIDTH.dp.roundToPx(), HOME_WALL_HEIGHT.dp.roundToPx())
+                val origin = IntOffset(
+                    ((size.width - wallSize.width) / 2f - 13.dp.toPx()).roundToInt(),
+                    ((size.height - wallSize.height) / 2f).roundToInt(),
+                )
+                onDrawBehind {
+                    val progress = fade.value
+                    outgoing?.let { drawImage(it, dstOffset = origin, dstSize = wallSize, alpha = 0.42f * (1f - progress)) }
+                    displayed?.let { drawImage(it, dstOffset = origin, dstSize = wallSize, alpha = 0.42f * progress) }
+                }
+            },
+    )
+}
+
+private fun createHeroPhotoWall(coverUrls: List<String>, covers: Map<String, Bitmap?>): ImageBitmap {
+    val output = Bitmap.createBitmap(HOME_WALL_WIDTH, HOME_WALL_HEIGHT, Bitmap.Config.ARGB_8888)
+    val canvas = BitmapCanvas(output)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    val location = RectF()
+    val matrix = Matrix()
+    repeat(2) { row ->
+        val rowOffset = if (row == 0) 0 else coverUrls.size / 2
+        repeat(6) { column ->
+            val image = covers[coverUrls[(rowOffset + column) % coverUrls.size]]
+            val x = (column * 82 + if (row == 0) 26 else 0).toFloat()
+            val y = (row * 82).toFloat()
+            location.set(x, y, x + 76f, y + 76f)
+            paint.color = 0xFF1E2631.toInt()
+            paint.shader = image?.let {
+                val scale = 76f / minOf(it.width, it.height)
+                matrix.setScale(scale, scale)
+                matrix.postTranslate(x + (76f - it.width * scale) / 2f, y + (76f - it.height * scale) / 2f)
+                BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(matrix) }
+            }
+            canvas.drawRoundRect(location, 12f, 12f, paint)
         }
     }
+    return output.asImageBitmap()
 }
 
 @Composable
@@ -1336,6 +1565,7 @@ private fun HeroCardCoverTile(
 private fun HeroCardFavoritesStack(
     coverUrls: List<String>,
     loader: ImageLoader?,
+    showRearTiles: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val frontShape = RoundedCornerShape(20.dp)
@@ -1343,7 +1573,7 @@ private fun HeroCardFavoritesStack(
         modifier = modifier.size(width = 152.dp, height = 104.dp),
         contentAlignment = Alignment.TopEnd,
     ) {
-        coverUrls.getOrNull(1)?.let { backUrl ->
+        coverUrls.getOrNull(1)?.takeIf { showRearTiles }?.let { backUrl ->
             HeroCardCoverTile(
                 url = backUrl,
                 loader = loader,
@@ -1359,7 +1589,7 @@ private fun HeroCardFavoritesStack(
                 shadowAlpha = 0.36f,
             )
         }
-        coverUrls.getOrNull(0)?.let { midUrl ->
+        coverUrls.firstOrNull()?.takeIf { showRearTiles }?.let { midUrl ->
             HeroCardCoverTile(
                 url = midUrl,
                 loader = loader,
@@ -1393,13 +1623,14 @@ private fun HeroCardFavoritesStack(
 private fun HeroCardFanoutArtworkStack(
     coverUrls: List<String>,
     loader: ImageLoader?,
+    showRearTiles: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Box(
         modifier = modifier.size(width = 186.dp, height = 116.dp),
         contentAlignment = Alignment.TopEnd,
     ) {
-        coverUrls.getOrNull(2)?.let { backUrl ->
+        coverUrls.getOrNull(2)?.takeIf { showRearTiles }?.let { backUrl ->
             HeroCardCoverTile(
                 url = backUrl,
                 loader = loader,
@@ -1415,7 +1646,7 @@ private fun HeroCardFanoutArtworkStack(
                 shadowAlpha = 0.40f,
             )
         }
-        coverUrls.getOrNull(1)?.let { midUrl ->
+        coverUrls.getOrNull(1)?.takeIf { showRearTiles }?.let { midUrl ->
             HeroCardCoverTile(
                 url = midUrl,
                 loader = loader,
@@ -1490,7 +1721,7 @@ private fun HeroCardEmptyEmblem(
     }
 }
 
-private sealed interface ContinueListeningCardItem {
+internal sealed interface ContinueListeningCardItem {
     val testTag: String
 
     data class SongCard(val song: Song, val indexInContinue: Int) : ContinueListeningCardItem {
@@ -1503,10 +1734,6 @@ private sealed interface ContinueListeningCardItem {
 
     data class ArtistCard(val artist: Artist) : ContinueListeningCardItem {
         override val testTag: String = "home_continue_artist_${artist.id}"
-    }
-
-    data class AlbumCard(val album: Album) : ContinueListeningCardItem {
-        override val testTag: String = "home_continue_album_${album.id}"
     }
 }
 
@@ -1524,13 +1751,16 @@ private fun buildContinueListeningCardItems(state: ClientUiState): List<Continue
         .take(5)
         .map { ContinueListeningCardItem.PlaylistCard(it) }
 
-    val relatedTracks = state.continueListeningSongs + state.playHistory + state.favoriteSongs +
-        state.playStats?.songs.orEmpty().map { it.song }
+    val relatedTracks = state.continueListeningSongs.asSequence() + state.playHistory.asSequence() +
+        state.favoriteSongs.asSequence() + state.playStats?.songs.orEmpty().asSequence().map { it.song }
     val artistsById = state.artists.associateBy { it.id }
-    val coversByArtistId = relatedTracks.flatMap { song ->
-        val cover = song.coverUrl?.takeIf(String::isNotBlank) ?: return@flatMap emptyList()
-        (song.artists.mapNotNull { it.id } + listOfNotNull(song.artistId)).map { it to cover }
-    }.distinctBy { it.first }.toMap()
+    val coversByArtistId = buildMap<String, String> {
+        relatedTracks.forEach { song ->
+            val cover = song.coverUrl?.takeIf(String::isNotBlank) ?: return@forEach
+            song.artists.forEach { artist -> artist.id?.let { getOrPut(it) { cover } } }
+            song.artistId?.let { getOrPut(it) { cover } }
+        }
+    }
     val artistGroups = mutableMapOf<String, Int>()
     val artists = mutableListOf<ContinueListeningCardItem.ArtistCard>()
     fun addArtistCandidate(artist: Artist) {
@@ -1565,44 +1795,20 @@ private fun buildContinueListeningCardItems(state: ClientUiState): List<Continue
     }
     state.artists.forEach(::addArtistCandidate)
 
-    val albumsById = (state.albums + state.searchAlbums + state.artistAlbums).associateBy { it.id }
-    val seenAlbums = HashSet<String>()
-    val albums = mutableListOf<ContinueListeningCardItem.AlbumCard>()
-    fun addAlbumCandidate(album: Album) {
-        if (albums.size >= 4 || album.title.isBlank() || !validOpaqueEntityId(album.id) || !seenAlbums.add(album.id)) return
-        val resolved = albumsById[album.id] ?: album
-        albums += ContinueListeningCardItem.AlbumCard(resolved.copy(
-            coverUrl = resolved.coverUrl?.takeIf(String::isNotBlank) ?: album.coverUrl,
-            source = resolved.source ?: album.source,
-        ))
-    }
-    state.playedCollections.filter { it.type == PlayedCollectionType.ALBUM }.forEach { collection ->
-        addAlbumCandidate(Album(collection.id, collection.title, collection.subtitle, collection.coverUrl,
-            trackCount = collection.trackCount, source = collection.source))
-    }
-    relatedTracks.forEach { song ->
-        song.albumId?.let { id ->
-            addAlbumCandidate(Album(id, song.album, song.artist, song.coverUrl, knownTrackCount = null,
-                source = song.source, artistId = song.artistId))
-        }
-    }
-
     val result = mutableListOf<ContinueListeningCardItem>()
     var songCursor = 0
     var playlistCursor = 0
     var artistCursor = 0
-    var albumCursor = 0
 
-    // Interleave collections and artists among songs, capping at 27 items (3 pages of 3x3 on phone).
+    // Interleave existing playlists and artists among songs, up to three phone pages.
     while (result.size < 27 && (songCursor < songs.size || playlistCursor < playlists.size ||
-            artistCursor < artists.size || albumCursor < albums.size)) {
+            artistCursor < artists.size)) {
         repeat(2) {
             if (result.size < 27 && songCursor < songs.size) result += songs[songCursor++]
         }
         if (result.size < 27 && playlistCursor < playlists.size) result += playlists[playlistCursor++]
         if (result.size < 27 && songCursor < songs.size) result += songs[songCursor++]
         if (result.size < 27 && artistCursor < artists.size) result += artists[artistCursor++]
-        if (result.size < 27 && albumCursor < albums.size) result += albums[albumCursor++]
     }
     return result
 }
@@ -1639,11 +1845,11 @@ private fun ContinueListeningMixedShelf(
     artistCovers: Map<String, String>,
     currentSongId: String?,
     loader: ImageLoader?,
+    artworkStage: Int,
     layout: ContinueListeningShelfLayout,
     onPlaySong: (Int) -> Unit,
     onOpenPlaylist: (PlaylistSummary) -> Unit,
     onOpenArtist: (Artist) -> Unit,
-    onOpenAlbum: (Album) -> Unit,
 ) {
     val (cols, rows, pageMargin, spacing, itemWidth) = layout
     val itemsPerPage = cols * rows
@@ -1665,12 +1871,14 @@ private fun ContinueListeningMixedShelf(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(spacing),
             ) {
-                pageRows.forEach { rowItems ->
+                pageRows.forEachIndexed { rowIndex, rowItems ->
+                    val rowLoader = if (artworkStage > rowIndex) loader else null
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(spacing),
                     ) {
                         rowItems.forEach { item ->
+                            key(item.testTag) {
                             when (item) {
                                 is ContinueListeningCardItem.SongCard -> {
                                     val isCurrent = item.song.id == currentSongId
@@ -1682,7 +1890,7 @@ private fun ContinueListeningMixedShelf(
                                         onClick = { onPlaySong(item.indexInContinue) },
                                         modifier = Modifier.testTag(item.testTag),
                                         artwork = {
-                                            val songCoverReq = rememberCoverImageRequest(item.song.coverUrl, loader, itemWidth)
+                                            val songCoverReq = rememberCoverImageRequest(item.song.coverUrl, rowLoader, itemWidth)
                                             Box(
                                                 Modifier
                                                     .fillMaxSize()
@@ -1690,10 +1898,10 @@ private fun ContinueListeningMixedShelf(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Icon(ClientIcons.Music, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                if (loader != null && songCoverReq != null) {
+                                                if (rowLoader != null && songCoverReq != null) {
                                                     SessionArtwork(
                                                         model = songCoverReq,
-                                                        imageLoader = loader,
+                                                        imageLoader = rowLoader,
                                                         contentDescription = null,
                                                         contentScale = ContentScale.Crop,
                                                         modifier = Modifier.fillMaxSize(),
@@ -1718,7 +1926,7 @@ private fun ContinueListeningMixedShelf(
                                                 customCoverUrl = item.playlist.customCoverUrl,
                                                 previewCovers = item.playlist.previewCovers,
                                                 isFavorite = false,
-                                                loader = loader,
+                                                loader = rowLoader,
                                                 modifier = Modifier.fillMaxSize(),
                                                 radius = 8.dp,
                                             )
@@ -1739,7 +1947,7 @@ private fun ContinueListeningMixedShelf(
                                         onClick = { onOpenArtist(item.artist) },
                                         modifier = Modifier.testTag(item.testTag),
                                         artwork = {
-                                            val artistCoverReq = rememberCoverImageRequest(artistCover, loader, itemWidth)
+                                            val artistCoverReq = rememberCoverImageRequest(artistCover, rowLoader, itemWidth)
                                             Box(
                                                 Modifier
                                                     .fillMaxSize()
@@ -1754,10 +1962,10 @@ private fun ContinueListeningMixedShelf(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Icon(ClientIcons.Artist, null, Modifier.size(36.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                if (loader != null && artistCoverReq != null) {
+                                                if (rowLoader != null && artistCoverReq != null) {
                                                     SessionArtwork(
                                                         model = artistCoverReq,
-                                                        imageLoader = loader,
+                                                        imageLoader = rowLoader,
                                                         contentDescription = null,
                                                         contentScale = ContentScale.Crop,
                                                         modifier = Modifier.fillMaxSize(),
@@ -1768,19 +1976,7 @@ private fun ContinueListeningMixedShelf(
                                     )
                                 }
 
-                                is ContinueListeningCardItem.AlbumCard -> {
-                                    ContinueListeningGridTile(
-                                        title = item.album.title,
-                                        showChevron = true,
-                                        highlighted = false,
-                                        size = itemWidth,
-                                        onClick = { onOpenAlbum(item.album) },
-                                        modifier = Modifier.testTag(item.testTag),
-                                        artwork = {
-                                            AlbumArtwork(item.album, loader, Modifier.fillMaxSize(), radius = 8.dp)
-                                        },
-                                    )
-                                }
+                            }
                             }
                         }
                     }
@@ -2060,7 +2256,7 @@ private fun AlbumArtwork(album: Album, loader: ImageLoader?, modifier: Modifier,
     }
 }
 
-private enum class ShelfSkeletonKind { ARTIST_CIRCLES, SQUARE_CARDS, SONG_ROWS }
+internal enum class ShelfSkeletonKind { ARTIST_CIRCLES, SQUARE_CARDS, SONG_ROWS }
 
 @Composable
 private fun rememberSkeletonPulseAlphaState(): State<Float> {
@@ -2077,18 +2273,55 @@ private fun rememberSkeletonPulseAlphaState(): State<Float> {
 }
 
 @Composable
-private fun ShelfLoading(width: Dp, kind: ShelfSkeletonKind = ShelfSkeletonKind.SQUARE_CARDS) {
+private fun ContinueListeningSkeleton(layout: ContinueListeningShelfLayout) {
+    val pulseAlphaState = rememberSkeletonPulseAlphaState()
+    val baseTone = MaterialTheme.colorScheme.surfaceVariant
+    val corner = remember(layout.itemWidth) { resolveContinueListeningTileMetrics(layout.itemWidth).cornerRadius }
+    val shape = RoundedCornerShape(corner)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = layout.pageMargin)
+            .graphicsLayer { alpha = pulseAlphaState.value }
+            .testTag("home_continue_loading"),
+        verticalArrangement = Arrangement.spacedBy(layout.spacing),
+    ) {
+        repeat(layout.rows) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(layout.spacing),
+            ) {
+                repeat(layout.columns) {
+                    Box(
+                        Modifier
+                            .size(layout.itemWidth)
+                            .clip(shape)
+                            .background(baseTone),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ShelfLoading(
+    width: Dp,
+    kind: ShelfSkeletonKind = ShelfSkeletonKind.SQUARE_CARDS,
+    availableWidth: Dp = Dp.Unspecified,
+) {
     val pulseAlphaState = rememberSkeletonPulseAlphaState()
     val baseTone = MaterialTheme.colorScheme.surfaceVariant
     val subTone = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f)
     val pulseLayer = Modifier.graphicsLayer { alpha = pulseAlphaState.value }
     when (kind) {
         ShelfSkeletonKind.ARTIST_CIRCLES -> {
+            val count = if (availableWidth != Dp.Unspecified && availableWidth >= 700.dp) 6 else 3
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).then(pulseLayer).testTag("home_loading"),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                repeat(3) {
+                repeat(count) {
                     Column(
                         Modifier.width(104.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -2101,31 +2334,66 @@ private fun ShelfLoading(width: Dp, kind: ShelfSkeletonKind = ShelfSkeletonKind.
             }
         }
         ShelfSkeletonKind.SONG_ROWS -> {
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).then(pulseLayer).testTag("home_loading"),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                repeat(4) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(baseTone))
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(Modifier.fillMaxWidth(0.62f).height(14.dp).clip(CircleShape).background(baseTone))
-                            Box(Modifier.fillMaxWidth(0.38f).height(11.dp).clip(CircleShape).background(subTone))
+            val isWide = availableWidth != Dp.Unspecified && availableWidth >= 700.dp
+            if (isWide) {
+                val columnWidth = ((availableWidth - 32.dp) * 0.40f).coerceIn(300.dp, 440.dp)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .then(pulseLayer)
+                        .testTag("home_loading"),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    repeat(3) {
+                        Column(
+                            Modifier.width(columnWidth),
+                            verticalArrangement = Arrangement.spacedBy(22.dp),
+                        ) {
+                            repeat(4) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                ) {
+                                    Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(baseTone))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Box(Modifier.fillMaxWidth(0.64f).height(14.dp).clip(CircleShape).background(baseTone))
+                                        Box(Modifier.fillMaxWidth(0.40f).height(11.dp).clip(CircleShape).background(subTone))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp).then(pulseLayer).testTag("home_loading"),
+                    verticalArrangement = Arrangement.spacedBy(22.dp),
+                ) {
+                    repeat(4) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Box(Modifier.size(56.dp).clip(RoundedCornerShape(10.dp)).background(baseTone))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(Modifier.fillMaxWidth(0.62f).height(14.dp).clip(CircleShape).background(baseTone))
+                                Box(Modifier.fillMaxWidth(0.38f).height(11.dp).clip(CircleShape).background(subTone))
+                            }
                         }
                     }
                 }
             }
         }
         ShelfSkeletonKind.SQUARE_CARDS -> {
+            val count = if (availableWidth != Dp.Unspecified && availableWidth >= 700.dp) 5 else 2
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).then(pulseLayer).testTag("home_loading"),
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                repeat(2) {
+                repeat(count) {
                     Column(Modifier.width(width), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp)).background(baseTone))
                         Box(Modifier.fillMaxWidth(0.76f).height(14.dp).clip(CircleShape).background(baseTone))

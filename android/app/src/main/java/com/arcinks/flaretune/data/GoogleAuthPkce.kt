@@ -13,7 +13,7 @@ object GoogleAuthPkce {
     const val CALLBACK_SCHEME = BuildConfig.GOOGLE_CALLBACK_SCHEME
     const val CALLBACK_HOST = "auth"
     const val CALLBACK_PATH = "/google/callback"
-    internal val nativeClient = if (BuildConfig.DEBUG) "android-debug" else "android"
+    internal val nativeClient = if (BuildConfig.IS_DEBUG_PACKAGE) "android-debug" else "android"
 
     private val random = SecureRandom()
 
@@ -32,7 +32,7 @@ object GoogleAuthPkce {
         Uri.parse(origin).buildUpon()
             .encodedPath("/auth/google/native/start")
             .appendQueryParameter("challenge", challenge)
-            .apply { if (BuildConfig.DEBUG) appendQueryParameter("client", nativeClient) }
+            .apply { if (BuildConfig.IS_DEBUG_PACKAGE) appendQueryParameter("client", nativeClient) }
             .build()
 
     fun isCallbackUri(uri: Uri?): Boolean =

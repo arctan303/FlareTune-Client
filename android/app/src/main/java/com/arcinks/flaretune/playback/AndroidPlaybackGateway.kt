@@ -46,6 +46,7 @@ import kotlin.coroutines.resumeWithException
 
 class AndroidPlaybackGateway(private val context: Context, private val runtime: PlaybackRuntime) : PlaybackGateway {
     override val state = MutableStateFlow(PlaybackSnapshot())
+    override val speakerPlayback: SpeakerPlaybackController get() = runtime.speakerPlayback
     private val livePositionMs = MutableStateFlow(0L)
     override val positionMsFlow: StateFlow<Long> = livePositionMs
     override val sleepTimerFlow: StateFlow<SleepTimerState> get() = runtime.sleepTimer.state
@@ -101,6 +102,11 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
             state.value = state.value.copy(positionMs = pos, durationMs = dur)
         }
     }
+    override fun prepareSession(connection: ActiveConnection) {
+        if (runtime.connection?.network !== connection.network) {
+            runtime.install(connection)
+        }
+    }
     override suspend fun connect(connection: ActiveConnection) {
         if (controller != null && runtime.connection?.network === connection.network) return
         disconnect()
@@ -136,15 +142,15 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
         livePositionMs.value = snapshot.positionMs
     }
     override fun play(songs: List<Song>, index: Int) {
-        if (songs.isEmpty() || index !in songs.indices) return
+        if (songs.isEmpty() || index !in songs.indices || speakerPlayback.state.value.locked) return
         controller?.run { setMediaItems(songs.map { it.item() }, index, 0); prepare(); play() }
     }
     override fun play(songs: List<Song>, index: Int, shuffle: Boolean) {
-        if (songs.isEmpty() || index !in songs.indices) return
+        if (songs.isEmpty() || index !in songs.indices || speakerPlayback.state.value.locked) return
         controller?.run { shuffleModeEnabled = shuffle; setMediaItems(songs.map { it.item() }, index, 0); prepare(); play() }
     }
     override fun playSingleAsNext(song: Song): Boolean {
-        if (!song.canPlay) return false
+        if (!song.canPlay || speakerPlayback.state.value.locked) return false
         val currentController = controller ?: return false
         val command = SessionCommand(PLAYBACK_PLAY_SINGLE_NEXT, Bundle.EMPTY)
         if (currentController.availableSessionCommands.contains(command)) {
@@ -165,7 +171,16 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
             previousQueueIndex = null, nextQueueIndex = null,
             playing = false, buffering = false, positionMs = 0, durationMs = 0, failed = false)
     }
-    override fun togglePlay() { controller?.run { if (isPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)) pause() else { if (playbackState == Player.STATE_ENDED) seekToDefaultPosition(); play() } } }
+    override fun togglePlay() {
+        controller?.run {
+            if (isPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)) {
+                pause()
+            } else if (!speakerPlayback.state.value.locked) {
+                if (playbackState == Player.STATE_ENDED) seekToDefaultPosition()
+                play()
+            }
+        }
+    }
     override fun next() { controller?.run { if (hasNextMediaItem()) seekToNextMediaItem() } }
     override fun previous() { controller?.let(::previousTrack) }
     override fun seekTo(positionMs: Long) {
@@ -185,7 +200,10 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
             this.repeatMode = repeatMode.coerceIn(0, 2)
         }
     }
-    override fun select(index: Int) { controller?.run { if (index in 0 until mediaItemCount) { seekToDefaultPosition(index); play() } } }
+    override fun select(index: Int) {
+        if (speakerPlayback.state.value.locked) return
+        controller?.run { if (index in 0 until mediaItemCount) { seekToDefaultPosition(index); play() } }
+    }
     override fun removeQueueItem(index: Int) { controller?.let { removePlayerQueueItem(it, index) } }
     override fun moveQueueItem(fromIndex: Int, toIndex: Int) { controller?.let { movePlayerQueueItem(it, fromIndex, toIndex) } }
     override fun removeQueueItemIfUnchanged(index: Int, expectedQueue: List<Song>): Boolean {
@@ -213,7 +231,10 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
             update(it)
         }
     }
-    override fun retry() { controller?.run { prepare(); play() } }
+    override fun retry() {
+        if (speakerPlayback.state.value.locked) return
+        controller?.run { prepare(); play() }
+    }
     override fun stopAndClear() {
         runtime.sleepTimer.cancel()
         runtime.detachLocalData()

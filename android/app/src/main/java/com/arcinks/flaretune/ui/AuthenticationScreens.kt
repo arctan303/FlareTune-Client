@@ -797,7 +797,7 @@ private fun FormPage(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun SecretField(
+internal fun SecretField(
     value: String,
     onChange: (String) -> Unit,
     label: String,

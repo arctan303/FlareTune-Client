@@ -7,6 +7,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -107,6 +108,7 @@ import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
+import coil.request.ImageRequest
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -130,6 +132,7 @@ import kotlin.math.sign
 private enum class PlayerPanel { NONE, PLAYER, QUEUE }
 
 internal val LocalArtworkConnectionVerified = compositionLocalOf { true }
+internal val LocalColdHomeRevealFinished = compositionLocalOf { true }
 
 @Composable
 internal fun SessionArtwork(
@@ -141,10 +144,44 @@ internal fun SessionArtwork(
     onSuccess: ((AsyncImagePainter.State.Success) -> Unit)? = null,
     onError: ((AsyncImagePainter.State.Error) -> Unit)? = null,
 ) {
-    // An unchanged URL can have failed before the saved account was verified online.
-    key(LocalArtworkConnectionVerified.current) {
-        AsyncImage(model, contentDescription, imageLoader, modifier, onSuccess = onSuccess, onError = onError,
-            contentScale = contentScale)
+    val context = LocalContext.current
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
+    val connected = LocalArtworkConnectionVerified.current
+    val latestConnected by rememberUpdatedState(connected)
+    val coverModel = model as? ImageRequest
+    val modelKey = coverModel?.data ?: model
+    var failedWhileUnverified by remember(modelKey) { mutableStateOf(false) }
+    var retryEpoch by remember(modelKey) { mutableIntStateOf(0) }
+    LaunchedEffect(connected, failedWhileUnverified) {
+        if (connected && failedWhileUnverified) {
+            failedWhileUnverified = false
+            retryEpoch++
+        }
+    }
+    val placeholderColor = if (isFlareDarkTheme()) 0x14FFFFFF else 0x0F000000
+    // Coil draws the placeholder and the transition in the same painter.
+    val request = remember(context, model, animatorsEnabled, placeholderColor) {
+        val builder = coverModel?.newBuilder() ?: ImageRequest.Builder(context).data(model)
+        builder.placeholder(ColorDrawable(placeholderColor))
+            .crossfade(if (animatorsEnabled) 260 else 0)
+            .build()
+    }
+    key(retryEpoch) {
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            imageLoader = imageLoader,
+            modifier = modifier,
+            contentScale = contentScale,
+            onSuccess = { result ->
+                failedWhileUnverified = false
+                onSuccess?.invoke(result)
+            },
+            onError = { result ->
+                if (!latestConnected) failedWhileUnverified = true
+                onError?.invoke(result)
+            },
+        )
     }
 }
 
@@ -211,21 +248,31 @@ private fun ClientAppContent(
     val playerRegistry = rememberPlayerTransitionRegistry()
     val coroutineScope = rememberCoroutineScope()
     val density = LocalDensity.current
+    val context = LocalContext.current
+    val splashAnimatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
     var splashNonceShown by rememberSaveable { mutableIntStateOf(state.splashNonce) }
     var splashDone by rememberSaveable { mutableStateOf(!playColdOpenSplash) }
     val splashVisible = !splashDone || state.splashNonce != splashNonceShown
+    val coldHomeRevealFinished = !playColdOpenSplash || state.splashNonce != 0 || splashDone
+    ReportDrawnWhen { !splashVisible && state.screen != ClientScreen.RESTORING }
+    val splashExitAnim = remember(state.splashNonce) { Animatable(0f) }
     var splashDestinationDrawn by remember(state.splashNonce, state.screen) { mutableStateOf(false) }
+    val waitForPlayerInteraction = playColdOpenSplash && state.splashNonce == 0
+    var playerOpened by remember(state.splashNonce, state.navigationIdentity) { mutableStateOf(false) }
     var firstScreenPresented by remember { mutableStateOf(!playColdOpenSplash) }
-    LaunchedEffect(splashVisible) {
-        if (splashVisible) {
+    LaunchedEffect(splashVisible, waitForPlayerInteraction) {
+        if (splashVisible || waitForPlayerInteraction) {
             firstScreenPresented = false
         } else if (!firstScreenPresented) {
-            // Leave the first interactive frame to the destination before mounting the hidden player.
             withFrameNanos { }
+            delay(320L)
             withFrameNanos { }
             firstScreenPresented = true
         }
     }
+    // Cold home owns the first animation window. The mini player already has its own artwork
+    // and controls, so the separate full screen can wait for an explicit open or drag.
+    val canKeepPlayerMounted = playerOpened || (!waitForPlayerInteraction && firstScreenPresented)
     var lastObservedScreen by remember { mutableStateOf(state.screen) }
     val loginRevealAnim = remember { Animatable(1f) }
     val focusManager = LocalFocusManager.current
@@ -325,6 +372,8 @@ private fun ClientAppContent(
                 stringResource(R.string.ft_offline_needs_network)
             PlaybackFeedbackKind.QUEUE_RESTORE_UNAVAILABLE ->
                 stringResource(R.string.ft_feedback_queue_restore_unavailable)
+            PlaybackFeedbackKind.SPEAKER_OUTPUT_STOP_FIRST ->
+                stringResource(R.string.ft_speaker_output_stop_first)
         }
     }
     LaunchedEffect(pendingPlaybackFeedback?.id) {
@@ -352,7 +401,7 @@ private fun ClientAppContent(
         state.playback.current != null &&
         (panel == PlayerPanel.PLAYER || (panel == PlayerPanel.QUEUE && queueReturnPanel == PlayerPanel.PLAYER))
     val prewarmContext = LocalContext.current
-    val prewarmCoverUrl = if (state.screen == ClientScreen.LIBRARY && !splashVisible && firstScreenPresented) {
+    val prewarmCoverUrl = if (state.screen == ClientScreen.LIBRARY && !splashVisible && canKeepPlayerMounted) {
         state.playback.current?.coverUrl
     } else {
         null
@@ -516,7 +565,10 @@ private fun ClientAppContent(
     }
     val queueDismissHandle = remember { FlareSheetDismissHandle() }
     val modalOverlayHost = remember { ModalOverlayHost() }
-    CompositionLocalProvider(LocalModalOverlayHost provides modalOverlayHost) {
+    CompositionLocalProvider(
+        LocalModalOverlayHost provides modalOverlayHost,
+        LocalColdHomeRevealFinished provides coldHomeRevealFinished,
+    ) {
     ListeningInteractionHost(
         state = state,
         actions = actions,
@@ -563,9 +615,13 @@ private fun ClientAppContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        // Keep home stationary under the cold-open fade. Only interactive login scales in.
+                        val splashLifting = splashVisible && splashAnimatorsEnabled && state.screen != ClientScreen.RESTORING
                         val revealingFromLogin = !splashVisible && loginRevealAnim.value < 0.999f
-                        if (revealingFromLogin) {
+                        if (splashLifting) {
+                            val exitFrame = SplashExitMath.evaluate(splashExitAnim.value)
+                            translationY = exitFrame.homeTranslationYDp * this.density
+                            alpha = exitFrame.homeAlpha
+                        } else if (revealingFromLogin) {
                             val t = loginRevealAnim.value.coerceIn(0f, 1f)
                             val s = 0.96f + 0.04f * t
                             scaleX = s
@@ -663,7 +719,10 @@ private fun ClientAppContent(
                 }
             }
 
-            if (state.screen == ClientScreen.LIBRARY && activeSong != null && !splashVisible && (firstScreenPresented || sheetActive)) {
+            LaunchedEffect(sheetActive, splashVisible, state.splashNonce, state.navigationIdentity) {
+                if (sheetActive && !splashVisible) playerOpened = true
+            }
+            if (state.screen == ClientScreen.LIBRARY && activeSong != null && !splashVisible && (canKeepPlayerMounted || sheetActive)) {
                 BackHandler(enabled = panel == PlayerPanel.PLAYER) {
                     playerDragging = false
                     panel = PlayerPanel.NONE
@@ -702,6 +761,7 @@ private fun ClientAppContent(
                 }
                 Box(
                     Modifier.fillMaxSize()
+                        .testTag("full_player_content_host")
                         .layout { measurable, constraints ->
                             val placeable = measurable.measure(constraints)
                             layout(constraints.maxWidth, constraints.maxHeight) {
@@ -912,6 +972,7 @@ private fun ClientAppContent(
                             destinationDrawn = splashDestinationDrawn,
                             systemSplashRemoved = if (state.splashNonce == 0) systemSplashRemoved else true,
                             onFirstFrameDrawn = if (state.splashNonce == 0) onSplashFirstFrameDrawn else { _ -> },
+                            exitProgressAnim = splashExitAnim,
                             onFinished = {
                                 splashNonceShown = state.splashNonce
                                 splashDone = true
@@ -1891,6 +1952,7 @@ internal fun clientNoticeMessageRes(notice: ClientNotice): Int = when (notice) {
     ClientNotice.INVALID_LOGIN -> R.string.ft_notice_invalid_login
     ClientNotice.SESSION_EXPIRED -> R.string.ft_notice_session_expired
     ClientNotice.PASSWORD_CHANGED -> R.string.ft_notice_password_changed
+    ClientNotice.CURRENT_PASSWORD_INCORRECT -> R.string.ft_settings_current_password_incorrect
     ClientNotice.REQUEST_FAILED -> R.string.ft_notice_request_failed
     ClientNotice.RATE_LIMITED -> R.string.ft_notice_rate_limited
     ClientNotice.INVALID_RESPONSE -> R.string.ft_notice_invalid_response

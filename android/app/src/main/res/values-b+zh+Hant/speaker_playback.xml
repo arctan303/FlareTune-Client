@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_speaker_output_checking_checkpoint">正在檢查上次的音箱輸出…</string>
+    <string name="ft_speaker_output_arm_failed">無法儲存投放狀態，請重試。</string>
+    <string name="ft_speaker_output_clearing_checkpoint">正在切回本機…</string>
+    <string name="ft_speaker_output_clear_failed">無法儲存切換結果，請重試。</string>
+    <string name="ft_speaker_output_stop_first">請先停止音箱，再於本機播放。</string>
+    <string name="ft_speaker_output_manage">音箱輸出</string>
+    <string name="ft_speaker_output_title">播放到小愛音箱</string>
+    <string name="ft_speaker_output_one_song">從頭播放目前的歌曲。音箱播放時，本機會保持暫停。</string>
+    <string name="ft_speaker_output_unsupported">這首歌無法投放。小愛音箱僅支援目前實例本機曲庫中的 MP3。</string>
+    <string name="ft_speaker_output_load_failed">無法讀取音箱。</string>
+    <string name="ft_speaker_output_connect">請在「設定 → 連線與裝置」連結小米帳號。</string>
+    <string name="ft_speaker_output_no_devices">目前沒有連線的相容音箱。</string>
+    <string name="ft_speaker_output_unavailable">播放狀態已變更，請從目前的歌曲重新開啟此選單。</string>
+    <string name="ft_speaker_output_rejected">音箱拒絕了請求。</string>
+    <string name="ft_speaker_output_starting">正在傳送至音箱…</string>
+    <string name="ft_speaker_output_started">音箱已確認播放。</string>
+    <string name="ft_speaker_output_start_unverified">無法確認音箱是否正在播放。請先檢查音箱，再於本機播放。</string>
+    <string name="ft_speaker_output_stop">停止音箱並切回本機</string>
+    <string name="ft_speaker_output_stopping">正在確認音箱已停止發聲…</string>
+    <string name="ft_speaker_output_stop_unverified">無法確認音箱已停止。請直接停止音箱，再切回本機。</string>
+    <string name="ft_speaker_output_confirm_quiet">我已停止音箱</string>
+    <string name="ft_speaker_output_local_paused">本機已暫停。點選播放即可在本機繼續。</string>
+    <string name="ft_speaker_output_local_ticket_unknown">音箱已停止發聲，目前無法確認其播放連線已關閉。本機已暫停。</string>
+</resources>

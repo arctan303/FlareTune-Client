@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.map
 
 interface PlaybackGateway {
     val state: StateFlow<PlaybackSnapshot>
+    val speakerPlayback: SpeakerPlaybackController? get() = null
     val positionMsFlow: Flow<Long> get() = state.map { it.positionMs }.distinctUntilChanged()
     val sleepTimerFlow: StateFlow<SleepTimerState> get() = inactiveSleepTimer
     val sharedLyricsCoordinator: LyricsCoordinator? get() = null
@@ -29,6 +30,7 @@ interface PlaybackGateway {
     }
     fun cancelSleepTimer() {}
     val imageLoader: ImageLoader?
+    fun prepareSession(connection: ActiveConnection) {}
     suspend fun connect(connection: ActiveConnection)
     fun play(songs: List<Song>, index: Int)
     fun play(songs: List<Song>, index: Int, shuffle: Boolean) {

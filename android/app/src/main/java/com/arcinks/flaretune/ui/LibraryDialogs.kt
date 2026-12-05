@@ -125,6 +125,7 @@ fun SongActionsSheet(
     localPlayable: Boolean = song.canPlay,
     onAdjustTimeline: (() -> Unit)? = null,
     onManageLyrics: (() -> Unit)? = null,
+    onSpeakerOutput: (() -> Unit)? = null,
 ) {
     var showFavoriteGuidance by remember(song.id) { mutableStateOf(false) }
     var pendingAction by remember(song.id) { mutableStateOf<String?>(null) }
@@ -242,6 +243,9 @@ fun SongActionsSheet(
         LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && localPlayable, "song_action_enqueue", onEnqueue)
         onManageLyrics?.let {
             LibraryActionRow(R.string.ft_lyric_management_title, ClientIcons.Lyrics, !busy, "song_action_manage_lyrics", it)
+        }
+        onSpeakerOutput?.let {
+            LibraryActionRow(R.string.ft_speaker_output_title, ClientIcons.VolumeHigh, !busy, "song_action_speaker_output", it)
         }
         onAdjustTimeline?.let {
             LibraryActionRow(R.string.ft_timeline_title, ClientIcons.Lyrics, !busy, "song_action_lyric_timeline", it)
@@ -482,10 +486,10 @@ fun PlaylistDraftDialog(
     conflict: Boolean = false,
     onSubmit: (String, String) -> Unit,
     onDismiss: () -> Unit,
+    dismissHandle: FlareSheetDismissHandle? = null,
 ) {
     val id = playlist?.id
     val baseRevision by rememberSaveable(id) { mutableStateOf(playlist?.revision) }
-    RegisterModalOverlay()
     var name by rememberSaveable(id) { mutableStateOf(playlist?.name.orEmpty()) }
     var description by rememberSaveable(id) { mutableStateOf(playlist?.description.orEmpty()) }
     val stale = conflict || baseRevision != playlist?.revision
@@ -495,13 +499,12 @@ fun PlaylistDraftDialog(
     val valid = nameCount in 1..40 && descriptionCount <= 300 && !protected
     val editable = !busy && !stale && !protected
     val maxHeight = (LocalConfiguration.current.screenHeightDp.dp - 48.dp).coerceAtLeast(160.dp)
-    // Bound the whole form once. The body scrolls within the remaining height instead of
-    // participating in AlertDialog's text-slot measurement with editable multiline fields.
-    BasicAlertDialog(
+    FlareDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 24.dp),
-    ) {
+        dismissOnBackPress = !busy,
+        dismissOnClickOutside = !busy,
+        dismissHandle = dismissHandle,
+    ) { dismiss ->
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -536,7 +539,7 @@ fun PlaylistDraftDialog(
                     )
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_draft_cancel")) {
+                    TextButton(onClick = { dismiss(onDismiss) }, enabled = !busy, modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_draft_cancel")) {
                         Text(stringResource(R.string.ft_library_cancel))
                     }
                     TextButton(
@@ -845,8 +848,12 @@ fun PlaylistOrderDialog(
     onDismiss: () -> Unit,
 ) {
     val controller = rememberPlaylistOrderController(playlist, entries, busy, conflict)
-    AlertDialog(
+    val orderDialogDismiss = remember { FlareSheetDismissHandle() }
+    FlareAlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
+        dismissOnBackPress = !busy,
+        dismissOnClickOutside = !busy,
+        dismissHandle = orderDialogDismiss,
         modifier = Modifier.testTag("playlist_order_dialog"),
         title = { Text(stringResource(R.string.ft_library_order_title, playlist.displayName())) },
         text = {
@@ -870,7 +877,7 @@ fun PlaylistOrderDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_cancel")) {
+            TextButton(onClick = { orderDialogDismiss.dismiss(onDismiss) }, enabled = !busy, modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_cancel")) {
                 Text(stringResource(R.string.ft_library_cancel))
             }
         },

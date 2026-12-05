@@ -102,13 +102,12 @@ internal fun ArtistMergeDialog(artist: Artist, aliases: List<Artist>, actions: C
         source !in groupSources && id != canonicalId && id !in currentLinks && id !in currentLinks.values
     }
 
-    RegisterModalOverlay()
     val maxHeight = (LocalConfiguration.current.screenHeightDp.dp - 48.dp).coerceAtLeast(200.dp)
-    BasicAlertDialog(
+    FlareDialog(
         onDismissRequest = { if (!saving) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(horizontal = 24.dp),
-    ) {
+        dismissOnBackPress = !saving,
+        dismissOnClickOutside = !saving,
+    ) { dismissDialog ->
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -173,7 +172,7 @@ internal fun ArtistMergeDialog(artist: Artist, aliases: List<Artist>, actions: C
                     Text(stringResource(R.string.ft_artist_merge_shared), style = MaterialTheme.typography.bodySmall)
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onDismiss, enabled = !saving) { Text(stringResource(R.string.ft_close)) }
+                    TextButton(onClick = { dismissDialog(onDismiss) }, enabled = !saving) { Text(stringResource(R.string.ft_close)) }
                     val selected = proposal
                     val targetId = selected?.artist?.id
                     if (selected != null && targetId != null && current != null) {
@@ -186,7 +185,7 @@ internal fun ArtistMergeDialog(artist: Artist, aliases: List<Artist>, actions: C
                                 scope.launch {
                                     try {
                                         actions.saveArtistLink(targetId, canonicalId.takeUnless { selected.detach }, current.revision)
-                                        onDismiss()
+                                        dismissDialog(onDismiss)
                                     } catch (cancelled: CancellationException) {
                                         throw cancelled
                                     } catch (failure: Exception) {

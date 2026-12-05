@@ -65,6 +65,23 @@ class PlaybackRuntime(
         private set
     var imageLoader: ImageLoader? = null
         private set
+    @Volatile private var speakerLocalTransport: Pair<Any, SpeakerLocalTransport>? = null
+    private val speakerController = lazy {
+        SpeakerPlaybackController(
+            scope, ioDispatcher, { connection }, { speakerLocalTransport?.second },
+            PrivateSpeakerOutputCheckpoint(context),
+        )
+    }
+    val speakerPlayback: SpeakerPlaybackController get() = speakerController.value
+
+    internal fun attachSpeakerTransport(owner: Any, transport: SpeakerLocalTransport) {
+        speakerLocalTransport = owner to transport
+        speakerPlayback.lockReplacement(transport)
+    }
+
+    internal fun detachSpeakerTransport(owner: Any) {
+        if (speakerLocalTransport?.first === owner) speakerLocalTransport = null
+    }
 
     fun install(next: ActiveConnection) {
         if (connection?.network === next.network) return
@@ -127,7 +144,9 @@ class PlaybackRuntime(
         sleepTimer.cancel()
         lyricsCoordinator.clear()
         // Remove authority before either repository changes or the old Service tears down.
+        val retired = connection
         connection = null
+        if (retired != null && speakerController.isInitialized()) speakerPlayback.authorityEnded(retired)
         val revoke = revokeAuthority
         authorityOwner = null
         revokeAuthority = null

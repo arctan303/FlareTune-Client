@@ -2,12 +2,15 @@ package com.arcinks.flaretune.data
 
 import com.arcinks.flaretune.model.*
 
+data class AccountSyncState(val catalogRevision: Long, val libraryRevision: Long)
+
 interface MusicApi {
     fun songs(query: String, offset: Int): SongPage
     fun songs(query: String, offset: Int, language: String): SongPage = songs(query, offset)
     fun songs(query: String, offset: Int, language: String, sort: String): SongPage = songs(query, offset, language)
     fun songs(query: String, offset: Int, language: String, sort: String, cursor: String? = null, source: String? = null): SongPage =
         songs(query, offset, language, sort)
+    fun recentLibrarySongs(): SongPage = songs("", 0, "all", "desc")
     fun favorites(): List<Song>
     fun albums(offset: Int = 0): AlbumPage = throw ApiFailure(Failure.REQUEST)
     fun albums(offset: Int, language: String): AlbumPage = albums(offset)
@@ -17,6 +20,8 @@ interface MusicApi {
     fun playlist(id: String): PlaylistDetail = throw ApiFailure(Failure.REQUEST)
     fun song(id: String): Song = throw ApiFailure(Failure.REQUEST)
     fun resolveSongs(ids: List<String>): List<Song> = ids.map { song(it) }
+    fun storedTrackIdForResolve(id: String): String? = id
+    fun storedTrackIdForPlayEvent(id: String): String? = id
     fun lyrics(songId: String, resultRef: String? = null): LyricDocument = throw ApiFailure(Failure.REQUEST)
     fun translateLyrics(resultRef: String): LyricDocument = throw ApiFailure(Failure.REQUEST)
     fun translateLyrics(songId: String, resultRef: String): LyricDocument = translateLyrics(resultRef)
@@ -56,6 +61,7 @@ interface MusicApi {
     fun artist(id: String, offset: Int, cursor: String?): ArtistDetail = artist(id, offset)
     fun artist(id: String, offset: Int, cursor: String?, visit: Boolean): ArtistDetail = artist(id, offset, cursor)
     fun artistLinks(query: String = ""): ArtistLinkIndex = throw ApiFailure(Failure.REQUEST)
+    fun artistLinkMap(): ArtistLinkIndex = artistLinks()
     fun updateArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex =
         throw ApiFailure(Failure.REQUEST)
     fun browseAlbums(query: String = "", offset: Int = 0, language: String = "all", artist: String? = null): AlbumPage = throw ApiFailure(Failure.REQUEST)
@@ -83,6 +89,16 @@ interface MusicApi {
 }
 
 interface AccountApi : MusicApi {
+    fun syncState(): AccountSyncState? = null
     fun changePassword(current: String, replacement: String)
     fun logout()
+    fun canManageSiteSettings(): Boolean = false
+    fun readSiteSettings(): SiteSettingsStatus = throw ApiFailure(Failure.REQUEST)
+    fun readSpeakerSettings(): SpeakerSettingsStatus = throw ApiFailure(Failure.REQUEST)
+    fun refreshSpeakerDevices(): SpeakerSettingsStatus = throw ApiFailure(Failure.REQUEST)
+    fun playOnSpeaker(speakerId: String, songId: String, positionSeconds: Double): SpeakerCommandReceipt =
+        throw ApiFailure(Failure.REQUEST)
+    fun readSpeakerPlayback(speakerId: String): SpeakerStatusReceipt = throw ApiFailure(Failure.REQUEST)
+    fun pauseSpeaker(speakerId: String): SpeakerCommandReceipt = throw ApiFailure(Failure.REQUEST)
+    fun stopSpeaker(speakerId: String): SpeakerCommandReceipt = throw ApiFailure(Failure.REQUEST)
 }

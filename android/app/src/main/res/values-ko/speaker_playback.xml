@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_speaker_output_checking_checkpoint">이전 스피커 출력을 확인하는 중…</string>
+    <string name="ft_speaker_output_arm_failed">스피커 상태를 저장하지 못했습니다. 곡을 다시 전송하세요.</string>
+    <string name="ft_speaker_output_clearing_checkpoint">이 기기로 돌아오는 중…</string>
+    <string name="ft_speaker_output_clear_failed">전환 상태를 저장하지 못했습니다. 다시 시도하세요.</string>
+    <string name="ft_speaker_output_stop_first">이 기기에서 재생하기 전에 스피커를 중지하세요.</string>
+    <string name="ft_speaker_output_manage">스피커 출력</string>
+    <string name="ft_speaker_output_title">샤오아이 스피커로 재생</string>
+    <string name="ft_speaker_output_one_song">현재 곡을 처음부터 재생합니다. 스피커를 사용하는 동안 이 기기의 재생은 일시 정지됩니다.</string>
+    <string name="ft_speaker_output_unsupported">이 곡을 전송할 수 없습니다. 현재 인스턴스의 로컬 라이브러리에 있는 MP3만 지원합니다.</string>
+    <string name="ft_speaker_output_load_failed">스피커 목록을 불러오지 못했습니다.</string>
+    <string name="ft_speaker_output_connect">‘설정 → 연결 및 기기’에서 샤오미 계정을 연결하세요.</string>
+    <string name="ft_speaker_output_no_devices">연결된 호환 스피커가 없습니다.</string>
+    <string name="ft_speaker_output_unavailable">재생 상태가 바뀌었습니다. 현재 곡에서 메뉴를 다시 여세요.</string>
+    <string name="ft_speaker_output_rejected">스피커에서 요청을 거부했습니다.</string>
+    <string name="ft_speaker_output_starting">스피커로 전송 중…</string>
+    <string name="ft_speaker_output_started">스피커의 재생이 확인되었습니다.</string>
+    <string name="ft_speaker_output_start_unverified">스피커의 재생 상태를 확인할 수 없습니다. 이 기기에서 재생하기 전에 스피커를 확인하세요.</string>
+    <string name="ft_speaker_output_stop">스피커를 중지하고 이 기기로 돌아오기</string>
+    <string name="ft_speaker_output_stopping">스피커가 멈췄는지 확인 중…</string>
+    <string name="ft_speaker_output_stop_unverified">스피커가 멈췄는지 확인할 수 없습니다. 이 기기로 돌아오기 전에 스피커를 직접 멈추세요.</string>
+    <string name="ft_speaker_output_confirm_quiet">스피커를 멈췄습니다</string>
+    <string name="ft_speaker_output_local_paused">이 기기의 재생이 일시 정지되었습니다. 재생 버튼을 눌러 다시 시작하세요.</string>
+    <string name="ft_speaker_output_local_ticket_unknown">스피커가 멈췄지만 스트림이 닫혔는지 확인할 수 없습니다. 이 기기의 재생은 일시 정지 상태입니다.</string>
+</resources>

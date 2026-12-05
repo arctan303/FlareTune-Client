@@ -89,11 +89,17 @@ internal val SplashBrandCharcoal = Color(0xFF18181B)
 
 internal const val SPLASH_THEME_BRIDGE_MS = 160
 internal const val SPLASH_ENTER_MS = 150
-internal const val SPLASH_EXIT_MS = 220
-private const val SPLASH_REDUCED_MOTION_EXIT_MS = 150
+internal const val SPLASH_EXIT_MS = 580
+private const val SPLASH_REDUCED_MOTION_EXIT_MS = 160
+private const val SPLASH_COLD_HANDOFF_GRACE_MS = 90L
 private const val SPLASH_RESTORING_LABEL_DELAY_MS = 240L
 private const val SPLASH_DESTINATION_DRAW_TIMEOUT_MS = 160L
+private const val SPLASH_SETTLE_MAX_FRAMES = 4
+private const val SPLASH_CLEAN_FRAME_MAX_NS = 34_000_000L
+private const val SPLASH_SETTLE_BUDGET_NS = 120_000_000L
 private const val SPLASH_BREATH_HALF_CYCLE_MS = 700
+private const val SPLASH_EMBLEM_LIFT_DP = 40f
+private const val SPLASH_HOME_LIFT_DP = 36f
 
 private data class CubicSegment(
     val x0: Float,
@@ -128,22 +134,35 @@ data class SplashHandoffMetrics(
 )
 
 /**
- * Pure alpha fade-out snapshot for cold-open and account-switch splash exit.
+ * Hardware-composited lift-curtain exit snapshot (Scheme D) for cold-open and account-switch splash:
+ * the emblem floats upward and softens away while the scrim clears and the destination lifts into place.
  */
 @Immutable
 internal data class SplashExitFrame(
     val scrimAlpha: Float,
     val emblemAlpha: Float,
+    val emblemScale: Float = 1f,
+    val emblemTranslationYDp: Float = 0f,
+    val homeTranslationYDp: Float = 0f,
+    val homeAlpha: Float = 1f,
 )
 
 internal object SplashExitMath {
     fun evaluate(progress: Float): SplashExitFrame {
         val t = progress.coerceIn(0f, 1f)
-        val eased = FastOutSlowInEasing.transform(t)
-        val alpha = (1f - eased).coerceIn(0f, 1f)
+        val emblemT = (t / 0.60f).coerceIn(0f, 1f)
+        val scrimT = ((t - 0.08f) / 0.66f).coerceIn(0f, 1f)
+        val homeT = ((t - 0.10f) / 0.90f).coerceIn(0f, 1f)
+        val easedEmblem = FastOutSlowInEasing.transform(emblemT)
+        val easedScrim = FastOutSlowInEasing.transform(scrimT)
+        val easedHome = FlareMotion.EmphasizedDecelerate.transform(homeT)
         return SplashExitFrame(
-            scrimAlpha = alpha,
-            emblemAlpha = alpha,
+            scrimAlpha = (1f - easedScrim).coerceIn(0f, 1f),
+            emblemAlpha = (1f - easedEmblem).coerceIn(0f, 1f),
+            emblemScale = 1f - 0.10f * easedEmblem,
+            emblemTranslationYDp = -SPLASH_EMBLEM_LIFT_DP * easedEmblem,
+            homeTranslationYDp = SPLASH_HOME_LIFT_DP * (1f - easedHome),
+            homeAlpha = (0.12f + 0.88f * (easedHome * 1.2f).coerceIn(0f, 1f)).coerceIn(0f, 1f),
         )
     }
 }
@@ -280,8 +299,7 @@ internal fun LoginAvatarBadge(
  * 2) For account switches (`splashNonce > 0`), softly fades in (`150ms`) and reveals
  *    `R.string.ft_restoring` below the emblem if restoration exceeds `240ms`.
  *    Cold launches can breathe softly while waiting, without changing the emblem bounds.
- * 3) Plays a pure alpha fade-out (`220ms`, or `150ms` under reduced motion) with zero scaling or
- *    rotation after the destination draws.
+ * 3) Reveals the destination after its first draw and a bounded wait for a stable frame.
  */
 @Composable
 internal fun ColdOpenSplashOverlay(
@@ -290,6 +308,7 @@ internal fun ColdOpenSplashOverlay(
     destinationDrawn: Boolean,
     systemSplashRemoved: Boolean = true,
     onFirstFrameDrawn: (Boolean) -> Unit = {},
+    exitProgressAnim: Animatable<Float, *> = remember { Animatable(0f) },
     onFinished: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -327,15 +346,21 @@ internal fun ColdOpenSplashOverlay(
     var bridgeToEmblem by remember { mutableStateOf(initialEmblemColor) }
     val themeBridgeAnim = remember { Animatable(1f) }
     val handoffGateReleased = !isColdOpen || systemSplashRemoved
+    val graceUntil = remember(isColdOpen, handoffGateReleased) {
+        if (isColdOpen && handoffGateReleased) {
+            android.os.SystemClock.uptimeMillis() + SPLASH_COLD_HANDOFF_GRACE_MS
+        } else 0L
+    }
 
     val enterAnim = remember(isColdOpen, animatorsEnabled) {
         Animatable(if (!isColdOpen && animatorsEnabled) 0f else 1f)
     }
-    val exitAnim = remember { Animatable(0f) }
+    val exitAnim = exitProgressAnim
     val loadingEmblemAlpha = remember { Animatable(1f) }
     var showRestoringLabel by remember { mutableStateOf(false) }
 
     val latestHandoffGateReleased by rememberUpdatedState(handoffGateReleased)
+    val latestGraceUntil by rememberUpdatedState(graceUntil)
     val latestScreen by rememberUpdatedState(state.screen)
     val latestDestinationDrawn by rememberUpdatedState(destinationDrawn)
     val latestOnFirstFrameDrawn by rememberUpdatedState(onFirstFrameDrawn)
@@ -416,6 +441,35 @@ internal fun ColdOpenSplashOverlay(
             // Wait for real pixels beneath the scrim, with a fallback for interrupted drawing.
             withTimeoutOrNull(SPLASH_DESTINATION_DRAW_TIMEOUT_MS) {
                 snapshotFlow { latestDestinationDrawn }.first { it }
+            }
+
+            // Bounded settle barrier: let a heavy first-frame layout/compose spike finish before
+            // starting the exit tween so 1-2 dropped frames never swallow the entire dissolve.
+            if (animatorsEnabled) {
+                var settleStartNanos = 0L
+                var prevFrameNanos = 0L
+                var frames = 0
+                while (frames < SPLASH_SETTLE_MAX_FRAMES) {
+                    var settled = false
+                    withFrameNanos { frameNanos ->
+                        if (settleStartNanos == 0L) {
+                            settleStartNanos = frameNanos
+                        } else {
+                            val dt = frameNanos - prevFrameNanos
+                            if (dt in 1L..SPLASH_CLEAN_FRAME_MAX_NS || frameNanos - settleStartNanos >= SPLASH_SETTLE_BUDGET_NS) {
+                                settled = true
+                            }
+                        }
+                        prevFrameNanos = frameNanos
+                        frames++
+                    }
+                    if (settled) break
+                }
+            }
+
+            // Count time already spent drawing the destination toward the launcher grace window.
+            if (isColdOpen && animatorsEnabled && handoff != null) {
+                delay((latestGraceUntil - android.os.SystemClock.uptimeMillis()).coerceAtLeast(0L))
             }
 
             exitAnim.animateTo(
@@ -513,8 +567,14 @@ internal fun ColdOpenSplashOverlay(
                     .align(AbsoluteAlignment.TopLeft)
                     .size(width = emblemWidthDp, height = emblemHeightDp)
                     .graphicsLayer {
+                        val exitFrame = SplashExitMath.evaluate(exitAnim.value)
                         translationX = emblemCenterX - emblemWidthPx / 2f
-                        translationY = emblemCenterY - emblemHeightPx / 2f
+                        val liftPx = if (animatorsEnabled) exitFrame.emblemTranslationYDp * this.density else 0f
+                        translationY = emblemCenterY - emblemHeightPx / 2f + liftPx
+                        if (animatorsEnabled && exitAnim.value > 0f) {
+                            scaleX = exitFrame.emblemScale
+                            scaleY = exitFrame.emblemScale
+                        }
                     }
                     .drawBehind {
                         val enterAlpha = enterAnim.value.coerceIn(0f, 1f)

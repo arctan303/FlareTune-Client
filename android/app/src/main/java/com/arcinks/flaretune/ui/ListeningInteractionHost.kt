@@ -33,6 +33,7 @@ import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.*
 import com.arcinks.flaretune.offline.OfflineDownloadStatus
 import com.arcinks.flaretune.offline.OfflineMediaRepository
+import com.arcinks.flaretune.playback.canOfferSpeakerOutput
 import java.util.Locale
 
 internal sealed interface SongMenuSource {
@@ -104,6 +105,7 @@ internal fun ListeningInteractionHost(
 ) {
     var song by remember { mutableStateOf<SongMenuTarget?>(null) }
     val owner = state.interactionOwner()
+    var speakerOutputOpen by remember(owner, state.screen) { mutableStateOf(false) }
     var lyricManagementSong by remember(owner, state.screen, state.playback.current?.id,
         state.playback.current?.recordingVersion) { mutableStateOf<Song?>(null) }
     var downloadToDelete by remember(state.navigationIdentity, state.screen) { mutableStateOf<String?>(null) }
@@ -139,9 +141,12 @@ internal fun ListeningInteractionHost(
     val orderDismiss = remember { FlareSheetDismissHandle() }
     val playlistOptionsDismiss = remember { FlareSheetDismissHandle() }
     val pickerDismiss = remember { FlareSheetDismissHandle() }
+    val draftDialogDismiss = remember { FlareSheetDismissHandle() }
+    val confirmDialogDismiss = remember { FlareSheetDismissHandle() }
     val latestState by rememberUpdatedState(state)
 
     fun closeEditors() {
+        speakerOutputOpen = false
         song = null; targetSongs = null; playlistOptions = null; formOpen = false
         formPlaylist = null; initialIds = emptyList(); orderPlaylist = null; waitingOrderId = null
         pickerTarget = null; waitingPickerId = null; confirm = null; confirmingPlaylist = null; confirmingSong = null
@@ -156,6 +161,8 @@ internal fun ListeningInteractionHost(
             orderPlaylist?.let { orderDismiss },
             playlistOptions?.let { playlistOptionsDismiss },
             pickerTarget?.let { pickerDismiss },
+            if (formOpen) draftDialogDismiss else null,
+            confirm?.let { confirmDialogDismiss },
         )
         val activeHandle = handles.lastOrNull { it.dismissWithAction != null }
         if (activeHandle != null) {
@@ -331,6 +338,17 @@ internal fun ListeningInteractionHost(
         LocalArtistPhotoLookup provides artistPhotoLookup,
     ) { content() }
     if (state.screen != ClientScreen.LIBRARY) return
+    if (speakerOutputOpen) {
+        actions.speakerPlayback?.let { controller ->
+            SpeakerOutputSheet(
+                song = state.playback.current,
+                online = state.offline.connected,
+                controller = controller,
+                loadDevices = actions::loadSpeakerSettings,
+                onDismiss = { speakerOutputOpen = false },
+            )
+        }
+    }
 
     lyricManagementSong?.let { selected ->
         val latestSong by rememberUpdatedState(latestState.playback.current)
@@ -386,6 +404,8 @@ internal fun ListeningInteractionHost(
         val current = state.playback.current
         val isCurrentRecording = current?.id == selected.id && current.recordingVersion == selected.recordingVersion
         val fromPlayer = target.source == SongMenuSource.Player
+        val speakerController = if (fromPlayer && isCurrentRecording) actions.speakerPlayback else null
+        val speakerStatus = speakerController?.state?.collectAsState()?.value
         val removeLabel = when (val source = target.source) {
             is SongMenuSource.Playlist -> R.string.ft_library_remove_song.takeIf {
                 state.canRemovePlaylistSong(source.id, selected.id)
@@ -468,6 +488,15 @@ internal fun ListeningInteractionHost(
                         lyricManagementSong = latestState.playback.current?.takeIf {
                             it.id == selected.id && it.recordingVersion == selected.recordingVersion
                         }
+                    }
+                }
+            } else null,
+            onSpeakerOutput = if (speakerController != null &&
+                (selected.canOfferSpeakerOutput() || speakerStatus?.locked == true)) {
+                {
+                    songActionsDismiss.dismiss {
+                        song = null
+                        speakerOutputOpen = true
                     }
                 }
             } else null,
@@ -577,7 +606,9 @@ internal fun ListeningInteractionHost(
                 if (target == null) actions.createPlaylist(name, description, initialIds)
                 else actions.updatePlaylist(target, name, description)
             }
-        }, onDismiss = { if (!state.libraryMutationBusy) { formOpen = false; onBatchAddSuccess = null } },
+        },
+        onDismiss = { if (!state.libraryMutationBusy) { formOpen = false; onBatchAddSuccess = null } },
+        dismissHandle = draftDialogDismiss,
     )
     orderPlaylist?.let { target ->
         PlaylistOrderSheet(
@@ -696,7 +727,6 @@ internal fun ListeningInteractionHost(
         )
     }
     confirm?.let { operation ->
-        RegisterModalOverlay()
         val removedFeedbackText = stringResource(R.string.ft_feedback_removed_playlist_songs)
         val removedFavoritesFeedback = stringResource(R.string.ft_feedback_removed_favorites)
         val title = stringResource(when (operation) {
@@ -707,8 +737,11 @@ internal fun ListeningInteractionHost(
             ListeningConfirmation.REMOVE_SONGS -> R.string.ft_listening_remove_song
             ListeningConfirmation.REMOVE_FAVORITES -> R.string.ft_batch_dock_unfavorite
         })
-        AlertDialog(
+        FlareAlertDialog(
             onDismissRequest = { if (!state.libraryMutationBusy) { confirm = null; onBatchRemoveSuccess = null } },
+            dismissOnBackPress = !state.libraryMutationBusy,
+            dismissOnClickOutside = !state.libraryMutationBusy,
+            dismissHandle = confirmDialogDismiss,
             title = { Text(title) }, text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(when (operation) {
@@ -723,7 +756,7 @@ internal fun ListeningInteractionHost(
                 }
             }, dismissButton = {
                 TextButton(
-                    onClick = { confirm = null; onBatchRemoveSuccess = null },
+                    onClick = { confirmDialogDismiss.dismiss { confirm = null; onBatchRemoveSuccess = null } },
                     enabled = !state.libraryMutationBusy,
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text(stringResource(R.string.ft_library_cancel)) }
@@ -741,8 +774,10 @@ internal fun ListeningInteractionHost(
                             if (source != null && latestState.canRemovePlaylistSong(source.id, target.song.id)) {
                                 submit(feedback = removedFeedbackText) { actions.removePlaylistSong(source.id, target.song.id) }
                             } else {
-                                confirm = null
-                                confirmingSong = null
+                                confirmDialogDismiss.dismiss {
+                                    confirm = null
+                                    confirmingSong = null
+                                }
                             }
                         }
                         ListeningConfirmation.REMOVE_SONGS -> if (confirmingSongs.isNotEmpty()) {
@@ -751,8 +786,14 @@ internal fun ListeningInteractionHost(
                         ListeningConfirmation.REMOVE_FAVORITES -> if (confirmingSongs.isNotEmpty()) {
                             submit(feedback = removedFavoritesFeedback) { actions.removePlaylistSongs(confirmingSongs.map { it.id }) }
                         }
-                        ListeningConfirmation.CLEAR_HISTORY -> { actions.clearHistory(); confirm = null }
-                        ListeningConfirmation.CLEAR_QUEUE -> { actions.clearQueue(); confirm = null }
+                        ListeningConfirmation.CLEAR_HISTORY -> {
+                            actions.clearHistory()
+                            confirmDialogDismiss.dismiss { confirm = null }
+                        }
+                        ListeningConfirmation.CLEAR_QUEUE -> {
+                            actions.clearQueue()
+                            confirmDialogDismiss.dismiss { confirm = null }
+                        }
                     }
                 }) {
                     InlineBusyButtonContent(
@@ -816,24 +857,11 @@ private fun PlaylistSongPickerSheet(
                 onClose = onDismiss,
                 closeEnabled = !state.libraryMutationBusy,
             )
-            OutlinedTextField(
-                value = state.pickerQuery,
-                onValueChange = actions::searchPlaylistSongs,
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                label = { Text(stringResource(R.string.ft_search_hint)) },
-                trailingIcon = if (state.pickerQuery.isNotEmpty()) {
-                    {
-                        ActionIcon(
-                            icon = ClientIcons.Close,
-                            description = stringResource(R.string.ft_clear_search),
-                            onClick = { actions.searchPlaylistSongs("") },
-                            modifier = Modifier.testTag("playlist_song_picker_clear"),
-                        )
-                    }
-                } else {
-                    null
-                },
+            SubmittedCatalogSearchField(
+                committed = state.pickerQuery,
+                label = stringResource(R.string.ft_search_hint),
+                onSubmit = actions::searchPlaylistSongs,
+                clearTag = "playlist_song_picker_clear",
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).testTag("playlist_song_picker_query"),
             )
             Column(Modifier.padding(horizontal = 16.dp)) {

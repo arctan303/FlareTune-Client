@@ -44,7 +44,7 @@ class ClientUiTest {
     }
     private fun fixture(destination: MainDestination = MainDestination.HOME) = ClientUiState(
         screen = ClientScreen.LIBRARY, instanceUrl = "https://music.example", accountName = "Listener",
-        songs = songs, albums = albums, hasMore = true, destination = destination,
+        songs = songs, homeLibrarySongs = songs, albums = albums, hasMore = true, destination = destination,
         playback = PlaybackSnapshot(songs[0], songs, 0, true, positionMs = 30_000, durationMs = 180_000))
 
     private fun render(initial: ClientUiState, artwork: Boolean = true, largeText: Boolean = false) {
@@ -946,6 +946,7 @@ class ClientUiTest {
         val currentState = mutableStateOf(
             fixture(MainDestination.HOME).copy(
                 songs = longCatalog,
+                homeLibrarySongs = longCatalog,
                 continueListeningSongs = longCatalog.take(3),
                 discoverySongs = longCatalog.drop(3).take(3),
             ),

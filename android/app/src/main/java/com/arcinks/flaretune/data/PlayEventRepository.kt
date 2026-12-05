@@ -244,24 +244,31 @@ class PlayEventRepository(
     }
     private fun schedule(value: Binding, retryMs: Long? = null) {
         if (!current(value)) return
-        val snapshot = synchronized(lock) { sorted(value.identity) }
+        val snapshot = synchronized(lock) { uploadableEvents(value) }
         if (snapshot.isEmpty()) { timer?.cancel(); timer = null; return }
         if (value.flushing) return
         timer?.cancel()
         val wait = retryMs ?: if (snapshot.size >= 10) 0L else (600_000 - (now() - snapshot.first().playedAt)).coerceIn(0, 600_000)
         timer = scope.launch { delay(wait); if (current(value)) send(Command.Flush(value)) }
     }
+
+    // Keep unrecognized legacy IDs in the owner-keyed store without trapping valid events behind them.
+    private fun uploadableEvents(value: Binding): List<PlayEvent> =
+        queues[value.identity]?.values.orEmpty().filter {
+            value.connection.api.storedTrackIdForPlayEvent(it.songId) != null
+        }.sortedWith(playEventOrder)
+
     private fun startUpload(value: Binding, attempted: Set<String>) {
         if (!current(value) || value.flushing || !ensureLoaded(value.identity)) return
         if (!value.connection.network.onlineVerified.value) {
-            schedule(value, 30_000)
+            schedule(value, maxOf(30_000, value.connection.network.quotaRetryAfterMs() ?: 0L))
             return
         }
         // A request may reach the server even if its response or this process
         // is lost. Only send IDs whose queue and sequence are already durable.
         if (!persist(value.identity)) { schedule(value, 30_000); return }
         val batch = synchronized(lock) {
-            queues[value.identity]?.values.orEmpty().sortedWith(playEventOrder).filterNot { it.eventId in attempted }.take(25)
+            uploadableEvents(value).filterNot { it.eventId in attempted }.take(25)
         }
         if (batch.isEmpty()) { schedule(value, 30_000); return }
         synchronized(lock) {
@@ -298,7 +305,7 @@ class PlayEventRepository(
         }
         persist(value.identity)
         val more = synchronized(lock) {
-            sorted(value.identity).any { it.eventId !in command.attempted && it.eventId !in deferred }
+            uploadableEvents(value).any { it.eventId !in command.attempted && it.eventId !in deferred }
         }
         if (more) send(Command.Flush(value, command.attempted)) else schedule(value, 30_000)
     }
@@ -313,6 +320,7 @@ class PlayEventRepository(
         }
         synchronized(lock) { value.flushing = false; value.failures = (value.failures + 1).coerceAtMost(5); mutableUploading.value = false }
         publish(value.identity, notice)
-        schedule(value, (30_000L * (1L shl (value.failures - 1))).coerceAtMost(300_000))
+        val backoff = (30_000L * (1L shl (value.failures - 1))).coerceAtMost(300_000)
+        schedule(value, maxOf(backoff, value.connection.network.quotaRetryAfterMs() ?: 0L))
     }
 }

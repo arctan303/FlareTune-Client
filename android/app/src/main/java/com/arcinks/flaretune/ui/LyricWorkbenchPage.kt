@@ -56,7 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -69,7 +69,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.os.ConfigurationCompat
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.Failure
@@ -940,7 +939,7 @@ private fun lyricPreviewFacts(preview: LyricCandidatePreview): String {
             else -> R.string.ft_lyric_workbench_plain
         },
     )
-    val locale = ConfigurationCompat.getLocales(LocalConfiguration.current)[0] ?: Locale.getDefault()
+    val locale = LocalLocale.current.platformLocale
     val translation = when {
         !preview.translationAvailable -> stringResource(R.string.ft_lyric_workbench_no_translation)
         preview.translationLanguage == null -> stringResource(R.string.ft_lyric_workbench_unknown_translation)

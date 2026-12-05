@@ -82,6 +82,41 @@ class HostMusicApiContractsTest {
         assertEquals(setOf("expectedRevision"), JSONObject(request.body.readUtf8()).keys().asSequence().toSet())
     }
 
+    @Test fun reducedCatalogAndAccountSyncUseOnlyTheExpectedNetworkContracts() {
+        enqueue(member(JSONObject().put("tracks", JSONArray().put(song("without-language").put("language", JSONObject.NULL)))))
+        assertEquals("without-language", api.recentLibrarySongs().songs.single().id)
+        assertEquals("/api/tracks?sort=recently_added&limit=16", take().path)
+
+        enqueue(member(JSONObject().put("tracks", JSONArray())))
+        api.songs("", 0, "all")
+        assertNull(take().requestUrl!!.queryParameter("language"))
+        enqueue(member(JSONObject().put("tracks", JSONArray())))
+        api.songs("", 0, "other")
+        assertEquals("other", take().requestUrl!!.queryParameter("language"))
+
+        enqueue(member(JSONObject().put("catalogRevision", 12).put("libraryRevision", 7)))
+        assertEquals(AccountSyncState(12, 7), api.syncState())
+        val sync = take()
+        assertEquals("/api/account/sync-state", sync.path)
+        assertEquals("host-account", sync.getHeader("X-FlareTune-Expected-Account"))
+
+        enqueue(member(JSONObject().put("revision", 1).put("links", JSONObject().put("art_a", "art_b"))))
+        assertEquals(mapOf("art_a" to "art_b"), api.artistLinkMap().links)
+        assertEquals("/api/artists/links?includeCandidates=0", take().path)
+    }
+
+    @Test fun d1QuotaDefersFurtherRequestsWithoutRetiringTheSession() {
+        server.enqueue(response(JSONObject().put("error", "D1_READ_QUOTA_EXCEEDED"), 503).setHeader("Retry-After", "120"))
+        val first = assertThrows(ApiFailure::class.java) { api.syncState() }
+        assertTrue(first.isD1QuotaExceeded)
+        assertTrue(requireNotNull(first.retryAfterMs) in 115_000L..120_000L)
+        take()
+        val second = assertThrows(ApiFailure::class.java) { api.recentLibrarySongs() }
+        assertTrue(second.isD1QuotaExceeded)
+        assertTrue(network.isActive)
+        assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
+    }
+
     @Test fun completeMembersSurviveMissingAudioAndReplacementNeverDropsTheirIds() {
         enqueue(member(JSONObject().put("playlist", detail())))
         val loaded = api.playlist("p"); take()
@@ -333,7 +368,7 @@ class HostMusicApiContractsTest {
             .put("deferredEventIds", JSONArray().put("deferred_event"))
             .put("rejectedEventIds", JSONArray().put("rejected_event"))))
         val receipt = api.submitPlayEvents(listOf(
-            PlayEvent("stable_event", "s", 1234567),
+            PlayEvent("stable_event", "yt:abcDEF123_4", 1234567),
             PlayEvent("deferred_event", "s2", 1234568),
             PlayEvent("rejected_event", "s3", 1234569),
         ))
@@ -343,6 +378,12 @@ class HostMusicApiContractsTest {
         val request = take(); assertWrite(request, "POST", "/api/account/play-events")
         val event = JSONObject(request.body.readUtf8()).getJSONArray("events").getJSONObject(0)
         assertEquals(setOf("eventId", "trackId", "playedAt"), event.keys().asSequence().toSet()); assertEquals(1234567L, event.getLong("playedAt"))
+        assertEquals("stable_event", event.getString("eventId"))
+        assertEquals("trk_youtube_abcDEF123_4", event.getString("trackId"))
+        assertEquals("trk_youtube_abcDEF123_4", api.storedTrackIdForResolve("yt:abcDEF123_4"))
+        assertEquals("trk_loc_current", api.storedTrackIdForResolve("trk_loc_current"))
+        assertNull(api.storedTrackIdForResolve("yt:artist:any"))
+        assertNull(api.storedTrackIdForPlayEvent("unknown:legacy"))
     }
 
     @Test fun coverUploadIsRawWebpAndSlotSetClearAndDiscardUseSeparateRevision() {
