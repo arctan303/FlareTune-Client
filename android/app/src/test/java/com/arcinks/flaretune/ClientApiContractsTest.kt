@@ -2,6 +2,8 @@ package com.arcinks.flaretune
 
 import com.arcinks.flaretune.data.*
 import com.arcinks.flaretune.model.*
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -14,6 +16,7 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /** Real TLS and the host's modern envelopes; no hostname-verifier bypass. */
@@ -762,6 +765,15 @@ class ClientApiContractsTest {
     }
 
     @Test fun mixedResolveRetainsAvailableTracksOnRetryOutageButPropagatesAccountMismatch() {
+        val cancelledResolve = CountDownLatch(1)
+        val observedBase = base.newBuilder().eventListener(object : EventListener() {
+            override fun canceled(call: Call) {
+                if (call.request().url.encodedPath == "/api/tracks/resolve") cancelledResolve.countDown()
+            }
+        }).build()
+        network.retire()
+        network = SessionNetwork(InstanceAddress.parse(server.url("/").toString()), baseClient = observedBase,
+            onInvalidated = { assertTrue(cancelledResolve.await(5, TimeUnit.SECONDS)) })
         val api = api()
         val firstBatch = catalog(JSONObject().put("tracks", JSONArray().put(song("local")))
             .put("sourceWarnings", JSONArray().put(JSONObject().put("reason", "YOUTUBE_RESOLVE_PARTIAL"))))
@@ -774,7 +786,10 @@ class ClientApiContractsTest {
 
         server.enqueue(response(firstBatch))
         server.enqueue(response(JSONObject().put("ok", false).put("error", "ACCOUNT_MISMATCH"), 409))
-        assertEquals(Failure.SESSION_EXPIRED, assertThrows(ApiFailure::class.java) { api.resolveSongs(ids) }.failure)
+        val failure = assertThrows(ApiFailure::class.java) { api.resolveSongs(ids) }
+        assertEquals(Failure.SESSION_EXPIRED, failure.failure)
+        assertEquals(409, failure.httpStatus)
+        assertEquals("ACCOUNT_MISMATCH", failure.code)
         assertFalse(network.isActive)
     }
 

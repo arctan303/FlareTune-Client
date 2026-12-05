@@ -93,8 +93,9 @@ class SessionNetwork(
             val markedMediaConflict = response.request.url.encodedPath.startsWith("/media/") &&
                 (expectedAccount != null || request.header("X-FlareTune-Expected-Account") != null) &&
                 response.header("X-FlareTune-Session-State") in setOf("account_changed", "ACCOUNT_MISMATCH")
+            val mismatchCode = if (sameOrigin && response.code == 409 && !markedMediaConflict) accountMismatchCode(response) else null
             val identityChanged = sameOrigin && response.code == 409 &&
-                (markedMediaConflict || isAccountChanged(response))
+                (markedMediaConflict || mismatchCode != null)
             val rejectedPassword = sameOrigin && response.code == 401 &&
                 response.request.url.encodedPath == "/api/auth/change-password" &&
                 responseErrorCode(response) == "CURRENT_PASSWORD_INCORRECT"
@@ -102,8 +103,13 @@ class SessionNetwork(
                 response.request.url.encodedPath !in setOf("/api/auth/login", "/api/auth/google/exchange", "/api/auth/google/status") &&
                 (response.code == 401 || identityChanged)
             if (invalidSession) {
+                // Finish a verified API mismatch before cancellation can replace it with a transport error.
+                val apiMismatch = mismatchCode?.takeIf { request.tag(JsonApiRequest::class.java) != null }
+                    ?.let { ApiFailure(Failure.SESSION_EXPIRED, response.code, it) }
+                if (apiMismatch != null) response.close()
                 if (identityChanged) retire()
                 onInvalidated(this)
+                if (apiMismatch != null) throw apiMismatch
             }
             // The media recovery path trusts this marker only when our transport classifies the
             // final response. Redirect targets and intermediary headers cannot grant it.
@@ -147,6 +153,7 @@ class SessionNetwork(
 }
 
 private object PlaybackRequest
+internal object JsonApiRequest
 
 private fun responseErrorCode(response: okhttp3.Response): String? = try {
     val json = JSONObject(response.peekBody(4096).string())
@@ -167,8 +174,9 @@ internal fun quotaRetryDelayMs(header: String?, now: Long): Long {
     return date?.let { (it.time - now).coerceIn(1_000, maximum) } ?: 5 * 60_000L
 }
 
-private fun isAccountChanged(response: okhttp3.Response): Boolean = try {
+private fun accountMismatchCode(response: okhttp3.Response): String? = try {
     val body = JSONObject(response.peekBody(4096).string())
-    body.opt("error") in setOf("ACCOUNT_MISMATCH", "account_changed") ||
-        body.opt("code") in setOf("ACCOUNT_MISMATCH", "account_changed")
-} catch (_: Exception) { false }
+    sequenceOf(body.opt("error"), body.opt("code"))
+        .filterIsInstance<String>()
+        .firstOrNull { it == "ACCOUNT_MISMATCH" || it == "account_changed" }
+} catch (_: Exception) { null }

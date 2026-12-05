@@ -106,7 +106,8 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             DiagnosticEvents.record(operation, result, status, (System.nanoTime() - started) / 1_000_000)
         }
         try {
-            network.apiClient.newCall(request).execute().use { response ->
+            val tagged = request.newBuilder().tag(JsonApiRequest::class.java, JsonApiRequest).build()
+            network.apiClient.newCall(tagged).execute().use { response ->
                 status = response.code
                 if (!response.isSuccessful) {
                     // Error text is untrusted. Only bounded identifiers and typed current-state facts cross this boundary.
