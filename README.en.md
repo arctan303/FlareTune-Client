@@ -1,95 +1,62 @@
-# FlareTune Client
+<p align="center">
+  <img src="assets/flaretune-logo-rounded.svg" alt="FlareTune logo" width="96" height="96">
+</p>
 
-[简体中文](README.md) · [English](README.en.md)
+<h1 align="center">FlareTune Client</h1>
 
-**A native music client for your own FlareTune library, focused on everyday listening.**
+<p align="center">
+  <strong>The native music client for your FlareTune instance.</strong>
+</p>
 
-FlareTune Client connects to your self-hosted HTTPS [FlareTune](https://github.com/arctan303/FlareTune) instance and provides a native browsing, queue management, synchronized lyrics, and system media playback experience across phones and tablets. An Android project is currently available for local builds and is continuously checked via GitHub Actions for unit tests, Lint, and debug builds.
+<p align="center">
+  <strong><a href="https://github.com/arctan303/FlareTune-Client/releases">Download APK</a></strong> · <a href="#quick-start">Quick start</a> · <a href="#local-build">Local build</a> · <a href="https://github.com/arctan303/FlareTune">Server repository</a>
+</p>
 
-[Requirements and scope](#requirements-and-scope) · [Current features](#current-features) · [Platform roadmap](#platform-roadmap) · [Local build](#local-build) · [Contributing](#contributing)
+<p align="center">
+  <a href="README.md">简体中文</a> · English
+</p>
 
-> **Android 1.0.0** is available as a signed APK. Real-device verification continues across Android devices, Bluetooth car kits, lock screens, and OEM background policies. [APK and release notes](https://github.com/arctan303/FlareTune-Client/releases/tag/v1.0.0)
+FlareTune Client connects to your self-hosted HTTPS [FlareTune](https://github.com/arctan303/FlareTune) instance and focuses on everyday listening and library organization. It is currently available for Android phones and tablets running Android 6.0 or later.
 
-## Current features
+## Built for listening
 
-- **Instance connection and isolated multi-account support**: Sign in to an HTTPS FlareTune root origin, with support for saving and switching across multiple accounts on the same or different instances. Session cookies are encrypted locally with Android Keystore and AES-GCM, and users can update their display name and avatar.
-- **Listening-focused navigation**: Organized around four primary tabs — Home, Discover, Search, and Library. Home brings together quick shortcuts, a mixed Continue Listening shelf, random recommendations, and newly added tracks proportional to your library's languages; Discover offers language filtering alongside artist and album browsing.
-- **Favorites, playlists, and batch organization**: Full read/write support for personal favorites and playlists, including playlist and track reordering as well as multi-select batch actions (play next, add to queue, add to playlist, favorite, or remove).
-- **Clear playback semantics**: Distinguishes contextual collection playback from single-track Play Next insertion in search and history lists (each paired with an explicit Play All action). Locally maintains an account-isolated 4-tab Play History page (Songs, Artists, Albums & Playlists, and recoverable Queue Snapshots) and listening statistics.
-- **Fullscreen player and lyrics**: Responsive phone and two-column tablet player layouts with cover-driven ambient backdrops and a drag-reorderable persistent queue. Supports line- and word-synchronized lyrics, translation display toggling, and on-demand translation requests driven by your instance's server state.
-- **System audio and Bluetooth lyrics**: Built on AndroidX Media3 `MediaSessionService` for background playback, notification/lock-screen controls, audio focus handling, and a sleep timer (timed or end-of-track). Includes a three-state Bluetooth Lyrics option (Off / Bluetooth audio connected / Always) that maps the active lyric line into system media metadata, plus shared artwork caching to reduce cover flicker when switching tracks.
+- **Search and organize.** Browse and search your library alongside enabled external sources. Manage favorites, personal playlists, and pinned albums or artists, with account-isolated play history and queues.
+- **Offline and background playback.** Listen in the background with lock screen controls, a sleep timer, playback caching, and manual offline downloads for your own library tracks, while browsing synced content offline.
+- **Follow synchronized lyrics.** View line- and word-timed lyrics, toggle translations, request on-demand translation, and search or adjust lyric timing when supported by your server.
+- **Multi-account and system integration.** Save and switch between accounts on the same or different instances, sign in with a password or Google (when enabled on the server), and optionally show lyrics over Bluetooth.
 
-## Platform roadmap
+The app supports five interface languages and light, dark, and system themes. Available external sources and lyric capabilities depend on your server version and configuration.
+
+## Quick start
+
+1. Download and install the latest signed APK from [Releases](https://github.com/arctan303/FlareTune-Client/releases).
+2. Open the app, enter your FlareTune instance HTTPS root URL, and sign in with your account.
+3. Start listening, or download tracks, albums, and playlists from your library for offline playback.
+
+This app ships no built-in music catalog and requires your own [FlareTune instance](https://github.com/arctan303/FlareTune/blob/main/README.en.md#quick-start). Instance setup, administration, uploads, and external source configuration remain on the web.
+
+## Platform support
 
 | Platform | Status | Notes |
 | --- | --- | --- |
-| **Android** | 1.0.0 | Built with Kotlin, Jetpack Compose, and Media3 (`minSdk 23` / Android 6.0+, `compileSdk` & `targetSdk 36`) |
-| **Windows** | Planned | Confirmed future official desktop direction; no project created yet |
-| **iOS** | Open to community | No official project or schedule at this time |
-
-## Requirements and scope
-
-- **Requires a running FlareTune instance**: This app ships no built-in music catalog and connects to a ready HTTPS [FlareTune](https://github.com/arctan303/FlareTune) server. Available online capabilities (such as lyric source chains or external audio sources) depend on your server version and installed plugins. See the host contract in [API.md](https://github.com/arctan303/FlareTune/blob/main/server/API.md).
-- **Client scope**: Focused on personal listening and playlist organization. Instance setup, administration panels, media ingestion, and plugin configuration remain on the server/web side.
-- **Not yet supported**: Offline downloads and persistent audio file caching are not implemented. No release signing keys are stored in this repository.
-
-## Repository layout
-
-```text
-.
-├── android/                  # Android Gradle project (app module and libs.versions.toml)
-├── scripts/                  # Windows PowerShell helpers for building, deploying, and mirroring
-└── .github/workflows/        # GitHub Actions CI (unit tests, Lint, assembleDebug)
-```
+| **Android** | Available | Kotlin, Jetpack Compose, and Media3; supports Android 6.0+ (`minSdk 23`) |
+| **Windows** | Planned | Future official desktop client; no project created yet |
+| **iOS** | Not planned | No official project or schedule; open to community efforts |
 
 ## Local build
 
-The Android project lives under `android/`, with dependency versions pinned in [`android/gradle/libs.versions.toml`](android/gradle/libs.versions.toml) (Gradle 8.13, AGP 8.13.2, Kotlin 2.3.21, Compose BOM 2026.06.01, Media3 1.11.1).
-
-### Prerequisites
-
-- **JDK**: JDK 17 or newer (JDK 21 is used in CI and local verification)
-- **Android SDK**: Android SDK Platform 36 and Build Tools 36.0.0
-- Configure `JAVA_HOME` and `ANDROID_HOME` via environment variables, or set your local SDK path in a gitignored `android/local.properties`
-
-### Build and verify
-
-From the repository root on Windows PowerShell:
-
-```powershell
-# Build debug APK
-.\scripts\build-android.ps1
-
-# Also run Android Lint
-.\scripts\build-android.ps1 -Lint
-```
-
-Or inside `android/` using the Gradle Wrapper (Windows / macOS / Linux):
+Requires JDK 17+ (JDK 21 recommended), Android SDK Platform 36, and Build Tools 36.0.0. Configure the SDK path via `ANDROID_HOME` or `android/local.properties`, then run inside `android/`:
 
 ```bash
-cd android
 ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-Use `.\gradlew.bat` on Windows. The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk` for development and testing only.
+On Windows PowerShell, use `.\gradlew.bat` or run `.\scripts\build-android.ps1` from the repository root. The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. Release signing keys are not stored in this repository.
 
-### Device debugging scripts (Windows)
+## Contributions and license
 
-Helper scripts in `scripts/` assist with local USB-debugging devices (with `ANDROID_HOME` configured):
+[Server repository](https://github.com/arctan303/FlareTune) · [Host HTTP API](https://github.com/arctan303/FlareTune/blob/main/server/API.md) · [Issues](https://github.com/arctan303/FlareTune-Client/issues)
 
-- `.\scripts\deploy-android.ps1`: Builds and installs the debug APK onto a single connected device and restarts the app (supports `-Serial`, `-SkipBuild`, `-Preview`).
-- `.\scripts\watch-android.ps1`: Watches `android/` sources for changes and incrementally builds, reinstalls, and relaunches (supports `-Once`, `-Preview`).
-- `.\scripts\mirror-android.ps1`: Launches a local `scrcpy` window for screen mirroring during testing.
+Daily development takes place on `dev`; `main` accepts verified changes via pull requests. Never commit account credentials, session cookies, signing keystores, or local environment files when contributing or reporting issues.
 
-## Contributing
-
-- **Branch workflow**: Daily development happens on `dev`. Direct commits to `main` are disabled; changes enter `main` via pull requests after passing the `verify` CI check. Use short-lived branches from `dev` only when isolation is needed, and remove them after merging back and verifying.
-- **Keep secrets out of Git**: Never commit credentials, session cookies, signing keystores (`*.jks`, `*.keystore`, `keystore.properties`), `android/local.properties`, or build artifacts.
-- **Reporting issues**: Include your device model, Android version, server version, reproduction steps, and redacted observations.
-
-## Related repositories and license
-
-- Server and web app: [FlareTune](https://github.com/arctan303/FlareTune)
-- Official plugins: [FlareTune-Plugins](https://github.com/arctan303/FlareTune-Plugins)
-
-Source code and documentation in this repository are licensed under the [MIT License](LICENSE).
+Original code and documentation use the [MIT license](LICENSE). See the server repository's [asset licensing](https://github.com/arctan303/FlareTune/blob/main/ASSETS.md) for brand artwork.
