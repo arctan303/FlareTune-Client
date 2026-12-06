@@ -1,5 +1,6 @@
 package com.arcinks.flaretune.ui
 
+import com.arcinks.flaretune.ui.theme.FlareTokens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -217,8 +218,8 @@ internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
                             Text(
                                 stringResource(R.string.app_name),
                                 style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
@@ -292,32 +293,7 @@ private fun ConnectionBrandHeroPane(
     onCancelAddAccount: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val primary = MaterialTheme.colorScheme.primary
     Box(modifier = modifier) {
-        Canvas(modifier = Modifier.size(260.dp).align(Alignment.TopStart).offset(x = (-32).dp, y = (-28).dp)) {
-            val center = Offset(size.width * 0.38f, size.height * 0.36f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(FlareBrandTeal.copy(alpha = 0.14f), FlareBrandIndigo.copy(alpha = 0.04f), Color.Transparent),
-                    center = center,
-                    radius = size.minDimension * 0.62f,
-                ),
-                radius = size.minDimension * 0.62f,
-                center = center,
-            )
-            drawCircle(
-                color = primary.copy(alpha = 0.10f),
-                radius = size.minDimension * 0.38f,
-                center = center,
-                style = Stroke(width = 1.5.dp.toPx()),
-            )
-            drawCircle(
-                color = FlareBrandBlue.copy(alpha = 0.08f),
-                radius = size.minDimension * 0.50f,
-                center = center,
-                style = Stroke(width = 1.dp.toPx()),
-            )
-        }
         Column(modifier = Modifier.fillMaxWidth()) {
             if (addingAccount) {
                 ConnectionCancelRow(busy = busy, onCancel = onCancelAddAccount)
@@ -331,8 +307,8 @@ private fun ConnectionBrandHeroPane(
             Text(
                 stringResource(R.string.app_name),
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(6.dp))
             Text(
@@ -377,9 +353,9 @@ private fun ConnectionFormCard(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 1.dp,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 0.dp,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
         val forwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
@@ -421,8 +397,9 @@ private fun ConnectionFormCard(
                     Button(
                         onClick = onCheckInstance,
                         enabled = canCheckInstance,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("connect_check"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = FlareTokens.primaryActionButtonColors(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("connect_check"),
                     ) {
                         AnimatedVisibility(
                             visible = state.busy,
@@ -430,7 +407,7 @@ private fun ConnectionFormCard(
                             exit = fadeOut(FlareMotion.fastTween()),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color(0xFFFAFAFA))
                                 Spacer(Modifier.width(12.dp))
                             }
                         }
@@ -441,7 +418,7 @@ private fun ConnectionFormCard(
                     }
                     if (!state.addingAccount && switchableAccounts.isNotEmpty()) {
                         Spacer(Modifier.height(22.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        HorizontalDivider(color = FlareTokens.dividerColor())
                         Spacer(Modifier.height(14.dp))
                         Text(
                             stringResource(R.string.ft_saved_accounts),
@@ -467,14 +444,14 @@ private fun ConnectionFormCard(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Box(
-                                            Modifier.size(34.dp).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f), CircleShape),
+                                            Modifier.size(34.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
                                                 name.take(1).uppercase(Locale.ROOT),
                                                 style = MaterialTheme.typography.titleSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                             )
                                         }
                                         Spacer(Modifier.width(12.dp))
@@ -505,7 +482,7 @@ private fun ConnectionFormCard(
                                             Text(
                                                 stringResource(R.string.ft_switch_account),
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                color = MaterialTheme.colorScheme.onSurface,
                                             )
                                         }
                                     }
@@ -581,8 +558,9 @@ private fun ConnectionFormCard(
                     Button(
                         onClick = onSubmitLogin,
                         enabled = canSubmitLogin,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("connect_submit"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = FlareTokens.primaryActionButtonColors(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("connect_submit"),
                     ) {
                         AnimatedVisibility(
                             visible = state.busy,
@@ -590,7 +568,7 @@ private fun ConnectionFormCard(
                             exit = fadeOut(FlareMotion.fastTween()),
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color(0xFFFAFAFA))
                                 Spacer(Modifier.width(12.dp))
                             }
                         }
@@ -618,7 +596,7 @@ private fun ConnectionFormCard(
                         ) {
                             HorizontalDivider(
                                 modifier = Modifier.weight(1f),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                color = FlareTokens.dividerColor(),
                             )
                             Text(
                                 stringResource(R.string.ft_or_divider),
@@ -627,7 +605,7 @@ private fun ConnectionFormCard(
                             )
                             HorizontalDivider(
                                 modifier = Modifier.weight(1f),
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                color = FlareTokens.dividerColor(),
                             )
                         }
                         Spacer(Modifier.height(16.dp))
@@ -655,7 +633,7 @@ private fun ConnectionFormCard(
             }
         }
         if (state.offline.retained.isNotEmpty()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            HorizontalDivider(color = FlareTokens.dividerColor())
             Box(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = contentPadding, vertical = 4.dp),
                 contentAlignment = Alignment.Center,

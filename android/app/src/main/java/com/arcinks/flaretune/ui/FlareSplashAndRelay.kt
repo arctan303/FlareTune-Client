@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -218,11 +219,12 @@ internal fun LoginAvatarBadge(
     size: Dp,
     modifier: Modifier = Modifier,
 ) {
+    val dark = isFlareDarkTheme()
     val initial = remember(username) { username.trim().take(1).uppercase(Locale.ROOT) }
     val pulseTransition = rememberInfiniteTransition(label = "login_avatar_busy")
     val pulse by pulseTransition.animateFloat(
         initialValue = 1f,
-        targetValue = 1.07f,
+        targetValue = 1.08f,
         animationSpec = infiniteRepeatable(
             animation = tween(720, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
@@ -231,6 +233,10 @@ internal fun LoginAvatarBadge(
     )
 
     val ringSize = size + 10.dp
+    val badgeBg = if (dark) Color(0xFF212124) else Color(0xFF111113)
+    val badgeFg = Color(0xFFFAFAFA)
+    val ringColor = MaterialTheme.colorScheme.onSurface
+    val badgeShape = RoundedCornerShape(size * 0.28f)
 
     Box(
         modifier = modifier
@@ -238,36 +244,36 @@ internal fun LoginAvatarBadge(
             .testTag("login_avatar_badge"),
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    val s = if (busy) pulse else 1f
-                    scaleX = s
-                    scaleY = s
-                    alpha = if (busy) 0.88f else 0.48f
-                },
-        ) {
-            val stroke = 2.dp.toPx()
-            drawCircle(
-                brush = Brush.linearGradient(FlareBrandGradientColors),
-                radius = (this.size.minDimension - stroke) / 2f,
-                style = Stroke(width = stroke),
-            )
+        if (busy) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = pulse
+                        scaleY = pulse
+                    },
+            ) {
+                val stroke = 1.6.dp.toPx()
+                drawCircle(
+                    color = ringColor.copy(alpha = 0.24f),
+                    radius = (this.size.minDimension - stroke) / 2f,
+                    style = Stroke(width = stroke),
+                )
+            }
         }
 
         Box(
             modifier = Modifier
                 .size(size)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
+                .clip(badgeShape)
+                .background(badgeBg),
             contentAlignment = Alignment.Center,
         ) {
             AnimatedContent(
                 targetState = initial,
                 transitionSpec = {
-                    (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.82f)) togetherWith
-                        (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.82f))
+                    (fadeIn(tween(180)) + scaleIn(tween(180), initialScale = 0.84f)) togetherWith
+                        (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.84f))
                 },
                 label = "login_avatar_symbol",
             ) { currentInitial ->
@@ -276,15 +282,14 @@ internal fun LoginAvatarBadge(
                         text = currentInitial,
                         fontSize = (size.value * 0.44f).sp,
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimary,
+                        color = badgeFg,
                     )
                 } else {
-                    FlareFlowWaveMark(
-                        modifier = Modifier.size(size * 0.60f),
-                        colors = listOf(
-                            MaterialTheme.colorScheme.onPrimary,
-                            MaterialTheme.colorScheme.onPrimary,
-                        ),
+                    androidx.compose.foundation.Image(
+                        painter = painterResource(R.drawable.ic_splash_brand),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(badgeFg),
+                        modifier = Modifier.size(size * 0.62f),
                     )
                 }
             }

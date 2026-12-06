@@ -58,6 +58,6 @@ Windows PowerShell 可将 `./gradlew` 替换为 `.\gradlew.bat`，或在仓库�
 
 [服务端主仓库](https://github.com/arctan303/FlareTune) · [宿主 HTTP 接口](https://github.com/arctan303/FlareTune/blob/main/server/API.md) · [问题反馈](https://github.com/arctan303/FlareTune-Client/issues)
 
-日常开发在 `dev` 分支进行，`main` 仅通过 Pull Request 合入已验证的变更。提交代码或反馈问题时请勿附带账号凭据、会话 Cookie、签名密钥或本地环境配置。
+`main` 是唯一长期分支。通过临时分支提交 Pull Request，验证并合入后清理临时分支。提交代码或反馈问题时请勿附带账号凭据、会话 Cookie、签名密钥或本地环境配置。
 
 原创代码和文档采用 [MIT](LICENSE)。品牌图标见主仓库[素材许可](https://github.com/arctan303/FlareTune/blob/main/ASSETS.md)。

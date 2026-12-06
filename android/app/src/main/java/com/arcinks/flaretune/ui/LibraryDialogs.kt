@@ -169,7 +169,7 @@ fun SongActionsSheet(
                 modifier = Modifier.testTag("song_actions_close"),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        HorizontalDivider(color = FlareTokens.dividerColor())
         notice?.let { Notice(it) }
         Row(
             Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceXs),
@@ -958,7 +958,7 @@ internal fun PlaylistActionsSheet(
                 modifier = Modifier.testTag("playlist_actions_close"),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        HorizontalDivider(color = FlareTokens.dividerColor())
         val trackCount = detailTracks?.size ?: playlist.songCount
         val canManageTracks = !busy && !detailLoading
         if (detailTracks != null) {
@@ -1000,7 +1000,7 @@ internal fun PlaylistActionsSheet(
                     modifier = Modifier.weight(1f),
                 )
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            HorizontalDivider(color = FlareTokens.dividerColor())
             LibraryActionRow(R.string.ft_listening_add_songs, ClientIcons.Plus, !busy, "playlist_menu_add", onAddSongs)
         }
         onDownload?.let {
@@ -1019,7 +1019,7 @@ internal fun PlaylistActionsSheet(
         LibraryActionRow(R.string.ft_multiselect_manage, ClientIcons.Check, canManageTracks && trackCount > 0, "playlist_menu_multiselect", onMultiSelect)
         LibraryActionRow(R.string.ft_listening_edit_order, ClientIcons.DragHandle, canManageTracks && trackCount > 1, "playlist_menu_order", onEditOrder)
         if (!isFav) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            HorizontalDivider(color = FlareTokens.dividerColor())
             onEditInfo?.let {
                 LibraryActionRow(R.string.ft_listening_edit_playlist, ClientIcons.Edit, !busy, "playlist_menu_edit", it)
             }
@@ -1040,7 +1040,7 @@ internal fun PlaylistActionsSheet(
                 )
             }
             onDelete?.let {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                HorizontalDivider(color = FlareTokens.dividerColor())
                 LibraryActionRow(
                     R.string.ft_listening_delete_playlist,
                     ClientIcons.Trash,
@@ -1136,7 +1136,7 @@ internal fun AlbumActionsSheet(
                 modifier = Modifier.testTag("album_actions_close"),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        HorizontalDivider(color = FlareTokens.dividerColor())
         if (savedToLibrary != null) {
             val label = if (savedToLibrary) R.string.ft_personal_library_remove else R.string.ft_personal_library_add
             LibraryActionRow(
@@ -1253,7 +1253,7 @@ internal fun ArtistActionsSheet(
                 modifier = Modifier.testTag("artist_actions_close"),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        HorizontalDivider(color = FlareTokens.dividerColor())
         LibraryActionRow(R.string.ft_play, ClientIcons.Play, canPlaySongs, "artist_menu_play", onPlay)
         LibraryActionRow(R.string.ft_quick_shuffle, ClientIcons.Shuffle, canPlaySongs, "artist_menu_shuffle", onShuffle)
         LibraryActionRow(R.string.ft_listening_enqueue, ClientIcons.Queue, canPlaySongs, "artist_enqueue", onEnqueue)
@@ -1278,7 +1278,7 @@ internal fun ArtistActionsSheet(
             saveLibraryNotice?.let { Notice(it) }
         }
         if (onMergeArtist != null) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+            HorizontalDivider(color = FlareTokens.dividerColor())
             LibraryActionRow(
                 R.string.ft_artist_merge,
                 ClientIcons.Merge,
@@ -1343,7 +1343,7 @@ internal fun FavoritesActionsSheet(
                 modifier = Modifier.testTag("favorites_actions_close"),
             )
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        HorizontalDivider(color = FlareTokens.dividerColor())
         LibraryActionRow(R.string.ft_offline_download, ClientIcons.Download, online && hasTracks, "favorites_download", onDownload)
         LibraryActionRow(R.string.ft_listening_enqueue, ClientIcons.Queue, hasTracks, "favorites_enqueue", onEnqueue)
     }

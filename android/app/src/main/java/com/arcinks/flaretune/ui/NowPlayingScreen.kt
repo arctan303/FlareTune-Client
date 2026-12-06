@@ -4771,7 +4771,7 @@ private fun MiniPlayerTransitionStrip(
                 positionMs = state.positionMs,
                 playing = state.playing,
                 buffering = state.buffering,
-                miniPlayerActive = false,
+                miniPlayerActive = { false },
                 wideStyle = false,
                 dark = dark,
                 modifier = Modifier

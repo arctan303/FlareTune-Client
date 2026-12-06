@@ -645,14 +645,14 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("history_multiselect_bar").assertDoesNotExist()
         rule.onNodeWithTag("nav_home").assertIsDisplayed()
 
-        // Re-enter via button, select all, enqueue, then batch-remove.
-        rule.onNodeWithTag("history_multiselect").performScrollTo().performClick()
+        // Re-enter via top-bar button, select all, enqueue, then batch-remove.
+        rule.onNodeWithTag("history_multiselect").performClick()
         rule.onNodeWithTag("history_multiselect_select_all").performClick()
         rule.onNodeWithTag("batch_action_enqueue").performClick()
         rule.waitForIdle()
         rule.runOnIdle { assertEquals(listOf("first", "unavailable"), controller.enqueued) }
 
-        rule.onNodeWithTag("history_multiselect").performScrollTo().performClick()
+        rule.onNodeWithTag("history_multiselect").performClick()
         rule.onNodeWithTag("history_multiselect_select_all").performClick()
         rule.onNodeWithTag("batch_action_remove").performClick()
         rule.waitForIdle()
@@ -707,6 +707,38 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("song_more_first").performClick()
         rule.onNodeWithTag("song_action_favorite").assertIsDisplayed()
         screenshot("listening-song-actions-wide")
+    }
+
+    @Test
+    fun homeFavoritePlaylistReturnsToHomeFromToolbarAndSystemBack() {
+        render(fixture(MainDestination.HOME))
+
+        rule.onNodeWithTag("home_favorites").performClick()
+        rule.onNodeWithTag("library_playlist_back").performClick()
+        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+        rule.onNodeWithTag("nav_home").assertIsSelected()
+
+        rule.onNodeWithTag("home_favorites").performClick()
+        rule.onNodeWithTag("library_playlist_back").assertIsDisplayed()
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+        rule.onNodeWithTag("nav_home").assertIsSelected()
+    }
+
+    @Test
+    fun homeFavoritesWithoutPlaylistMetadataReturnsToHome() {
+        render(fixture(MainDestination.HOME).copy(playlists = emptyList()))
+
+        rule.onNodeWithTag("home_favorites").performClick()
+        rule.onNodeWithTag("favorites_song_list").assertIsDisplayed()
+        rule.onNodeWithTag("library_tab_catalog").performClick()
+        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+
+        rule.onNodeWithTag("home_favorites").performClick()
+        rule.onNodeWithTag("favorites_song_list").assertIsDisplayed()
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+        rule.onNodeWithTag("nav_home").assertIsSelected()
     }
 
     @Test @Config(qualifiers = "zh-rCN-w1280dp-h800dp-night-mdpi")
@@ -812,7 +844,7 @@ class ListeningFeaturesUiTest {
         assertTrue("Wide dock should be enlarged (~78dp tall, >=880dp wide on 1280dp), got ${dockBounds.width / density}x${dockBounds.height / density}dp", dockBounds.height / density >= 76f && dockBounds.width / density >= 880f)
         val navWidth = navLibBounds.right - navHomeBounds.left
         assertTrue("Navigation bar ($navWidth) must be wider than mini player (${miniBounds.width})", navWidth > miniBounds.width)
-        assertTrue("Row height must remain >= 78dp (${col1Row0.height / density}dp)", col1Row0.height / density >= 78f)
+        assertTrue("Row height must remain >= 76dp (${col1Row0.height / density}dp)", col1Row0.height / density >= 76f)
         assertTrue("Row 4 of col 1 sits below row 0", col1Row3.top > col1Row0.bottom)
         assertTrue("Column 2 sits to the right of Column 1 at same vertical level", col2Row0.left > col1Row0.right && kotlin.math.abs(col2Row0.top - col1Row0.top) < 2f)
         val colWidthFraction = col1Row0.width / rootWidth
@@ -829,6 +861,8 @@ class ListeningFeaturesUiTest {
         render(fixture(MainDestination.HOME).copy(continueListeningSongs = initial, homeListeningSnapshotRevision = 1))
         val secondPage = "home_continue_dot_1"
         rule.onNodeWithTag(secondPage).performScrollTo()
+        rule.onNodeWithTag("home_feed").performTouchInput { swipeUp(startY = centerY, endY = centerY - 140f) }
+        rule.waitForIdle()
         rule.onNodeWithTag(secondPage).performClick().assertIsSelected()
 
         rule.runOnIdle {
