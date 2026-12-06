@@ -133,13 +133,13 @@ internal fun MiniPlayerLyricSlotContent(
     positionMs: Long,
     playing: Boolean,
     buffering: Boolean,
-    miniPlayerActive: Boolean,
+    miniPlayerActive: () -> Boolean,
     wideStyle: Boolean,
     dark: Boolean,
     modifier: Modifier = Modifier,
     coverTinted: Boolean = false,
 ) {
-    val activeScroll = miniPlayerActive && playing && !buffering
+    val activeScroll = playing && !buffering && miniPlayerActive()
     val primaryColor = if (coverTinted) Color.White else MaterialTheme.colorScheme.onSurface
     val secondaryColor = if (coverTinted) Color.White.copy(alpha = 0.83f) else MaterialTheme.colorScheme.onSurfaceVariant
     Column(modifier.fillMaxWidth()) {
@@ -209,7 +209,7 @@ internal fun ShellMiniPlayer(
     modifier: Modifier = Modifier,
     dockHeight: Dp = FlareTokens.DockHeight,
     wideStyle: Boolean = false,
-    miniPlayerActive: Boolean = true,
+    miniPlayerActive: () -> Boolean = { true },
     playerTransitionRegistry: PlayerTransitionRegistry? = null,
     playerExpandProgress: () -> Float = { 0f },
     playerSheetMounted: () -> Boolean = { false },
@@ -258,7 +258,7 @@ internal fun ShellMiniPlayer(
     val miniSurfaceColor = if (wideStyle) {
         targetTone
     } else {
-        if (dark) Color(0xFF16171B) else Color(0xFFF3F4F7)
+        MaterialTheme.colorScheme.surfaceContainer
     }
     val surfaceModifier = if (wideStyle) {
         Modifier.floatingDockSurface(shape = compactShape, dark = dark, elevation = 14.dp)
@@ -451,7 +451,7 @@ internal fun ShellMiniPlayer(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Only the inner song slot scrolls horizontally between tracks; outer dock and controls stay anchored without an extra card frame.
-            val cardArtSize = if (wideStyle) dockHeight else 42.dp
+            val cardArtSize = if (wideStyle) dockHeight else 48.dp
             val cardFontOverflowScale = if (density.fontScale > 1.3f) ((density.fontScale - 1f).coerceAtMost(1f)) else 0f
             val cardOuterVerticalPad = if (wideStyle) 0.dp else lerp(4f, 2f, cardFontOverflowScale).dp
             val cardInnerVerticalPad = if (wideStyle) 0.dp else lerp(4f, 2f, cardFontOverflowScale).dp
@@ -525,9 +525,7 @@ internal fun ShellMiniPlayer(
                                 Artwork(
                                     slot.song,
                                     loader,
-                                    artworkBounds
-                                        .clip(miniArtShape)
-                                        .border(0.6.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f), miniArtShape),
+                                    artworkBounds.clip(miniArtShape),
                                     radius = miniArtCornerDp,
                                     placeholderSize = 20.dp,
                                     decodeSize = cardArtSize,

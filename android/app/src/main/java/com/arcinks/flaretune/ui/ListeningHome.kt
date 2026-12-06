@@ -284,6 +284,7 @@ internal fun HomeScreen(
     state: HomeFeedUiState,
     actions: ClientActions,
     loader: ImageLoader?,
+    openFavoritesFallback: () -> Unit,
     openHistory: () -> Unit,
     openQueue: () -> Unit,
     openAllSongs: () -> Unit,
@@ -336,13 +337,12 @@ internal fun HomeScreen(
             else -> (quickCardWidth * 0.54f).coerceIn(176.dp, 204.dp)
         }
         val favoritePlaylist = state.favoritePlaylist
-        val toFavorites = remember(actions, favoritePlaylist) {
+        val toFavorites = remember(actions, favoritePlaylist, openFavoritesFallback) {
             {
-                actions.navigate(MainDestination.LIBRARY)
                 if (favoritePlaylist != null) {
                     actions.openPlaylist(favoritePlaylist)
                 } else {
-                    actions.selectTab(LibraryTab.FAVORITES)
+                    openFavoritesFallback()
                 }
             }
         }
@@ -371,6 +371,7 @@ internal fun HomeScreen(
         }
 
         // Order: 1. Favorites -> 2. Queue -> 3. History -> 4. Stats
+        val neutralHeroAccent = Color(0xFFFFFFFF)
         val heroCardSpecs = listOf(
             HomeHeroCardSpec(
                 key = "card-favorites",
@@ -378,7 +379,7 @@ internal fun HomeScreen(
                 title = stringResource(R.string.ft_liked_songs),
                 subtitle = favoriteSubtitle,
                 icon = ClientIcons.StarFilled,
-                accentColor = Color(0xFFEF3150),
+                accentColor = neutralHeroAccent,
                 coverUrls = state.favoriteCovers,
                 backdropCoverUrl = state.favoriteCovers.firstOrNull(),
                 showFavoriteStarCover = true,
@@ -387,8 +388,8 @@ internal fun HomeScreen(
                 quickActionDescription = stringResource(R.string.ft_play_favorites),
                 quickActionTag = "home_favorites_play",
                 onQuickAction = actions::playFavorites,
-                quickActionContainerColor = Color.White,
-                quickActionContentColor = Color(0xFFEF3150),
+                quickActionContainerColor = Color(0xFF18181B).copy(alpha = 0.88f),
+                quickActionContentColor = Color.White,
             ),
             HomeHeroCardSpec(
                 key = "card-queue",
@@ -396,7 +397,7 @@ internal fun HomeScreen(
                 title = stringResource(R.string.ft_queue),
                 subtitle = queueSubtitle,
                 icon = ClientIcons.Queue,
-                accentColor = Color(0xFF14B8A6),
+                accentColor = neutralHeroAccent,
                 coverUrls = state.queueCovers,
                 backdropCoverUrl = state.queueCovers.firstOrNull() ?: state.fallbackCover,
                 onClick = openQueue,
@@ -407,7 +408,7 @@ internal fun HomeScreen(
                 title = stringResource(R.string.ft_play_history),
                 subtitle = state.historyTitle ?: stringResource(R.string.ft_continue_listening),
                 icon = ClientIcons.History,
-                accentColor = Color(0xFF38BDF8),
+                accentColor = neutralHeroAccent,
                 coverUrls = state.historyCovers,
                 backdropCoverUrl = state.historyCovers.firstOrNull() ?: state.fallbackCover,
                 onClick = openHistory,
@@ -418,7 +419,7 @@ internal fun HomeScreen(
                 title = stringResource(R.string.ft_listening_statistics),
                 subtitle = statsSubtitle,
                 icon = ClientIcons.Stats,
-                accentColor = Color(0xFFA855F7),
+                accentColor = neutralHeroAccent,
                 coverUrls = state.statsCovers,
                 backdropCoverUrl = state.statsCovers.firstOrNull() ?: state.fallbackCover,
                 onClick = openStatistics,
@@ -530,6 +531,8 @@ internal fun HomeScreen(
                                     items = continueListeningItems,
                                     artistCovers = state.continueArtistCovers,
                                     currentSongId = state.currentSongId,
+                                    playing = state.playing,
+                                    buffering = state.buffering,
                                     loader = loader,
                                     artworkStage = artworkStage,
                                     layout = continueShelfLayout,
@@ -657,7 +660,7 @@ internal fun DiscoverScreen(
                         onSelect = actions::selectDiscoverLanguage,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(horizontal = 2.dp),
-                        primaryHighlight = true,
+                        primaryHighlight = false,
                     )
                 }
             }
@@ -852,10 +855,16 @@ internal fun HomeAllSongsScreen(
         onExitMultiSelect = multiSelect::exit,
     )
 
-    BoxWithConstraints(Modifier.fillMaxSize().padding(top = topInset).testTag("home_all_songs_page")) {
+    val leadSong = state.songs.firstOrNull { !it.coverUrl.isNullOrBlank() } ?: state.songs.firstOrNull()
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .testTag("home_all_songs_page"),
+    ) {
         val splitPane = maxWidth >= 840.dp
         val mediumWide = maxWidth >= 600.dp
-        Column(Modifier.fillMaxSize()) {
+        DetailAmbientBackdrop(coverUrl = leadSong?.coverUrl, loader = loader, topInset = topInset)
+        Column(Modifier.fillMaxSize().padding(top = topInset)) {
             AnimatedContent(
                 targetState = multiSelect.active,
                 transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
@@ -875,91 +884,119 @@ internal fun HomeAllSongsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ActionIcon(ClientIcons.ChevronLeft, stringResource(R.string.ft_back), onBack)
-                        Text(stringResource(R.string.ft_all_songs), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (!splitPane && state.songs.isNotEmpty()) {
-                            TextButton(
+                        if (splitPane) {
+                            Spacer(Modifier.weight(1f))
+                        } else {
+                            Text(stringResource(R.string.ft_all_songs), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (state.songs.isNotEmpty()) {
+                            ActionIcon(
+                                icon = ClientIcons.MultiSelect,
+                                description = stringResource(R.string.ft_multiselect),
                                 onClick = { multiSelect.enter() },
-                                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("all_songs_multiselect"),
-                            ) {
-                                Text(stringResource(R.string.ft_multiselect))
-                            }
-                            TextButton(
-                                onClick = { actions.playSongs(state.songs, 0) },
-                                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("all_songs_play_all"),
-                            ) {
-                                Text(stringResource(R.string.ft_play_all))
+                                modifier = Modifier.testTag("all_songs_multiselect"),
+                            )
+                            if (!splitPane) {
+                                ActionIcon(
+                                    icon = ClientIcons.Play,
+                                    description = stringResource(R.string.ft_play_all),
+                                    onClick = { actions.playSongs(state.songs, 0) },
+                                    modifier = Modifier.testTag("all_songs_play_all"),
+                                )
                             }
                         }
                     }
                 }
             }
             if (splitPane) {
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                    thickness = 0.8.dp,
-                )
+                val leftPaneWidth = (this@BoxWithConstraints.maxWidth * 0.38f).coerceIn(320.dp, 420.dp)
                 Row(Modifier.weight(1f).fillMaxWidth()) {
                     Column(
-                        Modifier.width(308.dp)
+                        Modifier.width(leftPaneWidth)
                             .fillMaxHeight()
                             .verticalScroll(rememberScrollState())
-                            .padding(top = 12.dp, bottom = bottomInset + 16.dp)
+                            .padding(start = 28.dp, end = 24.dp, top = 12.dp, bottom = bottomInset + 16.dp)
                             .testTag("all_songs_split_left"),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
+                        if (leadSong != null) {
+                            Artwork(
+                                song = leadSong,
+                                loader = loader,
+                                modifier = Modifier.widthIn(max = 248.dp).fillMaxWidth().aspectRatio(1f),
+                                radius = 16.dp,
+                                placeholderSize = 48.dp,
+                                decodeSize = 248.dp,
+                            )
+                            Spacer(Modifier.height(18.dp))
+                        }
+                        Text(
+                            stringResource(R.string.ft_all_songs),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                        )
                         if (state.songs.isNotEmpty()) {
-                            FlowRow(
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            Text(
+                                pluralStringResource(R.plurals.ft_listening_tracks_count, state.songs.size, state.songs.size),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                            Spacer(Modifier.height(18.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Button(
+                                FilledIconButton(
                                     onClick = { actions.playSongs(state.songs, 0) },
                                     shape = CircleShape,
-                                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("all_songs_play_all"),
+                                    colors = FlareTokens.primaryActionIconColors(),
+                                    modifier = Modifier.size(64.dp).testTag("all_songs_play_all"),
                                 ) {
-                                    Icon(ClientIcons.Play, null, Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(stringResource(R.string.ft_play_all))
+                                    Icon(ClientIcons.Play, stringResource(R.string.ft_play_all), Modifier.size(30.dp))
                                 }
-                                if (!multiSelect.active) {
-                                    OutlinedButton(
-                                        onClick = { multiSelect.enter() },
-                                        shape = CircleShape,
-                                        modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("all_songs_multiselect"),
-                                    ) {
-                                        Text(stringResource(R.string.ft_multiselect))
-                                    }
+                                androidx.compose.material3.FilledTonalIconButton(
+                                    onClick = { actions.playSongs(state.songs, 0, shuffle = true) },
+                                    enabled = state.songs.size > 1,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("all_songs_shuffle"),
+                                ) {
+                                    Icon(ClientIcons.Shuffle, stringResource(R.string.ft_quick_shuffle), Modifier.size(24.dp))
                                 }
                             }
                         }
-                        LanguageFilterRow(
-                            selected = state.songLanguage,
-                            tagPrefix = "all_songs_lang",
-                            onSelect = actions::selectSongLanguage,
-                            modifier = Modifier.fillMaxWidth(),
-                            wrap = true,
-                        )
-                        ListeningSongSortRow(state, actions, wrap = true)
-                        state.notice.browseNotice()?.let { InlineNotice(it, actions::refresh, "list_retry") }
+                        state.notice.browseNotice()?.let {
+                            Spacer(Modifier.height(12.dp))
+                            InlineNotice(it, actions::refresh, "list_retry")
+                        }
                     }
-                    VerticalDivider(
-                        modifier = Modifier.fillMaxHeight(),
-                        thickness = 0.8.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                    )
-                    SongFeed(
-                        state = state,
-                        actions = actions,
-                        loader = loader,
-                        bottomInset = bottomInset,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        selectionActive = multiSelect.active,
-                        selectedIds = multiSelect.selectedIds,
-                        onLongSelect = { multiSelect.enter(it.id) },
-                        onToggleSelect = { multiSelect.toggle(it.id) },
-                        listMaxWidth = 720.dp,
-                    )
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Column(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                            LanguageFilterRow(
+                                selected = state.songLanguage,
+                                tagPrefix = "all_songs_lang",
+                                onSelect = actions::selectSongLanguage,
+                                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
+                            )
+                            ListeningSongSortRow(state, actions)
+                        }
+                        SongFeed(
+                            state = state,
+                            actions = actions,
+                            loader = loader,
+                            bottomInset = bottomInset,
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            selectionActive = multiSelect.active,
+                            selectedIds = multiSelect.selectedIds,
+                            onLongSelect = { multiSelect.enter(it.id) },
+                            onToggleSelect = { multiSelect.toggle(it.id) },
+                            listMaxWidth = 720.dp,
+                        )
+                    }
                 }
             } else {
                 LanguageFilterRow(
@@ -1028,8 +1065,9 @@ private fun CompactCategoryPill(
 ) {
     val activeBg = if (primaryHighlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
     val activeFg = if (primaryHighlight) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.surface
+    val inactiveBg = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
     val bgState = animateColorAsState(
-        targetValue = if (selected) activeBg else MaterialTheme.colorScheme.surfaceVariant,
+        targetValue = if (selected) activeBg else inactiveBg,
         animationSpec = tween(180),
         label = "pill_bg",
     )
@@ -1038,9 +1076,9 @@ private fun CompactCategoryPill(
         animationSpec = tween(180),
         label = "pill_fg",
     )
-    val baseLabelStyle = MaterialTheme.typography.labelMedium
-    val labelStyle = remember(baseLabelStyle) {
-        baseLabelStyle.copy(fontWeight = FontWeight.SemiBold)
+    val baseLabelStyle = MaterialTheme.typography.labelLarge
+    val labelStyle = remember(baseLabelStyle, selected) {
+        baseLabelStyle.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
     }
     val pillInteraction = remember { MutableInteractionSource() }
     Box(
@@ -1057,7 +1095,7 @@ private fun CompactCategoryPill(
         contentAlignment = Alignment.Center,
     ) {
         Box(
-            Modifier.heightIn(min = 32.dp)
+            Modifier.heightIn(min = 34.dp)
                 .clip(CircleShape)
                 .drawBehind { drawRect(bgState.value) }
                 .padding(horizontal = 14.dp, vertical = 6.dp),
@@ -1201,42 +1239,35 @@ private fun FeaturedHeroCard(
             .width(width)
             .height(height)
             .flarePressScale(pressedScale = 0.97f, interactionSource = cardInteraction)
-            .shadow(6.dp, shape, ambientColor = Color.Black.copy(alpha = 0.20f), spotColor = Color.Black.copy(alpha = 0.20f))
             .clip(shape)
-            .background(Color(0xFF0B1016))
+            .background(Color(0xFF181818))
             .clickable(
                 interactionSource = cardInteraction,
                 indication = LocalIndication.current,
                 onClick = spec.onClick,
             ),
     ) {
-        // Layer A: Deep editorial base + subtle upper-right radial accent glow
+        // Layer A: Restrained neutral charcoal base (no rainbow glow or hardcoded blue-black)
         Box(
             Modifier
                 .fillMaxSize()
                 .drawWithCache {
                     val baseBrush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFF121820), Color(0xFF0B1016)),
-                    )
-                    val glowBrush = Brush.radialGradient(
-                        colors = listOf(spec.accentColor.copy(alpha = 0.32f), Color.Transparent),
-                        center = Offset(size.width * 0.78f, size.height * 0.22f),
-                        radius = size.maxDimension.coerceAtLeast(1f) * 0.85f,
+                        colors = listOf(Color(0xFF1E1E1E), Color(0xFF141414)),
                     )
                     onDrawBehind {
                         drawRect(brush = baseBrush)
-                        drawRect(brush = glowBrush)
                     }
                 },
         )
 
-        // Layer B: Pre-blurred 64x64 ambient cover backdrop (scaled softly instead of live GPU blur)
+        // Layer B: Subtle pre-blurred 64x64 ambient cover backdrop
         // Keep decorative image decoding and layout clear of the first home frame.
         if (showDecorativeArtwork && loader != null && !spec.backdropCoverUrl.isNullOrBlank()) {
             PreblurredCoverBackdrop(
                 coverUrl = spec.backdropCoverUrl,
                 imageLoader = loader,
-                alpha = 0.50f,
+                alpha = 0.34f,
                 targetSize = 64,
                 radius = 12,
                 modifier = Modifier
@@ -1296,34 +1327,27 @@ private fun FeaturedHeroCard(
             }
         }
 
-        // Layer D: Directional dark editorial scrim for foreground typography contrast
+        // Layer D: Clean neutral black scrim for foreground typography contrast
         Box(
             Modifier
                 .fillMaxSize()
                 .drawWithCache {
                     val horizScrim = Brush.horizontalGradient(
-                        0f to Color(0xFF090E14).copy(alpha = 0.86f),
-                        0.52f to Color(0xFF090E14).copy(alpha = 0.46f),
+                        0f to Color.Black.copy(alpha = 0.76f),
+                        0.52f to Color.Black.copy(alpha = 0.38f),
                         0.88f to Color.Transparent,
                     )
                     val vertScrim = Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.35f to Color(0xFF080D13).copy(alpha = 0.28f),
-                        0.68f to Color(0xFF080D13).copy(alpha = 0.76f),
-                        1f to Color(0xFF080D13).copy(alpha = 0.95f),
+                        0.38f to Color.Black.copy(alpha = 0.24f),
+                        0.72f to Color.Black.copy(alpha = 0.70f),
+                        1f to Color.Black.copy(alpha = 0.90f),
                     )
                     onDrawBehind {
                         drawRect(brush = horizScrim)
                         drawRect(brush = vertScrim)
                     }
                 },
-        )
-
-        // Outer glass highlight border
-        Box(
-            Modifier
-                .fillMaxSize()
-                .border(1.dp, Color.White.copy(alpha = 0.14f), shape),
         )
 
         Icon(
@@ -1392,8 +1416,7 @@ private fun FeaturedHeroCard(
                     modifier = Modifier
                         .size(36.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(0.7.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+                        .background(Color.White.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(ClientIcons.ChevronRight, null, Modifier.size(18.dp), tint = Color.White)
@@ -1499,7 +1522,7 @@ private fun createHeroPhotoWall(coverUrls: List<String>, covers: Map<String, Bit
             val x = (column * 82 + if (row == 0) 26 else 0).toFloat()
             val y = (row * 82).toFloat()
             location.set(x, y, x + 76f, y + 76f)
-            paint.color = 0xFF1E2631.toInt()
+            paint.color = 0xFF212121.toInt()
             paint.shader = image?.let {
                 val scale = 76f / minOf(it.width, it.height)
                 matrix.setScale(scale, scale)
@@ -1545,8 +1568,7 @@ private fun HeroCardCoverTile(
                 spotColor = Color.Black.copy(alpha = shadowAlpha),
             )
             .clip(tileShape)
-            .background(Color(0xFF1F2A36))
-            .border(1.dp, Color.White.copy(alpha = borderAlpha), tileShape),
+            .background(Color(0xFF212121)),
     ) {
         val coverReq = rememberCoverImageRequest(url, loader, tileSize)
         if (loader != null && coverReq != null) {
@@ -1844,6 +1866,8 @@ private fun ContinueListeningMixedShelf(
     items: List<ContinueListeningCardItem>,
     artistCovers: Map<String, String>,
     currentSongId: String?,
+    playing: Boolean,
+    buffering: Boolean,
     loader: ImageLoader?,
     artworkStage: Int,
     layout: ContinueListeningShelfLayout,
@@ -1886,6 +1910,8 @@ private fun ContinueListeningMixedShelf(
                                         title = item.song.title,
                                         showChevron = false,
                                         highlighted = isCurrent,
+                                        playing = isCurrent && playing,
+                                        buffering = isCurrent && buffering,
                                         size = itemWidth,
                                         onClick = { onPlaySong(item.indexInContinue) },
                                         modifier = Modifier.testTag(item.testTag),
@@ -2033,6 +2059,8 @@ internal fun ContinueListeningGridTile(
     size: Dp,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    playing: Boolean = false,
+    buffering: Boolean = false,
     artwork: @Composable () -> Unit,
 ) {
     val metrics = remember(size) { resolveContinueListeningTileMetrics(size) }
@@ -2043,7 +2071,6 @@ internal fun ContinueListeningGridTile(
             .size(size)
             .flarePressScale(pressedScale = 0.97f, interactionSource = tileInteraction)
             .clip(shape)
-            .border(0.6.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), shape)
             .clickable(
                 interactionSource = tileInteraction,
                 indication = LocalIndication.current,
@@ -2062,6 +2089,24 @@ internal fun ContinueListeningGridTile(
                     ),
                 ),
         )
+        if (highlighted) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.48f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                TrackPlayingStateIndicator(
+                    playing = playing,
+                    buffering = buffering,
+                    color = Color.White,
+                    size = 12.dp,
+                )
+            }
+        }
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -2075,9 +2120,9 @@ internal fun ContinueListeningGridTile(
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = metrics.fontSize,
                     lineHeight = metrics.lineHeight,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = if (highlighted) FontWeight.Bold else FontWeight.SemiBold,
                 ),
-                color = if (highlighted) Color(0xFF4ADE80) else Color.White,
+                color = Color.White,
                 maxLines = metrics.maxLines,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -2124,7 +2169,7 @@ internal fun ClickableSectionTitle(
         ) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 21.sp, fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.headlineMedium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false),
@@ -2140,7 +2185,7 @@ internal fun ClickableSectionTitle(
         Text(
             text = title,
             modifier = modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-            style = MaterialTheme.typography.headlineMedium.copy(fontSize = 21.sp, fontWeight = FontWeight.Bold),
+            style = MaterialTheme.typography.headlineMedium,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -2159,20 +2204,17 @@ private fun ShelfHeading(
     val stackActions = LocalDensity.current.fontScale >= 1.35f && playAll != null
     val playAllButton: @Composable () -> Unit = {
         if (playAll != null) {
-            TextButton(
+            ActionIcon(
+                icon = ClientIcons.Play,
+                description = stringResource(R.string.ft_play_all),
                 onClick = playAll,
-                modifier = (if (playAllTag != null) Modifier.testTag(playAllTag) else Modifier)
-                    .heightIn(min = 48.dp),
-            ) {
-                Icon(ClientIcons.Play, null, Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.ft_play_all), style = MaterialTheme.typography.labelLarge)
-            }
+                modifier = if (playAllTag != null) Modifier.testTag(playAllTag) else Modifier,
+            )
         }
     }
     if (stackActions) {
         Column(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 14.dp, bottom = 4.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 20.dp, bottom = 4.dp),
         ) {
             ClickableSectionTitle(
                 title = title,
@@ -2189,7 +2231,7 @@ private fun ShelfHeading(
         }
     } else {
         Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, top = 20.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
@@ -2210,7 +2252,7 @@ internal fun AlbumCard(album: Album, loader: ImageLoader?, modifier: Modifier = 
     Column(
         modifier
             .flarePressScale(pressedScale = 0.97f, interactionSource = cardInteraction)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(8.dp))
             .clickable(
                 interactionSource = cardInteraction,
                 indication = LocalIndication.current,
@@ -2221,7 +2263,7 @@ internal fun AlbumCard(album: Album, loader: ImageLoader?, modifier: Modifier = 
         Spacer(Modifier.height(8.dp))
         Text(
             album.title,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -2237,7 +2279,7 @@ internal fun AlbumCard(album: Album, loader: ImageLoader?, modifier: Modifier = 
 }
 
 @Composable
-private fun AlbumArtwork(album: Album, loader: ImageLoader?, modifier: Modifier, radius: Dp = 12.dp) {
+private fun AlbumArtwork(album: Album, loader: ImageLoader?, modifier: Modifier, radius: Dp = 8.dp) {
     val coverReq = rememberCoverImageRequestPx(album.coverUrl, loader, PlayerPrewarmArtworkPx)
     Box(
         modifier.clip(RoundedCornerShape(radius)).background(MaterialTheme.colorScheme.surfaceVariant),

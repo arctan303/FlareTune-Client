@@ -4,6 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonColors
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.IconButtonColors
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -50,7 +54,7 @@ object FlareTokens {
     val DockHeight = 68.dp
     val WideDockHeight = 78.dp
     val CompactNavHeight = 56.dp
-    val CompactMiniPlayerHeight = 62.dp
+    val CompactMiniPlayerHeight = 68.dp
 
     val TouchTargetMin = 48.dp
     val FloatingDockMaxWidth = 392.dp
@@ -75,88 +79,122 @@ object FlareTokens {
     val ClassicPlayGlyph = ClassicVibrantPrimary
     val ClassicTrackInactive = ClassicVibrantTertiary
     val ClassicTrackActive = Color.White
+
+    // Unified hairline divider token matching YT Music's subtle 8% neutral contrast.
+    @Composable
+    fun dividerColor(dark: Boolean = isFlareDarkTheme()): Color =
+        if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+
+    // Restrained dark-background / white-foreground primary play & CTA tokens (avoid harsh white-bg/black-icon).
+    @Composable
+    fun primaryActionIconColors(dark: Boolean = isFlareDarkTheme()): IconButtonColors {
+        val bg = if (dark) Color(0xFF28282B) else Color(0xFF18181B)
+        val fg = Color(0xFFFAFAFA)
+        return IconButtonDefaults.filledIconButtonColors(
+            containerColor = bg,
+            contentColor = fg,
+            disabledContainerColor = bg.copy(alpha = 0.36f),
+            disabledContentColor = fg.copy(alpha = 0.38f),
+        )
+    }
+
+    @Composable
+    fun primaryActionButtonColors(dark: Boolean = isFlareDarkTheme()): ButtonColors {
+        val bg = if (dark) Color(0xFF28282B) else Color(0xFF18181B)
+        val fg = Color(0xFFFAFAFA)
+        return ButtonDefaults.buttonColors(
+            containerColor = bg,
+            contentColor = fg,
+            disabledContainerColor = bg.copy(alpha = 0.36f),
+            disabledContentColor = fg.copy(alpha = 0.38f),
+        )
+    }
 }
 
 /**
  * Clean floating dock surface with crisp legibility (no background text bleed-through),
- * subtle hairline edge, and soft elevation shadow.
+ * restrained hairline rim, and soft elevation shadow.
  */
 @Composable
 fun Modifier.floatingDockSurface(
     shape: Shape = RoundedCornerShape(FlareTokens.RadiusDock),
     dark: Boolean = isFlareDarkTheme(),
-    elevation: Dp = 14.dp,
+    elevation: Dp = 8.dp,
 ): Modifier {
-    val fill = if (dark) Color(0xFF1F2024) else Color(0xFFF6F6F8)
-    val rim = if (dark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.08f)
+    val fill = if (dark) Color(0xFF181818) else Color(0xFFF3F4F6)
+    val rim = if (dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.06f)
     return this
         .shadow(
             elevation = elevation,
             shape = shape,
-            ambientColor = Color.Black.copy(alpha = if (dark) 0.50f else 0.16f),
-            spotColor = Color.Black.copy(alpha = if (dark) 0.60f else 0.18f),
+            ambientColor = Color.Black.copy(alpha = if (dark) 0.36f else 0.12f),
+            spotColor = Color.Black.copy(alpha = if (dark) 0.44f else 0.14f),
         )
         .clip(shape)
         .background(fill)
-        .border(0.8.dp, rim, shape)
+        .border(0.6.dp, rim, shape)
 }
 
 private val FlareTypography = Typography(
     headlineLarge = TextStyle(fontSize = 30.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold),
-    headlineMedium = TextStyle(fontSize = 23.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold),
-    titleLarge = TextStyle(fontSize = 19.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium),
+    headlineMedium = TextStyle(fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold),
+    titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
+    titleMedium = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
     bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp),
     bodyMedium = TextStyle(fontSize = 13.sp, lineHeight = 18.sp),
-    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold),
-    labelSmall = TextStyle(fontSize = 11.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
-    labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
+    labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold),
+    labelMedium = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
 )
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF18783D),
+    primary = Color(0xFF18181B),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFF4F4F5),
+    primaryContainer = Color(0xFFF3F4F6),
     onPrimaryContainer = Color(0xFF18181B),
     secondary = Color(0xFF52525B),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFF4F4F5),
+    secondaryContainer = Color(0xFFF3F4F6),
     onSecondaryContainer = Color(0xFF18181B),
     tertiary = Color(0xFF52525B),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFF4F4F5),
+    tertiaryContainer = Color(0xFFF3F4F6),
     onTertiaryContainer = Color(0xFF18181B),
     background = Color(0xFFFFFFFF),
     onBackground = Color(0xFF18181B),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF18181B),
-    surfaceVariant = Color(0xFFF0F0F0),
+    surfaceVariant = Color(0xFFEAECEF),
     onSurfaceVariant = Color(0xFF52525B),
-    surfaceContainer = Color(0xFFF4F4F5),
+    surfaceContainer = Color(0xFFF3F4F6),
+    surfaceContainerHigh = Color(0xFFECEDF0),
     outline = Color(0xFFD4D4D8),
+    outlineVariant = Color(0xFFE4E4E7),
 )
 
 private val DarkColors = darkColorScheme(
-    primary = Color(0xFF65D46E),
-    onPrimary = Color(0xFF07140B),
-    primaryContainer = Color(0xFF1F1F1F),
+    primary = Color(0xFFE4E4E7),
+    onPrimary = Color(0xFF121212),
+    primaryContainer = Color(0xFF181818),
     onPrimaryContainer = Color(0xFFFAFAFA),
-    secondary = Color(0xFFB3B3B3),
-    onSecondary = Color(0xFF121212),
-    secondaryContainer = Color(0xFF1F1F1F),
+    secondary = Color(0xFFA3A3A3),
+    onSecondary = Color(0xFF030303),
+    secondaryContainer = Color(0xFF181818),
     onSecondaryContainer = Color(0xFFFAFAFA),
-    tertiary = Color(0xFFB3B3B3),
-    onTertiary = Color(0xFF121212),
-    tertiaryContainer = Color(0xFF1F1F1F),
+    tertiary = Color(0xFFA3A3A3),
+    onTertiary = Color(0xFF030303),
+    tertiaryContainer = Color(0xFF181818),
     onTertiaryContainer = Color(0xFFFAFAFA),
-    background = Color(0xFF121212),
+    background = Color(0xFF030303),
     onBackground = Color(0xFFFAFAFA),
-    surface = Color(0xFF121212),
+    surface = Color(0xFF030303),
     onSurface = Color(0xFFFAFAFA),
-    surfaceVariant = Color(0xFF282828),
-    onSurfaceVariant = Color(0xFFB3B3B3),
-    surfaceContainer = Color(0xFF1F1F1F),
-    outline = Color(0xFF3F3F46),
+    surfaceVariant = Color(0xFF212121),
+    onSurfaceVariant = Color(0xFFA3A3A3),
+    surfaceContainer = Color(0xFF181818),
+    surfaceContainerHigh = Color(0xFF1F1F1F),
+    outline = Color(0xFF2E2E2E),
+    outlineVariant = Color(0xFF242424),
 )
 
 @Composable

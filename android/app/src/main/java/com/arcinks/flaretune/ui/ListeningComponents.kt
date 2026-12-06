@@ -678,7 +678,7 @@ internal fun FavoriteHeartCover(
 ) {
     val dark = isFlareDarkTheme()
     val bgTop = if (dark) Color(0xFF261C20) else Color(0xFFFFFFFF)
-    val bgBottom = if (dark) Color(0xFF181619) else Color(0xFFFFFFFF)
+    val bgBottom = if (dark) Color(0xFF181619) else Color(0xFFF6F6F8)
     val glowColor = if (dark) Color(0x36FF4D6D) else Color(0x18EF3150)
     val starColor = if (dark) Color(0xFFFF4D6D) else Color(0xFFEF3150)
     Box(
@@ -744,7 +744,7 @@ internal fun DownloadedCover(
 ) {
     val dark = isFlareDarkTheme()
     val bgTop = if (dark) Color(0xFF18261F) else Color(0xFFFFFFFF)
-    val bgBottom = if (dark) Color(0xFF141917) else Color(0xFFFFFFFF)
+    val bgBottom = if (dark) Color(0xFF141917) else Color(0xFFF6F6F8)
     val glowColor = if (dark) Color(0x3226D06C) else Color(0x16159D56)
     val accent = if (dark) Color(0xFF26D06C) else Color(0xFF159D56)
     Box(
@@ -805,32 +805,16 @@ internal fun PlaylistCoverArt(
     isFavorite: Boolean,
     loader: ImageLoader?,
     modifier: Modifier = Modifier,
-    radius: Dp = 14.dp,
+    radius: Dp = 8.dp,
     fallbackIcon: ImageVector = if (isFavorite) ClientIcons.Heart else ClientIcons.Music,
     isDownloaded: Boolean = false,
 ) {
     val validPreviews = remember(previewCovers) { previewCovers.filter { it.isNotBlank() }.distinct() }
     val shape = RoundedCornerShape(radius)
-    val dark = isFlareDarkTheme()
-    val bgBrush = Brush.linearGradient(
-        listOf(
-            MaterialTheme.colorScheme.surfaceContainerHigh,
-            MaterialTheme.colorScheme.surfaceVariant,
-        ),
-    )
     Box(
         modifier
             .clip(shape)
-            .background(bgBrush)
-            .border(
-                0.7.dp,
-                if (isFavorite || isDownloaded) {
-                    if (dark) Color.White.copy(alpha = 0.08f) else Color(0x14000000)
-                } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                },
-                shape,
-            ),
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -1034,6 +1018,39 @@ private fun UnifiedSongSectionListContent(
  * independently scrolling bounded track list on the right).
  */
 @Composable
+internal fun DetailAmbientBackdrop(
+    coverUrl: String?,
+    loader: ImageLoader?,
+    topInset: Dp,
+) {
+    val bgColor = MaterialTheme.colorScheme.background
+    if (!coverUrl.isNullOrBlank() && loader != null) {
+        Box(
+            Modifier.fillMaxWidth()
+                .height(topInset + 320.dp),
+        ) {
+            PreblurredCoverBackdrop(
+                coverUrl = coverUrl,
+                imageLoader = loader,
+                alpha = 0.24f,
+                targetSize = 64,
+                radius = 14,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0f to bgColor.copy(alpha = 0.12f),
+                        0.55f to bgColor.copy(alpha = 0.65f),
+                        1f to bgColor,
+                    ),
+                ),
+            )
+        }
+    }
+}
+
+@Composable
 internal fun CollectionDetailScaffold(
     kindLabel: String,
     title: String,
@@ -1224,7 +1241,7 @@ internal fun CollectionDetailScaffold(
                             Text(
                                 kindLabel,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(4.dp))
@@ -1316,7 +1333,7 @@ internal fun CollectionDetailScaffold(
                                             Text(
                                                 kindLabel,
                                                 style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.primary,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                             Text(
                                                 title,
@@ -1377,7 +1394,7 @@ internal fun CollectionDetailScaffold(
                                         Text(
                                             kindLabel,
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.Center,
                                         )
                                         Spacer(Modifier.height(4.dp))
@@ -1483,7 +1500,7 @@ internal fun PlayHistoryPage(
     LaunchedEffect(historyItems) {
         multiSelect.prune(historyItems.map { it.id }.toSet())
     }
-    BackHandler(enabled = LocalSecondaryPageActive.current && multiSelect.active && selectedTab == PlayHistoryTab.SONGS) {
+    BackHandler(enabled = selectedTab == PlayHistoryTab.SONGS && multiSelect.active && LocalSecondaryPageActive.current) {
         multiSelect.exit()
     }
     BindBatchSongActions(
@@ -1497,28 +1514,6 @@ internal fun PlayHistoryPage(
         onExitMultiSelect = multiSelect::exit,
     )
 
-    val artistCoverLookup = remember(state.artists, state.songs, state.playHistory) {
-        buildMap {
-            state.artists.forEach { a ->
-                val url = a.photoUrl ?: a.coverUrl
-                if (!url.isNullOrBlank()) {
-                    a.id?.let { put("id:$it", url) }
-                    put("name:${a.name.lowercase()}", url)
-                }
-            }
-            (state.playHistory + state.songs).forEach { song ->
-                val url = song.coverUrl?.takeIf(String::isNotBlank) ?: return@forEach
-                song.artistId?.let { id -> getOrPut("id:$id") { url } }
-                if (song.artist.isNotBlank()) getOrPut("name:${song.artist.lowercase()}") { url }
-            }
-        }
-    }
-
-    val albumLookup = remember(state.albums, state.searchAlbums, state.artistAlbums) {
-        (state.albums + state.searchAlbums + state.artistAlbums).associateBy { it.id }
-    }
-    val playlistLookup = remember(state.playlists) { state.playlists.associateBy { it.id } }
-
     var pendingClearTab by remember { mutableStateOf<PlayHistoryTab?>(null) }
     val fontScale = LocalDensity.current.fontScale
     val tabItems = listOf(
@@ -1528,7 +1523,18 @@ internal fun PlayHistoryPage(
         Triple(PlayHistoryTab.QUEUES, R.string.ft_history_tab_queues, "history_tab_queues"),
     )
 
-    Column(Modifier.fillMaxSize().testTag("history_panel")) {
+    val leadSong = historyItems.firstOrNull { !it.coverUrl.isNullOrBlank() } ?: historyItems.firstOrNull()
+
+    BoxWithConstraints(
+        Modifier.fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .testTag("history_panel"),
+    ) {
+        val splitPane = maxWidth >= 840.dp
+        val outerMaxWidth = maxWidth
+        DetailAmbientBackdrop(coverUrl = leadSong?.coverUrl, loader = loader, topInset = topInset)
+
+        Column(Modifier.fillMaxSize()) {
         // Sticky Top Header
         AnimatedContent(
             targetState = multiSelect.active && selectedTab == PlayHistoryTab.SONGS,
@@ -1562,14 +1568,26 @@ internal fun PlayHistoryPage(
                         onBack,
                         modifier = Modifier.testTag("history_back"),
                     )
-                    Text(
-                        stringResource(R.string.ft_play_history),
-                        Modifier.weight(1f).padding(horizontal = 6.dp),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (splitPane) {
+                        Spacer(Modifier.weight(1f))
+                    } else {
+                        Text(
+                            stringResource(R.string.ft_play_history),
+                            Modifier.weight(1f).padding(horizontal = 6.dp),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (selectedTab == PlayHistoryTab.SONGS && historyItems.isNotEmpty() && !multiSelect.active) {
+                        ActionIcon(
+                            ClientIcons.MultiSelect,
+                            stringResource(R.string.ft_multiselect),
+                            { multiSelect.enter() },
+                            modifier = Modifier.testTag("history_multiselect"),
+                        )
+                    }
                     when (selectedTab) {
                         PlayHistoryTab.SONGS -> if (historyItems.isNotEmpty() && listeningInteractions != null) {
                             ActionIcon(
@@ -1609,24 +1627,13 @@ internal fun PlayHistoryPage(
         }
 
         val playAllHistoryButton: @Composable () -> Unit = {
-            Button(
+            FilledIconButton(
                 onClick = { actions.playSongs(historyItems, 0) },
                 shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
-                modifier = Modifier.heightIn(min = 48.dp).testTag("history_play_all"),
+                colors = FlareTokens.primaryActionIconColors(),
+                modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("history_play_all"),
             ) {
-                Icon(ClientIcons.Play, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.ft_play_all))
-            }
-        }
-        val historyMultiSelectButton: @Composable () -> Unit = {
-            OutlinedButton(
-                onClick = { multiSelect.enter() },
-                shape = CircleShape,
-                modifier = Modifier.heightIn(min = 48.dp).testTag("history_multiselect"),
-            ) {
-                Text(stringResource(R.string.ft_multiselect))
+                Icon(ClientIcons.Play, stringResource(R.string.ft_play_all), Modifier.size(22.dp))
             }
         }
 
@@ -1643,17 +1650,10 @@ internal fun PlayHistoryPage(
                                 item(key = "history-songs-header") {
                                     val countLabel = pluralStringResource(R.plurals.ft_track_count, historyItems.size, historyItems.size)
                                     val actionsRow: @Composable () -> Unit = {
-                                        FlowRow(
+                                        Row(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            AnimatedVisibility(
-                                                visible = !multiSelect.active,
-                                                enter = fadeIn(FlareMotion.fastTween()),
-                                                exit = fadeOut(FlareMotion.fastTween()),
-                                            ) {
-                                                historyMultiSelectButton()
-                                            }
                                             playAllHistoryButton()
                                         }
                                     }
@@ -1712,6 +1712,22 @@ internal fun PlayHistoryPage(
                 }
 
                 PlayHistoryTab.ARTISTS -> {
+                    val artistCoverLookup = remember(state.artists, state.songs, historyItems) {
+                        buildMap {
+                            state.artists.forEach { artist ->
+                                val url = artist.photoUrl ?: artist.coverUrl
+                                if (!url.isNullOrBlank()) {
+                                    artist.id?.let { put("id:$it", url) }
+                                    put("name:${artist.name.lowercase()}", url)
+                                }
+                            }
+                            (historyItems.asSequence() + state.songs.asSequence()).forEach { song ->
+                                val url = song.coverUrl?.takeIf(String::isNotBlank) ?: return@forEach
+                                song.artistId?.let { id -> getOrPut("id:$id") { url } }
+                                if (song.artist.isNotBlank()) getOrPut("name:${song.artist.lowercase()}") { url }
+                            }
+                        }
+                    }
                     val removedMessage = stringResource(R.string.ft_history_artist_removed)
                     LazyColumn(
                         modifier = contentModifier.testTag("history_artists_list"),
@@ -1786,6 +1802,11 @@ internal fun PlayHistoryPage(
                 }
 
                 PlayHistoryTab.COLLECTIONS -> {
+                    val albumLookup = remember(state.albums, state.searchAlbums, state.artistAlbums) {
+                        (state.albums.asSequence() + state.searchAlbums.asSequence() + state.artistAlbums.asSequence())
+                            .associateBy { it.id }
+                    }
+                    val playlistLookup = remember(state.playlists) { state.playlists.associateBy { it.id } }
                     val removedMessage = stringResource(R.string.ft_history_collection_removed)
                     LazyColumn(
                         modifier = contentModifier.testTag("history_collections_list"),
@@ -2026,91 +2047,144 @@ internal fun PlayHistoryPage(
             }
         }
 
-        BoxWithConstraints(
+        Box(
             Modifier.weight(1f).fillMaxWidth(),
         ) {
-            val splitPane = maxWidth >= 840.dp
+            val historyTabPill: @Composable (PlayHistoryTab, Int, String) -> Unit = { tab, labelRes, tag ->
+                val active = selectedTab == tab
+                val chipBg by animateColorAsState(
+                    targetValue = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
+                    animationSpec = FlareMotion.fastTween(),
+                    label = "history_chip_bg",
+                )
+                val chipFg by animateColorAsState(
+                    targetValue = if (active) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
+                    animationSpec = FlareMotion.fastTween(),
+                    label = "history_chip_fg",
+                )
+                Box(
+                    Modifier.heightIn(min = FlareTokens.TouchTargetMin)
+                        .clip(CircleShape)
+                        .clickable(role = Role.Button, onClick = { setSelectedTab(tab) })
+                        .semantics { selected = active }
+                        .testTag(tag),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.heightIn(min = 34.dp)
+                            .clip(CircleShape)
+                            .background(chipBg)
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            stringResource(labelRes),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = chipFg,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            val historyTabsRow: @Composable () -> Unit = {
+                if (fontScale >= 1.35f) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        tabItems.forEach { (tab, labelRes, tag) ->
+                            historyTabPill(tab, labelRes, tag)
+                        }
+                    }
+                } else {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(tabItems, key = { it.third }) { (tab, labelRes, tag) ->
+                            historyTabPill(tab, labelRes, tag)
+                        }
+                    }
+                }
+            }
             if (splitPane) {
-                Column(Modifier.fillMaxSize()) {
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                        thickness = 0.8.dp,
-                    )
-                    Row(Modifier.fillMaxSize()) {
-                        Column(
-                            Modifier.width(308.dp)
-                                .fillMaxHeight()
-                                .verticalScroll(rememberScrollState())
-                                .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = bottomInset + 16.dp)
-                                .testTag("history_split_left"),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            tabItems.forEach { (tab, labelRes, tag) ->
-                                val active = selectedTab == tab
-                                val rowBg by animateColorAsState(
-                                    targetValue = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
-                                    animationSpec = FlareMotion.fastTween(),
-                                    label = "history_split_tab_bg",
-                                )
-                                val rowFg by animateColorAsState(
-                                    targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                    animationSpec = FlareMotion.fastTween(),
-                                    label = "history_split_tab_fg",
-                                )
-                                Row(
-                                    Modifier.fillMaxWidth()
-                                        .heightIn(min = 50.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(rowBg)
-                                        .clickable { setSelectedTab(tab) }
-                                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                                        .testTag(tag)
-                                        .semantics { selected = active },
-                                    verticalAlignment = Alignment.CenterVertically,
+                val leftPaneWidth = (outerMaxWidth * 0.38f).coerceIn(320.dp, 420.dp)
+                Row(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier.width(leftPaneWidth)
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 28.dp, end = 24.dp, top = 12.dp, bottom = bottomInset + 16.dp)
+                            .testTag("history_split_left"),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        if (leadSong != null) {
+                            Artwork(
+                                song = leadSong,
+                                loader = loader,
+                                modifier = Modifier.widthIn(max = 248.dp).fillMaxWidth().aspectRatio(1f),
+                                radius = 16.dp,
+                                placeholderSize = 48.dp,
+                                decodeSize = 248.dp,
+                            )
+                            Spacer(Modifier.height(18.dp))
+                        }
+                        Text(
+                            stringResource(R.string.ft_play_history),
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (historyItems.isNotEmpty()) {
+                            Text(
+                                pluralStringResource(R.plurals.ft_track_count, historyItems.size, historyItems.size),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                        if (selectedTab == PlayHistoryTab.SONGS && historyItems.isNotEmpty()) {
+                            Spacer(Modifier.height(18.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                FilledIconButton(
+                                    onClick = { actions.playSongs(historyItems, 0) },
+                                    shape = CircleShape,
+                                    colors = FlareTokens.primaryActionIconColors(),
+                                    modifier = Modifier.size(64.dp).testTag("history_play_all"),
                                 ) {
-                                    Text(
-                                        stringResource(labelRes),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = rowFg,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Icon(ClientIcons.Play, stringResource(R.string.ft_play_all), Modifier.size(30.dp))
                                 }
-                            }
-                            if (selectedTab == PlayHistoryTab.SONGS && historyItems.isNotEmpty()) {
-                                HorizontalDivider(
-                                    Modifier.padding(vertical = 8.dp),
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
-                                )
-                                Text(
-                                    pluralStringResource(R.plurals.ft_track_count, historyItems.size, historyItems.size),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                                )
-                                FlowRow(
-                                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                FilledTonalIconButton(
+                                    onClick = { actions.playSongs(historyItems, 0, shuffle = true) },
+                                    enabled = historyItems.size > 1,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("history_shuffle"),
                                 ) {
-                                    playAllHistoryButton()
-                                    if (!multiSelect.active) historyMultiSelectButton()
-                                }
-                            }
-                            state.historyNotice?.let { notice ->
-                                Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                                    Notice(notice)
+                                    Icon(ClientIcons.Shuffle, stringResource(R.string.ft_quick_shuffle), Modifier.size(24.dp))
                                 }
                             }
                         }
-                        VerticalDivider(
-                            modifier = Modifier.fillMaxHeight(),
-                            thickness = 0.8.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                        )
+                        state.historyNotice?.let { notice ->
+                            Box(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                                Notice(notice)
+                            }
+                        }
+                    }
+                    Column(
+                        Modifier.weight(1f).fillMaxHeight(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(Modifier.widthIn(max = 720.dp).fillMaxWidth()) {
+                            historyTabsRow()
+                        }
                         Box(
-                            Modifier.weight(1f).fillMaxHeight(),
+                            Modifier.weight(1f).fillMaxWidth(),
                             contentAlignment = Alignment.TopCenter,
                         ) {
                             AnimatedContent(
@@ -2129,67 +2203,13 @@ internal fun PlayHistoryPage(
                 }
             } else {
                 Column(Modifier.fillMaxSize()) {
-                    val tabsContent: @Composable () -> Unit = {
-                        tabItems.forEach { (tab, labelRes, tag) ->
-                            val active = selectedTab == tab
-                            val chipBg by animateColorAsState(
-                                targetValue = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                                animationSpec = FlareMotion.fastTween(),
-                                label = "history_chip_bg",
-                            )
-                            val chipFg by animateColorAsState(
-                                targetValue = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                animationSpec = FlareMotion.fastTween(),
-                                label = "history_chip_fg",
-                            )
-                            Surface(
-                                onClick = { setSelectedTab(tab) },
-                                shape = CircleShape,
-                                color = chipBg,
-                                contentColor = chipFg,
-                                modifier = Modifier.heightIn(min = 48.dp)
-                                    .testTag(tag)
-                                    .semantics { selected = active },
-                            ) {
-                                Box(
-                                    Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        stringResource(labelRes),
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (fontScale >= 1.35f) {
-                        FlowRow(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            tabsContent()
-                        }
-                    } else {
-                        Row(
-                            Modifier.fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            tabsContent()
-                        }
-                    }
+                    historyTabsRow()
                     state.historyNotice?.let { notice ->
                         Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
                             Notice(notice)
                         }
                     }
-                    val compactContentModifier = if (this@BoxWithConstraints.maxWidth >= 600.dp) {
+                    val compactContentModifier = if (outerMaxWidth >= 600.dp) {
                         Modifier.widthIn(max = 680.dp).fillMaxSize()
                     } else {
                         Modifier.fillMaxSize()
@@ -2209,6 +2229,7 @@ internal fun PlayHistoryPage(
                     }
                 }
             }
+        }
         }
     }
 

@@ -57,6 +57,6 @@ On Windows PowerShell, use `.\gradlew.bat` or run `.\scripts\build-android.ps1` 
 
 [Server repository](https://github.com/arctan303/FlareTune) · [Host HTTP API](https://github.com/arctan303/FlareTune/blob/main/server/API.md) · [Issues](https://github.com/arctan303/FlareTune-Client/issues)
 
-Daily development takes place on `dev`; `main` accepts verified changes via pull requests. Never commit account credentials, session cookies, signing keystores, or local environment files when contributing or reporting issues.
+`main` is the only long-lived branch. Open pull requests from temporary branches and remove those branches after checks pass and the changes are merged. Never commit account credentials, session cookies, signing keystores, or local environment files when contributing or reporting issues.
 
 Original code and documentation use the [MIT license](LICENSE). See the server repository's [asset licensing](https://github.com/arctan303/FlareTune/blob/main/ASSETS.md) for brand artwork.

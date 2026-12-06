@@ -71,6 +71,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -83,7 +84,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -123,11 +124,11 @@ import com.arcinks.flaretune.ui.theme.floatingDockSurface
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.launch
 
-private enum class HomeSubpage { NONE, ALL_SONGS, ALL_ALBUMS }
+private enum class HomeSubpage { NONE, ALL_SONGS, ALL_ALBUMS, FAVORITES }
 
 private enum class PendingDrawerTarget { SETTINGS, STATS, HISTORY, SLEEP_TIMER }
 
-internal val LocalSecondaryPageActive = staticCompositionLocalOf { true }
+internal val LocalSecondaryPageActive = compositionLocalOf { true }
 
 private fun secondaryPageDepth(route: String?): Int = when {
     route == null -> 0
@@ -173,7 +174,7 @@ internal fun ListeningShell(
     imageLoader: ImageLoader?,
     openPlayer: () -> Unit,
     openQueue: () -> Unit,
-    miniPlayerActive: Boolean = true,
+    miniPlayerActive: () -> Boolean = { true },
     playerTransitionRegistry: PlayerTransitionRegistry? = null,
     playerExpandProgress: () -> Float = { 0f },
     playerSheetMounted: () -> Boolean = { false },
@@ -243,10 +244,7 @@ internal fun ListeningShell(
     ) {
     BoxWithConstraints(
         Modifier.fillMaxSize()
-            .background(
-                if (isFlareDarkTheme()) Color(0xFF0A0A0A)
-                else MaterialTheme.colorScheme.background,
-            ),
+            .background(MaterialTheme.colorScheme.background),
     ) {
         val shellMaxWidth = maxWidth
         val wideLayout = shellMaxWidth >= 840.dp
@@ -486,9 +484,13 @@ internal fun ListeningShell(
             onDispose { actions.setSecondaryOverlayActive(false) }
         }
         LaunchedEffect(state.destination, hasOverlay, drawerOpen, sleepSheetOpen, miniPlayerActive) {
-            if (state.destination != MainDestination.SEARCH || hasOverlay || drawerOpen || sleepSheetOpen || !miniPlayerActive) {
-                focusManager.clearFocus(force = true)
-                keyboardController?.hide()
+            snapshotFlow {
+                state.destination != MainDestination.SEARCH || hasOverlay || drawerOpen || sleepSheetOpen || !miniPlayerActive()
+            }.collect { clearFocus ->
+                if (clearFocus) {
+                    focusManager.clearFocus(force = true)
+                    keyboardController?.hide()
+                }
             }
         }
         val pageBackground = MaterialTheme.colorScheme.background
@@ -574,9 +576,9 @@ internal fun ListeningShell(
                         Box(
                             Modifier
                                 .fillMaxSize()
-                                .zIndex(if (isActiveTab) 1f else 0f)
+                                .zIndex(if (isCurrentTab) 1f else 0f)
                                 .focusProperties {
-                                    canFocus = isActiveTab && !drawerOpen && !sleepSheetOpen && miniPlayerActive
+                                    canFocus = isActiveTab && !drawerOpen && !sleepSheetOpen && miniPlayerActive()
                                 }
                                 .then(if (!isActiveTab) Modifier.clearAndSetSemantics {} else Modifier)
                                 .pointerInput(isActiveTab) {
@@ -601,6 +603,12 @@ internal fun ListeningShell(
                         ) {
                             when (tab) {
                                 MainDestination.HOME -> {
+                                    val openHomeFavoritesFallback: () -> Unit = remember(actions) {
+                                        {
+                                            homeSubpage = HomeSubpage.FAVORITES
+                                            actions.refreshFavorites()
+                                        }
+                                    }
                                     val openHomeHistory: () -> Unit = remember {
                                         {
                                             historyTabIndex = 0
@@ -616,6 +624,7 @@ internal fun ListeningShell(
                                         state = rememberHomeFeedUiState(state),
                                         actions = actions,
                                         loader = imageLoader,
+                                        openFavoritesFallback = openHomeFavoritesFallback,
                                         openHistory = openHomeHistory,
                                         openQueue = openHomeQueue,
                                         openAllSongs = openHomeSongs,
@@ -671,7 +680,7 @@ internal fun ListeningShell(
                     secondaryPageTransition(
                         forward = secondaryPageDepth(targetState) >= secondaryPageDepth(initialState),
                         offsetPx = overlayOffsetPx,
-                    )
+                    ) using null
                 },
             ) { activeOverlay ->
                 val isCurrentPage = activeOverlay == overlayRouteKey
@@ -772,6 +781,15 @@ internal fun ListeningShell(
                                     topInset = topInset,
                                     bottomInset = contentBottomInset,
                                     onBack = ::closeHomeSubpage,
+                                )
+                                activeOverlay == "home:" + HomeSubpage.FAVORITES.name -> CatalogScreen(
+                                    state = pageState,
+                                    actions = actions,
+                                    loader = imageLoader,
+                                    topInset = topInset,
+                                    bottomInset = contentBottomInset,
+                                    showFavorites = true,
+                                    onCloseFavorites = ::closeHomeSubpage,
                                 )
                                 else -> CatalogScreen(pageState, actions, imageLoader, topInset, contentBottomInset)
                             }
@@ -875,8 +893,8 @@ internal fun ListeningShell(
                 // Compact / floating-window dock: edge-to-edge full-width mini player strip stacked cleanly
                 // over the opaque bottom navigation bar with strict 1:1 vertical slide synchronization.
                 val darkDock = isFlareDarkTheme()
-                val compactDockBg = if (darkDock) Color(0xFF121212) else Color(0xFFFBFBFC)
-                val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                val compactDockBg = if (darkDock) Color(0xFF181818) else Color(0xFFF6F6F8)
+                val dividerColor = FlareTokens.dividerColor(darkDock)
                 Column(
                     Modifier.fillMaxWidth()
                         .testTag("dock_compact"),
@@ -912,7 +930,7 @@ internal fun ListeningShell(
                         }
                     }
                     val navDividerAlpha by animateFloatAsState(
-                        targetValue = if (state.playback.current != null) 0.22f else 0.35f,
+                        targetValue = if (state.playback.current != null) 0.06f else 0.08f,
                         animationSpec = FlareMotion.fastTween(),
                         label = "compact_nav_divider_alpha",
                     )
@@ -927,7 +945,11 @@ internal fun ListeningShell(
                         Box(
                             Modifier.fillMaxWidth()
                                 .height(0.6.dp)
-                                .drawBehind { drawRect(dividerColor.copy(alpha = navDividerAlpha)) },
+                                .drawBehind {
+                                    drawRect(
+                                        (if (darkDock) Color.White else Color.Black).copy(alpha = navDividerAlpha),
+                                    )
+                                },
                         )
                         ShellNavigationOrMultiSelectDock(
                             dockMultiSelectHost = dockMultiSelectHost,

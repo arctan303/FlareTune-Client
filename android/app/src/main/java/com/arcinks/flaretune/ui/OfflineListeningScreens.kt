@@ -395,6 +395,7 @@ internal fun DownloadsPage(
                                 onClick = { actions.playSongs(songs) },
                                 enabled = songs.isNotEmpty(),
                                 shape = CircleShape,
+                                colors = FlareTokens.primaryActionIconColors(),
                                 modifier = Modifier.size(64.dp).testTag("downloads_play_all"),
                             ) {
                                 Icon(ClientIcons.Play, stringResource(R.string.ft_play_all), Modifier.size(30.dp))

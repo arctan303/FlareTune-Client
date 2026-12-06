@@ -94,10 +94,12 @@ internal fun CatalogScreen(
     loader: ImageLoader?,
     topInset: Dp,
     bottomInset: Dp,
+    showFavorites: Boolean = state.tab == LibraryTab.FAVORITES,
+    onCloseFavorites: () -> Unit = { actions.selectTab(LibraryTab.CATALOG) },
 ) {
     val searchPage = state.destination == MainDestination.SEARCH
     val selectedPlaylist = if (!searchPage) state.selectedPlaylist else null
-    val inFavoritesDetail = !searchPage && selectedPlaylist == null && state.tab == LibraryTab.FAVORITES
+    val inFavoritesDetail = !searchPage && selectedPlaylist == null && showFavorites
     val inPlaylistDetail = selectedPlaylist != null
 
     if (inFavoritesDetail) {
@@ -121,7 +123,7 @@ internal fun CatalogScreen(
             bottomInset = bottomInset,
             testTag = "library_page",
             backTag = "library_tab_catalog",
-            onBack = { actions.selectTab(LibraryTab.CATALOG) },
+            onBack = onCloseFavorites,
             headerExtraActions = {
                 ActionIcon(
                     ClientIcons.More,
@@ -139,6 +141,7 @@ internal fun CatalogScreen(
                         onClick = actions::playFavorites,
                         enabled = state.favoriteSongs.isNotEmpty() && !state.favoritesLoading,
                         shape = CircleShape,
+                        colors = FlareTokens.primaryActionIconColors(),
                         modifier = Modifier.size(64.dp).testTag("favorites_play_all"),
                     ) {
                         Icon(ClientIcons.Play, stringResource(R.string.ft_play_all), Modifier.size(30.dp))
@@ -358,6 +361,7 @@ internal fun CatalogScreen(
                                 FilledIconButton(
                                     onClick = actions::playFavorites,
                                     shape = CircleShape,
+                                    colors = FlareTokens.primaryActionIconColors(),
                                     modifier = Modifier.size(40.dp).testTag("library_favorites_play"),
                                 ) {
                                     Icon(
@@ -556,6 +560,7 @@ private fun PlaylistDetailHeader(
             onClick = onPlayAll,
             enabled = songs.isNotEmpty(),
             shape = CircleShape,
+            colors = FlareTokens.primaryActionIconColors(),
             modifier = Modifier.size(48.dp).testTag("playlist_play_all").semantics { contentDescription = playLabel },
         ) { Icon(ClientIcons.Play, null, Modifier.size(22.dp)) }
     }
@@ -795,6 +800,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                     onClick = { state.albumSongs.firstOrNull()?.let(actions::playSong) },
                     enabled = state.albumSongs.isNotEmpty() && !state.albumLoading,
                     shape = CircleShape,
+                    colors = FlareTokens.primaryActionIconColors(),
                     modifier = Modifier.size(64.dp).testTag("album_play").semantics { contentDescription = playLabel },
                 ) {
                     Icon(ClientIcons.Play, playLabel, Modifier.size(30.dp))

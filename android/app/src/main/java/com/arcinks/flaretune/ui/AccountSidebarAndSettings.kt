@@ -1,5 +1,6 @@
 package com.arcinks.flaretune.ui
 
+import com.arcinks.flaretune.ui.theme.FlareTokens
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
@@ -277,7 +278,7 @@ internal fun SpotifyAccountDrawer(
 ) {
     val dark = isFlareDarkTheme()
     val containerColor = MaterialTheme.colorScheme.surfaceContainer
-    val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val dividerColor = FlareTokens.dividerColor()
     val drawerShape = if (tabletMode) RoundedCornerShape(18.dp) else RoundedCornerShape(0.dp)
 
     val accountName = state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
@@ -713,7 +714,7 @@ internal fun SleepTimerSheet(
             }
 
             HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                color = FlareTokens.dividerColor(),
                 modifier = Modifier.padding(vertical = 2.dp),
             )
 
@@ -758,7 +759,7 @@ internal fun SleepTimerSheet(
                 exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
             ) {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    HorizontalDivider(color = FlareTokens.dividerColor())
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1026,7 +1027,7 @@ internal fun SettingsScreen(
                     if (splitPane) {
                         Column(Modifier.fillMaxSize()) {
                             HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                color = FlareTokens.dividerColor(),
                                 thickness = 0.8.dp,
                             )
                             Row(Modifier.fillMaxSize()) {
@@ -1050,7 +1051,7 @@ internal fun SettingsScreen(
                                 VerticalDivider(
                                     modifier = Modifier.fillMaxHeight().testTag("settings_split_divider"),
                                     thickness = 0.8.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                    color = FlareTokens.dividerColor(),
                                 )
                                 Box(
                                     Modifier
@@ -1815,7 +1816,7 @@ private fun SettingsSectionCard(
 @Composable
 internal fun SettingsDivider(horizontalPadding: Dp = 16.dp) {
     HorizontalDivider(
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+        color = FlareTokens.dividerColor(),
         thickness = 0.6.dp,
         modifier = Modifier.padding(horizontal = horizontalPadding),
     )

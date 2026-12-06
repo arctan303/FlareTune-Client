@@ -1,5 +1,8 @@
 package com.arcinks.flaretune.ui
 
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.ui.graphics.Brush
+
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.Gravity
@@ -47,17 +50,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
@@ -123,6 +129,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
@@ -429,6 +436,10 @@ private fun ClientAppContent(
         return computeMiniBarTopPx().coerceAtLeast(maxOf(rootH * 0.45f, minTravelPx))
     }
     val latestOverlayVisible by rememberUpdatedState(playerOverlayVisible)
+    val canShowPlayer by rememberUpdatedState(state.screen == ClientScreen.LIBRARY && state.playback.current != null)
+    val playerSheetMounted = remember(playerExpandProgress) {
+        { canShowPlayer && (latestOverlayVisible || playerDragging || playerExpandProgress.value > 0.001f) }
+    }
     val latestWideMode by rememberUpdatedState(isWideMode)
     val startSettleAnimation = remember(playerExpandProgress, coroutineScope) {
         { target: Float, initialVelocity: Float ->
@@ -674,8 +685,8 @@ private fun ClientAppContent(
                                     if (!libraryActive || panel != PlayerPanel.NONE) Modifier.clearAndSetSemantics {} else Modifier,
                                 ),
                         ) {
-                            val miniPlayerActive by remember(libraryActive, panel, playerDragging) {
-                                derivedStateOf {
+                            val miniPlayerActive = remember(libraryActive, playerExpandProgress) {
+                                {
                                     libraryActive && panel == PlayerPanel.NONE && !playerDragging && playerExpandProgress.value <= 0.001f
                                 }
                             }
@@ -695,11 +706,7 @@ private fun ClientAppContent(
                                 miniPlayerActive = miniPlayerActive,
                                 playerTransitionRegistry = playerRegistry,
                                 playerExpandProgress = expandProgressLambda,
-                                playerSheetMounted = {
-                                    state.screen == ClientScreen.LIBRARY &&
-                                        state.playback.current != null &&
-                                        (playerOverlayVisible || playerDragging || playerExpandProgress.value > 0.001f)
-                                },
+                                playerSheetMounted = playerSheetMounted,
                                 onExpandDragStart = onExpandDragStart,
                                 onExpandDragDelta = onExpandDragDelta,
                                 onExpandDragEnd = onExpandDragEnd,
@@ -731,11 +738,11 @@ private fun ClientAppContent(
                 if (sheetActive) {
                     Box(
                         Modifier.fillMaxSize()
-                            .pointerInput(playerOverlayVisible) {
+                            .pointerInput(Unit) {
                                 awaitPointerEventScope {
                                     while (true) {
                                         val event = awaitPointerEvent()
-                                        if (playerOverlayVisible || playerExpandProgress.value > 0.05f) {
+                                        if (latestOverlayVisible || playerExpandProgress.value > 0.05f) {
                                             event.changes.forEach { it.consume() }
                                         }
                                     }
@@ -744,6 +751,7 @@ private fun ClientAppContent(
                             .graphicsLayer {
                                 val p = playerExpandProgress.value.coerceIn(0f, 1f)
                                 alpha = (if (isWideMode) 0.36f else 0.44f) * p
+                                compositingStrategy = CompositingStrategy.ModulateAlpha
                             }
                             .background(Color.Black),
                     )
@@ -988,53 +996,132 @@ private fun ClientAppContent(
 }
 
 /**
- * Minimal static playback state indicator for current track rows (MP-D03):
- * playing = 3 static vertical bars, paused = pause glyph, buffering = 3 soft horizontal dots.
+ * Subtle animated 3-bar equalizer for currently-playing tracks:
+ * - playing: 3 rounded bars oscillate smoothly at staggered periods
+ * - paused: smoothly collapses down to resting baseline dots (~0.20 height), never hard-swapping glyphs
+ * - buffering: holds a soft low-amplitude pulse
+ * Respects system animator scale (stays static when animations are disabled).
  */
 @Composable
 internal fun TrackPlayingStateIndicator(
     playing: Boolean,
     buffering: Boolean,
-    color: Color = MaterialTheme.colorScheme.primary,
+    color: Color = Color.White,
+    size: Dp = 13.dp,
     modifier: Modifier = Modifier,
 ) {
-    when {
-        buffering -> {
-            Canvas(modifier.size(14.dp)) {
-                val r = (size.height * 0.11f).coerceAtLeast(1.2.dp.toPx())
-                val cy = size.height * 0.5f
-                drawCircle(color = color.copy(alpha = 0.45f), radius = r, center = Offset(size.width * 0.18f, cy))
-                drawCircle(color = color.copy(alpha = 0.72f), radius = r, center = Offset(size.width * 0.50f, cy))
-                drawCircle(color = color, radius = r, center = Offset(size.width * 0.82f, cy))
+    val context = LocalContext.current
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
+    val activePlay = playing && !buffering
+    val activity = animateFloatAsState(
+        targetValue = if (activePlay) 1f else 0f,
+        animationSpec = tween(durationMillis = 240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "eq_activity",
+    )
+    val bufferLift = animateFloatAsState(
+        targetValue = if (buffering) 1f else 0f,
+        animationSpec = tween(durationMillis = 200, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        label = "eq_buffer",
+    )
+    // Keep the oscillator alive through the pause animation, without recomposing on each tick.
+    val settling = remember(activity) { derivedStateOf { activity.value > 0.01f } }
+    val b0: State<Float>?
+    val b1: State<Float>?
+    val b2: State<Float>?
+    if (animatorsEnabled && (activePlay || settling.value)) {
+        val infinite = androidx.compose.animation.core.rememberInfiniteTransition(label = "eq_bars")
+        b0 = infinite.animateFloat(
+            initialValue = 0.28f,
+            targetValue = 0.88f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(durationMillis = 460, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "eq_b0",
+        )
+        b1 = infinite.animateFloat(
+            initialValue = 0.96f,
+            targetValue = 0.30f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(durationMillis = 590, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "eq_b1",
+        )
+        b2 = infinite.animateFloat(
+            initialValue = 0.42f,
+            targetValue = 0.92f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = tween(durationMillis = 510, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "eq_b2",
+        )
+    } else {
+        b0 = null
+        b1 = null
+        b2 = null
+    }
+    val barAlpha = if (buffering) 0.72f else if (activePlay) 0.96f else 0.86f
+    Canvas(modifier.size(size)) {
+        val resting = 0.20f + 0.14f * bufferLift.value
+        val activityFraction = activity.value
+        val barW = (this.size.width * 0.22f).coerceAtLeast(1.8.dp.toPx())
+        val corner = CornerRadius(barW * 0.5f, barW * 0.5f)
+        val gap = (this.size.width - barW * 3f) / 2f
+        repeat(3) { idx ->
+            val amplitude = when (idx) {
+                0 -> b0?.value ?: 0.54f
+                1 -> b1?.value ?: 0.94f
+                else -> b2?.value ?: 0.70f
             }
-        }
-        playing -> {
-            Canvas(modifier.size(14.dp)) {
-                val barW = (size.width * 0.21f).coerceAtLeast(1.8.dp.toPx())
-                val corner = CornerRadius(barW * 0.5f, barW * 0.5f)
-                val gap = (size.width - barW * 3f) / 2f
-                val heights = floatArrayOf(0.56f, 0.94f, 0.72f)
-                heights.forEachIndexed { idx, frac ->
-                    val h = size.height * frac
-                    val x = idx * (barW + gap)
-                    drawRoundRect(
-                        color = color,
-                        topLeft = Offset(x, size.height - h),
-                        size = Size(barW, h),
-                        cornerRadius = corner,
-                    )
-                }
-            }
-        }
-        else -> {
-            Icon(
-                imageVector = ClientIcons.Pause,
-                contentDescription = null,
-                tint = color.copy(alpha = 0.86f),
-                modifier = modifier.size(14.dp),
+            val fraction = resting + (amplitude - resting) * activityFraction
+            val h = (this.size.height * fraction).coerceAtLeast(barW)
+            val x = idx * (barW + gap)
+            drawRoundRect(
+                color = color.copy(alpha = barAlpha),
+                topLeft = Offset(x, this.size.height - h),
+                size = Size(barW, h),
+                cornerRadius = corner,
             )
         }
     }
+}
+
+/**
+ * Subtle bottom-left corner vignette + animated equalizer overlay on track artwork
+ * so the cover stays clear and un-muddied while playback state remains unmistakable.
+ */
+@Composable
+internal fun BoxScope.ArtworkBottomLeftPlayingBadge(
+    playing: Boolean,
+    buffering: Boolean,
+    indicatorSize: Dp = 13.dp,
+    inset: Dp = 5.dp,
+) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val vignette = Brush.radialGradient(
+                    0f to Color.Black.copy(alpha = 0.62f),
+                    0.55f to Color.Black.copy(alpha = 0.22f),
+                    1f to Color.Transparent,
+                    center = Offset(0f, size.height),
+                    radius = size.minDimension * 0.78f,
+                )
+                onDrawBehind { drawRect(vignette) }
+            },
+    )
+    TrackPlayingStateIndicator(
+        playing = playing,
+        buffering = buffering,
+        color = Color.White,
+        size = indicatorSize,
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(start = inset, bottom = inset),
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1099,8 +1186,8 @@ internal fun SongRow(
         )
     }
     val targetRowBg = when {
-        selectionActive && selected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-        current -> MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+        selectionActive && selected -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+        current -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
         else -> Color.Transparent
     }
     val rowBg by animateColorAsState(
@@ -1108,28 +1195,42 @@ internal fun SongRow(
         animationSpec = FlareMotion.fastTween(),
         label = "song_row_bg",
     )
-    val titleColor by animateColorAsState(
-        targetValue = (if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-            .copy(alpha = contentAlpha),
-        animationSpec = FlareMotion.fastTween(),
-        label = "song_row_title_color",
-    )
+    val titleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha)
+    val baseSubtitle = subtitleOverride ?: song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) }
+    val durationText = song.durationSeconds.takeIf { it > 0 }?.let { formatTime((it * 1000).toLong()) }
+    val inlineSubtitle = if (trailingMeta.isNullOrBlank() && durationText != null) {
+        "$baseSubtitle · $durationText"
+    } else {
+        baseSubtitle
+    }
     Row(
-        modifier.fillMaxWidth().heightIn(min = 78.dp)
+        modifier.fillMaxWidth().heightIn(min = 76.dp)
             .flarePressScale(
                 enabled = clickEnabled || selectionActive,
                 pressedScale = 0.985f,
                 interactionSource = rowInteraction,
             )
             .drawBehind {
-                if (rowBg.alpha > 0.001f) drawRect(rowBg)
+                if (rowBg.alpha > 0.001f) {
+                    val insetX = 8.dp.toPx()
+                    val r = 12.dp.toPx()
+                    drawRoundRect(
+                        color = rowBg,
+                        topLeft = androidx.compose.ui.geometry.Offset(insetX, 1.dp.toPx()),
+                        size = androidx.compose.ui.geometry.Size(
+                            (size.width - insetX * 2f).coerceAtLeast(0f),
+                            (size.height - 2.dp.toPx()).coerceAtLeast(0f),
+                        ),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r),
+                    )
+                }
             }
             .then(rowClickable)
             .semantics {
                 if (current) stateDescription = status
                 if (selectionActive) this.selected = selected
             }
-            .padding(horizontal = horizontalPadding, vertical = 10.dp),
+            .padding(horizontal = horizontalPadding, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -1151,58 +1252,60 @@ internal fun SongRow(
                     fontFeatureSettings = "tnum",
                     fontWeight = if (leadingRank <= 3) FontWeight.Bold else FontWeight.Medium,
                 ),
-                color = when {
-                    current -> MaterialTheme.colorScheme.primary
-                    leadingRank <= 3 -> MaterialTheme.colorScheme.onSurface
-                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                color = if (current || leadingRank <= 3) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
                 },
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 modifier = Modifier.widthIn(min = 24.dp),
             )
         }
-        Artwork(
-            song,
-            imageLoader,
-            Modifier.size(56.dp).graphicsLayer { alpha = contentAlpha },
-            radius = 10.dp,
-            placeholderSize = 26.dp,
-            decodeSize = 56.dp,
-        )
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                if (current) {
-                    TrackPlayingStateIndicator(
-                        playing = playing,
-                        buffering = buffering,
-                        color = titleColor,
-                    )
-                }
-                Text(
-                    song.title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        lineHeight = 20.sp,
-                        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = titleColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+        Box(
+            Modifier.size(56.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .graphicsLayer { alpha = contentAlpha },
+            contentAlignment = Alignment.Center,
+        ) {
+            Artwork(
+                song,
+                imageLoader,
+                Modifier.fillMaxSize(),
+                radius = 8.dp,
+                placeholderSize = 26.dp,
+                decodeSize = 56.dp,
+            )
+            if (current) {
+                ArtworkBottomLeftPlayingBadge(
+                    playing = playing,
+                    buffering = buffering,
+                    indicatorSize = 13.dp,
+                    inset = 5.dp,
                 )
             }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
-                subtitleOverride ?: song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) },
-                style = MaterialTheme.typography.bodyMedium,
+                song.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 15.5.sp,
+                    lineHeight = 21.sp,
+                    fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
+                ),
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                inlineSubtitle,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         val rightMeta = trailingMeta?.takeIf { it.isNotBlank() }
-            ?: song.durationSeconds.takeIf { it > 0 }?.let { formatTime((it * 1000).toLong()) }
         if (rightMeta != null) {
             Text(
                 rightMeta,
@@ -1308,6 +1411,8 @@ internal fun computeQueueCenterScrollOffsetPx(viewportHeightPx: Int, itemHeightP
     return ((viewportHeightPx - itemHeightPx) / 2).coerceAtLeast(0)
 }
 
+private val QueueRowMinHeight = 72.dp
+
 private data class OptimisticQueueState(
     val expectedIds: List<String>,
     val expectedCurrentIndex: Int,
@@ -1383,8 +1488,12 @@ internal fun QueuePanel(
     var lastObservedSnapshot by remember {
         mutableStateOf(state.queue.map { it.id } to state.currentIndex)
     }
-    var listHeightPx by remember { mutableFloatStateOf(0f) }
-    var didInitialCenterScroll by remember { mutableStateOf(false) }
+    val initialCenter = remember {
+        object {
+            var requested = false
+            var targetKey: String? = null
+        }
+    }
     var beforeDragEntries by remember { mutableStateOf(emptyList<UiQueueEntry>()) }
     var pinnedBeforeDrag by remember { mutableStateOf<String?>(null) }
     val reorder = rememberListReorderState(
@@ -1461,22 +1570,16 @@ internal fun QueuePanel(
         applyQueueEntryUpdatesInPlace(entries, reconciled)
     }
 
-    // Center the active queue track once when the sheet opens and viewport metrics are measured.
-    LaunchedEffect(entries.isNotEmpty(), listHeightPx > 0f) {
-        if (didInitialCenterScroll || entries.isEmpty() || listHeightPx <= 0f) return@LaunchedEffect
-        val targetIndex = state.currentIndex
-        if (targetIndex !in entries.indices) {
-            didInitialCenterScroll = true
-            return@LaunchedEffect
+    LaunchedEffect(entries.isNotEmpty()) {
+        if (entries.isEmpty()) return@LaunchedEffect
+        val layout = snapshotFlow { listState.layoutInfo }.first { it.visibleItemsInfo.isNotEmpty() }
+        val targetKey = initialCenter.targetKey ?: return@LaunchedEffect
+        initialCenter.targetKey = null
+        val item = layout.visibleItemsInfo.firstOrNull { it.key == targetKey } ?: return@LaunchedEffect
+        if (item.size != with(density) { QueueRowMinHeight.roundToPx() } && !listState.isScrollInProgress) {
+            val centerOffset = computeQueueCenterScrollOffsetPx(layout.viewportSize.height, item.size)
+            listState.scrollToItem(item.index, -centerOffset)
         }
-        val fallbackItemPx = with(density) { 64.dp.roundToPx() }
-        val measuredItemPx = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.size ?: fallbackItemPx
-        val centerOffsetPx = computeQueueCenterScrollOffsetPx(
-            viewportHeightPx = listHeightPx.roundToInt(),
-            itemHeightPx = measuredItemPx,
-        )
-        listState.scrollToItem(targetIndex, -centerOffsetPx)
-        didInitialCenterScroll = true
     }
 
     Column(
@@ -1536,15 +1639,29 @@ internal fun QueuePanel(
                 )
             }
         } else {
-            val listReady = didInitialCenterScroll || state.currentIndex !in entries.indices
             LazyColumn(
                 state = listState,
                 userScrollEnabled = draggedKey == null,
                 modifier = Modifier.fillMaxSize()
-                    .graphicsLayer { alpha = if (listReady) 1f else 0f }
+                    .layout { measurable, constraints ->
+                        // Seed the viewport before LazyColumn composes its first visible items.
+                        if (!initialCenter.requested && constraints.hasBoundedHeight && constraints.maxHeight > 0) {
+                            initialCenter.requested = true
+                            entries.getOrNull(state.currentIndex)?.let { target ->
+                                initialCenter.targetKey = target.key
+                                val centerOffset = computeQueueCenterScrollOffsetPx(
+                                    constraints.maxHeight, QueueRowMinHeight.roundToPx(),
+                                )
+                                Snapshot.withoutReadObservation {
+                                    listState.requestScrollToItem(state.currentIndex, -centerOffset)
+                                }
+                            }
+                        }
+                        val placeable = measurable.measure(constraints)
+                        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+                    }
                     .nestedScroll(absorbBottomOverscroll)
                     .reorderListInput(reorder, enabled = onMoveIfUnchanged != null || onMove != null)
-                    .onGloballyPositioned { coords -> listHeightPx = coords.size.height.toFloat() }
                     .testTag("queue_list"),
                 contentPadding = PaddingValues(bottom = 16.dp),
             ) {
@@ -1844,7 +1961,7 @@ private fun QueueTrackRow(
     val rowShape = RoundedCornerShape(dragCorner)
     Row(
         modifier.fillMaxWidth()
-            .heightIn(min = 72.dp)
+            .heightIn(min = QueueRowMinHeight)
             .flarePressScale(enabled = !dragging, pressedScale = 0.985f, interactionSource = rowInteraction)
             .then(if (dragElevation > 0.dp) Modifier.shadow(dragElevation, rowShape) else Modifier)
             .clip(rowShape)
@@ -1860,30 +1977,30 @@ private fun QueueTrackRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Artwork(song, loader, Modifier.size(48.dp), radius = 10.dp, decodeSize = 48.dp)
-        Column(Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                if (current) {
-                    TrackPlayingStateIndicator(
-                        playing = playing,
-                        buffering = buffering,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Text(
-                    song.title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+        Box(
+            Modifier.size(48.dp).clip(RoundedCornerShape(6.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Artwork(song, loader, Modifier.fillMaxSize(), radius = 6.dp, decodeSize = 48.dp)
+            if (current) {
+                ArtworkBottomLeftPlayingBadge(
+                    playing = playing,
+                    buffering = buffering,
+                    indicatorSize = 12.dp,
+                    inset = 4.dp,
                 )
             }
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                song.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = if (current) FontWeight.Bold else FontWeight.Medium,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
             val meta = buildString {
                 append(song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) })
                 if (song.durationSeconds > 0) {

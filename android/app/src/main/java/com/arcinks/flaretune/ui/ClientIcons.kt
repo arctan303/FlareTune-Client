@@ -406,6 +406,13 @@ object ClientIcons {
     val Check = lines("Check") {
         moveTo(5f, 12.5f); lineTo(9.5f, 17f); lineTo(19f, 7f)
     }
+    val MultiSelect = lines("MultiSelect") {
+        // Checklist icon: two checkmarks + two lines
+        moveTo(3.5f, 7.5f); lineTo(5.5f, 9.5f); lineTo(9f, 5.5f)
+        moveTo(12f, 7.5f); lineTo(20.5f, 7.5f)
+        moveTo(3.5f, 16.5f); lineTo(5.5f, 18.5f); lineTo(9f, 14.5f)
+        moveTo(12f, 16.5f); lineTo(20.5f, 16.5f)
+    }
     val Copy = lines("Copy") {
         moveTo(9f, 9f); lineTo(19f, 9f); lineTo(19f, 20f); lineTo(9f, 20f); close()
         moveTo(15f, 9f); lineTo(15f, 5f); lineTo(5f, 5f); lineTo(5f, 16f); lineTo(9f, 16f)

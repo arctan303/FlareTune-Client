@@ -186,6 +186,8 @@ class ClientViewModel(
     private var historyEntries: List<HistoryEntry> = emptyList()
     private val historySongs = mutableMapOf<String, Song>()
     private val historyResolved = mutableSetOf<String>()
+    private val historyResolveFailures = mutableMapOf<String, ClientNotice>()
+    private var historyActionNotice: ClientNotice? = null
     private var historyExtrasSnapshot = ListeningHistoryExtrasSnapshot()
     private val artistCoverCache = mutableMapOf<String, String>()
     private val artistPhotoCache = LinkedHashMap<String, Pair<Long, ArtistPhoto?>>()
@@ -407,6 +409,8 @@ class ClientViewModel(
         historyEntries = emptyList()
         historySongs.clear()
         historyResolved.clear()
+        historyResolveFailures.clear()
+        historyActionNotice = null
         historyExtrasSnapshot = ListeningHistoryExtrasSnapshot()
         artistCoverCache.clear()
         artistPhotoRequests.values.toList().forEach { it.cancel() }
@@ -494,7 +498,7 @@ class ClientViewModel(
                 }
             }
             viewModelScope.launch { repository.notice.collect {
-                if (current() != null) mutable.value = mutable.value.copy(historyNotice = it)
+                if (current() != null) updateHistoryNotice()
             } }
         }
         historyExtras?.let { repository ->
@@ -505,8 +509,8 @@ class ClientViewModel(
                     renderHistoryExtras()
                 }
             }
-            viewModelScope.launch { repository.notice.collect { notice ->
-                if (current() != null && notice != null) mutable.value = mutable.value.copy(historyNotice = notice)
+            viewModelScope.launch { repository.notice.collect {
+                if (current() != null) updateHistoryNotice()
             } }
         }
         viewModelScope.launch {
@@ -1154,7 +1158,6 @@ class ClientViewModel(
                 repository.bind(accountIdentity)
                 // A reused application repository may already have emitted during RESTORING.
                 historyEntries = repository.state.value
-                mutable.value = mutable.value.copy(historyNotice = repository.notice.value)
                 renderHistory()
                 if (online(connection)) hydrateHistory()
             }
@@ -3141,6 +3144,8 @@ class ClientViewModel(
         return ++playRevision
     }
     private fun renderHistory() {
+        val playedAt = historyEntries.associate { it.id to it.playedAt }
+        historyResolveFailures.keys.retainAll(playedAt.keys)
         val snapshot = mutable.value
         val live = (snapshot.playback.queue + snapshot.songs + snapshot.favoriteSongs +
             snapshot.albumSongs + snapshot.playlistSongs).associateBy { it.id }
@@ -3154,11 +3159,23 @@ class ClientViewModel(
             snapshot.homeHistoryPreviewSong
         }
         mutable.value = snapshot.copy(
-            playHistoryPlayedAt = historyEntries.associate { it.id to it.playedAt },
+            playHistoryPlayedAt = playedAt,
             playHistory = rendered,
             homeHistoryPreviewSong = preview,
         )
+        updateHistoryNotice()
         if (historyExtras != null) renderHistoryExtras()
+    }
+
+    private fun updateHistoryNotice() {
+        val notice = historyActionNotice ?: history?.notice?.value ?: historyExtras?.notice?.value
+            ?: historyEntries.firstNotNullOfOrNull { historyResolveFailures[it.id] }
+        if (mutable.value.historyNotice != notice) mutable.value = mutable.value.copy(historyNotice = notice)
+    }
+
+    private fun showHistoryActionNotice(notice: ClientNotice?) {
+        historyActionNotice = notice
+        updateHistoryNotice()
     }
 
     private fun renderHistoryExtras() {
@@ -3276,6 +3293,7 @@ class ClientViewModel(
                 val songs = resolveStoredSongs(connection, ids, contexts)
                 if (!valid(ticket, connection)) return@launch
                 songs.forEach { historySongs[it.id] = it }
+                ids.forEach { historyResolveFailures.remove(it) }
                 renderHistory()
                 if (!homeHistoryPreviewLocked && mutable.value.playHistory.isNotEmpty()) {
                     mutable.value = mutable.value.copy(homeHistoryPreviewSong = mutable.value.playHistory.firstOrNull())
@@ -3285,7 +3303,10 @@ class ClientViewModel(
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection)) {
                     historyResolved.removeAll(ids.toSet())
-                    mutable.value = mutable.value.copy(historyNotice = notice(error))
+                    val failure = notice(error)
+                    val failedIds = ids.toSet()
+                    historyEntries.filter { it.id in failedIds }.forEach { historyResolveFailures[it.id] = failure }
+                    updateHistoryNotice()
                 }
             }
         }
@@ -3385,7 +3406,7 @@ class ClientViewModel(
                 if (received.id != stored.id && received.id != lookupId) throw ApiFailure(Failure.INVALID_RESPONSE)
                 val freshClicked = songContext(received, stored, preserveCover = false)
                 if (!freshClicked.canPlay) {
-                    mutable.value = mutable.value.copy(historyNotice = ClientNotice.PLAYBACK_FAILED)
+                    showHistoryActionNotice(ClientNotice.PLAYBACK_FAILED)
                     emitPlaybackFeedback(PlaybackFeedbackKind.TRACK_UNAVAILABLE)
                     return@launch
                 }
@@ -3395,9 +3416,10 @@ class ClientViewModel(
                 renderHistory()
                 val started = player.playSingleAsNext(freshClicked)
                 if (started) {
+                    showHistoryActionNotice(null)
                     emitPlaybackFeedback(PlaybackFeedbackKind.PLAYED_SINGLE_NEXT)
                 } else {
-                    mutable.value = mutable.value.copy(historyNotice = ClientNotice.PLAYBACK_FAILED)
+                    showHistoryActionNotice(ClientNotice.PLAYBACK_FAILED)
                     emitPlaybackFeedback(PlaybackFeedbackKind.TRACK_UNAVAILABLE)
                 }
             } catch (error: Exception) {
@@ -3405,7 +3427,7 @@ class ClientViewModel(
                 if (valid(ticket, connection) && revision == playRevision) {
                     val warning = browseNotice(connection, error)
                     if (warning == null) emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
-                    else mutable.value = mutable.value.copy(historyNotice = warning)
+                    else showHistoryActionNotice(warning)
                 }
             }
         }
@@ -5172,11 +5194,12 @@ class ClientViewModel(
                             activeQueueOriginType = "album"
                             activeQueueOriginLabel = detail.album.title
                             player.play(playable, 0)
+                            showHistoryActionNotice(null)
                         }
                     } catch (error: Exception) {
                         if (error is CancellationException) throw error
                         if (valid(ticket, connection) && revision == playRevision)
-                            mutable.value = mutable.value.copy(historyNotice = notice(error))
+                            showHistoryActionNotice(notice(error))
                     }
                 }
             }
@@ -5214,7 +5237,7 @@ class ClientViewModel(
                 }
                 val playableIndexed = indexed.filter { it.second.canPlay }
                 if (playableIndexed.isEmpty()) {
-                    mutable.value = mutable.value.copy(historyNotice = ClientNotice.SOME_SOURCES_UNAVAILABLE)
+                    showHistoryActionNotice(ClientNotice.SOME_SOURCES_UNAVAILABLE)
                     emitPlaybackFeedback(PlaybackFeedbackKind.QUEUE_RESTORE_UNAVAILABLE)
                     return@launch
                 }
@@ -5229,16 +5252,16 @@ class ClientViewModel(
                 activeQueueOriginLabel = stored.sourceLabel
                 player.play(queue, target)
                 if (omittedCount > 0) {
-                    mutable.value = mutable.value.copy(historyNotice = ClientNotice.SOME_SOURCES_UNAVAILABLE)
+                    showHistoryActionNotice(ClientNotice.SOME_SOURCES_UNAVAILABLE)
                     emitPlaybackFeedback(PlaybackFeedbackKind.QUEUE_RESTORED_PARTIAL, omittedCount = omittedCount)
                 } else {
-                    mutable.value = mutable.value.copy(historyNotice = null)
+                    showHistoryActionNotice(null)
                     emitPlaybackFeedback(PlaybackFeedbackKind.QUEUE_RESTORED)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == playRevision)
-                    mutable.value = mutable.value.copy(historyNotice = notice(error))
+                    showHistoryActionNotice(notice(error))
             }
         }
     }
