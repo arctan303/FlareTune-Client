@@ -118,4 +118,16 @@
     <string name="ft_queue_save_default_prefix">キュー</string>
     <string name="ft_queue_save_no_tracks">このキューにはプレイリストに保存できる曲がありません。</string>
     <string name="ft_feedback_queue_saved_playlist">プレイリストに保存しました</string>
+    <string name="ft_checkpoint_resume_title">前回の続きから再生</string>
+    <string name="ft_checkpoint_resume_action">続きを聴く</string>
+    <string name="ft_checkpoint_dismiss">閉じる</string>
+    <string name="ft_checkpoint_sync_action">再生位置を同期</string>
+    <string name="ft_checkpoint_other_device">他の端末</string>
+    <string name="ft_feedback_checkpoint_synced">再生位置を同期しました</string>
+    <string name="ft_feedback_checkpoint_sync_failed">再生位置の同期に失敗しました</string>
+    <string name="ft_feedback_checkpoint_resumed">他の端末の再生位置を復元しました</string>
+    <plurals name="ft_feedback_checkpoint_resumed_partial">
+        <item quantity="other">再生位置を復元しました（再生できない%1$d曲をスキップ）</item>
+    </plurals>
+    <string name="ft_feedback_checkpoint_unavailable">再生位置を復元できませんでした</string>
 </resources>

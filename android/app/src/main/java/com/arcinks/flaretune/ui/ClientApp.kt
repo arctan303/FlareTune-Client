@@ -384,6 +384,16 @@ private fun ClientAppContent(
                 stringResource(R.string.ft_feedback_queue_restore_unavailable)
             PlaybackFeedbackKind.SPEAKER_OUTPUT_STOP_FIRST ->
                 stringResource(R.string.ft_speaker_output_stop_first)
+            PlaybackFeedbackKind.CHECKPOINT_SYNCED ->
+                stringResource(R.string.ft_feedback_checkpoint_synced)
+            PlaybackFeedbackKind.CHECKPOINT_SYNC_FAILED ->
+                stringResource(R.string.ft_feedback_checkpoint_sync_failed)
+            PlaybackFeedbackKind.CHECKPOINT_RESUMED ->
+                stringResource(R.string.ft_feedback_checkpoint_resumed)
+            PlaybackFeedbackKind.CHECKPOINT_RESUMED_PARTIAL ->
+                pluralStringResource(R.plurals.ft_feedback_checkpoint_resumed_partial, event.omittedCount, event.omittedCount)
+            PlaybackFeedbackKind.CHECKPOINT_UNAVAILABLE ->
+                stringResource(R.string.ft_feedback_checkpoint_unavailable)
         }
     }
     LaunchedEffect(pendingPlaybackFeedback?.id) {
@@ -880,6 +890,12 @@ private fun ClientAppContent(
                         onRemove = actions::removeQueueItem,
                         onMoveIfUnchanged = actions::moveQueueItemIfUnchanged,
                         onReorderOwnershipChanged = { queueReorderOwned = it },
+                        remoteCheckpoint = state.remoteCheckpoint,
+                        checkpointSyncBusy = state.checkpointSyncBusy,
+                        checkpointResumeBusy = state.checkpointResumeBusy,
+                        onSyncCheckpoint = actions::syncPlaybackCheckpoint,
+                        onResumeCheckpoint = actions::resumeRemoteCheckpoint,
+                        onDismissCheckpoint = actions::dismissRemoteCheckpoint,
                     ) { index ->
                         actions.selectQueueItem(index)
                     }
@@ -1458,6 +1474,63 @@ private fun applyQueueEntryUpdatesInPlace(
 }
 
 @Composable
+internal fun RemoteCheckpointBanner(
+    checkpoint: com.arcinks.flaretune.data.PlaybackCheckpointSummary,
+    busy: Boolean,
+    onResume: () -> Unit,
+    onDismiss: () -> Unit,
+    tagPrefix: String,
+    modifier: Modifier = Modifier,
+) {
+    val deviceName = checkpoint.deviceLabel.ifBlank { stringResource(R.string.ft_checkpoint_other_device) }
+    val posText = formatTime((checkpoint.positionSec * 1000.0).toLong().coerceAtLeast(0L))
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+        modifier = modifier.fillMaxWidth().testTag("${tagPrefix}_remote_checkpoint_card"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.ft_checkpoint_resume_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "$deviceName · $posText",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            FilledTonalButton(
+                onClick = onResume,
+                enabled = !busy,
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = Modifier.heightIn(min = 40.dp).testTag("${tagPrefix}_resume_checkpoint"),
+            ) {
+                Text(stringResource(R.string.ft_checkpoint_resume_action))
+            }
+            ActionIcon(
+                icon = ClientIcons.Close,
+                description = stringResource(R.string.ft_checkpoint_dismiss),
+                onClick = onDismiss,
+                enabled = !busy,
+                modifier = Modifier.testTag("${tagPrefix}_dismiss_checkpoint"),
+            )
+        }
+    }
+}
+
+@Composable
 internal fun QueuePanel(
     state: PlaybackSnapshot,
     loader: ImageLoader?,
@@ -1470,6 +1543,12 @@ internal fun QueuePanel(
     onMove: ((Int, Int) -> Unit)? = null,
     onMoveIfUnchanged: ((Int, Int, List<Song>) -> Boolean)? = null,
     onReorderOwnershipChanged: (Boolean) -> Unit = {},
+    remoteCheckpoint: com.arcinks.flaretune.data.PlaybackCheckpointSummary? = null,
+    checkpointSyncBusy: Boolean = false,
+    checkpointResumeBusy: Boolean = false,
+    onSyncCheckpoint: (() -> Unit)? = null,
+    onResumeCheckpoint: (() -> Unit)? = null,
+    onDismissCheckpoint: (() -> Unit)? = null,
     select: (Int) -> Unit,
 ) {
     val listeningInteractions = LocalListeningInteractions.current
@@ -1602,6 +1681,15 @@ internal fun QueuePanel(
             subtitle = pluralStringResource(R.plurals.ft_track_count, entries.size, entries.size),
             onClose = close,
             trailingActions = {
+                if (entries.isNotEmpty() && onSyncCheckpoint != null) {
+                    ActionIcon(
+                        ClientIcons.Refresh,
+                        stringResource(R.string.ft_checkpoint_sync_action),
+                        onSyncCheckpoint,
+                        enabled = online && !checkpointSyncBusy && state.current != null,
+                        modifier = Modifier.testTag("queue_sync_checkpoint"),
+                    )
+                }
                 if (entries.isNotEmpty() && listeningInteractions != null) {
                     ActionIcon(
                         ClientIcons.PlaylistAdd,
@@ -1626,6 +1714,16 @@ internal fun QueuePanel(
                 }
             },
         )
+        if (remoteCheckpoint != null && onResumeCheckpoint != null && onDismissCheckpoint != null) {
+            RemoteCheckpointBanner(
+                checkpoint = remoteCheckpoint,
+                busy = checkpointResumeBusy,
+                onResume = onResumeCheckpoint,
+                onDismiss = onDismissCheckpoint,
+                tagPrefix = "queue",
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+        }
         if (queueNotice != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),

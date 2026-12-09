@@ -118,4 +118,16 @@
     <string name="ft_queue_save_default_prefix">佇列播放清單</string>
     <string name="ft_queue_save_no_tracks">目前佇列沒有可儲存到播放清單的曲目。</string>
     <string name="ft_feedback_queue_saved_playlist">已存為個人播放清單</string>
+    <string name="ft_checkpoint_resume_title">從上次聽到的地方繼續</string>
+    <string name="ft_checkpoint_resume_action">繼續播放</string>
+    <string name="ft_checkpoint_dismiss">略過</string>
+    <string name="ft_checkpoint_sync_action">同步目前進度</string>
+    <string name="ft_checkpoint_other_device">其他裝置</string>
+    <string name="ft_feedback_checkpoint_synced">已同步目前播放進度</string>
+    <string name="ft_feedback_checkpoint_sync_failed">無法同步播放進度</string>
+    <string name="ft_feedback_checkpoint_resumed">已還原其他裝置的播放進度</string>
+    <plurals name="ft_feedback_checkpoint_resumed_partial">
+        <item quantity="other">已還原播放進度，略過 %1$d 首無法播放的曲目</item>
+    </plurals>
+    <string name="ft_feedback_checkpoint_unavailable">無法還原此播放進度</string>
 </resources>

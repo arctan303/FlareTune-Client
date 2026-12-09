@@ -182,6 +182,8 @@ internal data class HomeFeedUiState(
     val currentSongId: String?,
     val playing: Boolean,
     val buffering: Boolean,
+    val remoteCheckpoint: com.arcinks.flaretune.data.PlaybackCheckpointSummary? = null,
+    val checkpointResumeBusy: Boolean = false,
 )
 
 @Immutable
@@ -272,6 +274,8 @@ internal fun rememberHomeFeedUiState(state: ClientUiState): HomeFeedUiState {
         currentSongId = currentSong?.id,
         playing = state.playback.playing,
         buffering = state.playback.buffering,
+        remoteCheckpoint = state.remoteCheckpoint,
+        checkpointResumeBusy = state.checkpointResumeBusy,
     )
     return remember(projection) { projection }
 }
@@ -449,6 +453,17 @@ internal fun HomeScreen(
             ) {
                 ShellTopHeaderRow(topInset = topInset, modifier = Modifier.padding(bottom = 2.dp)) {
                     AccountAvatar(state.account, actions)
+                }
+
+                state.remoteCheckpoint?.let { checkpoint ->
+                    RemoteCheckpointBanner(
+                        checkpoint = checkpoint,
+                        busy = state.checkpointResumeBusy,
+                        onResume = actions::resumeRemoteCheckpoint,
+                        onDismiss = actions::dismissRemoteCheckpoint,
+                        tagPrefix = "home",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    )
                 }
 
                 if (isCompactPhone) {

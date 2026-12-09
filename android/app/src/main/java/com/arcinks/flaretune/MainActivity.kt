@@ -136,6 +136,7 @@ class MainActivity : ComponentActivity() {
                     savedStateHandle = extras.createSavedStateHandle(),
                     systemMediaFavorites = app.systemMediaFavorites,
                     historyExtras = app.historyExtras,
+                    checkpointStore = app.playbackCheckpointStore,
                     playlistPreferences = app.playlistPreferences,
                     appUpdater = app.appUpdater,
                     appUpdateInstaller = app.appUpdateInstaller,

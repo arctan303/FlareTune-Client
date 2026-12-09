@@ -2,7 +2,11 @@ package com.arcinks.flaretune.data
 
 import com.arcinks.flaretune.model.*
 
-data class AccountSyncState(val catalogRevision: Long, val libraryRevision: Long)
+data class AccountSyncState(
+    val catalogRevision: Long,
+    val libraryRevision: Long,
+    val playbackCheckpoint: PlaybackCheckpointSummary? = null,
+)
 
 interface MusicApi {
     fun songs(query: String, offset: Int): SongPage
@@ -90,6 +94,9 @@ interface MusicApi {
 
 interface AccountApi : MusicApi {
     fun syncState(): AccountSyncState? = null
+    fun getPlaybackCheckpoint(): PlaybackCheckpointDetail? = null
+    fun savePlaybackCheckpoint(payload: PlaybackCheckpointPayload): PlaybackCheckpointSummary = throw ApiFailure(Failure.REQUEST)
+    fun clearPlaybackCheckpoint(): Unit = throw ApiFailure(Failure.REQUEST)
     fun changePassword(current: String, replacement: String)
     fun logout()
     fun canManageSiteSettings(): Boolean = false
