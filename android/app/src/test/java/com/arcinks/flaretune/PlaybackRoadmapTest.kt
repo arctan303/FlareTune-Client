@@ -51,6 +51,7 @@ import com.arcinks.flaretune.playback.PersistentTransportPlayer
 import com.arcinks.flaretune.playback.QualifiedListeningTracker
 import com.arcinks.flaretune.playback.crossfadeDurationMs
 import com.arcinks.flaretune.playback.crossfadeGains
+import com.arcinks.flaretune.playback.isConsecutiveAlbumTransition
 import com.arcinks.flaretune.playback.item
 import com.arcinks.flaretune.playback.navigatePlaybackTrack
 import com.arcinks.flaretune.playback.normalizationGain
@@ -765,6 +766,83 @@ class PlaybackRoadmapTest {
             assertTrue(old + next <= 1.00001f)
             assertEquals(0.5f, old * old + next * next, 0.0001f)
         }
+    }
+
+    @Test fun consecutiveAlbumTransitionDetectionHandlesDiscTrackAndMissingMetadata() {
+        val base = track("t1").copy(albumId = "album-1", discNumber = 1, trackNumber = 1)
+        val next = track("t2").copy(albumId = "album-1", discNumber = 1, trackNumber = 2)
+        // Same album, same disc, consecutive track -> exempt.
+        assertTrue(isConsecutiveAlbumTransition(base, next))
+        // Missing discNumber defaults to 1 on both sides.
+        assertTrue(isConsecutiveAlbumTransition(base.copy(discNumber = null), next.copy(discNumber = null)))
+        assertTrue(isConsecutiveAlbumTransition(base.copy(discNumber = null), next.copy(discNumber = 1)))
+        // Same album, cross-disc -> not exempt.
+        assertFalse(isConsecutiveAlbumTransition(
+            track("d1t10").copy(albumId = "album-1", discNumber = 1, trackNumber = 10),
+            track("d2t11").copy(albumId = "album-1", discNumber = 2, trackNumber = 11),
+        ))
+        assertFalse(isConsecutiveAlbumTransition(
+            track("d1t10").copy(albumId = "album-1", discNumber = 1, trackNumber = 10),
+            track("d2t1").copy(albumId = "album-1", discNumber = 2, trackNumber = 1),
+        ))
+        // Same album, skipped or reversed track -> not exempt.
+        assertFalse(isConsecutiveAlbumTransition(base, next.copy(trackNumber = 3)))
+        assertFalse(isConsecutiveAlbumTransition(next, base))
+        // Different album -> not exempt.
+        assertFalse(isConsecutiveAlbumTransition(base, next.copy(albumId = "album-2")))
+        // Missing albumId or trackNumber -> not exempt.
+        assertFalse(isConsecutiveAlbumTransition(base.copy(albumId = null), next))
+        assertFalse(isConsecutiveAlbumTransition(base.copy(albumId = "  "), next.copy(albumId = "  ")))
+        assertFalse(isConsecutiveAlbumTransition(base.copy(trackNumber = null), next))
+        assertFalse(isConsecutiveAlbumTransition(base.copy(trackNumber = 0), next.copy(trackNumber = 1)))
+        assertFalse(isConsecutiveAlbumTransition(base, next.copy(trackNumber = null)))
+        assertFalse(isConsecutiveAlbumTransition(null, next))
+        assertFalse(isConsecutiveAlbumTransition(base, null))
+    }
+
+    @Test fun crossfadeExemptsSameAlbumConsecutiveTracksButCrossfadesNonConsecutiveTransitions() {
+        val t1 = track("a1").copy(albumId = "album-1", discNumber = 1, trackNumber = 1)
+        val t2 = track("a2").copy(albumId = "album-1", discNumber = 1, trackNumber = 2)
+        val t4 = track("a4").copy(albumId = "album-1", discNumber = 1, trackNumber = 4)
+        val disc2t5 = track("d2t5").copy(albumId = "album-1", discNumber = 2, trackNumber = 5)
+        val otherAlbum = track("b2").copy(albumId = "album-2", discNumber = 1, trackNumber = 2)
+
+        fun assertCrossfadePrepared(first: Song, second: Song, shouldPrepare: Boolean) {
+            val outgoing = TestEngine(listOf(first, second)).apply {
+                playWhenReady = true
+                position = 22_500L
+            }
+            val standby = TestEngine(emptyList())
+            val fade = PlaybackCrossfade(
+                PlaybackLane(outgoing.player, PlaybackAudioProcessor()),
+                { PlaybackLane(standby.player, PlaybackAudioProcessor()) },
+                { 0L },
+                { true },
+            ) { _, _ -> }
+            try {
+                fade.adopt(AudioPlaybackSettings(crossfadeEnabled = true, crossfadeSeconds = 5))
+                if (shouldPrepare) {
+                    assertNotNull("Expected crossfade wakeup for ${first.id} -> ${second.id}", fade.nextTickMs)
+                    fade.tick()
+                    assertEquals("Expected standby prepare for ${first.id} -> ${second.id}", 1, standby.prepares)
+                } else {
+                    assertNull("Expected gapless exemption for ${first.id} -> ${second.id}", fade.nextTickMs)
+                    fade.tick()
+                    assertEquals("Expected no standby prepare for ${first.id} -> ${second.id}", 0, standby.prepares)
+                }
+            } finally {
+                fade.close()
+            }
+        }
+
+        // Same album consecutive -> gapless exemption.
+        assertCrossfadePrepared(t1, t2, shouldPrepare = false)
+        // Same album skipped track -> crossfade active.
+        assertCrossfadePrepared(t1, t4, shouldPrepare = true)
+        // Same album cross-disc -> crossfade active.
+        assertCrossfadePrepared(t4, disc2t5, shouldPrepare = true)
+        // Different album -> crossfade active.
+        assertCrossfadePrepared(t1, otherAlbum, shouldPrepare = true)
     }
 
     @Test fun audibleIntroductionContributesToOneQualifiedEventWithoutCountingPreload() {

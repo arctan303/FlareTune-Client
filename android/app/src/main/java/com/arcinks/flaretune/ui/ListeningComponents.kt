@@ -2026,7 +2026,36 @@ internal fun PlayHistoryPage(
                                             }
                                         }
                                         Spacer(Modifier.height(10.dp))
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        val queueSavePrefix = stringResource(R.string.ft_queue_save_default_prefix)
+                                        val queueSaveLocale = appLocale()
+                                        val saveableSnapshotIds = remember(snapshot.songs) {
+                                            extractSaveablePlaylistTrackIds(snapshot.songs)
+                                        }
+                                        val canSaveSnapshot = state.offline.connected &&
+                                            saveableSnapshotIds.isNotEmpty() &&
+                                            !state.libraryMutationBusy &&
+                                            listeningInteractions != null
+                                        val saveSnapshotButton: @Composable () -> Unit = {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    val defaultName = formatDefaultQueuePlaylistName(
+                                                        queueSavePrefix,
+                                                        snapshot.capturedAtMs,
+                                                        queueSaveLocale,
+                                                    )
+                                                    listeningInteractions?.saveQueueAsPlaylist(snapshot.songs, defaultName)
+                                                },
+                                                enabled = canSaveSnapshot,
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                                modifier = Modifier.heightIn(min = 48.dp).testTag("history_save_queue_" + snapshot.id),
+                                            ) {
+                                                Icon(ClientIcons.PlaylistAdd, null, Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(stringResource(R.string.ft_queue_save_as_playlist))
+                                            }
+                                        }
+                                        val restoreSnapshotButton: @Composable () -> Unit = {
                                             Button(
                                                 onClick = { actions.restoreQueueSnapshot(snapshot.id) },
                                                 shape = CircleShape,
@@ -2036,6 +2065,25 @@ internal fun PlayHistoryPage(
                                                 Icon(ClientIcons.Play, null, Modifier.size(16.dp))
                                                 Spacer(Modifier.width(6.dp))
                                                 Text(stringResource(R.string.ft_history_restore_queue))
+                                            }
+                                        }
+                                        if (fontScale >= 1.35f) {
+                                            Column(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalAlignment = Alignment.End,
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                saveSnapshotButton()
+                                                restoreSnapshotButton()
+                                            }
+                                        } else {
+                                            Row(
+                                                Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                saveSnapshotButton()
+                                                restoreSnapshotButton()
                                             }
                                         }
                                     }

@@ -487,10 +487,11 @@ fun PlaylistDraftDialog(
     onSubmit: (String, String) -> Unit,
     onDismiss: () -> Unit,
     dismissHandle: FlareSheetDismissHandle? = null,
+    initialName: String = "",
 ) {
     val id = playlist?.id
     val baseRevision by rememberSaveable(id) { mutableStateOf(playlist?.revision) }
-    var name by rememberSaveable(id) { mutableStateOf(playlist?.name.orEmpty()) }
+    var name by rememberSaveable(id, initialName) { mutableStateOf(playlist?.name ?: initialName) }
     var description by rememberSaveable(id) { mutableStateOf(playlist?.description.orEmpty()) }
     val stale = conflict || baseRevision != playlist?.revision
     val protected = playlist?.kind == "favorite"

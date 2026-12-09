@@ -57,6 +57,7 @@ internal data class ListeningInteractions(
     val song: (Song) -> Unit,
     val songInContext: (Song, SongMenuSource) -> Unit = { track, _ -> song(track) },
     val createPlaylist: (List<String>) -> Unit,
+    val saveQueueAsPlaylist: (List<Song>, String) -> Unit = { songs, _ -> createPlaylist(extractSaveablePlaylistTrackIds(songs)) },
     val addToPlaylists: (List<Song>) -> Unit,
     val playlist: (PlaylistSummary) -> Unit,
     val artists: () -> Unit,
@@ -114,6 +115,8 @@ internal fun ListeningInteractionHost(
     var formOpen by remember { mutableStateOf(false) }
     var formPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     var initialIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var initialDraftName by remember { mutableStateOf("") }
+    var draftSubmitFeedback by remember { mutableStateOf<String?>(null) }
     var orderPlaylist by remember { mutableStateOf<PlaylistSummary?>(null) }
     var waitingOrderId by remember { mutableStateOf<String?>(null) }
     var pickerTarget by remember { mutableStateOf<PlaylistSummary?>(null) }
@@ -148,7 +151,7 @@ internal fun ListeningInteractionHost(
     fun closeEditors() {
         speakerOutputOpen = false
         song = null; targetSongs = null; playlistOptions = null; formOpen = false
-        formPlaylist = null; initialIds = emptyList(); orderPlaylist = null; waitingOrderId = null
+        formPlaylist = null; initialIds = emptyList(); initialDraftName = ""; draftSubmitFeedback = null; orderPlaylist = null; waitingOrderId = null
         pickerTarget = null; waitingPickerId = null; confirm = null; confirmingPlaylist = null; confirmingSong = null
         confirmingSongs = emptyList(); onBatchRemoveSuccess = null; onBatchAddSuccess = null
         submittedVersion = null; keepSheetOpenAfterMutation = false; pendingFeedback = null
@@ -283,11 +286,31 @@ internal fun ListeningInteractionHost(
         }
     }
     val latestFeedback by rememberUpdatedState(onFeedback)
-    val interactions = remember(actions, owner) {
+    val offlineFeedbackText = stringResource(R.string.ft_offline_needs_network)
+    val noSaveableQueueTracksText = stringResource(R.string.ft_queue_save_no_tracks)
+    val queueSavedFeedbackText = stringResource(R.string.ft_feedback_queue_saved_playlist)
+    val interactions = remember(actions, owner, offlineFeedbackText, noSaveableQueueTracksText, queueSavedFeedbackText) {
         ListeningInteractions(
             song = { beginIntent(); song = SongMenuTarget(it, SongMenuSource.Browse) },
             songInContext = { track, source -> beginIntent(); song = SongMenuTarget(track, source) },
-            createPlaylist = { ids -> beginIntent(); initialIds = ids; formPlaylist = null; formOpen = true },
+            createPlaylist = { ids -> beginIntent(); initialIds = ids; initialDraftName = ""; draftSubmitFeedback = null; formPlaylist = null; formOpen = true },
+            saveQueueAsPlaylist = { songs, defaultName ->
+                if (!latestState.offline.connected) {
+                    latestFeedback(offlineFeedbackText)
+                } else {
+                    val saveable = extractSaveablePlaylistTrackIds(songs)
+                    if (saveable.isEmpty()) {
+                        latestFeedback(noSaveableQueueTracksText)
+                    } else if (!latestState.libraryMutationBusy) {
+                        beginIntent()
+                        initialIds = saveable
+                        initialDraftName = truncateToCodePoints(defaultName.trim(), MAX_PLAYLIST_NAME_CODE_POINTS)
+                        draftSubmitFeedback = queueSavedFeedbackText
+                        formPlaylist = null
+                        formOpen = true
+                    }
+                }
+            },
             addToPlaylists = { songs -> beginIntent(); onBatchAddSuccess = null; targetSongs = songs.distinctBy { it.id } },
             batchAddToPlaylists = { songs, onAdded ->
                 if (songs.isNotEmpty() && !latestState.libraryMutationBusy) {
@@ -590,6 +613,8 @@ internal fun ListeningInteractionHost(
             onCreate = {
                 targetDismiss.dismiss {
                     initialIds = selected.map { it.id }
+                    initialDraftName = ""
+                    draftSubmitFeedback = null
                     targetSongs = null
                     formPlaylist = null
                     formOpen = true
@@ -602,16 +627,16 @@ internal fun ListeningInteractionHost(
         )
     }
     if (formOpen) PlaylistDraftDialog(
-        playlist = formPlaylist, busy = state.libraryMutationBusy,
+        playlist = formPlaylist, initialName = initialDraftName, busy = state.libraryMutationBusy,
         notice = state.libraryMutationNotice, conflict = state.libraryMutationConflict,
         onSubmit = { name, description ->
-            submit {
+            submit(feedback = draftSubmitFeedback) {
                 val target = formPlaylist
                 if (target == null) actions.createPlaylist(name, description, initialIds)
                 else actions.updatePlaylist(target, name, description)
             }
         },
-        onDismiss = { if (!state.libraryMutationBusy) { formOpen = false; onBatchAddSuccess = null } },
+        onDismiss = { if (!state.libraryMutationBusy) { formOpen = false; initialDraftName = ""; draftSubmitFeedback = null; onBatchAddSuccess = null } },
         dismissHandle = draftDialogDismiss,
     )
     orderPlaylist?.let { target ->

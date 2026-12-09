@@ -114,4 +114,8 @@
     <string name="ft_availability_auth_expired">來源授權已過期</string>
     <string name="ft_availability_temporarily_unavailable">來源暫時無法使用</string>
     <string name="ft_availability_deleted">已從來源移除</string>
+    <string name="ft_queue_save_as_playlist">存為播放清單</string>
+    <string name="ft_queue_save_default_prefix">佇列播放清單</string>
+    <string name="ft_queue_save_no_tracks">目前佇列沒有可儲存到播放清單的曲目。</string>
+    <string name="ft_feedback_queue_saved_playlist">已存為個人播放清單</string>
 </resources>

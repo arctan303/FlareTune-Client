@@ -37,6 +37,18 @@ internal data class AudibleHandoff(val song: Song, val positionMs: Long, val aud
 internal fun crossfadeDurationMs(repeatMode: Int, outgoingMs: Long, incomingMs: Long, configuredMs: Long): Long? =
     configuredMs.takeIf { repeatMode != Player.REPEAT_MODE_ONE && outgoingMs >= 2 * it && incomingMs >= 2 * it }
 
+/** Same-album consecutive tracks on the same disc fall back to gapless playback instead of crossfading. */
+internal fun isConsecutiveAlbumTransition(outgoing: Song?, incoming: Song?): Boolean {
+    val outgoingAlbum = outgoing?.albumId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    val incomingAlbum = incoming?.albumId?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    if (outgoingAlbum != incomingAlbum) return false
+    val outgoingTrack = outgoing.trackNumber?.takeIf { it > 0 } ?: return false
+    val incomingTrack = incoming.trackNumber?.takeIf { it > 0 } ?: return false
+    val outgoingDisc = outgoing.discNumber?.takeIf { it > 0 } ?: 1
+    val incomingDisc = incoming.discNumber?.takeIf { it > 0 } ?: 1
+    return outgoingDisc == incomingDisc && incomingTrack == outgoingTrack + 1
+}
+
 internal fun crossfadeGains(progress: Float): Pair<Float, Float> {
     val angle = progress.coerceIn(0f, 1f) * PI / 2
     val outgoing = cos(angle).toFloat().coerceAtLeast(0f)
@@ -110,10 +122,13 @@ internal class PlaybackCrossfade(
             val uid = player.windowUid() ?: return null
             val next = player.nextMediaItemIndex
             if (next == C.INDEX_UNSET || next == player.currentMediaItemIndex || rejected == (uid to next)) return null
+            val currentSong = player.currentMediaItem?.song()
+            val nextSong = player.getMediaItemAt(next).song()
+            if (isConsecutiveAlbumTransition(currentSong, nextSong)) return null
             val duration = player.duration
             if (duration == C.TIME_UNSET || duration <= 0L) return UNKNOWN_DURATION_TICK_MS
             if (duration < 2 * fade) return null
-            val knownNextDuration = player.getMediaItemAt(next).song().durationSeconds.takeIf { it.isFinite() && it > 0.0 }
+            val knownNextDuration = nextSong.durationSeconds.takeIf { it.isFinite() && it > 0.0 }
             if (knownNextDuration != null && knownNextDuration * 1000.0 < 2 * fade) return null
             val remaining = duration - player.currentPosition
             if (remaining < fade - MAX_PREPARE_LAG_MS) return null
@@ -260,7 +275,10 @@ internal class PlaybackCrossfade(
         val next = player.nextMediaItemIndex
         val duration = player.duration
         if (next == C.INDEX_UNSET || next == player.currentMediaItemIndex || rejected == (uid to next) || duration < 2 * fade) return
-        val knownNextDuration = player.getMediaItemAt(next).song().durationSeconds.takeIf { it.isFinite() && it > 0.0 }
+        val currentSong = player.currentMediaItem?.song()
+        val nextSong = player.getMediaItemAt(next).song()
+        if (isConsecutiveAlbumTransition(currentSong, nextSong)) return
+        val knownNextDuration = nextSong.durationSeconds.takeIf { it.isFinite() && it > 0.0 }
         if (knownNextDuration != null && knownNextDuration * 1000.0 < 2 * fade) return
         if (duration - player.currentPosition in (fade - MAX_PREPARE_LAG_MS)..(fade + STANDBY_LEAD_MS)) {
             prepare(player, uid, next, fade)

@@ -873,6 +873,7 @@ private fun ClientAppContent(
                         state = state.playback,
                         loader = imageLoader,
                         close = closeQueue,
+                        online = state.offline.connected,
                         queueNotice = state.queueNotice,
                         queueNeedsNetwork = state.queueNeedsNetwork,
                         onRetryRestore = actions::retryQueueRestore,
@@ -1461,6 +1462,7 @@ internal fun QueuePanel(
     state: PlaybackSnapshot,
     loader: ImageLoader?,
     close: () -> Unit,
+    online: Boolean = true,
     queueNotice: ClientNotice? = null,
     queueNeedsNetwork: Boolean = false,
     onRetryRestore: (() -> Unit)? = null,
@@ -1590,12 +1592,31 @@ internal fun QueuePanel(
             .navigationBarsPadding()
             .testTag("queue_panel"),
     ) {
+        val defaultQueuePlaylistPrefix = stringResource(R.string.ft_queue_save_default_prefix)
+        val queueSaveLocale = appLocale()
+        val saveableQueueIds = remember(entries.toList()) {
+            extractSaveablePlaylistTrackIds(entries.map { it.song })
+        }
         FlareSheetHeader(
             title = stringResource(R.string.ft_queue),
             subtitle = pluralStringResource(R.plurals.ft_track_count, entries.size, entries.size),
             onClose = close,
             trailingActions = {
                 if (entries.isNotEmpty() && listeningInteractions != null) {
+                    ActionIcon(
+                        ClientIcons.PlaylistAdd,
+                        stringResource(R.string.ft_queue_save_as_playlist),
+                        {
+                            val defaultName = formatDefaultQueuePlaylistName(
+                                defaultQueuePlaylistPrefix,
+                                System.currentTimeMillis(),
+                                queueSaveLocale,
+                            )
+                            listeningInteractions.saveQueueAsPlaylist(entries.map { it.song }, defaultName)
+                        },
+                        enabled = online && saveableQueueIds.isNotEmpty(),
+                        modifier = Modifier.testTag("queue_save_as_playlist"),
+                    )
                     ActionIcon(
                         ClientIcons.Trash,
                         stringResource(R.string.ft_listening_clear_queue),

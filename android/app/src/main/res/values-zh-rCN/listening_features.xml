@@ -114,4 +114,8 @@
     <string name="ft_availability_auth_expired">音源授权已过期</string>
     <string name="ft_availability_temporarily_unavailable">音源暂时不可用</string>
     <string name="ft_availability_deleted">已从音源移除</string>
+    <string name="ft_queue_save_as_playlist">存为歌单</string>
+    <string name="ft_queue_save_default_prefix">队列歌单</string>
+    <string name="ft_queue_save_no_tracks">当前队列没有可保存到歌单的曲目。</string>
+    <string name="ft_feedback_queue_saved_playlist">已存为个人歌单</string>
 </resources>
