@@ -121,6 +121,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.ClientNotice
+import com.arcinks.flaretune.model.LyricState
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.playback.SleepTimerState
 import com.arcinks.flaretune.ui.theme.FlareTokens
@@ -220,6 +221,7 @@ fun ClientApp(
     imageLoader: ImageLoader? = null,
     positionMsFlow: StateFlow<Long>? = null,
     sleepTimerFlow: StateFlow<SleepTimerState>? = null,
+    lyricStateFlow: StateFlow<LyricState>? = null,
     playColdOpenSplash: Boolean = false,
     splashHandoff: SplashHandoffMetrics? = null,
     systemSplashRemoved: Boolean = true,
@@ -228,6 +230,7 @@ fun ClientApp(
     CompositionLocalProvider(
         LocalPlaybackPositionMs provides positionMsFlow,
         LocalSleepTimer provides sleepTimerFlow,
+        LocalLyricState provides lyricStateFlow,
         LocalArtworkConnectionVerified provides state.offline.connected,
     ) {
         ClientAppContent(
@@ -805,7 +808,6 @@ private fun ClientAppContent(
                         lyricWorkbenchSong?.recordingVersion == activeSong.recordingVersion
                     NowPlayingScreen(
                         state = state.playback,
-                        lyricState = state.lyricState,
                         translationEnabled = state.translationEnabled,
                         translationNotice = state.translationNotice,
                         keepScreenOnEnabled = state.keepScreenOnEnabled,

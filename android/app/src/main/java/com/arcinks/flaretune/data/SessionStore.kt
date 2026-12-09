@@ -74,21 +74,23 @@ class SessionCipher(private val key: () -> SecretKey) {
 }
 
 class AndroidSessionStore private constructor(
-    private val prefs: SharedPreferences,
+    private val prefsProvider: () -> SharedPreferences,
     private val cipher: SessionCipher,
     private val deleteKey: () -> Unit,
 ) : SessionStore {
+    private val prefs: SharedPreferences by lazy(prefsProvider)
+
     constructor(context: Context) : this(
-        context.applicationContext.getSharedPreferences("session_secure_v1", Context.MODE_PRIVATE),
+        { context.applicationContext.getSharedPreferences("session_secure_v1", Context.MODE_PRIVATE) },
         SessionCipher(::sessionKey),
         { sessionKeyStore().deleteEntry(SESSION_KEY_ALIAS) },
     )
 
     /** Exercises the real preference/encryption/migration path without pretending Robolectric is a hardware Keystore. */
     internal constructor(context: Context, cipher: SessionCipher) : this(
-        context.applicationContext.getSharedPreferences("session_secure_v1", Context.MODE_PRIVATE), cipher, {})
+        { context.applicationContext.getSharedPreferences("session_secure_v1", Context.MODE_PRIVATE) }, cipher, {})
 
-    internal constructor(preferences: SharedPreferences, cipher: SessionCipher) : this(preferences, cipher, {})
+    internal constructor(preferences: SharedPreferences, cipher: SessionCipher) : this({ preferences }, cipher, {})
 
     override var lastOrigin: String
         get() = prefs.getString("last_origin", "") ?: ""

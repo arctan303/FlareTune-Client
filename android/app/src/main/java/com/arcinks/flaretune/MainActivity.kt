@@ -171,6 +171,7 @@ class MainActivity : ComponentActivity() {
                     imageLoader = model.imageLoader,
                     positionMsFlow = model.playbackPositionMs,
                     sleepTimerFlow = model.sleepTimerFlow,
+                    lyricStateFlow = model.lyricStateFlow,
                     playColdOpenSplash = playColdOpenSplash,
                     splashHandoff = splashHandoff,
                     systemSplashRemoved = systemSplashRemoved,

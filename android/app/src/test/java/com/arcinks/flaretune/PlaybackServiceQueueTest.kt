@@ -18,6 +18,7 @@ import com.arcinks.flaretune.model.AuthSession
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.playback.PlaybackRuntime
 import com.arcinks.flaretune.playback.PlaybackService
+import com.arcinks.flaretune.playback.QueuePersistenceTracker
 import com.arcinks.flaretune.playback.SpeakerPlaybackState
 import com.arcinks.flaretune.playback.item
 import com.arcinks.flaretune.playback.playSingleAsNext
@@ -293,6 +294,100 @@ class PlaybackServiceQueueTest {
             flushMain()
             assertEquals(expectedSuccessorId, f.player.currentMediaItem?.mediaId)
         } finally { close(f) }
+    }
+
+    @Test fun pausedServiceDoesNotRewriteUnchangedQueueOverTimeOrBackground() = runTest {
+        val f = fixture()
+        try {
+            flushMain()
+            f.player.setMediaItems(listOf(track("one").item(), track("two").item()), 0, 5_000L)
+            flushMain()
+            val writesAfterLoad = f.store.writes
+            assertTrue(writesAfterLoad > 0)
+
+            // Advancing 20s while paused must not poll or rewrite the unchanged queue.
+            advanceTimeBy(20_000)
+            flushMain()
+            assertEquals(writesAfterLoad, f.store.writes)
+
+            // Backgrounding or destroying with no dirty changes must not rewrite either.
+            f.runtime.notifyUiBackgrounded()
+            flushMain()
+            assertEquals(writesAfterLoad, f.store.writes)
+
+            f.destroy()
+            flushMain()
+            assertEquals(writesAfterLoad, f.store.writes)
+        } finally { close(f) }
+    }
+
+    @Test fun queuePersistenceTrackerDebouncesProgressWithoutReparsingItemsAndFlushesImmediately() {
+        var now = 10_000L
+        val tracker = QueuePersistenceTracker(
+            elapsedRealtime = { now },
+            progressIntervalMs = 8_000L,
+            minProgressDeltaMs = 1_000L,
+        )
+        val items = mutableListOf(track("a").item(), track("b").item())
+        var index = 0
+        var position = 1_000L
+        var shuffle = false
+        var repeatMode = Player.REPEAT_MODE_OFF
+        var itemReads = 0
+        val player = java.lang.reflect.Proxy.newProxyInstance(
+            Player::class.java.classLoader,
+            arrayOf(Player::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getMediaItemCount" -> items.size
+                "getMediaItemAt" -> { itemReads++; items[args[0] as Int] }
+                "getCurrentMediaItemIndex" -> index
+                "getCurrentPosition" -> position
+                "getShuffleModeEnabled" -> shuffle
+                "getRepeatMode" -> repeatMode
+                else -> error("Unexpected call ${method.name}")
+            }
+        } as Player
+
+        // Initial structural save parses items once.
+        val first = tracker.buildSnapshotIfDirty(player, immediate = true)
+        assertNotNull(first)
+        assertEquals(2, itemReads)
+        assertEquals(1_000L, first!!.positionMs)
+
+        // Unchanged immediate call is skipped.
+        assertNull(tracker.buildSnapshotIfDirty(player, immediate = true))
+        assertEquals(2, itemReads)
+
+        // Pure progress within 8s window is debounced without re-reading MediaItems.
+        now += 4_000L
+        position = 5_000L
+        assertNull(tracker.buildSnapshotIfDirty(player, immediate = false))
+        assertEquals(2, itemReads)
+
+        // At 8s elapsed with >= 1s progress delta, saves using cached queue (0 extra MediaItem reads).
+        now += 4_000L
+        position = 9_000L
+        val periodic = tracker.buildSnapshotIfDirty(player, immediate = false)
+        assertNotNull(periodic)
+        assertEquals(9_000L, periodic!!.positionMs)
+        assertEquals(2, itemReads)
+
+        // Immediate flush (pause/background/destroy) saves dirty position without waiting 8s or re-reading items.
+        now += 1_500L
+        position = 10_500L
+        val flushed = tracker.buildSnapshotIfDirty(player, immediate = true)
+        assertNotNull(flushed)
+        assertEquals(10_500L, flushed!!.positionMs)
+        assertEquals(2, itemReads)
+
+        // Structural change rebuilds items immediately.
+        items.add(track("c").item())
+        tracker.markStructureChanged()
+        val rebuilt = tracker.buildSnapshotIfDirty(player, immediate = true)
+        assertNotNull(rebuilt)
+        assertEquals(listOf("a", "b", "c"), rebuilt!!.queue.map { it.id })
+        assertEquals(5, itemReads)
     }
 
     private fun TestScope.fixture(initial: SavedPlaybackQueue? = null): Fixture {

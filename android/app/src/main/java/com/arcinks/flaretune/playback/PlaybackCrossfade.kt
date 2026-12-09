@@ -1,7 +1,9 @@
 package com.arcinks.flaretune.playback
 
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
@@ -84,18 +86,56 @@ internal class PlaybackCrossfade(
 
     init { first.player.addListener(this) }
 
-    val nextTickMs get() = if (candidate != null) 12L else 175L
+    val nextTickMs: Long?
+        get() {
+            if (closed || !isCurrent()) return null
+            val player = active.player
+            candidate?.let { prepared ->
+                if (prepared.requestedAtMs != null) return ACTIVE_OVERLAP_TICK_MS
+                if (!player.isPlaying) return null
+                val duration = player.duration
+                if (duration == C.TIME_UNSET || duration <= 0L) return IDLE_NEAR_WINDOW_TICK_MS
+                val remaining = duration - player.currentPosition
+                val lead = (outputStartupMs ?: DEFAULT_STARTUP_MS).coerceAtMost(prepared.fadeMs / 4)
+                val distanceToStart = remaining - (prepared.fadeMs + lead)
+                if (distanceToStart <= 0L) return ACTIVE_OVERLAP_TICK_MS
+                val speed = player.playbackParameters.speed.takeIf { it.isFinite() && it > 0f } ?: 1f
+                val realDistanceMs = (distanceToStart / speed).toLong()
+                return (realDistanceMs / 2L).coerceIn(ACTIVE_OVERLAP_TICK_MS, IDLE_NEAR_WINDOW_TICK_MS)
+            }
+            if (!settings.crossfadeEnabled || sleepingAtBoundary || !player.isPlaying || player.repeatMode == Player.REPEAT_MODE_ONE) {
+                return null
+            }
+            val fade = settings.crossfadeSeconds * 1000L
+            val uid = player.windowUid() ?: return null
+            val next = player.nextMediaItemIndex
+            if (next == C.INDEX_UNSET || next == player.currentMediaItemIndex || rejected == (uid to next)) return null
+            val duration = player.duration
+            if (duration == C.TIME_UNSET || duration <= 0L) return UNKNOWN_DURATION_TICK_MS
+            if (duration < 2 * fade) return null
+            val knownNextDuration = player.getMediaItemAt(next).song().durationSeconds.takeIf { it.isFinite() && it > 0.0 }
+            if (knownNextDuration != null && knownNextDuration * 1000.0 < 2 * fade) return null
+            val remaining = duration - player.currentPosition
+            if (remaining < fade - MAX_PREPARE_LAG_MS) return null
+            val distanceToWindow = remaining - (fade + STANDBY_LEAD_MS)
+            if (distanceToWindow <= 0L) return IDLE_NEAR_WINDOW_TICK_MS
+            val speed = player.playbackParameters.speed.takeIf { it.isFinite() && it > 0f } ?: 1f
+            val realDistanceMs = (distanceToWindow / speed).toLong()
+            return (realDistanceMs - WINDOW_APPROACH_MARGIN_MS).coerceIn(IDLE_NEAR_WINDOW_TICK_MS, MAX_FAR_TICK_MS)
+        }
 
     fun adopt(next: AudioPlaybackSettings) {
         if (next.crossfadeEnabled != settings.crossfadeEnabled || next.crossfadeSeconds != settings.crossfadeSeconds) invalidate()
         settings = next
         applyAudio()
+        onTickRequested()
     }
 
     fun setSleepBoundary(value: Boolean) {
         if (value) invalidate()
         sleepingAtBoundary = value
         active.player.setPauseAtEndOfMediaItems(value)
+        onTickRequested()
     }
 
     private fun applyAudio() {
@@ -105,6 +145,11 @@ internal class PlaybackCrossfade(
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
         activeReadyAtMs = elapsedRealtime().takeIf { isPlaying }
+        onTickRequested()
+    }
+
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        onTickRequested()
     }
 
     /** The sink reports an estimated start of playout after the device clock first advances. */
@@ -157,10 +202,30 @@ internal class PlaybackCrossfade(
 
     override fun onTimelineChanged(timeline: Timeline, reason: Int) {
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) invalidate()
+        onTickRequested()
     }
 
-    override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) = invalidate()
-    override fun onRepeatModeChanged(repeatMode: Int) = invalidate()
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        onTickRequested()
+    }
+
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        onTickRequested()
+    }
+
+    override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+        invalidate()
+        onTickRequested()
+    }
+
+    override fun onRepeatModeChanged(repeatMode: Int) {
+        invalidate()
+        onTickRequested()
+    }
+
+    override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+        onTickRequested()
+    }
 
     fun tick() {
         if (closed) return
@@ -281,6 +346,7 @@ internal class PlaybackCrossfade(
         incoming.player.addListener(this)
         incoming.transitionGain = 1f
         onHandoff(incoming, AudibleHandoff(song, incoming.player.currentPosition, audible))
+        onTickRequested()
         retired.player.release()
     }
 
@@ -312,6 +378,11 @@ internal class PlaybackCrossfade(
     }
 
     companion object {
+        private const val ACTIVE_OVERLAP_TICK_MS = 12L
+        private const val IDLE_NEAR_WINDOW_TICK_MS = 175L
+        private const val UNKNOWN_DURATION_TICK_MS = 1_000L
+        private const val WINDOW_APPROACH_MARGIN_MS = 500L
+        private const val MAX_FAR_TICK_MS = 30_000L
         private const val STANDBY_LEAD_MS = 3_000L
         private const val DEFAULT_STARTUP_MS = 120L
         private const val MAX_OBSERVED_STARTUP_MS = 650L

@@ -126,7 +126,8 @@ class JsonPlaybackQueueStore(private val storage: HistoryStorage) : PlaybackQueu
     }
 }
 
-private class QueuePreferences(private val preferences: SharedPreferences) : HistoryStorage {
+private class QueuePreferences(private val preferencesProvider: () -> SharedPreferences) : HistoryStorage {
+    private val preferences by lazy(preferencesProvider)
     override fun read(key: String): String? = preferences.getString(key, null)
     override fun write(key: String, value: String) {
         if (!preferences.edit().putString(key, value).commit()) queueStorageFailure()
@@ -137,9 +138,11 @@ private class QueuePreferences(private val preferences: SharedPreferences) : His
 }
 
 class AndroidPlaybackQueueStore(context: Context) : PlaybackQueueStore by JsonPlaybackQueueStore(
-    QueuePreferences(queueStorageOperation {
-        context.applicationContext.getSharedPreferences("playback_queue_v1", Context.MODE_PRIVATE)
-    }),
+    QueuePreferences {
+        queueStorageOperation {
+            context.applicationContext.getSharedPreferences("playback_queue_v1", Context.MODE_PRIVATE)
+        }
+    },
 )
 
 private class QueueMemoryStorage : HistoryStorage {
@@ -174,6 +177,8 @@ class PlaybackQueueRepository(
     private val commands = Channel<Command>(Channel.UNLIMITED)
     // Actor-owned quarantine: failed retirement must not revive on a later bind/reload.
     private val pendingClears = linkedSetOf<HistoryIdentity>()
+    private var persistedIdentity: HistoryIdentity? = null
+    private var persistedQueue: SavedPlaybackQueue? = null
 
     private sealed interface Command {
         val generation: Long
@@ -313,14 +318,25 @@ class PlaybackQueueRepository(
         val cleared = flushClears()
         if (!current(command.generation, command.identity)) return
         if (command.identity in pendingClears) {
+            persistedIdentity = null
+            persistedQueue = null
             publish(command.generation, command.identity, null, failed = true)
             return
         }
         try {
             val queue = store.read(command.identity)?.let(::validateQueue)?.takeIf { it.entries.isNotEmpty() }
+            if (cleared) {
+                persistedIdentity = command.identity
+                persistedQueue = queue
+            } else {
+                persistedIdentity = null
+                persistedQueue = null
+            }
             publish(command.generation, command.identity, queue, failed = !cleared)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
+            persistedIdentity = null
+            persistedQueue = null
             publish(command.generation, command.identity, null, failed = true)
         }
     }
@@ -328,11 +344,17 @@ class PlaybackQueueRepository(
     private fun persist(command: Command.Save) {
         // An explicit queue clear is mandatory even when a later snapshot or bind
         // already superseded its UI generation.
-        if (command.queue == null) pendingClears.add(command.identity)
+        if (command.queue == null) {
+            pendingClears.add(command.identity)
+            persistedIdentity = null
+            persistedQueue = null
+        }
         if (command.queue != null && !current(command.generation, command.identity)) return
         val cleared = flushClears()
         if (!current(command.generation, command.identity)) return
         if (command.identity in pendingClears) {
+            persistedIdentity = null
+            persistedQueue = null
             publish(command.generation, command.identity, null, failed = true)
             return
         }
@@ -342,16 +364,31 @@ class PlaybackQueueRepository(
         }
         try {
             val safe = validateQueue(command.queue)
+            if (cleared && persistedIdentity == command.identity && persistedQueue == safe) {
+                publish(command.generation, command.identity, safe, failed = false)
+                return
+            }
             store.write(command.identity, safe)
+            if (cleared) {
+                persistedIdentity = command.identity
+                persistedQueue = safe
+            } else {
+                persistedIdentity = null
+                persistedQueue = null
+            }
             publish(command.generation, command.identity, safe, failed = !cleared)
         } catch (error: Exception) {
             if (error is CancellationException) throw error
+            persistedIdentity = null
+            persistedQueue = null
             // Keep the last committed state rather than pretending the new snapshot persisted.
             publish(command.generation, command.identity, null, failed = true, updateState = false)
         }
     }
 
     private fun retire(command: Command.Clear) {
+        persistedIdentity = null
+        persistedQueue = null
         command.previous?.let(pendingClears::add)
         val cleared = flushClears()
         publish(command.generation, null, null, failed = !cleared)

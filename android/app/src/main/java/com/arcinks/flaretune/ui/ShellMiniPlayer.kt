@@ -201,7 +201,7 @@ private data class MiniPlayerTrackCardState(
 @Composable
 internal fun ShellMiniPlayer(
     playback: PlaybackSnapshot,
-    lyricState: LyricState,
+    lyricState: LyricState = LyricState(),
     translationEnabled: Boolean,
     actions: ClientActions,
     loader: ImageLoader?,
@@ -225,10 +225,11 @@ internal fun ShellMiniPlayer(
     val maxOffsetPx = with(density) { 44.dp.toPx() }
     val flingVelocityPx = with(density) { 620.dp.toPx() }
     val unknownArtistLabel = stringResource(R.string.ft_unknown_artist)
+    val resolvedLyricState by rememberLyricState(lyricState)
     val lyricTarget = resolveMiniPlayerLyricTarget(
         song = song,
         buffering = playback.buffering,
-        lyricState = lyricState,
+        lyricState = resolvedLyricState,
         translationEnabled = translationEnabled,
     )
     val currentCardSlot = MiniPlayerTrackCardState(song = song, lyricTarget = lyricTarget)

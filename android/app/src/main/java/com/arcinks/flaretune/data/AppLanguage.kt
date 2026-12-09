@@ -71,8 +71,9 @@ class AndroidAppLanguagePreferences(context: Context) : AppLanguagePreferences {
 
     // Read through the caller's own context: during Application.attachBaseContext the application
     // context does not exist yet, and getSharedPreferences already returns the process-wide instance.
-    private val preferences: SharedPreferences =
+    private val preferences: SharedPreferences by lazy {
         context.getSharedPreferences(APP_LANGUAGE_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     override fun read(): AppLanguage = try {
         AppLanguage.fromId(preferences.getString(KEY_APP_LANGUAGE, null))

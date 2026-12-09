@@ -351,14 +351,15 @@ internal fun ListeningInteractionHost(
     }
 
     lyricManagementSong?.let { selected ->
+        val lyricState by rememberLyricState()
         val latestSong by rememberUpdatedState(latestState.playback.current)
         val refreshed = stringResource(R.string.ft_lyric_management_refreshed)
         val replaced = stringResource(R.string.ft_lyric_management_replaced)
         val offlineError = stringResource(R.string.ft_lyric_management_offline_error)
         LyricManagementSheet(
             online = state.offline.connected,
-            hasTiming = state.lyricState.songId == selected.id && state.lyricState.status == LyricStatus.READY &&
-                state.lyricState.syncMode in setOf("line", "word"),
+            hasTiming = lyricState.songId == selected.id && lyricState.status == LyricStatus.READY &&
+                lyricState.syncMode in setOf("line", "word"),
             refresh = { actions.refreshPublishedLyrics(selected) },
             rescrape = { actions.rescrapeLyrics(selected) },
             onAdjustTiming = {
@@ -500,18 +501,21 @@ internal fun ListeningInteractionHost(
                     }
                 }
             } else null,
-            onAdjustTimeline = if (!fromPlayer && online && current?.id == selected.id &&
-                state.lyricState.songId == selected.id && state.lyricState.status == LyricStatus.READY &&
-                state.lyricState.syncMode in setOf("line", "word")
-            ) {
-                {
-                    songActionsDismiss.dismiss {
-                        song = null
-                        latestState.playback.current?.takeIf { it.id == selected.id }
-                            ?.let { onOpenLyricTimeline?.invoke(it) }
+            onAdjustTimeline = run {
+                val lyricState by rememberLyricState()
+                if (!fromPlayer && online && current?.id == selected.id &&
+                    lyricState.songId == selected.id && lyricState.status == LyricStatus.READY &&
+                    lyricState.syncMode in setOf("line", "word")
+                ) {
+                    {
+                        songActionsDismiss.dismiss {
+                            song = null
+                            latestState.playback.current?.takeIf { it.id == selected.id }
+                                ?.let { onOpenLyricTimeline?.invoke(it) }
+                        }
                     }
-                }
-            } else null,
+                } else null
+            },
             removeLabel = removeLabel,
             onRemoveFromPlaylist = removeLabel?.let {
                 {

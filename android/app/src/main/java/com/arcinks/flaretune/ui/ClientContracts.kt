@@ -117,7 +117,6 @@ data class ClientUiState(
     val albumLoading: Boolean = false,
     val albumNotice: ClientNotice? = null,
     val playback: PlaybackSnapshot = PlaybackSnapshot(),
-    val lyricState: LyricState = LyricState(),
     val translationEnabled: Boolean = false,
     val translationNotice: ClientNotice? = null,
     val playlists: List<PlaylistSummary> = emptyList(),
@@ -228,7 +227,6 @@ data class ClientUiState(
     val crashLogAvailable: Boolean = false,
 
 ) {
-    val activeLyricIndex: Int get() = lyricState.activeLyricIndex
     internal val queueNeedsNetwork: Boolean get() = !offline.connected && playback.queue.any { it.isPendingMedia() }
 }
 
@@ -546,4 +544,12 @@ internal val LocalSleepTimer = staticCompositionLocalOf<StateFlow<SleepTimerStat
 internal fun rememberSleepTimerState(): State<SleepTimerState> {
     val flow = LocalSleepTimer.current
     return flow?.collectAsState() ?: rememberUpdatedState(SleepTimerState())
+}
+
+internal val LocalLyricState = staticCompositionLocalOf<StateFlow<LyricState>?> { null }
+
+@Composable
+internal fun rememberLyricState(fallback: LyricState = LyricState()): State<LyricState> {
+    val flow = LocalLyricState.current
+    return flow?.collectAsState() ?: rememberUpdatedState(fallback)
 }

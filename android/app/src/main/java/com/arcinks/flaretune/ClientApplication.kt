@@ -41,13 +41,16 @@ class ClientApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        com.arcinks.flaretune.data.AppLocale.syncWithSystem(this)
         crashJournal.install()
         DiagnosticEvents.install(diagnosticJournal)
         DiagnosticEvents.record(DiagnosticOperation.APP, DiagnosticResult.STARTED)
         if ((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             LyricsDiagnostics.install { android.util.Log.d("FlareTuneLyrics", it) }
         } else LyricsDiagnostics.install(null)
+        scope.launch(Dispatchers.IO) {
+            com.arcinks.flaretune.data.AppLocale.syncWithSystem(this@ClientApplication)
+            translationPreferences.prewarm()
+        }
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val offlineMedia by lazy { OfflineMediaRepository(this) }

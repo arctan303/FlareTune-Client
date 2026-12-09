@@ -21,7 +21,12 @@ interface TranslationPreferences {
 }
 
 class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
-    private val preferences = context.applicationContext.getSharedPreferences("playback_display_v1", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext ?: context
+    private val preferences by lazy { appContext.getSharedPreferences("playback_display_v1", Context.MODE_PRIVATE) }
+
+    fun prewarm() {
+        runCatching { preferences.all }
+    }
     override fun read(): Boolean = try {
         preferences.getBoolean("translation_enabled", false)
     } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }

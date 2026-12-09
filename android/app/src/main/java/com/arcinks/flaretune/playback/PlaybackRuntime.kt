@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 class PlaybackRuntime(
     private val context: Context,
@@ -42,9 +43,24 @@ class PlaybackRuntime(
     @Volatile private var bluetoothLyricsModeSet = false
     private val mutableTrackFailures = MutableSharedFlow<Song>(extraBufferCapacity = 8)
     val trackFailureEvents = mutableTrackFailures.asSharedFlow()
+    private val mutableUiBackgroundEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    internal val uiBackgroundEvents = mutableUiBackgroundEvents.asSharedFlow()
     private val audioPreferences = AudioPlaybackPreferences(context)
-    private val mutableAudioSettings = MutableStateFlow(audioPreferences.read())
+    private val mutableAudioSettings = MutableStateFlow(AudioPlaybackSettings())
     val audioSettings = mutableAudioSettings.asStateFlow()
+    private val audioSettingsLock = Any()
+    private var audioSettingsRevision = 0L
+
+    init {
+        scope.launch(ioDispatcher) {
+            val loaded = runCatching { audioPreferences.read() }.getOrDefault(AudioPlaybackSettings())
+            synchronized(audioSettingsLock) {
+                if (audioSettingsRevision == 0L) {
+                    mutableAudioSettings.value = loaded
+                }
+            }
+        }
+    }
     private var authorityOwner: Any? = null
     private var revokeAuthority: (() -> Unit)? = null
     // Coil 2.x ImageLoader.shutdown does not close DiskCache. Keep one journal owner per directory.
@@ -120,11 +136,18 @@ class PlaybackRuntime(
         if (connection?.network === captured.network && captured.network.isActive) mutableTrackFailures.tryEmit(song)
     }
 
+    internal fun notifyUiBackgrounded() {
+        mutableUiBackgroundEvents.tryEmit(Unit)
+    }
+
     fun setAudioSettings(settings: AudioPlaybackSettings) {
         val normalized = settings.valid()
-        if (mutableAudioSettings.value == normalized) return
+        synchronized(audioSettingsLock) {
+            audioSettingsRevision++
+            if (mutableAudioSettings.value == normalized) return
+            mutableAudioSettings.value = normalized
+        }
         audioPreferences.save(normalized)
-        mutableAudioSettings.value = normalized
     }
 
     fun setBluetoothLyricsMode(mode: BluetoothLyricsMode) {

@@ -380,6 +380,7 @@ internal fun NowPlayingScreen(
     onSavedLyricWorkbench: (Boolean) -> Unit = {},
 ) {
     val song = state.current ?: return
+    val resolvedLyricState by rememberLyricState(lyricState)
     var lyricPreviewOffsetMs by remember(song.id, lyricTimelineActive) { mutableIntStateOf(0) }
     val activePreviewOffsetMs = if (lyricTimelineActive) lyricPreviewOffsetMs else 0
     var workbenchPreview by remember(song.id, lyricWorkbenchActive) {
@@ -388,7 +389,7 @@ internal fun NowPlayingScreen(
     val activeWorkbenchPreview = if (lyricWorkbenchActive) workbenchPreview else LyricWorkbenchPreviewState.None
     var workbenchPreviewTranslationEnabled by remember(song.id, lyricWorkbenchActive) { mutableStateOf(true) }
     val effectiveLyricState = when (val preview = activeWorkbenchPreview) {
-        LyricWorkbenchPreviewState.None -> lyricState
+        LyricWorkbenchPreviewState.None -> resolvedLyricState
         is LyricWorkbenchPreviewState.Loading -> LyricState(
             songId = "${song.id}#wb:${preview.candidateKey}",
             status = LyricStatus.LOADING,
@@ -410,7 +411,7 @@ internal fun NowPlayingScreen(
             translationSupported = false,
             syncMode = preview.preview.syncMode,
             translationLanguage = preview.preview.translationLanguage,
-            translationTargetLanguage = lyricState.translationTargetLanguage,
+            translationTargetLanguage = resolvedLyricState.translationTargetLanguage,
             interludes = preview.preview.interludes,
         )
     }
@@ -650,7 +651,7 @@ internal fun NowPlayingScreen(
                 MiniPlayerTransitionStrip(
                     song = song,
                     state = state,
-                    lyricState = lyricState,
+                    lyricState = resolvedLyricState,
                     translationEnabled = translationEnabled,
                     transitionRegistry = transitionRegistry,
                     expandProgress = expandProgress,

@@ -354,7 +354,7 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
             ) return false
             val after = latest.copy(lyricsStatus = status, lyricsReference = reference,
                 lyrics = document?.takeIf { it.instrumental || it.lines.isNotEmpty() || status == OfflineLyricsStatus.COMPLETE }
-                    ?.copy(resultRef = null, translationSupported = false) ?: latest.lyrics)
+                    ?.copy(resultRef = null) ?: latest.lyrics)
             if (latest == after) return true
             if (replace(latest, after)) {
                 if (latest.lyricsStatus != status) {

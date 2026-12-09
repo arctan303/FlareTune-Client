@@ -1,10 +1,13 @@
 package com.arcinks.flaretune.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SongRelations
 import com.arcinks.flaretune.model.relations
 import com.arcinks.flaretune.model.SpotlightArtist
+import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
@@ -157,11 +160,101 @@ class DiscoveryCache(private val storage: HistoryStorage) {
     }
 }
 
-class AndroidListeningLocalStorage(context: Context) : HistoryStorage {
-    private val preferences = context.getSharedPreferences("listening_local", Context.MODE_PRIVATE)
-    override fun read(key: String): String? = preferences.getString(key, null)
-    override fun write(key: String, value: String) { if (!preferences.edit().putString(key, value).commit()) throw IOException("Local state unavailable") }
-    override fun remove(key: String) { if (!preferences.edit().remove(key).commit()) throw IOException("Local state unavailable") }
+class AndroidListeningLocalStorage internal constructor(
+    private val directory: File,
+    private val legacyPreferencesProvider: () -> SharedPreferences?,
+) : HistoryStorage {
+    constructor(context: Context) : this(
+        directory = (context.applicationContext ?: context).noBackupFilesDir.resolve("listening_local_v2"),
+        legacyPreferencesProvider = {
+            (context.applicationContext ?: context).getSharedPreferences("listening_local", Context.MODE_PRIVATE)
+        },
+    )
+
+    private val lock = Any()
+    private val legacyPreferences by lazy(legacyPreferencesProvider)
+
+    private fun entryFile(key: String): File {
+        val safeName = if (SAFE_LOCAL_KEY.matches(key)) {
+            key
+        } else {
+            val digest = MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+            "k_" + digest.joinToString("") { "%02x".format(it) }
+        }
+        return directory.resolve("$safeName.json")
+    }
+
+    private fun writeAtomicallyLocked(target: File, value: String) {
+        if (!directory.exists() && !directory.mkdirs() && !directory.isDirectory) {
+            throw IOException("Local state unavailable")
+        }
+        val tmp = File(directory, "${target.name}.tmp")
+        try {
+            FileOutputStream(tmp).use { output ->
+                output.write(value.toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            if (!tmp.renameTo(target)) {
+                if (target.exists() && !target.delete()) {
+                    throw IOException("Local state unavailable")
+                }
+                if (!tmp.renameTo(target)) {
+                    throw IOException("Local state unavailable")
+                }
+            }
+        } catch (error: IOException) {
+            tmp.delete()
+            throw error
+        } catch (_: Exception) {
+            tmp.delete()
+            throw IOException("Local state unavailable")
+        }
+    }
+
+    override fun read(key: String): String? = synchronized(lock) {
+        val target = entryFile(key)
+        if (target.isFile) {
+            return@synchronized target.readText(Charsets.UTF_8)
+        }
+        val legacy = legacyPreferences ?: return@synchronized null
+        val legacyValue = legacy.getString(key, null) ?: return@synchronized null
+        // Transparently migrate legacy SharedPreferences entry into its own atomic file.
+        runCatching {
+            writeAtomicallyLocked(target, legacyValue)
+            legacy.edit().remove(key).apply()
+        }
+        legacyValue
+    }
+
+    override fun write(key: String, value: String) = synchronized(lock) {
+        val target = entryFile(key)
+        writeAtomicallyLocked(target, value)
+        // Ensure a stale legacy SharedPreferences key cannot resurface if this entry is later removed.
+        runCatching {
+            val legacy = legacyPreferences
+            if (legacy != null && legacy.contains(key)) {
+                legacy.edit().remove(key).apply()
+            }
+        }
+        Unit
+    }
+
+    override fun remove(key: String) = synchronized(lock) {
+        val target = entryFile(key)
+        if (target.exists() && !target.delete()) {
+            throw IOException("Local state unavailable")
+        }
+        val legacy = legacyPreferences
+        if (legacy != null && legacy.contains(key)) {
+            if (!legacy.edit().remove(key).commit()) {
+                throw IOException("Local state unavailable")
+            }
+        }
+    }
+
+    companion object {
+        private val SAFE_LOCAL_KEY = Regex("[A-Za-z0-9_-]{1,128}")
+    }
 }
 internal fun listeningStorageKey(prefix: String, identity: HistoryIdentity): String {
     val value = identity.normalized()

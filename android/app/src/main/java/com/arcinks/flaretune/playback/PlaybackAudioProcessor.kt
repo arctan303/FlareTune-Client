@@ -60,6 +60,9 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
     private var vocalLowState = FloatArray(0)
     private var vocalHighState = FloatArray(0)
     private var frame = FloatArray(0)
+    private var filterStateDirty = false
+    internal var lastQueueInputBypassed = false
+        private set
 
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat =
         if (inputAudioFormat.encoding == C.ENCODING_PCM_16BIT && inputAudioFormat.channelCount > 0) inputAudioFormat else AudioFormat.NOT_SET
@@ -73,6 +76,8 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
         vocalLowState = FloatArray(channels)
         vocalHighState = FloatArray(channels)
         frame = FloatArray(channels)
+        filterStateDirty = false
+        lastQueueInputBypassed = false
         smoothing = (1.0 - exp(-1.0 / (0.008 * rate))).toFloat()
         limiterRelease = (1.0 - exp(-1.0 / (0.060 * rate))).toFloat()
         bassPole = lowPassPole(180, rate)
@@ -88,15 +93,40 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
 
     override fun queueInput(inputBuffer: ByteBuffer) {
         val channels = frame.size
+        if (channels <= 0) return
         val bytesPerFrame = Short.SIZE_BYTES * channels
         val frames = inputBuffer.remaining() / bytesPerFrame
-        val output = replaceOutputBuffer(frames * bytesPerFrame)
+        val byteCount = frames * bytesPerFrame
+        if (byteCount == 0) return
+        val output = replaceOutputBuffer(byteCount)
         val current = parameters
         val targetBass = bassBoost(current)
         val targetVocal = vocalBoost(current)
         val targetWidth = widthBoost(current)
         val targetGain = trackAndEffectGain(current, maxOf(targetBass, targetVocal, targetWidth))
 
+        if (isUnityBypass(targetGain, targetBass, targetVocal, targetWidth)) {
+            if (filterStateDirty) {
+                bassState.fill(0f)
+                vocalLowState.fill(0f)
+                vocalHighState.fill(0f)
+                filterStateDirty = false
+            }
+            if (inputBuffer.remaining() == byteCount) {
+                output.put(inputBuffer)
+            } else {
+                val savedLimit = inputBuffer.limit()
+                inputBuffer.limit(inputBuffer.position() + byteCount)
+                output.put(inputBuffer)
+                inputBuffer.limit(savedLimit)
+            }
+            output.flip()
+            lastQueueInputBypassed = true
+            return
+        }
+
+        lastQueueInputBypassed = false
+        filterStateDirty = true
         repeat(frames) {
             gain = approach(gain, targetGain)
             bass = approach(bass, targetBass)
@@ -120,15 +150,30 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
             // Preserve the bit-exact original path at unity, including full-scale PCM samples.
             val limit = if (gain == 1f && bass == 0f && vocal == 0f && width == 0f) 1f else 0.995f
             val targetLimiter = if (peak > limit) limit / peak else 1f
-            limiterGain = min(targetLimiter, limiterGain + (targetLimiter - limiterGain) * limiterRelease)
+            limiterGain = if (targetLimiter <= limiterGain) {
+                targetLimiter
+            } else {
+                val nextLimiter = limiterGain + (targetLimiter - limiterGain) * limiterRelease
+                if (nextLimiter <= limiterGain || targetLimiter - nextLimiter < 0.00002f) targetLimiter else nextLimiter
+            }
             val outputScale = limiterGain * 32768f
             for (sample in frame) output.putShort((sample * outputScale).roundToInt().coerceIn(-32768, 32767).toShort())
         }
         output.flip()
     }
 
-    private fun approach(current: Float, target: Float): Float =
-        if (abs(current - target) < 0.00002f) target else current + (target - current) * smoothing
+    private fun isUnityBypass(targetGain: Float, targetBass: Float, targetVocal: Float, targetWidth: Float): Boolean =
+        gain == 1f && targetGain == 1f &&
+            bass == 0f && targetBass == 0f &&
+            vocal == 0f && targetVocal == 0f &&
+            width == 0f && targetWidth == 0f &&
+            limiterGain == 1f
+
+    private fun approach(current: Float, target: Float): Float {
+        if (abs(current - target) < 0.00002f) return target
+        val next = current + (target - current) * smoothing
+        return if (next == current || abs(next - target) < 0.00002f) target else next
+    }
 
     private fun trackAndEffectGain(values: PlaybackAudioParameters, strongestEffect: Float) =
         (if (values.normalizeVolume) trackGain else 1f) * (1f - strongestEffect * 0.28f)

@@ -23,6 +23,8 @@ import com.arcinks.flaretune.data.DiagnosticOperation
 import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.data.HistoryIdentity
 import com.arcinks.flaretune.data.LyricRequestLane
+import com.arcinks.flaretune.data.LyricsCache
+import com.arcinks.flaretune.data.isCacheableTerminalLyrics
 import com.arcinks.flaretune.model.AlbumDetail
 import com.arcinks.flaretune.model.ArtistDetail
 import com.arcinks.flaretune.model.LibraryItemKind
@@ -74,6 +76,48 @@ class OfflineMediaRepository(context: Context) {
         AudioCache(context, context.cacheDir.resolve("audio_stream_v1"),
             { if (cacheEnabled) cacheLimit else 0L }, ::invalidate)
     }
+    internal val lyricsCache = LyricsCacheStore(context.cacheDir.resolve("lyrics_cache_v1"))
+    private val guardedLyricsCache = object : LyricsCache {
+        override fun epoch(identity: HistoryIdentity): Long = synchronized(lock) {
+            lyricsCache.epoch(identity)
+        }
+        override fun get(identity: HistoryIdentity, songId: String, recordingVersion: String?): LyricDocument? = synchronized(lock) {
+            if (identityKey(identity) in revoked) null
+            else lyricsCache.get(identity, songId, recordingVersion)
+        }
+        override fun put(
+            identity: HistoryIdentity,
+            songId: String,
+            recordingVersion: String?,
+            document: LyricDocument,
+            etag: String?,
+        ) = synchronized(lock) {
+            if (identityKey(identity) !in revoked) {
+                lyricsCache.put(identity, songId, recordingVersion, document, etag)
+            }
+        }
+        override fun putIfEpoch(
+            identity: HistoryIdentity,
+            expectedEpoch: Long,
+            songId: String,
+            recordingVersion: String?,
+            document: LyricDocument,
+            etag: String?,
+            admit: () -> Boolean,
+        ): Boolean = synchronized(lock) {
+            if (identityKey(identity) in revoked) false
+            else lyricsCache.putIfEpoch(identity, expectedEpoch, songId, recordingVersion, document, etag, admit)
+        }
+        override fun remove(identity: HistoryIdentity, songId: String) = synchronized(lock) {
+            lyricsCache.remove(identity, songId)
+        }
+        override fun clearAccount(identity: HistoryIdentity) = synchronized(lock) {
+            lyricsCache.clearAccount(identity)
+        }
+        override fun clearAll() = synchronized(lock) {
+            lyricsCache.clearAll()
+        }
+    }
     private val scheduler by lazy { context.getSystemService(JobScheduler::class.java) }
     private val jobComponent = ComponentName(context, OfflineDownloadJobService::class.java)
     private val initialNetworkStatus = networkStatus(context.getSystemService(ConnectivityManager::class.java))
@@ -106,6 +150,7 @@ class OfflineMediaRepository(context: Context) {
         rememberPending = { connection, pending ->
             capture(connection)?.let { active -> update(active) { it.copy(pendingLyrics = pending) } }
         },
+        lyricsCache = guardedLyricsCache,
     )
     private val queue = OfflineDownloadQueue(lyricRequests)
 
@@ -173,8 +218,17 @@ class OfflineMediaRepository(context: Context) {
             val owner = identityKey(identity)
             if (revoked.add(owner)) settings.edit().putStringSet("revoked_owners", revoked.toSet()).commit()
             if (binding?.owner == owner) clearBinding()
+            lyricsCache.clearAccount(identity)
         }
         invalidate()
+    }
+
+    fun clearLyricsCache(identity: HistoryIdentity) = synchronized(lock) {
+        lyricsCache.clearAccount(identity)
+    }
+
+    fun clearAllLyricsCache() = synchronized(lock) {
+        lyricsCache.clearAll()
     }
 
     private fun clearBinding() {
@@ -411,10 +465,23 @@ class OfflineMediaRepository(context: Context) {
     suspend fun saveCalibratedLyrics(connection: ActiveConnection, song: Song, document: LyricDocument) =
         withContext(Dispatchers.IO) {
             val active = capture(connection) ?: return@withContext
+            val identity = HistoryIdentity(connection.network.address.origin, connection.auth.account.id).normalized()
+            synchronized(lock) {
+                if (authorized(active)) {
+                    if (document.isCacheableTerminalLyrics()) {
+                        val expectedEpoch = lyricsCache.epoch(identity)
+                        if (identityKey(identity) !in revoked) {
+                            lyricsCache.putIfEpoch(identity, expectedEpoch, song.id, song.recordingVersion, document)
+                        }
+                    } else {
+                        lyricsCache.remove(identity, song.id)
+                    }
+                }
+            }
             val pendingRef = document.resultRef?.takeIf { document.translationState == LyricTranslationStatus.PENDING }
             val changed = update(active) { index ->
                 val current = index.downloads[song.id] ?: return@update index
-                val cached = document.copy(resultRef = null, translationSupported = false)
+                val cached = document.copy(resultRef = null)
                 val revised = when {
                     current.song.recordingVersion == song.recordingVersion -> current.copy(
                         lyricsStatus = if (pendingRef != null) OfflineLyricsStatus.PENDING else OfflineLyricsStatus.COMPLETE,
@@ -1022,7 +1089,14 @@ class OfflineMediaRepository(context: Context) {
     suspend fun clearCache(connection: ActiveConnection? = null) {
         val active = capture(connection) ?: return
         withContext(Dispatchers.IO) {
-            if (capture(active.connection) === active) audioCache.clear(active.owner)
+            if (capture(active.connection) === active) {
+                audioCache.clear(active.owner)
+                synchronized(lock) {
+                    if (binding === active && authorized(active)) {
+                        lyricsCache.clearByOwnerKey(active.owner)
+                    }
+                }
+            }
             invalidate()
         }
     }
@@ -1030,7 +1104,10 @@ class OfflineMediaRepository(context: Context) {
     suspend fun clearRetainedDownloads(storageKey: String): Boolean = withContext(Dispatchers.IO) {
         if (!storageKey.matches(STORAGE_KEY)) return@withContext false
         val removed = synchronized(lock) {
-            if (binding?.owner == storageKey) false else removeAccountFiles(storageKey)
+            if (binding?.owner == storageKey) false else {
+                lyricsCache.clearByOwnerKey(storageKey)
+                removeAccountFiles(storageKey)
+            }
         }
         invalidate()
         removed
@@ -1048,6 +1125,7 @@ class OfflineMediaRepository(context: Context) {
         val removed = synchronized(lock) {
             if ((ownerEpochs[owner] ?: 0L) != permit.epoch) return@synchronized false
             if (binding?.owner == owner) clearBinding()
+            lyricsCache.clearByOwnerKey(owner)
             removeAccountFiles(owner)
         }
         invalidate()

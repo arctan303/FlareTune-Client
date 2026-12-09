@@ -51,14 +51,15 @@ class ClientViewModel(
     private val accountSyncClock: () -> Long = System::currentTimeMillis,
 ) : ViewModel(), ClientActions {
     private val navigation = ClientNavigationState(savedStateHandle)
-    private var translationEnabled = runCatching { translationPreferences?.read() ?: false }.getOrDefault(false)
-    private var keepScreenOnEnabled = runCatching { translationPreferences?.readKeepScreenOn() ?: true }.getOrDefault(true)
-    private var themeMode = runCatching { translationPreferences?.readThemeMode() ?: AppThemeMode.SYSTEM }.getOrDefault(AppThemeMode.SYSTEM)
-    private var appLanguage = runCatching { appLanguagePreferences?.read() ?: AppLanguage.SYSTEM }.getOrDefault(AppLanguage.SYSTEM)
+    private var translationEnabled = false
+    private var keepScreenOnEnabled = true
+    private var themeMode = AppThemeMode.SYSTEM
+    private var appLanguage = AppLanguage.SYSTEM
+    private var translationRevision = 0L
     private var appLanguageRevision = 0L
     private var languageChangeToken = 0L
-    private var bluetoothLyricsMode = runCatching { translationPreferences?.readBluetoothLyricsMode() ?: BluetoothLyricsMode.OFF }.getOrDefault(BluetoothLyricsMode.OFF)
-    private var includePrereleaseUpdates = runCatching { translationPreferences?.readIncludePrereleases() ?: false }.getOrDefault(false)
+    private var bluetoothLyricsMode = BluetoothLyricsMode.OFF
+    private var includePrereleaseUpdates = false
     private val preferenceMutex = Mutex()
     private var keepScreenRevision = 0L
     private var themeModeRevision = 0L
@@ -97,6 +98,7 @@ class ClientViewModel(
     val imageLoader: ImageLoader? get() = player.imageLoader
     private val ownsLyricsCoordinator = player.sharedLyricsCoordinator == null
     private val lyrics: LyricsCoordinator = player.sharedLyricsCoordinator ?: LyricsCoordinator(viewModelScope, ioDispatcher)
+    val lyricStateFlow: StateFlow<LyricState> get() = lyrics.state
     private var identity = 0L
     private var splashNonce = 0
     private val searchMutex = Mutex()
@@ -453,8 +455,58 @@ class ClientViewModel(
         artistId = ui.selectedArtist?.id,
     )
 
+    private data class StartupPreferencesSnapshot(
+        val translationEnabled: Boolean,
+        val keepScreenOnEnabled: Boolean,
+        val themeMode: AppThemeMode,
+        val appLanguage: AppLanguage,
+        val bluetoothLyricsMode: BluetoothLyricsMode,
+        val includePrereleaseUpdates: Boolean,
+    )
+
+    private suspend fun hydrateStartupPreferences() {
+        val loaded = withContext(ioDispatcher) {
+            StartupPreferencesSnapshot(
+                translationEnabled = runCatching { translationPreferences?.read() ?: false }.getOrDefault(false),
+                keepScreenOnEnabled = runCatching { translationPreferences?.readKeepScreenOn() ?: true }.getOrDefault(true),
+                themeMode = runCatching { translationPreferences?.readThemeMode() ?: AppThemeMode.SYSTEM }.getOrDefault(AppThemeMode.SYSTEM),
+                appLanguage = runCatching { appLanguagePreferences?.read() ?: AppLanguage.SYSTEM }.getOrDefault(AppLanguage.SYSTEM),
+                bluetoothLyricsMode = runCatching { translationPreferences?.readBluetoothLyricsMode() ?: BluetoothLyricsMode.OFF }.getOrDefault(BluetoothLyricsMode.OFF),
+                includePrereleaseUpdates = runCatching { translationPreferences?.readIncludePrereleases() ?: false }.getOrDefault(false),
+            )
+        }
+        if (translationRevision == 0L) translationEnabled = loaded.translationEnabled
+        if (keepScreenRevision == 0L) keepScreenOnEnabled = loaded.keepScreenOnEnabled
+        if (themeModeRevision == 0L) themeMode = loaded.themeMode
+        if (appLanguageRevision == 0L) appLanguage = loaded.appLanguage
+        if (bluetoothLyricsRevision == 0L) {
+            bluetoothLyricsMode = loaded.bluetoothLyricsMode
+            player.setBluetoothLyricsMode(bluetoothLyricsMode)
+        }
+        if (includePrereleaseRevision == 0L) {
+            includePrereleaseUpdates = loaded.includePrereleaseUpdates
+            appUpdateState = appUpdateState.copy(includePrereleases = includePrereleaseUpdates)
+        }
+        val currentUi = mutable.value
+        val nextUi = currentUi.copy(
+            translationEnabled = if (translationRevision == 0L) translationEnabled else currentUi.translationEnabled,
+            keepScreenOnEnabled = if (keepScreenRevision == 0L) keepScreenOnEnabled else currentUi.keepScreenOnEnabled,
+            themeMode = if (themeModeRevision == 0L) themeMode else currentUi.themeMode,
+            appLanguage = if (appLanguageRevision == 0L) appLanguage else currentUi.appLanguage,
+            bluetoothLyricsMode = if (bluetoothLyricsRevision == 0L) bluetoothLyricsMode else currentUi.bluetoothLyricsMode,
+            appUpdate = if (includePrereleaseRevision == 0L) {
+                currentUi.appUpdate.copy(includePrereleases = includePrereleaseUpdates)
+            } else {
+                currentUi.appUpdate
+            },
+        )
+        if (nextUi != currentUi) mutable.value = nextUi
+    }
+
+    private val startupPreferencesJob: Job
+
     init {
-        player.setBluetoothLyricsMode(bluetoothLyricsMode)
+        startupPreferencesJob = viewModelScope.launch { hydrateStartupPreferences() }
         viewModelScope.launch { player.audioSettings.collect { mutable.value = mutable.value.copy(audioSettings = it) } }
         viewModelScope.launch { player.trackFailureEvents.collect {
             if (current() != null) emitPlaybackFeedback(PlaybackFeedbackKind.TRACK_SKIPPED)
@@ -487,7 +539,6 @@ class ClientViewModel(
                 lyrics.updatePosition(effective.positionMs)
             }
         }
-        viewModelScope.launch { lyrics.state.collect { mutable.value = mutable.value.copy(lyricState = it) } }
         history?.let { repository ->
             viewModelScope.launch {
                 repository.state.collect { entries ->
@@ -531,6 +582,8 @@ class ClientViewModel(
                 if (offlineMedia != null) startup = readStartupAccountUi()
                 if (ticket != identity) return@launch
                 if (connection == null) {
+                    startupPreferencesJob.join()
+                    if (ticket != identity) return@launch
                     navigation.clear()
                     val selected = if (startup != null) startup.selected
                         else accountSummaries().firstOrNull { it.accountKey == connections.selectedAccountKey }
@@ -1119,8 +1172,16 @@ class ClientViewModel(
         val connectedNow = online(connection)
         val expectOnlineHydration = !connection.auth.mustChangePassword &&
             (connectedNow || (offlineMedia != null && offlineMedia.networkAvailable.value))
+        startupPreferencesJob.join()
+        if (!enteringConnectionIsCurrent(connection, ticket)) return
         pendingArtistVisitId = initialUi.selectedArtist?.visitId()
         mutable.value = initialUi.copy(
+            translationEnabled = translationEnabled,
+            keepScreenOnEnabled = keepScreenOnEnabled,
+            themeMode = themeMode,
+            appLanguage = appLanguage,
+            bluetoothLyricsMode = bluetoothLyricsMode,
+            appUpdate = appUpdateState,
             offline = initialUi.offline.copy(connected = connectedNow),
             homeHydrating = expectOnlineHydration,
         )
@@ -1247,6 +1308,10 @@ class ClientViewModel(
     }
 
     override fun logout() {
+        val logoutIdentity = current()?.let { HistoryIdentity(it.network.address.origin, it.auth.account.id) }
+            ?: connections.activeAccountKey?.let { key ->
+                accountSummaries().firstOrNull { it.accountKey == key }?.let { HistoryIdentity(it.origin, it.accountId) }
+            }
         addingAccount = false
         clearPendingGoogleAuth()
         exchangingGoogleCode = false
@@ -1257,9 +1322,18 @@ class ClientViewModel(
         mutable.value = freshUi(screen = ClientScreen.CONNECT, instanceUrl = connections.lastOrigin, busy = true)
         viewModelScope.launch {
             var failure: ClientNotice? = null
-            try { if (ticket != identity) return@launch; connections.logout() } catch (error: Exception) {
+            try {
+                if (ticket != identity) return@launch
+                connections.logout()
+            } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 failure = notice(error)
+            } finally {
+                logoutIdentity?.let { identityToClear ->
+                    withContext(kotlinx.coroutines.NonCancellable + ioDispatcher) {
+                        runCatching { offlineMedia?.clearLyricsCache(identityToClear) }
+                    }
+                }
             }
             if (ticket == identity) { refreshSavedAccounts(); mutable.value = mutable.value.copy(busy = false, notice = failure) }
         }
@@ -1364,6 +1438,7 @@ class ClientViewModel(
             transitionAccount { stillCurrent ->
                 connections.removeSavedAccount(accountKey)
                 if (deletion != null && !offlineMedia.deleteAccountDownloads(deletion)) throw ApiFailure(Failure.STORAGE)
+                withContext(ioDispatcher) { runCatching { offlineMedia?.clearLyricsCache(targetHistoryIdentity) } }
                 historyExtras?.clearAccount(targetHistoryIdentity)
                 playlistPreferences?.clear(targetHistoryIdentity)
                 if (!stillCurrent()) return@transitionAccount null
@@ -1383,6 +1458,7 @@ class ClientViewModel(
                 try {
                     connections.removeSavedAccount(accountKey)
                     if (deletion != null && !offlineMedia.deleteAccountDownloads(deletion)) throw ApiFailure(Failure.STORAGE)
+                    withContext(ioDispatcher) { runCatching { offlineMedia?.clearLyricsCache(targetHistoryIdentity) } }
                     historyExtras?.clearAccount(targetHistoryIdentity)
                     playlistPreferences?.clear(targetHistoryIdentity)
                     if (ticket == identity) refreshSavedAccounts()
@@ -5554,6 +5630,7 @@ class ClientViewModel(
         if (current() == null) return
         try {
             translationPreferences?.write(enabled)
+            translationRevision++
             translationEnabled = enabled
             mutable.value = mutable.value.copy(translationEnabled = enabled, translationNotice = null)
         } catch (_: Exception) {

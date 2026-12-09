@@ -642,12 +642,118 @@ class PlaybackRoadmapTest {
             flush(StreamMetadata.DEFAULT)
         }
         assertArrayEquals(original, processor.process(original))
+        assertTrue(processor.lastQueueInputBypassed)
         processor.parameters = PlaybackAudioParameters(preset = AudioEffectPreset.WIDE, strength = 1f)
         val samples = ShortArray(4_096) { if (it % 2 == 0) 30_000 else -30_000 }
         val result = processor.process(samples)
+        assertFalse(processor.lastQueueInputBypassed)
         assertTrue(abs(result[0].toInt() - samples[0]) < 100)
         assertTrue(abs(result[2_000].toInt()) > 30_000)
         assertTrue(result.all { abs(it.toInt()) < Short.MAX_VALUE })
+    }
+
+    @Test fun audioProcessorResumesZeroCopyBypassWithCleanFiltersAfterGainOrLimiterEffect() {
+        val processor = PlaybackAudioProcessor().apply {
+            configure(AudioFormat(44_100, 2, C.ENCODING_PCM_16BIT))
+            flush(StreamMetadata.DEFAULT)
+        }
+        // 1. Original mode bypasses with partial-frame trailing byte preserved safely.
+        val raw = ByteBuffer.allocateDirect(9).order(ByteOrder.nativeOrder()).apply {
+            putShort(Short.MIN_VALUE); putShort(Short.MAX_VALUE)
+            putShort(1234); putShort(-5678)
+            put(0x5A.toByte())
+            flip()
+        }
+        processor.queueInput(raw)
+        assertTrue(processor.lastQueueInputBypassed)
+        assertEquals(1, raw.remaining())
+        assertEquals(0x5A.toByte(), raw.get())
+        val out = processor.output.order(ByteOrder.nativeOrder())
+        assertArrayEquals(
+            shortArrayOf(Short.MIN_VALUE, Short.MAX_VALUE, 1234, -5678),
+            ShortArray(out.remaining() / 2) { out.short },
+        )
+
+        // 2. Enable WIDE preset with peaky input so limiter engages, then disable back to ORIGINAL.
+        processor.parameters = PlaybackAudioParameters(preset = AudioEffectPreset.WIDE, strength = 1f)
+        processor.process(ShortArray(4_096) { if (it % 2 == 0) 30_000 else -30_000 })
+        assertFalse(processor.lastQueueInputBypassed)
+
+        processor.parameters = PlaybackAudioParameters(preset = AudioEffectPreset.ORIGINAL, strength = 0f)
+        // Smooth transition runs through DSP until gain/effect/limiter all settle at unity.
+        processor.process(ShortArray(4_096) { 0 })
+        processor.process(ShortArray(44_100) { 0 })
+        val probe = shortArrayOf(Short.MIN_VALUE, Short.MAX_VALUE, 42, -42)
+        assertArrayEquals(probe, processor.process(probe))
+        assertTrue("Expected bypass to resume after limiter and effect settle", processor.lastQueueInputBypassed)
+
+        // 3. Verify IIR filter state was cleared on bypass entry: charge BASS with DC, return to bypass, then re-enable BASS on silence.
+        processor.parameters = PlaybackAudioParameters(preset = AudioEffectPreset.BASS, strength = 1f)
+        processor.process(ShortArray(8_192) { 20_000 })
+        assertFalse(processor.lastQueueInputBypassed)
+        processor.parameters = PlaybackAudioParameters(preset = AudioEffectPreset.ORIGINAL, strength = 0f)
+        processor.process(ShortArray(20_000) { 0 })
+        assertArrayEquals(probe, processor.process(probe))
+        assertTrue(processor.lastQueueInputBypassed)
+        processor.parameters = PlaybackAudioParameters(preset = AudioEffectPreset.BASS, strength = 1f)
+        val silentResult = processor.process(ShortArray(64) { 0 })
+        assertTrue("Cleared filter state must produce silence on zero input", silentResult.all { it == 0.toShort() })
+
+        // 4. ReplayGain disables bypass, and disabling normalizeVolume restores bypass.
+        processor.parameters = PlaybackAudioParameters(normalizeVolume = true, preset = AudioEffectPreset.ORIGINAL)
+        processor.adoptRenderedSong(track("rg").copy(trackGainDb = -6.0, trackPeak = 0.8))
+        processor.process(ShortArray(64) { 10_000 })
+        assertFalse(processor.lastQueueInputBypassed)
+        processor.parameters = PlaybackAudioParameters(normalizeVolume = false, preset = AudioEffectPreset.ORIGINAL)
+        processor.process(ShortArray(20_000) { 0 })
+        assertArrayEquals(probe, processor.process(probe))
+        assertTrue(processor.lastQueueInputBypassed)
+    }
+
+    @Test fun crossfadeSuspendsWhenDisabledOrPausedAndScalesWakeupIntervalByRemainingTime() {
+        val outgoing = TestEngine(listOf(track("a"), track("b")))
+        val standby = TestEngine(emptyList())
+        var wakeups = 0
+        val fade = PlaybackCrossfade(
+            PlaybackLane(outgoing.player, PlaybackAudioProcessor()),
+            { PlaybackLane(standby.player, PlaybackAudioProcessor()) },
+            { 0L },
+            { true },
+            onTickRequested = { wakeups++ },
+        ) { _, _ -> }
+        try {
+            // Disabled crossfade -> null (suspend indefinitely).
+            outgoing.playWhenReady = true
+            assertNull(fade.nextTickMs)
+
+            // Enabled crossfade while paused -> null (suspend indefinitely).
+            outgoing.playWhenReady = false
+            fade.adopt(AudioPlaybackSettings(crossfadeEnabled = true, crossfadeSeconds = 5))
+            assertTrue(wakeups > 0)
+            assertNull(fade.nextTickMs)
+
+            // Playing far from 5s + 3s prewarm window on a 30s track -> long sleep, not 175ms.
+            outgoing.playWhenReady = true
+            outgoing.position = 0L
+            assertEquals(21_500L, fade.nextTickMs)
+
+            // Approaching the prewarm window -> 175ms cadence.
+            outgoing.position = 21_700L
+            assertEquals(175L, fade.nextTickMs)
+
+            // Repeat-one opts out -> suspend.
+            outgoing.player.repeatMode = Player.REPEAT_MODE_ONE
+            assertNull(fade.nextTickMs)
+            outgoing.player.repeatMode = Player.REPEAT_MODE_OFF
+
+            // Inside prepare window -> standby prepares and active overlap ticks at 12ms.
+            outgoing.position = 22_500L
+            fade.tick()
+            assertEquals(1, standby.prepares)
+            outgoing.position = 25_000L
+            fade.tick()
+            assertEquals(12L, fade.nextTickMs)
+        } finally { fade.close() }
     }
 
     @Test fun repeatOneAndShortTracksOptOutAndOverlapKeepsPeakReserve() {

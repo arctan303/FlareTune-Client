@@ -18,6 +18,7 @@ import com.arcinks.flaretune.data.SearchEntity
 import com.arcinks.flaretune.model.*
 import com.arcinks.flaretune.ui.*
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -61,11 +62,12 @@ class ListeningFeaturesUiTest {
 
     private fun render(
         initial: ClientUiState = fixture(),
+        initialLyrics: LyricState = LyricState(),
         largeText: Boolean = false,
         artistPhotos: Map<String, ArtistPhoto> = emptyMap(),
         observeArtwork: (String) -> Unit = {},
     ) {
-        controller = FeatureActions(mutableStateOf(initial), songs, regular).apply { availableArtistPhotos = artistPhotos }
+        controller = FeatureActions(mutableStateOf(initial), songs, regular, MutableStateFlow(initialLyrics)).apply { availableArtistPhotos = artistPhotos }
         // Resolve the activity before composition. Reading rule.activity from Coil's
         // main-thread interceptor drains Robolectric's looper inside an active layout.
         val resources = rule.activity.resources
@@ -87,7 +89,7 @@ class ListeningFeaturesUiTest {
         rule.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, if (largeText) 2f else density.fontScale)) {
-                FlareTuneTheme { ClientApp(controller.state.value, controller, loader) }
+                FlareTuneTheme { ClientApp(controller.state.value, controller, loader, lyricStateFlow = controller.lyricStateFlow) }
             }
         }
     }
@@ -353,10 +355,13 @@ class ListeningFeaturesUiTest {
     }
 
     @Test fun fullscreenLyricManagementRefreshesConfirmsReplacementAndOpensExistingTiming() {
-        render(fixture(MainDestination.SEARCH).copy(query = "first", lyricState = LyricState(
-            songId = songs.first().id, status = LyricStatus.READY,
-            lines = listOf(LyricLine("Lyrics without timing")), syncMode = "none",
-        )))
+        render(
+            initial = fixture(MainDestination.SEARCH).copy(query = "first"),
+            initialLyrics = LyricState(
+                songId = songs.first().id, status = LyricStatus.READY,
+                lines = listOf(LyricLine("Lyrics without timing")), syncMode = "none",
+            ),
+        )
         rule.onNodeWithTag("song_more_first").performClick()
         rule.onNodeWithTag("song_action_manage_lyrics").assertDoesNotExist()
         rule.onNodeWithTag("song_action_enqueue").performClick()
@@ -947,7 +952,6 @@ class ListeningFeaturesUiTest {
             val original = source.value
             source.value = original.copy(
                 playback = original.playback.copy(positionMs = original.playback.positionMs + 1_000),
-                lyricState = LyricState(songId = "updated-lyric"),
                 selectedAlbum = album,
                 query = "unrelated search",
             )
@@ -1409,7 +1413,10 @@ class ListeningFeaturesUiTest {
 }
 
 private class FeatureActions(
-    val state: MutableState<ClientUiState>, private val songs: List<Song>, private val playlist: PlaylistSummary,
+    val state: MutableState<ClientUiState>,
+    private val songs: List<Song>,
+    private val playlist: PlaylistSummary,
+    val lyricStateFlow: MutableStateFlow<LyricState> = MutableStateFlow(LyricState()),
 ) : ClientActions {
     var created: Triple<String,String,List<String>>? = null
     var favoriteId: String? = null
@@ -1495,13 +1502,13 @@ private class FeatureActions(
     }
     override suspend fun rescrapeLyrics(song: Song): Boolean {
         lyricActions += "rescrape:${song.id}"
-        state.value = state.value.copy(lyricState = state.value.lyricState.copy(syncMode = "line",
-            lines = listOf(LyricLine("New lyrics", timeSeconds = 1.0))))
+        lyricStateFlow.value = lyricStateFlow.value.copy(syncMode = "line",
+            lines = listOf(LyricLine("New lyrics", timeSeconds = 1.0)))
         return true
     }
     override suspend fun loadLyricTimeline(song: Song): LyricTimeline {
         lyricActions += "timing:${song.id}"
-        return LyricTimeline("latest", LyricDocument(lines = state.value.lyricState.lines, syncMode = "line"))
+        return LyricTimeline("latest", LyricDocument(lines = lyricStateFlow.value.lines, syncMode = "line"))
     }
     override fun dismissLibraryMutationNotice() { state.value = state.value.copy(libraryMutationNotice = null) }
     override fun createPlaylist(name:String,description:String,songIds:List<String>) {

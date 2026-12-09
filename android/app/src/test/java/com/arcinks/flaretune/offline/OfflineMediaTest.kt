@@ -983,7 +983,10 @@ class OfflineMediaTest {
         val record = DownloadRecord(tracks.first(), OfflineDownloadStatus.COMPLETE)
         var current = record
         val player = LyricsCoordinator(this, dispatcher, savedLyrics = { _, _ ->
-            LyricDocument(lines = listOf(LyricLine("Saved foreground text")))
+            LyricDocument(
+                lines = listOf(LyricLine("Saved foreground text")),
+                translationState = LyricTranslationStatus.PENDING,
+            )
         }, requests = lane)
         backgroundScope.launch {
             queue.run(active, canContinue = { true }, read = { listOf(current) },

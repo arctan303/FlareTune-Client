@@ -156,12 +156,13 @@ class ClientDataStateTest {
             try {
                 advanceUntilIdle()
                 assertEquals(if (hasMissingTrack) ClientNotice.REQUEST_FAILED else null, fixture.model.state.value.queueNotice)
+                val dirtySnapshot = fixture.player.state.value.copy(positionMs = 15_000L)
                 failing = true
-                repository.save(fixture.player.state.value)
+                repository.save(dirtySnapshot)
                 advanceUntilIdle()
                 assertEquals(ClientNotice.STORAGE_FAILED, fixture.model.state.value.queueNotice)
                 failing = false
-                repository.save(fixture.player.state.value)
+                repository.save(dirtySnapshot)
                 advanceUntilIdle()
                 assertNull(repository.notice.value)
                 assertEquals(if (hasMissingTrack) ClientNotice.REQUEST_FAILED else null, fixture.model.state.value.queueNotice)
@@ -358,7 +359,7 @@ class ClientDataStateTest {
             assertFalse(fixture.model.state.value.translationEnabled)
             fixture.model.toggleTranslation()
             assertTrue(fixture.model.state.value.translationEnabled)
-            assertEquals("译文", fixture.model.state.value.lyricState.lines.single().translation)
+            assertEquals("译文", fixture.model.lyricStateFlow.value.lines.single().translation)
             fixture.model.toggleTranslation()
             assertFalse(fixture.model.state.value.translationEnabled)
             assertEquals(0, fixture.api.translationRequests)
@@ -445,7 +446,7 @@ class ClientDataStateTest {
             assertTrue(state.playlistSongs.isEmpty())
             assertTrue(state.favoriteSongs.isEmpty())
             assertTrue(state.playHistory.isEmpty())
-            assertEquals(LyricStatus.IDLE, state.lyricState.status)
+            assertEquals(LyricStatus.IDLE, fixture.model.lyricStateFlow.value.status)
             assertTrue(fixture.player.state.value.queue.isEmpty())
         } finally { fixture.close() }
     }
@@ -457,16 +458,16 @@ class ClientDataStateTest {
             fixture.player.state.value = PlaybackSnapshot(current = dataSong("instrumental").copy(language = "instrumental"))
             advanceUntilIdle()
             assertEquals(0, fixture.api.lyricRequests)
-            assertEquals(LyricStatus.INSTRUMENTAL, fixture.model.state.value.lyricState.status)
-            assertEquals("纯音乐，请欣赏", fixture.model.state.value.lyricState.lines.single().text)
+            assertEquals(LyricStatus.INSTRUMENTAL, fixture.model.lyricStateFlow.value.status)
+            assertEquals("纯音乐，请欣赏", fixture.model.lyricStateFlow.value.lines.single().text)
             fixture.player.state.value = PlaybackSnapshot(current = dataSong("unknown").copy(language = ""), positionMs = 2500)
             advanceUntilIdle()
             assertEquals(1, fixture.api.lyricRequests)
-            assertEquals(LyricStatus.READY, fixture.model.state.value.lyricState.status)
-            assertEquals(1, fixture.model.state.value.activeLyricIndex)
+            assertEquals(LyricStatus.READY, fixture.model.lyricStateFlow.value.status)
+            assertEquals(1, fixture.model.lyricStateFlow.value.activeLyricIndex)
             fixture.player.state.value = fixture.player.state.value.copy(positionMs = 500)
             advanceUntilIdle()
-            assertEquals(-1, fixture.model.state.value.activeLyricIndex)
+            assertEquals(-1, fixture.model.lyricStateFlow.value.activeLyricIndex)
             assertEquals(1, fixture.api.lyricRequests)
         } finally { fixture.close() }
     }
