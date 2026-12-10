@@ -225,9 +225,7 @@ data class ClientUiState(
     val audioSettingsNotice: ClientNotice? = null,
     val crashLogNotice: ClientNotice? = null,
     val crashLogAvailable: Boolean = false,
-    val remoteCheckpoint: com.arcinks.flaretune.data.PlaybackCheckpointSummary? = null,
-    val checkpointSyncBusy: Boolean = false,
-    val checkpointResumeBusy: Boolean = false,
+    val syncedQueueSourceLabel: String? = null,
 
 ) {
     internal val queueNeedsNetwork: Boolean get() = !offline.connected && playback.queue.any { it.isPendingMedia() }
@@ -253,11 +251,6 @@ enum class PlaybackFeedbackKind {
     NETWORK_REQUIRED,
     QUEUE_RESTORE_UNAVAILABLE,
     SPEAKER_OUTPUT_STOP_FIRST,
-    CHECKPOINT_SYNCED,
-    CHECKPOINT_SYNC_FAILED,
-    CHECKPOINT_RESUMED,
-    CHECKPOINT_RESUMED_PARTIAL,
-    CHECKPOINT_UNAVAILABLE,
 }
 
 data class PlaybackFeedbackEvent(
@@ -463,9 +456,6 @@ interface ClientActions {
     fun restoreQueueSnapshot(snapshotId: String) {}
     fun removeQueueSnapshot(snapshotId: String) {}
     fun clearQueueSnapshots() {}
-    fun syncPlaybackCheckpoint() {}
-    fun resumeRemoteCheckpoint() {}
-    fun dismissRemoteCheckpoint() {}
     fun setPlaylistCover(playlist: PlaylistSummary, sourceUri: String) {}
     fun setPlaylistCoverForOwner(playlist: PlaylistSummary, sourceUri: String, expectedOwner: String) {
         setPlaylistCover(playlist, sourceUri)

@@ -118,16 +118,6 @@
     <string name="ft_queue_save_default_prefix">대기열</string>
     <string name="ft_queue_save_no_tracks">이 대기열에는 재생목록에 저장할 수 있는 곡이 없습니다.</string>
     <string name="ft_feedback_queue_saved_playlist">재생목록으로 저장했습니다</string>
-    <string name="ft_checkpoint_resume_title">마지막으로 듣던 곳부터 이어 듣기</string>
-    <string name="ft_checkpoint_resume_action">이어 듣기</string>
-    <string name="ft_checkpoint_dismiss">닫기</string>
-    <string name="ft_checkpoint_sync_action">현재 위치 동기화</string>
     <string name="ft_checkpoint_other_device">다른 기기</string>
-    <string name="ft_feedback_checkpoint_synced">재생 위치를 동기화했습니다</string>
-    <string name="ft_feedback_checkpoint_sync_failed">재생 위치를 동기화하지 못했습니다</string>
-    <string name="ft_feedback_checkpoint_resumed">다른 기기의 재생 위치를 복원했습니다</string>
-    <plurals name="ft_feedback_checkpoint_resumed_partial">
-        <item quantity="other">재생 위치를 복원했습니다 (재생 불가 %1$d곡 건너뜀)</item>
-    </plurals>
-    <string name="ft_feedback_checkpoint_unavailable">재생 위치를 복원할 수 없습니다</string>
+    <string name="ft_queue_synced_from">내 %1$s 대기열에서 동기화됨</string>
 </resources>

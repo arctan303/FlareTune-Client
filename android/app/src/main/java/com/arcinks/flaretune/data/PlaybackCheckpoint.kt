@@ -1,6 +1,5 @@
 package com.arcinks.flaretune.data
 
-import android.os.Build
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.PlaybackSnapshot
 import org.json.JSONObject
@@ -9,6 +8,7 @@ import java.util.UUID
 import kotlin.math.floor
 
 const val MAX_CHECKPOINT_QUEUE_TRACKS = 50
+internal const val CHECKPOINT_SYNC_DEBOUNCE_MS = 1_800L
 private const val MAX_CHECKPOINT_POSITION_SEC = 86_400.0
 private const val MAX_CHECKPOINT_DEVICE_ID_LENGTH = 128
 private const val MAX_CHECKPOINT_DEVICE_LABEL_LENGTH = 120
@@ -55,16 +55,7 @@ internal fun isCheckpointTrackIdValid(id: String): Boolean = CHECKPOINT_TRACK_ID
 internal fun sanitizeCheckpointDeviceText(value: String, maxLength: Int): String =
     value.filterNot { it.code < 32 || it.code == 127 }.trim().take(maxLength)
 
-internal fun defaultAndroidDeviceLabel(): String {
-    val model = runCatching { Build.MODEL.orEmpty() }.getOrDefault("")
-    val manufacturer = runCatching { Build.MANUFACTURER.orEmpty() }.getOrDefault("")
-    val raw = when {
-        model.isBlank() -> "Android"
-        manufacturer.isNotBlank() && !model.startsWith(manufacturer, ignoreCase = true) -> "$manufacturer $model"
-        else -> model
-    }
-    return sanitizeCheckpointDeviceText(raw, MAX_CHECKPOINT_DEVICE_LABEL_LENGTH).ifBlank { "Android" }
-}
+internal fun defaultAndroidDeviceLabel(): String = "Android"
 
 /**
  * Builds a bounded, server-compatible checkpoint payload from a local playback snapshot.
@@ -121,13 +112,19 @@ internal fun buildPlaybackCheckpointPayload(
 }
 
 internal fun checkpointSyncFingerprint(payload: PlaybackCheckpointPayload): String =
-    "${payload.trackId}|${payload.positionSec.toLong()}|${payload.queueIndex}|${payload.queueTrackIds.joinToString(",")}"
+    "${payload.trackId}|${payload.queueIndex}|${payload.queueTrackIds.joinToString(",")}"
 
 /**
  * Resolves a remote checkpoint into a playable local queue and target position.
  * Gracefully skips deleted or source-unavailable tracks; returns null if nothing is playable.
+ * Preserves local playback position when targeting the same track already loaded locally;
+ * starts at 0ms when switching to a different track.
  */
-internal fun resolveCheckpointResumePlan(detail: PlaybackCheckpointDetail): CheckpointResumePlan? {
+internal fun resolveCheckpointResumePlan(
+    detail: PlaybackCheckpointDetail,
+    localCurrentTrackId: String? = null,
+    localPositionMs: Long = 0L,
+): CheckpointResumePlan? {
     val unavailableSet = detail.unavailableTrackIds.toSet()
     val byId = LinkedHashMap<String, Song>()
     detail.queueTracks.forEach { song -> if (song.id !in byId) byId[song.id] = song }
@@ -144,10 +141,15 @@ internal fun resolveCheckpointResumePlan(detail: PlaybackCheckpointDetail): Chec
     }
     if (playableIndexed.isEmpty()) {
         val fallback = detail.track?.takeIf { it.canPlay && it.id !in unavailableSet } ?: return null
+        val positionMs = if (localCurrentTrackId != null && localCurrentTrackId == fallback.id && localPositionMs > 0L) {
+            localPositionMs
+        } else {
+            0L
+        }
         return CheckpointResumePlan(
             songs = listOf(fallback),
             targetIndex = 0,
-            positionMs = (detail.summary.positionSec.coerceIn(0.0, MAX_CHECKPOINT_POSITION_SEC) * 1000.0).toLong(),
+            positionMs = positionMs,
             skippedCount = unavailableSet.size.coerceAtLeast((orderedIds.size - 1).coerceAtLeast(0)),
             targetTrackReplaced = fallback.id != detail.summary.trackId,
         )
@@ -161,8 +163,12 @@ internal fun resolveCheckpointResumePlan(detail: PlaybackCheckpointDetail): Chec
         playableIndexed.indexOfFirst { it.first >= detail.queueIndex }.takeIf { it >= 0 } ?: 0
     }
     val targetReplaced = exactTarget < 0
-    val positionMs = if (targetReplaced) 0L
-    else (detail.summary.positionSec.coerceIn(0.0, MAX_CHECKPOINT_POSITION_SEC) * 1000.0).toLong()
+    val targetSong = songs[targetIndex]
+    val positionMs = if (localCurrentTrackId != null && localCurrentTrackId == targetSong.id && localPositionMs > 0L) {
+        localPositionMs
+    } else {
+        0L
+    }
     val omittedFromQueue = (orderedIds.distinct().size - songs.size).coerceAtLeast(0)
     val skippedCount = maxOf(omittedFromQueue, unavailableSet.size)
     return CheckpointResumePlan(
@@ -177,13 +183,13 @@ internal fun resolveCheckpointResumePlan(detail: PlaybackCheckpointDetail): Chec
 interface PlaybackCheckpointStore {
     fun deviceId(): String
     fun deviceLabel(): String
-    fun readDismissedRevision(identity: HistoryIdentity): Long
-    fun writeDismissedRevision(identity: HistoryIdentity, revision: Long)
+    fun readAppliedRevision(identity: HistoryIdentity): Long
+    fun writeAppliedRevision(identity: HistoryIdentity, revision: Long)
     fun clearAccount(identity: HistoryIdentity)
 }
 
 /**
- * Per-account isolated store for cross-device playback checkpoint dismissal state,
+ * Per-account isolated store for cross-device playback checkpoint applied-revision state,
  * plus a stable account-agnostic device ID.
  */
 class JsonPlaybackCheckpointStore(
@@ -211,23 +217,25 @@ class JsonPlaybackCheckpointStore(
     override fun deviceLabel(): String =
         sanitizeCheckpointDeviceText(deviceLabelProvider(), MAX_CHECKPOINT_DEVICE_LABEL_LENGTH).ifBlank { "Android" }
 
-    override fun readDismissedRevision(identity: HistoryIdentity): Long = synchronized(lock) {
+    override fun readAppliedRevision(identity: HistoryIdentity): Long = synchronized(lock) {
         val raw = runCatching { storage.read(accountKey(identity)) }.getOrNull() ?: return@synchronized 0L
         runCatching {
             val doc = JSONObject(raw)
             if (doc.optInt("version", -1) != 1) return@runCatching 0L
-            doc.optLong("dismissedRevision", 0L).coerceAtLeast(0L)
+            val applied = if (doc.has("appliedRevision")) doc.optLong("appliedRevision", 0L)
+            else doc.optLong("dismissedRevision", 0L)
+            applied.coerceAtLeast(0L)
         }.getOrDefault(0L)
     }
 
-    override fun writeDismissedRevision(identity: HistoryIdentity, revision: Long) {
+    override fun writeAppliedRevision(identity: HistoryIdentity, revision: Long) {
         if (revision <= 0L) return
         synchronized(lock) {
-            val current = readDismissedRevision(identity)
+            val current = readAppliedRevision(identity)
             if (revision <= current) return
             val payload = JSONObject()
                 .put("version", 1)
-                .put("dismissedRevision", revision)
+                .put("appliedRevision", revision)
                 .toString()
             runCatching { storage.write(accountKey(identity), payload) }
         }
@@ -249,26 +257,26 @@ class JsonPlaybackCheckpointStore(
 
 class InMemoryPlaybackCheckpointStore(
     private val fixedDeviceId: String = "android-test-device",
-    private val fixedDeviceLabel: String = "Test Phone",
+    private val fixedDeviceLabel: String = "Android",
 ) : PlaybackCheckpointStore {
-    private val dismissed = mutableMapOf<HistoryIdentity, Long>()
+    private val applied = mutableMapOf<HistoryIdentity, Long>()
 
     override fun deviceId(): String = fixedDeviceId
     override fun deviceLabel(): String = fixedDeviceLabel
 
-    override fun readDismissedRevision(identity: HistoryIdentity): Long = synchronized(dismissed) {
-        dismissed[identity.normalized()] ?: 0L
+    override fun readAppliedRevision(identity: HistoryIdentity): Long = synchronized(applied) {
+        applied[identity.normalized()] ?: 0L
     }
 
-    override fun writeDismissedRevision(identity: HistoryIdentity, revision: Long) {
-        synchronized(dismissed) {
+    override fun writeAppliedRevision(identity: HistoryIdentity, revision: Long) {
+        synchronized(applied) {
             val key = identity.normalized()
-            val prev = dismissed[key] ?: 0L
-            if (revision > prev) dismissed[key] = revision
+            val prev = applied[key] ?: 0L
+            if (revision > prev) applied[key] = revision
         }
     }
 
     override fun clearAccount(identity: HistoryIdentity) {
-        synchronized(dismissed) { dismissed.remove(identity.normalized()) }
+        synchronized(applied) { applied.remove(identity.normalized()) }
     }
 }

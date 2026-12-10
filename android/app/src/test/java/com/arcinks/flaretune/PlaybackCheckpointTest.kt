@@ -34,79 +34,90 @@ class PlaybackCheckpointTest {
         availability = if (canPlay) TrackAvailability() else TrackAvailability(AvailabilityStatus.TEMPORARILY_UNAVAILABLE),
     )
 
-    @Test fun jsonStoreIsolatesDismissedRevisionsPerOriginAndAccountAndKeepsStableDeviceId() {
+    @Test fun jsonStoreIsolatesAppliedRevisionsPerOriginAndAccountAndDefaultsDeviceLabelToAndroid() {
+        assertEquals("Android", defaultAndroidDeviceLabel())
         val storage = CheckpointMemoryStorage()
-        val store = JsonPlaybackCheckpointStore(storage) { "Pixel 9\u0007Pro" }
+        val store = JsonPlaybackCheckpointStore(storage)
         val deviceId1 = store.deviceId()
         val deviceId2 = store.deviceId()
         assertTrue(deviceId1.startsWith("android-"))
         assertEquals(deviceId1, deviceId2)
-        assertEquals("Pixel 9Pro", store.deviceLabel())
+        assertEquals("Android", store.deviceLabel())
 
         val acctA = HistoryIdentity("https://music.example", "acct-a")
         val acctB = HistoryIdentity("https://music.example", "acct-b")
         val acctAOtherOrigin = HistoryIdentity("https://other.example", "acct-a")
 
-        store.writeDismissedRevision(acctA, 7L)
-        store.writeDismissedRevision(acctB, 2L)
-        store.writeDismissedRevision(acctAOtherOrigin, 11L)
+        store.writeAppliedRevision(acctA, 7L)
+        store.writeAppliedRevision(acctB, 2L)
+        store.writeAppliedRevision(acctAOtherOrigin, 11L)
 
-        assertEquals(7L, store.readDismissedRevision(acctA))
-        assertEquals(2L, store.readDismissedRevision(acctB))
-        assertEquals(11L, store.readDismissedRevision(acctAOtherOrigin))
+        assertEquals(7L, store.readAppliedRevision(acctA))
+        assertEquals(2L, store.readAppliedRevision(acctB))
+        assertEquals(11L, store.readAppliedRevision(acctAOtherOrigin))
 
-        // Lower revision must not overwrite a higher dismissed revision.
-        store.writeDismissedRevision(acctA, 4L)
-        assertEquals(7L, store.readDismissedRevision(acctA))
+        // Lower revision must not overwrite a higher applied revision.
+        store.writeAppliedRevision(acctA, 4L)
+        assertEquals(7L, store.readAppliedRevision(acctA))
 
         // Clearing account A does not touch account B, other origin, or deviceId.
         store.clearAccount(acctA)
-        assertEquals(0L, store.readDismissedRevision(acctA))
-        assertEquals(2L, store.readDismissedRevision(acctB))
-        assertEquals(11L, store.readDismissedRevision(acctAOtherOrigin))
+        assertEquals(0L, store.readAppliedRevision(acctA))
+        assertEquals(2L, store.readAppliedRevision(acctB))
+        assertEquals(11L, store.readAppliedRevision(acctAOtherOrigin))
         assertEquals(deviceId1, store.deviceId())
     }
 
-    @Test fun payloadBuilderQuantizesPositionCapsTo50CenteredOnCurrentAndDeduplicates() {
+    @Test fun payloadBuilderAndFingerprintIgnorePositionDriftAndCapTo50() {
         val songs = (1..80).map { song("track_$it") }
-        val snap1 = PlaybackSnapshot(current = songs[59], queue = songs, currentIndex = 59, positionMs = 42_150L)
-        val snap2 = PlaybackSnapshot(current = songs[59], queue = songs, currentIndex = 59, positionMs = 42_890L)
+        val snap1 = PlaybackSnapshot(current = songs[59], queue = songs, currentIndex = 59, positionMs = 12_150L)
+        val snap2 = PlaybackSnapshot(current = songs[59], queue = songs, currentIndex = 59, positionMs = 95_890L)
+        val snap3 = PlaybackSnapshot(current = songs[60], queue = songs, currentIndex = 60, positionMs = 12_150L)
 
-        val p1 = buildPlaybackCheckpointPayload(snap1, "dev-1", "Pixel")!!
-        val p2 = buildPlaybackCheckpointPayload(snap2, "dev-1", "Pixel")!!
+        val p1 = buildPlaybackCheckpointPayload(snap1, "dev-1", "Android")!!
+        val p2 = buildPlaybackCheckpointPayload(snap2, "dev-1", "Android")!!
+        val p3 = buildPlaybackCheckpointPayload(snap3, "dev-1", "Android")!!
 
         assertEquals(50, p1.queueTrackIds.size)
         assertTrue("track_60" in p1.queueTrackIds)
         assertEquals("track_60", p1.queueTrackIds[p1.queueIndex])
-        assertEquals(42.0, p1.positionSec, 0.001)
+        assertEquals(12.0, p1.positionSec, 0.001)
+        assertEquals(95.0, p2.positionSec, 0.001)
+        // Fingerprint depends only on trackId + queueIndex + queueTrackIds, NOT positionSec.
         assertEquals(checkpointSyncFingerprint(p1), checkpointSyncFingerprint(p2))
+        assertNotEquals(checkpointSyncFingerprint(p1), checkpointSyncFingerprint(p3))
 
         // Invalid or null current track yields null.
-        assertNull(buildPlaybackCheckpointPayload(PlaybackSnapshot(), "dev-1", "Pixel"))
-        assertNull(buildPlaybackCheckpointPayload(PlaybackSnapshot(current = song("bad/id")), "dev-1", "Pixel"))
+        assertNull(buildPlaybackCheckpointPayload(PlaybackSnapshot(), "dev-1", "Android"))
+        assertNull(buildPlaybackCheckpointPayload(PlaybackSnapshot(current = song("bad/id")), "dev-1", "Android"))
     }
 
-    @Test fun resumePlanSkipsUnavailableTracksAndFallsBackCleanly() {
+    @Test fun resumePlanSkipsUnavailableTracksAndPreservesLocalPositionOnlyForSameTrack() {
         val t1 = song("t1")
         val t2Unavail = song("t2", canPlay = false)
         val t3 = song("t3")
 
-        // Target track available -> exact index and position.
-        val exact = resolveCheckpointResumePlan(
-            PlaybackCheckpointDetail(
-                summary = PlaybackCheckpointSummary(5L, 1000L, "t1", 65.5, "web-1", "Web"),
-                queueTrackIds = listOf("t1", "t2", "t3"),
-                queueIndex = 0,
-                track = t1,
-                queueTracks = listOf(t1, t2Unavail, t3),
-                unavailableTrackIds = listOf("t2"),
-            ),
-        )!!
-        assertEquals(listOf("t1", "t3"), exact.songs.map { it.id })
-        assertEquals(0, exact.targetIndex)
-        assertEquals(65_500L, exact.positionMs)
-        assertEquals(1, exact.skippedCount)
-        assertFalse(exact.targetTrackReplaced)
+        val detail = PlaybackCheckpointDetail(
+            summary = PlaybackCheckpointSummary(5L, 1000L, "t1", 65.5, "web-1", "Web"),
+            queueTrackIds = listOf("t1", "t2", "t3"),
+            queueIndex = 0,
+            track = t1,
+            queueTracks = listOf(t1, t2Unavail, t3),
+            unavailableTrackIds = listOf("t2"),
+        )
+
+        // Same track with existing local position -> preserves local positionMs (not remote positionSec).
+        val sameTrack = resolveCheckpointResumePlan(detail, localCurrentTrackId = "t1", localPositionMs = 42_000L)!!
+        assertEquals(listOf("t1", "t3"), sameTrack.songs.map { it.id })
+        assertEquals(0, sameTrack.targetIndex)
+        assertEquals(42_000L, sameTrack.positionMs)
+        assertEquals(1, sameTrack.skippedCount)
+        assertFalse(sameTrack.targetTrackReplaced)
+
+        // Different track -> starts at 0ms even if local player had position on another track.
+        val differentTrack = resolveCheckpointResumePlan(detail, localCurrentTrackId = "t3", localPositionMs = 42_000L)!!
+        assertEquals(0, differentTrack.targetIndex)
+        assertEquals(0L, differentTrack.positionMs)
 
         // Target track itself unavailable -> advances to next playable track at 0ms.
         val skippedTarget = resolveCheckpointResumePlan(
@@ -118,6 +129,8 @@ class PlaybackCheckpointTest {
                 queueTracks = listOf(t1, t2Unavail, t3),
                 unavailableTrackIds = listOf("t2"),
             ),
+            localCurrentTrackId = "t1",
+            localPositionMs = 30_000L,
         )!!
         assertEquals(listOf("t1", "t3"), skippedTarget.songs.map { it.id })
         assertEquals(1, skippedTarget.targetIndex)
@@ -185,7 +198,7 @@ class PlaybackCheckpointTest {
                                     .put("trackId", "trk_1")
                                     .put("positionSec", 45.25)
                                     .put("deviceId", "web-chrome")
-                                    .put("deviceLabel", "Web · Chrome"),
+                                    .put("deviceLabel", "Web"),
                             ),
                     ).toString(),
                 ),
@@ -195,7 +208,7 @@ class PlaybackCheckpointTest {
             assertEquals(5L, sync.libraryRevision)
             assertEquals(9L, sync.playbackCheckpoint?.revision)
             assertEquals("trk_1", sync.playbackCheckpoint?.trackId)
-            assertEquals("Web · Chrome", sync.playbackCheckpoint?.deviceLabel)
+            assertEquals("Web", sync.playbackCheckpoint?.deviceLabel)
 
             // 2. GET /api/account/playback-checkpoint
             server.enqueue(
@@ -210,7 +223,7 @@ class PlaybackCheckpointTest {
                                 .put("trackId", "trk_1")
                                 .put("positionSec", 45.25)
                                 .put("deviceId", "web-chrome")
-                                .put("deviceLabel", "Web · Chrome")
+                                .put("deviceLabel", "Web")
                                 .put("queueTrackIds", JSONArray(listOf("trk_1", "trk_dead")))
                                 .put("queueIndex", 0)
                                 .put(
@@ -249,13 +262,13 @@ class PlaybackCheckpointTest {
                                 .put("trackId", "trk_1")
                                 .put("positionSec", 60.0)
                                 .put("deviceId", "android-1")
-                                .put("deviceLabel", "Pixel"),
+                                .put("deviceLabel", "Android"),
                         ),
                     ).toString(),
                 ),
             )
             val saved = api.savePlaybackCheckpoint(
-                PlaybackCheckpointPayload("trk_1", 60.0, listOf("trk_1"), 0, "android-1", "Pixel"),
+                PlaybackCheckpointPayload("trk_1", 60.0, listOf("trk_1"), 0, "android-1", "Android"),
             )
             assertEquals(10L, saved.revision)
             server.takeRequest() // sync-state
@@ -285,11 +298,113 @@ class PlaybackCheckpointTest {
         }
     }
 
-    @Test fun viewModelSyncThrottlingPauseBackgroundExplicitAndRemoteResumeWithAccountIsolation() = runTest {
+    @Test fun viewModelDebouncesTrackAndQueueChangesIgnoresPositionDriftAndFlushesOnPauseOrBackground() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
-        val store = InMemoryPlaybackCheckpointStore(fixedDeviceId = "android-local", fixedDeviceLabel = "Pixel")
+        val store = InMemoryPlaybackCheckpointStore(fixedDeviceId = "android-local", fixedDeviceLabel = "Android")
         val api = CheckpointTestApi()
+        val player = CheckpointTestPlayer()
+        val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
+        val auth = AuthSession(Account("acct-1", "alice", "member"), csrfToken = "csrf-1", mustChangePassword = false)
+        val connection = ActiveConnection(network, api, auth)
+        val connections = CheckpointTestConnections(connection)
+        val model = ClientViewModel(
+            connections = connections,
+            player = player,
+            ioDispatcher = dispatcher,
+            accountSyncClock = { 10_000L },
+            checkpointStore = store,
+        )
+        try {
+            advanceUntilIdle()
+            val s1 = song("s1")
+            val s2 = song("s2")
+            val s3 = song("s3")
+
+            // Rapid track switches coalesce into a single debounced PUT after CHECKPOINT_SYNC_DEBOUNCE_MS.
+            player.state.value = PlaybackSnapshot(current = s1, queue = listOf(s1, s2, s3), currentIndex = 0, positionMs = 1_000L, playing = true)
+            advanceTimeBy(500L)
+            runCurrent()
+            assertEquals(0, api.savedPayloads.size)
+
+            player.state.value = PlaybackSnapshot(current = s2, queue = listOf(s1, s2, s3), currentIndex = 1, positionMs = 0L, playing = true)
+            advanceTimeBy(500L)
+            runCurrent()
+            assertEquals(0, api.savedPayloads.size)
+
+            advanceTimeBy(CHECKPOINT_SYNC_DEBOUNCE_MS)
+            runCurrent()
+            assertEquals(1, api.savedPayloads.size)
+            assertEquals("s2", api.savedPayloads.last().trackId)
+            assertEquals("Android", api.savedPayloads.last().deviceLabel)
+
+            // Position drift on same track + same queue does NOT trigger any write (even on pause/background).
+            player.state.value = PlaybackSnapshot(current = s2, queue = listOf(s1, s2, s3), currentIndex = 1, positionMs = 45_000L, playing = true)
+            advanceTimeBy(CHECKPOINT_SYNC_DEBOUNCE_MS * 2)
+            runCurrent()
+            assertEquals(1, api.savedPayloads.size)
+
+            // Pause with unchanged track/queue fingerprint -> deduplicated.
+            player.state.value = PlaybackSnapshot(current = s2, queue = listOf(s1, s2, s3), currentIndex = 1, positionMs = 60_000L, playing = false)
+            advanceUntilIdle()
+            assertEquals(1, api.savedPayloads.size)
+
+            // Background with unchanged fingerprint -> deduplicated.
+            model.setUiVisible(false)
+            advanceUntilIdle()
+            assertEquals(1, api.savedPayloads.size)
+
+            // Track switch followed immediately by pause flushes immediately without waiting for debounce and without double write.
+            player.state.value = PlaybackSnapshot(current = s3, queue = listOf(s1, s2, s3), currentIndex = 2, positionMs = 5_000L, playing = true)
+            advanceTimeBy(300L)
+            runCurrent()
+            assertEquals(1, api.savedPayloads.size)
+
+            player.state.value = PlaybackSnapshot(current = s3, queue = listOf(s1, s2, s3), currentIndex = 2, positionMs = 6_000L, playing = false)
+            advanceTimeBy(CHECKPOINT_SYNC_DEBOUNCE_MS * 2)
+            runCurrent()
+            assertEquals(2, api.savedPayloads.size)
+            assertEquals("s3", api.savedPayloads.last().trackId)
+
+            // Queue change followed immediately by background flushes immediately.
+            player.state.value = PlaybackSnapshot(current = s3, queue = listOf(s3, s1), currentIndex = 0, positionMs = 6_000L, playing = false)
+            runCurrent()
+            model.setUiVisible(false)
+            advanceUntilIdle()
+            assertEquals(3, api.savedPayloads.size)
+            assertEquals(listOf("s3", "s1"), api.savedPayloads.last().queueTrackIds)
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+            network.retire()
+        }
+    }
+
+    @Test fun initialSessionAutoSyncRestoresPausedQueueShowsSourceLabelAndClearsOnLocalChange() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val store = InMemoryPlaybackCheckpointStore(fixedDeviceId = "android-local", fixedDeviceLabel = "Android")
+        val api = CheckpointTestApi()
+        val s1 = song("s1")
+        val s2 = song("s2")
+        val s3 = song("s3")
+        val initialSummary = PlaybackCheckpointSummary(
+            revision = 12L,
+            updatedAt = 20_000L,
+            trackId = "s2",
+            positionSec = 50.0,
+            deviceId = "web-desktop",
+            deviceLabel = "Web",
+        )
+        api.remoteSyncCheckpoint = initialSummary
+        api.remoteDetail = PlaybackCheckpointDetail(
+            summary = initialSummary,
+            queueTrackIds = listOf("s1", "s2", "s_dead"),
+            queueIndex = 1,
+            track = s2,
+            queueTracks = listOf(s1, s2),
+            unavailableTrackIds = listOf("s_dead"),
+        )
         val player = CheckpointTestPlayer()
         val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
         val auth = AuthSession(Account("acct-1", "alice", "member"), csrfToken = "csrf-1", mustChangePassword = false)
@@ -304,86 +419,48 @@ class PlaybackCheckpointTest {
             checkpointStore = store,
         )
         try {
-            advanceUntilIdle()
-            val s1 = song("s1")
-            val s2 = song("s2")
-            // Start playing -> no checkpoint write yet.
-            player.state.value = PlaybackSnapshot(current = s1, queue = listOf(s1, s2), currentIndex = 0, positionMs = 15_200L, playing = true)
-            advanceUntilIdle()
-            assertEquals(0, api.savedPayloads.size)
-
-            // Pause -> writes 1 checkpoint.
-            player.state.value = PlaybackSnapshot(current = s1, queue = listOf(s1, s2), currentIndex = 0, positionMs = 15_400L, playing = false)
-            advanceUntilIdle()
-            assertEquals(1, api.savedPayloads.size)
-            assertEquals("s1", api.savedPayloads.last().trackId)
-            assertEquals(15.0, api.savedPayloads.last().positionSec, 0.001)
-
-            // Background with unchanged quantized state -> deduplicated (still 1 write).
-            model.setUiVisible(false)
-            advanceUntilIdle()
-            assertEquals(1, api.savedPayloads.size)
-
-            // Advance position and background -> writes 2nd checkpoint.
-            player.state.value = PlaybackSnapshot(current = s1, queue = listOf(s1, s2), currentIndex = 0, positionMs = 30_000L, playing = false)
-            advanceUntilIdle()
-            model.setUiVisible(false)
-            advanceUntilIdle()
-            assertEquals(2, api.savedPayloads.size)
-            assertEquals(30.0, api.savedPayloads.last().positionSec, 0.001)
-
-            // Explicit manual sync always writes and emits CHECKPOINT_SYNCED.
-            model.syncPlaybackCheckpoint()
-            advanceUntilIdle()
-            assertEquals(3, api.savedPayloads.size)
-            assertEquals(PlaybackFeedbackKind.CHECKPOINT_SYNCED, model.state.value.playbackFeedback?.kind)
-
-            // Remote checkpoint from another device discovered via sync-state.
-            api.remoteSyncCheckpoint = PlaybackCheckpointSummary(
-                revision = 12L,
-                updatedAt = 20_000L,
-                trackId = "s2",
-                positionSec = 50.0,
-                deviceId = "web-desktop",
-                deviceLabel = "Web · Chrome",
-            )
-            api.remoteDetail = PlaybackCheckpointDetail(
-                summary = api.remoteSyncCheckpoint!!,
-                queueTrackIds = listOf("s1", "s2", "s_dead"),
-                queueIndex = 1,
-                track = s2,
-                queueTracks = listOf(s1, s2),
-                unavailableTrackIds = listOf("s_dead"),
-            )
-            clock += 6 * 60_000L
-            model.setUiVisible(true)
-            advanceUntilIdle()
-            assertEquals(12L, model.state.value.remoteCheckpoint?.revision)
-
-            // Resume remote checkpoint -> calls restoreQueue and reports partial skip.
-            model.resumeRemoteCheckpoint()
+            // Cold start triggers initial syncState -> silent auto-sync in paused state at 0ms (new track).
             advanceUntilIdle()
             assertEquals(1, player.restoredCalls.size)
             assertEquals(listOf("s1", "s2"), player.restoredCalls.single().first.map { it.id })
             assertEquals(1, player.restoredCalls.single().second)
-            assertEquals(50_000L, player.restoredCalls.single().third)
-            assertNull(model.state.value.remoteCheckpoint)
-            assertEquals(PlaybackFeedbackKind.CHECKPOINT_RESUMED_PARTIAL, model.state.value.playbackFeedback?.kind)
-            assertEquals(1, model.state.value.playbackFeedback?.omittedCount)
+            assertEquals(0L, player.restoredCalls.single().third)
+            assertFalse(model.state.value.playback.playing)
+            assertEquals("Web", model.state.value.syncedQueueSourceLabel)
+            // Pre-seeded fingerprint must prevent any redundant PUT after auto-sync.
+            assertEquals(0, api.savedPayloads.size)
 
-            // Dismissed revision persists per account; re-syncing same revision does not re-show banner.
             val identity = HistoryIdentity("https://music.example", "acct-1")
-            assertEquals(12L, store.readDismissedRevision(identity))
+            assertEquals(12L, store.readAppliedRevision(identity))
+
+            // Ordinary 5-minute foreground checkAccountSync must NOT auto-switch queue even if remote revision increases.
+            val newerSummary = initialSummary.copy(revision = 15L, trackId = "s3")
+            api.remoteSyncCheckpoint = newerSummary
+            api.remoteDetail = PlaybackCheckpointDetail(
+                summary = newerSummary,
+                queueTrackIds = listOf("s3"),
+                queueIndex = 0,
+                track = s3,
+                queueTracks = listOf(s3),
+                unavailableTrackIds = emptyList(),
+            )
             clock += 6 * 60_000L
             model.setUiVisible(true)
             advanceUntilIdle()
-            assertNull(model.state.value.remoteCheckpoint)
+            assertEquals(1, player.restoredCalls.size)
+            assertEquals("Web", model.state.value.syncedQueueSourceLabel)
 
-            // Logout clears account-scoped checkpoint store & UI state.
+            // User switches track locally -> clears syncedQueueSourceLabel.
+            model.selectQueueItem(0)
+            player.state.value = PlaybackSnapshot(current = s1, queue = listOf(s1, s2), currentIndex = 0, positionMs = 0L, playing = true)
+            advanceUntilIdle()
+            assertNull(model.state.value.syncedQueueSourceLabel)
+
+            // Logout clears account-scoped checkpoint store & source label.
             model.logout()
             advanceUntilIdle()
-            assertEquals(0L, store.readDismissedRevision(identity))
-            assertNull(model.state.value.remoteCheckpoint)
+            assertEquals(0L, store.readAppliedRevision(identity))
+            assertNull(model.state.value.syncedQueueSourceLabel)
         } finally {
             model.viewModelScope.cancel()
             Dispatchers.resetMain()
@@ -391,10 +468,263 @@ class PlaybackCheckpointTest {
         }
     }
 
-    @Test fun removingInactiveSavedAccountClearsItsCheckpointStoreAndResumingWhilePlayingSkipsRedundantWrite() = runTest {
+    @Test fun activePlaybackIsNeverInterruptedByInitialSyncOrGlobalRefresh() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
-        val store = InMemoryPlaybackCheckpointStore(fixedDeviceId = "android-local", fixedDeviceLabel = "Pixel")
+        val store = InMemoryPlaybackCheckpointStore(fixedDeviceId = "android-local", fixedDeviceLabel = "Android")
+        val api = CheckpointTestApi()
+        val s1 = song("s1")
+        val s2 = song("s2")
+        val remoteSummary = PlaybackCheckpointSummary(
+            revision = 20L,
+            updatedAt = 25_000L,
+            trackId = "s2",
+            positionSec = 40.0,
+            deviceId = "web-desktop",
+            deviceLabel = "Web",
+        )
+        api.remoteSyncCheckpoint = remoteSummary
+        api.remoteDetail = PlaybackCheckpointDetail(
+            summary = remoteSummary,
+            queueTrackIds = listOf("s1", "s2"),
+            queueIndex = 1,
+            track = s2,
+            queueTracks = listOf(s1, s2),
+            unavailableTrackIds = emptyList(),
+        )
+        val player = CheckpointTestPlayer()
+        // Already playing locally before session sync completes.
+        player.state.value = PlaybackSnapshot(current = s1, queue = listOf(s1), currentIndex = 0, positionMs = 15_000L, playing = true)
+        val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
+        val auth = AuthSession(Account("acct-1", "alice", "member"), csrfToken = "csrf-1", mustChangePassword = false)
+        val connection = ActiveConnection(network, api, auth)
+        val connections = CheckpointTestConnections(connection)
+        val model = ClientViewModel(
+            connections = connections,
+            player = player,
+            ioDispatcher = dispatcher,
+            accountSyncClock = { 10_000L },
+            checkpointStore = store,
+        )
+        try {
+            advanceUntilIdle()
+            assertEquals(0, player.restoredCalls.size)
+            assertNull(model.state.value.syncedQueueSourceLabel)
+
+            // Sidebar global refresh while playing also must NOT interrupt playback.
+            model.refresh()
+            advanceUntilIdle()
+            assertEquals(0, player.restoredCalls.size)
+            assertNull(model.state.value.syncedQueueSourceLabel)
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+            network.retire()
+        }
+    }
+
+    @Test fun globalRefreshForcesSyncStateAndPreservesLocalPositionForSameTrackOrResetsForNewTrack() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val store = InMemoryPlaybackCheckpointStore(fixedDeviceId = "android-local", fixedDeviceLabel = "Android")
+        val api = CheckpointTestApi()
+        val s1 = song("s1")
+        val s2 = song("s2")
+        val s3 = song("s3")
+        val player = CheckpointTestPlayer()
+        val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
+        val auth = AuthSession(Account("acct-1", "alice", "member"), csrfToken = "csrf-1", mustChangePassword = false)
+        val connection = ActiveConnection(network, api, auth)
+        val connections = CheckpointTestConnections(connection)
+        val model = ClientViewModel(
+            connections = connections,
+            player = player,
+            ioDispatcher = dispatcher,
+            accountSyncClock = { 10_000L },
+            checkpointStore = store,
+        )
+        try {
+            // Initial sync with no remote checkpoint completes initialSync.
+            advanceUntilIdle()
+            assertEquals(0, player.restoredCalls.size)
+
+            // Local player is paused on s1 at 37_000ms.
+            player.state.value = PlaybackSnapshot(current = s1, queue = listOf(s1), currentIndex = 0, positionMs = 37_000L, playing = false)
+            advanceUntilIdle()
+            api.savedPayloads.clear()
+
+            // Remote updates queue on Web while still targeting same track s1 (within 5-min auto-sync interval).
+            val sameTrackSummary = PlaybackCheckpointSummary(
+                revision = 30L,
+                updatedAt = 12_000L,
+                trackId = "s1",
+                positionSec = 99.0,
+                deviceId = "web-desktop",
+                deviceLabel = "Web",
+            )
+            api.remoteSyncCheckpoint = sameTrackSummary
+            api.remoteDetail = PlaybackCheckpointDetail(
+                summary = sameTrackSummary,
+                queueTrackIds = listOf("s1", "s2", "s3"),
+                queueIndex = 0,
+                track = s1,
+                queueTracks = listOf(s1, s2, s3),
+                unavailableTrackIds = emptyList(),
+            )
+
+            // Sidebar global refresh forces syncState -> silently syncs queue & preserves local 37_000ms for same track.
+            model.refresh()
+            advanceUntilIdle()
+            assertEquals(1, player.restoredCalls.size)
+            assertEquals(listOf("s1", "s2", "s3"), player.restoredCalls.last().first.map { it.id })
+            assertEquals(0, player.restoredCalls.last().second)
+            assertEquals(37_000L, player.restoredCalls.last().third)
+            assertEquals("Web", model.state.value.syncedQueueSourceLabel)
+            assertEquals(0, api.savedPayloads.size)
+
+            // Remote switches to a different track s2 -> next global refresh resets position to 0ms.
+            val newTrackSummary = sameTrackSummary.copy(revision = 31L, trackId = "s2", positionSec = 80.0)
+            api.remoteSyncCheckpoint = newTrackSummary
+            api.remoteDetail = PlaybackCheckpointDetail(
+                summary = newTrackSummary,
+                queueTrackIds = listOf("s1", "s2", "s3"),
+                queueIndex = 1,
+                track = s2,
+                queueTracks = listOf(s1, s2, s3),
+                unavailableTrackIds = emptyList(),
+            )
+            model.refresh()
+            advanceUntilIdle()
+            assertEquals(2, player.restoredCalls.size)
+            assertEquals(1, player.restoredCalls.last().second)
+            assertEquals(0L, player.restoredCalls.last().third)
+            assertEquals("Web", model.state.value.syncedQueueSourceLabel)
+            assertEquals(0, api.savedPayloads.size)
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+            network.retire()
+        }
+    }
+
+    @Test fun initialSyncFailureClosesEntryWindowSoLaterFiveMinuteSyncNeverAutoSwitches() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val store = InMemoryPlaybackCheckpointStore(fixedDeviceId = "android-local", fixedDeviceLabel = "Android")
+        val api = CheckpointTestApi()
+        api.failNextSyncState = true
+        val s1 = song("s1")
+        val remoteSummary = PlaybackCheckpointSummary(
+            revision = 40L,
+            updatedAt = 20_000L,
+            trackId = "s1",
+            positionSec = 10.0,
+            deviceId = "web-desktop",
+            deviceLabel = "Web",
+        )
+        api.remoteSyncCheckpoint = remoteSummary
+        api.remoteDetail = PlaybackCheckpointDetail(
+            summary = remoteSummary,
+            queueTrackIds = listOf("s1"),
+            queueIndex = 0,
+            track = s1,
+            queueTracks = listOf(s1),
+            unavailableTrackIds = emptyList(),
+        )
+        val player = CheckpointTestPlayer()
+        val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
+        val auth = AuthSession(Account("acct-1", "alice", "member"), csrfToken = "csrf-1", mustChangePassword = false)
+        val connection = ActiveConnection(network, api, auth)
+        val connections = CheckpointTestConnections(connection)
+        var clock = 10_000L
+        val model = ClientViewModel(
+            connections = connections,
+            player = player,
+            ioDispatcher = dispatcher,
+            accountSyncClock = { clock },
+            checkpointStore = store,
+        )
+        try {
+            // Initial syncState fails -> closes initial entry window.
+            advanceUntilIdle()
+            assertEquals(0, player.restoredCalls.size)
+            assertNull(model.state.value.syncedQueueSourceLabel)
+
+            // 6 minutes later, ordinary light reconciliation succeeds -> must NOT auto-switch queue.
+            clock += 6 * 60_000L
+            model.setUiVisible(true)
+            advanceUntilIdle()
+            assertEquals(0, player.restoredCalls.size)
+            assertNull(model.state.value.syncedQueueSourceLabel)
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+            network.retire()
+        }
+    }
+
+    @Test fun autoSyncMatchingExistingSnapshotStillClearsSourceLabelOnNaturalAutoAdvance() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val store = InMemoryPlaybackCheckpointStore(fixedDeviceId = "android-local", fixedDeviceLabel = "Android")
+        val api = CheckpointTestApi()
+        val s1 = song("s1")
+        val s2 = song("s2")
+        val player = CheckpointTestPlayer()
+        val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
+        val auth = AuthSession(Account("acct-1", "alice", "member"), csrfToken = "csrf-1", mustChangePassword = false)
+        val connection = ActiveConnection(network, api, auth)
+        val connections = CheckpointTestConnections(connection)
+        val model = ClientViewModel(
+            connections = connections,
+            player = player,
+            ioDispatcher = dispatcher,
+            accountSyncClock = { 10_000L },
+            checkpointStore = store,
+        )
+        try {
+            advanceUntilIdle()
+            // Local player already has the exact same snapshot [s1, s2] at index 0, 20_000ms (paused).
+            player.state.value = PlaybackSnapshot(current = s1, queue = listOf(s1, s2), currentIndex = 0, positionMs = 20_000L, playing = false)
+            advanceUntilIdle()
+
+            val sameSnapshotSummary = PlaybackCheckpointSummary(
+                revision = 50L,
+                updatedAt = 25_000L,
+                trackId = "s1",
+                positionSec = 10.0,
+                deviceId = "web-desktop",
+                deviceLabel = "Web",
+            )
+            api.remoteSyncCheckpoint = sameSnapshotSummary
+            api.remoteDetail = PlaybackCheckpointDetail(
+                summary = sameSnapshotSummary,
+                queueTrackIds = listOf("s1", "s2"),
+                queueIndex = 0,
+                track = s1,
+                queueTracks = listOf(s1, s2),
+                unavailableTrackIds = emptyList(),
+            )
+            // Global refresh restores the identical PlaybackSnapshot (StateFlow deduplicates re-emission).
+            model.refresh()
+            advanceUntilIdle()
+            assertEquals("Web", model.state.value.syncedQueueSourceLabel)
+
+            // Player naturally auto-advances to s2 without calling beginPlaybackCommand() -> label must clear.
+            player.state.value = PlaybackSnapshot(current = s2, queue = listOf(s1, s2), currentIndex = 1, positionMs = 0L, playing = true)
+            advanceUntilIdle()
+            assertNull(model.state.value.syncedQueueSourceLabel)
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+            network.retire()
+        }
+    }
+
+    @Test fun removingInactiveSavedAccountClearsItsCheckpointStoreWithoutTouchingActiveAccount() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val store = InMemoryPlaybackCheckpointStore(fixedDeviceId = "android-local", fixedDeviceLabel = "Android")
         val api = CheckpointTestApi()
         val player = CheckpointTestPlayer()
         val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
@@ -422,57 +752,22 @@ class PlaybackCheckpointTest {
         )
         val activeIdentity = HistoryIdentity("https://music.example", "acct-1")
         val inactiveIdentity = HistoryIdentity("https://music.example", "acct-2")
-        store.writeDismissedRevision(activeIdentity, 3L)
-        store.writeDismissedRevision(inactiveIdentity, 9L)
+        store.writeAppliedRevision(activeIdentity, 3L)
+        store.writeAppliedRevision(inactiveIdentity, 9L)
 
-        var clock = 10_000L
         val model = ClientViewModel(
             connections = connections,
             player = player,
             ioDispatcher = dispatcher,
-            accountSyncClock = { clock },
+            accountSyncClock = { 10_000L },
             checkpointStore = store,
         )
         try {
             advanceUntilIdle()
-            // 1. Removing an inactive saved account clears its checkpointStore without affecting the active account.
             model.removeSavedAccount(inactiveAccount.accountKey, deleteDownloads = false)
             advanceUntilIdle()
-            assertEquals(0L, store.readDismissedRevision(inactiveIdentity))
-            assertEquals(3L, store.readDismissedRevision(activeIdentity))
-
-            // 2. Resuming a remote checkpoint while currently playing must NOT trigger a redundant PUT.
-            val s1 = song("s1")
-            val s2 = song("s2")
-            player.state.value = PlaybackSnapshot(current = s1, queue = listOf(s1), currentIndex = 0, positionMs = 10_000L, playing = true)
-            advanceUntilIdle()
-            assertEquals(0, api.savedPayloads.size)
-
-            api.remoteSyncCheckpoint = PlaybackCheckpointSummary(
-                revision = 15L,
-                updatedAt = 30_000L,
-                trackId = "s2",
-                positionSec = 40.0,
-                deviceId = "web-desktop",
-                deviceLabel = "Web",
-            )
-            api.remoteDetail = PlaybackCheckpointDetail(
-                summary = api.remoteSyncCheckpoint!!,
-                queueTrackIds = listOf("s1", "s2"),
-                queueIndex = 1,
-                track = s2,
-                queueTracks = listOf(s1, s2),
-                unavailableTrackIds = emptyList(),
-            )
-            clock += 6 * 60_000L
-            model.setUiVisible(true)
-            advanceUntilIdle()
-            assertEquals(15L, model.state.value.remoteCheckpoint?.revision)
-
-            model.resumeRemoteCheckpoint()
-            advanceUntilIdle()
-            assertEquals(1, player.restoredCalls.size)
-            assertEquals(0, api.savedPayloads.size)
+            assertEquals(0L, store.readAppliedRevision(inactiveIdentity))
+            assertEquals(3L, store.readAppliedRevision(activeIdentity))
         } finally {
             model.viewModelScope.cancel()
             Dispatchers.resetMain()
@@ -492,9 +787,16 @@ private class CheckpointTestApi : AccountApi {
     val savedPayloads = mutableListOf<PlaybackCheckpointPayload>()
     var remoteSyncCheckpoint: PlaybackCheckpointSummary? = null
     var remoteDetail: PlaybackCheckpointDetail? = null
+    var failNextSyncState: Boolean = false
     private var nextRevision = 1L
 
-    override fun syncState(): AccountSyncState = AccountSyncState(1L, 1L, remoteSyncCheckpoint)
+    override fun syncState(): AccountSyncState {
+        if (failNextSyncState) {
+            failNextSyncState = false
+            throw ApiFailure(Failure.NETWORK)
+        }
+        return AccountSyncState(1L, 1L, remoteSyncCheckpoint)
+    }
     override fun getPlaybackCheckpoint(): PlaybackCheckpointDetail? = remoteDetail
     override fun savePlaybackCheckpoint(payload: PlaybackCheckpointPayload): PlaybackCheckpointSummary {
         savedPayloads += payload

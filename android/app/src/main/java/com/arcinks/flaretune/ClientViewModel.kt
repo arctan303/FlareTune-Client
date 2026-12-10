@@ -69,8 +69,13 @@ class ClientViewModel(
     private var appUpdateRevision = 0L
     private var appUpdateJob: Job? = null
     private var checkpointSyncJob: Job? = null
+    private var checkpointDebounceJob: Job? = null
     private var checkpointResumeJob: Job? = null
     private var lastSyncedCheckpointKey: String? = null
+    private var lastObservedCheckpointFingerprint: String? = null
+    private var syncedQueueFingerprint: String? = null
+    private var pendingRestoredFingerprint: String? = null
+    private var initialCheckpointSyncCompleted: Boolean = false
     private var lastPlaybackPlaying: Boolean = false
     private val fallbackCheckpointDeviceId: String by lazy { "android-${java.util.UUID.randomUUID()}" }
     private var appUpdateState = AppUpdateState(
@@ -351,13 +356,16 @@ class ClientViewModel(
         requestJob?.cancel(); albumJob?.cancel(); detailJob?.cancel()
         playlistsJob?.cancel(); playlistJob?.cancel(); favoritesJob?.cancel(); playJob?.cancel()
         checkpointSyncJob?.cancel(); checkpointSyncJob = null
+        checkpointDebounceJob?.cancel(); checkpointDebounceJob = null
         checkpointResumeJob?.cancel(); checkpointResumeJob = null
         lastSyncedCheckpointKey = null
+        lastObservedCheckpointFingerprint = null
+        syncedQueueFingerprint = null
+        pendingRestoredFingerprint = null
+        initialCheckpointSyncCompleted = false
         lastPlaybackPlaying = false
         mutable.value = mutable.value.copy(
-            remoteCheckpoint = null,
-            checkpointSyncBusy = false,
-            checkpointResumeBusy = false,
+            syncedQueueSourceLabel = null,
         )
         personalLibraryRequest++
         personalLibraryJob?.cancel()
@@ -550,12 +558,38 @@ class ClientViewModel(
                 val effective = effectivePlaybackSnapshot(snapshot)
                 val wasPlaying = lastPlaybackPlaying
                 lastPlaybackPlaying = effective.playing
-                mutable.value = mutable.value.copy(playback = effective)
+                val currentFingerprint = buildPlaybackCheckpointPayload(
+                    effective,
+                    localCheckpointDeviceId(),
+                    localCheckpointDeviceLabel(),
+                )?.let(::checkpointSyncFingerprint)
+                val previousFingerprint = lastObservedCheckpointFingerprint
+                lastObservedCheckpointFingerprint = currentFingerprint
+                var clearedSyncedLabel = false
+                if (syncedQueueFingerprint != null) {
+                    if (pendingRestoredFingerprint != null && currentFingerprint == pendingRestoredFingerprint) {
+                        pendingRestoredFingerprint = null
+                    } else if (pendingRestoredFingerprint == null && currentFingerprint != syncedQueueFingerprint) {
+                        syncedQueueFingerprint = null
+                        clearedSyncedLabel = true
+                    }
+                }
+                mutable.value = mutable.value.copy(
+                    playback = effective,
+                    syncedQueueSourceLabel = if (clearedSyncedLabel) null else mutable.value.syncedQueueSourceLabel,
+                )
                 mutablePlaybackPositionMs.value = effective.positionMs.coerceAtLeast(0L)
                 lyrics.activate(current(), effective.current)
                 lyrics.updatePosition(effective.positionMs)
-                if (wasPlaying && !effective.playing && effective.current != null) {
-                    syncPlaybackCheckpointInternal(explicit = false)
+                if (wasPlaying && !effective.playing && currentFingerprint != null) {
+                    checkpointDebounceJob?.cancel()
+                    checkpointDebounceJob = null
+                    syncPlaybackCheckpointInternal()
+                } else if (currentFingerprint != null &&
+                    currentFingerprint != previousFingerprint &&
+                    currentFingerprint != lastSyncedCheckpointKey
+                ) {
+                    scheduleDebouncedCheckpointSync()
                 }
             }
         }
@@ -2213,6 +2247,22 @@ class ClientViewModel(
                             run.report(LibraryRefreshSection.OFFLINE_AUDIO, synced.audioVersions)
                         }
                     }
+                    if (connection.network.quotaRetryAfterMs() == null) {
+                        val now = accountSyncClock()
+                        val sync = try {
+                            withContext(ioDispatcher) { connection.api.syncState() }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            null
+                        }
+                        if (!valid(ticket, connection)) return@launch
+                        if (sync != null) {
+                            lastSyncAttemptAtMs = now
+                            cacheBrowsing(connection) { it.copy(observedSync = sync, syncCheckedAtMs = now) }
+                            observeRemoteCheckpoint(connection, sync.playbackCheckpoint, allowAutoSync = true)
+                        }
+                    }
                     refreshLibraryReads(homeAlreadyRefreshed = activeHomeRefresh != null)
                     run.awaitLoads()
                     if (!valid(ticket, connection)) return@launch
@@ -2285,15 +2335,22 @@ class ClientViewModel(
         accountSyncJob = viewModelScope.launch {
             val now = accountSyncClock()
             val checkedAt = lastSyncAttemptAtMs.takeIf { it > 0 } ?: browsing.syncCheckedAtMs ?: 0
-            if (checkedAt == 0L || now < checkedAt || now - checkedAt >= ACCOUNT_SYNC_INTERVAL_MS) {
+            val initialEntrySync = !initialCheckpointSyncCompleted
+            if (initialEntrySync || checkedAt == 0L || now < checkedAt || now - checkedAt >= ACCOUNT_SYNC_INTERVAL_MS) {
                 lastSyncAttemptAtMs = now
                 accountSyncEpoch++
                 try {
                     val result = withContext(ioDispatcher) { connection.api.syncState() }
                     if (!valid(ticket, connection)) return@launch
+                    val allowAutoSync = initialEntrySync && !initialCheckpointSyncCompleted
+                    initialCheckpointSyncCompleted = true
                     if (result != null) {
                         cacheBrowsing(connection) { it.copy(observedSync = result, syncCheckedAtMs = now) }
-                        observeRemoteCheckpoint(connection, result.playbackCheckpoint)
+                        observeRemoteCheckpoint(
+                            connection,
+                            result.playbackCheckpoint,
+                            allowAutoSync = allowAutoSync,
+                        )
                         if (mutable.value.homeLibraryNotice == ClientNotice.RATE_LIMITED) {
                             mutable.value = mutable.value.copy(homeLibraryNotice = null)
                         }
@@ -2301,7 +2358,10 @@ class ClientViewModel(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: ApiFailure) {
-                    if (valid(ticket, connection)) browseNotice(connection, error)
+                    if (valid(ticket, connection)) {
+                        initialCheckpointSyncCompleted = true
+                        browseNotice(connection, error)
+                    }
                     if (error.isD1QuotaExceeded) {
                         if (valid(ticket, connection)) mutable.value = mutable.value.copy(homeHydrating = false,
                             homeLibraryNotice = ClientNotice.RATE_LIMITED)
@@ -3236,11 +3296,16 @@ class ClientViewModel(
 
     private fun beginPlaybackCommand(): Long {
         homeHistoryPreviewLocked = true
+        initialCheckpointSyncCompleted = true
         queueRestoreRevision++
         queueRestoreJob?.cancel()
+        checkpointResumeJob?.cancel()
+        checkpointResumeJob = null
+        syncedQueueFingerprint = null
+        pendingRestoredFingerprint = null
         startupPreviewPlayback = null
         playOnRestoreComplete = false
-        mutable.value = mutable.value.copy(queueRestoring = false)
+        mutable.value = mutable.value.copy(queueRestoring = false, syncedQueueSourceLabel = null)
         return ++playRevision
     }
     private fun renderHistory() {
@@ -3639,7 +3704,21 @@ class ClientViewModel(
                 connectPlayer(connection)
                 if (!valid(ticket, connection) || revision != queueRestoreRevision ||
                     playTicket != playRevision || player.state.value.queue.isNotEmpty()) return@launch
-                player.restoreQueue(indexed.map { it.second }, target, position, saved.shuffle, saved.repeatMode)
+                val restoredSongs = indexed.map { it.second }
+                val localRestoredFingerprint = buildPlaybackCheckpointPayload(
+                    PlaybackSnapshot(
+                        current = restoredSongs[target],
+                        queue = restoredSongs,
+                        currentIndex = target,
+                        positionMs = position,
+                        playing = false,
+                    ),
+                    localCheckpointDeviceId(),
+                    localCheckpointDeviceLabel(),
+                )?.let(::checkpointSyncFingerprint)
+                lastObservedCheckpointFingerprint = localRestoredFingerprint
+                if (lastSyncedCheckpointKey == null) lastSyncedCheckpointKey = localRestoredFingerprint
+                player.restoreQueue(restoredSongs, target, position, saved.shuffle, saved.repeatMode)
                 if (indexed.size != saved.entries.size) {
                     queueRestoreNotice = ClientNotice.REQUEST_FAILED
                     updateQueueNotice(repository)
@@ -5924,111 +6003,105 @@ class ClientViewModel(
         player.setUiVisible(visible)
         offlineMedia?.setUiVisible(visible)
         if (visible) checkAccountSync()
-        else syncPlaybackCheckpointInternal(explicit = false)
+        else {
+            checkpointDebounceJob?.cancel()
+            checkpointDebounceJob = null
+            syncPlaybackCheckpointInternal()
+        }
     }
 
     private fun localCheckpointDeviceId(): String = checkpointStore?.deviceId() ?: fallbackCheckpointDeviceId
     private fun localCheckpointDeviceLabel(): String = checkpointStore?.deviceLabel() ?: defaultAndroidDeviceLabel()
 
-    private fun observeRemoteCheckpoint(connection: ActiveConnection, summary: PlaybackCheckpointSummary?) {
-        if (summary == null || summary.deviceId.isBlank() || summary.deviceId == localCheckpointDeviceId()) {
-            if (mutable.value.remoteCheckpoint != null) {
-                mutable.value = mutable.value.copy(remoteCheckpoint = null)
-            }
-            return
-        }
-        val accountIdentity = HistoryIdentity(connection.network.address.origin, connection.auth.account.id)
-        val dismissed = checkpointStore?.readDismissedRevision(accountIdentity) ?: 0L
-        val visible = summary.takeIf { it.revision > dismissed }
-        if (mutable.value.remoteCheckpoint != visible) {
-            mutable.value = mutable.value.copy(remoteCheckpoint = visible)
-        }
-    }
-
-    override fun syncPlaybackCheckpoint() {
-        syncPlaybackCheckpointInternal(explicit = true)
-    }
-
-    private fun syncPlaybackCheckpointInternal(explicit: Boolean) {
+    private fun scheduleDebouncedCheckpointSync() {
         val connection = current() ?: return
-        if (!mutable.value.playbackReady) return
-        if (!online(connection)) {
-            if (explicit) emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
-            return
+        if (!mutable.value.playbackReady || !online(connection)) return
+        val ticket = identity
+        checkpointDebounceJob?.cancel()
+        checkpointDebounceJob = viewModelScope.launch {
+            delay(CHECKPOINT_SYNC_DEBOUNCE_MS)
+            if (!valid(ticket, connection)) return@launch
+            syncPlaybackCheckpointInternal()
         }
+    }
+
+    private fun observeRemoteCheckpoint(
+        connection: ActiveConnection,
+        summary: PlaybackCheckpointSummary?,
+        allowAutoSync: Boolean,
+    ) {
+        initialCheckpointSyncCompleted = true
+        if (!allowAutoSync) return
+        if (!mutable.value.playbackReady || !allowLocalPlayback()) return
+        if (mutable.value.playback.playing) return
+        if (summary == null || summary.deviceId.isBlank() || summary.deviceId == localCheckpointDeviceId()) return
+        val accountIdentity = HistoryIdentity(connection.network.address.origin, connection.auth.account.id)
+        val lastApplied = checkpointStore?.readAppliedRevision(accountIdentity) ?: 0L
+        if (summary.revision <= lastApplied) return
+        autoSyncRemoteCheckpoint(connection, accountIdentity)
+    }
+
+    private fun syncPlaybackCheckpointInternal() {
+        val connection = current() ?: return
+        if (!mutable.value.playbackReady || !online(connection)) return
         val snapshot = mutable.value.playback
         val payload = buildPlaybackCheckpointPayload(snapshot, localCheckpointDeviceId(), localCheckpointDeviceLabel())
             ?: return
         val fingerprint = checkpointSyncFingerprint(payload)
-        if (!explicit && fingerprint == lastSyncedCheckpointKey) return
-        if (checkpointSyncJob?.isActive == true && !explicit) return
+        if (fingerprint == lastSyncedCheckpointKey) return
+        if (checkpointSyncJob?.isActive == true) return
         val ticket = identity
-        checkpointSyncJob?.cancel()
-        if (explicit) mutable.value = mutable.value.copy(checkpointSyncBusy = true)
         checkpointSyncJob = viewModelScope.launch {
             try {
-                val saved = withContext(ioDispatcher) { connection.api.savePlaybackCheckpoint(payload) }
+                withContext(ioDispatcher) { connection.api.savePlaybackCheckpoint(payload) }
                 if (!valid(ticket, connection)) return@launch
                 lastSyncedCheckpointKey = fingerprint
-                val currentRemote = mutable.value.remoteCheckpoint
-                val updatedRemote = currentRemote?.takeIf { it.revision > saved.revision }
-                mutable.value = mutable.value.copy(
-                    checkpointSyncBusy = false,
-                    remoteCheckpoint = updatedRemote,
-                )
-                if (explicit) emitPlaybackFeedback(PlaybackFeedbackKind.CHECKPOINT_SYNCED)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (!valid(ticket, connection)) return@launch
-                mutable.value = mutable.value.copy(checkpointSyncBusy = false)
-                if (explicit) emitPlaybackFeedback(PlaybackFeedbackKind.CHECKPOINT_SYNC_FAILED)
+                // Silent best-effort checkpoint write.
             }
         }
     }
 
-    override fun dismissRemoteCheckpoint() {
-        val connection = current() ?: return
-        val summary = mutable.value.remoteCheckpoint ?: return
-        val accountIdentity = HistoryIdentity(connection.network.address.origin, connection.auth.account.id)
-        checkpointStore?.writeDismissedRevision(accountIdentity, summary.revision)
-        mutable.value = mutable.value.copy(remoteCheckpoint = null)
-    }
-
-    override fun resumeRemoteCheckpoint() {
-        if (!allowLocalPlayback()) return
-        val connection = current() ?: return
-        if (!online(connection)) {
-            emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
-            return
-        }
-        if (checkpointResumeJob?.isActive == true) return
+    private fun autoSyncRemoteCheckpoint(
+        connection: ActiveConnection,
+        accountIdentity: HistoryIdentity,
+    ) {
+        if (!online(connection)) return
         val ticket = identity
-        val revision = beginPlaybackCommand()
-        playJob?.cancel()
-        mutable.value = mutable.value.copy(checkpointResumeBusy = true)
+        val revision = playRevision
+        checkpointResumeJob?.cancel()
         checkpointResumeJob = viewModelScope.launch {
             try {
                 val detail = withContext(ioDispatcher) { connection.api.getPlaybackCheckpoint() }
-                if (!valid(ticket, connection) || revision != playRevision) return@launch
-                if (detail == null) {
-                    mutable.value = mutable.value.copy(checkpointResumeBusy = false, remoteCheckpoint = null)
-                    emitPlaybackFeedback(PlaybackFeedbackKind.CHECKPOINT_UNAVAILABLE)
-                    return@launch
-                }
-                val plan = resolveCheckpointResumePlan(detail)
-                if (plan == null) {
-                    mutable.value = mutable.value.copy(checkpointResumeBusy = false)
-                    emitPlaybackFeedback(PlaybackFeedbackKind.CHECKPOINT_UNAVAILABLE)
-                    return@launch
-                }
+                if (!valid(ticket, connection) || revision != playRevision ||
+                    mutable.value.playback.playing || !allowLocalPlayback()
+                ) return@launch
+                if (detail == null || detail.summary.deviceId.isBlank() ||
+                    detail.summary.deviceId == localCheckpointDeviceId()
+                ) return@launch
+                val lastAppliedNow = checkpointStore?.readAppliedRevision(accountIdentity) ?: 0L
+                if (detail.summary.revision <= lastAppliedNow) return@launch
+                val currentPlayback = mutable.value.playback
+                val plan = resolveCheckpointResumePlan(
+                    detail = detail,
+                    localCurrentTrackId = currentPlayback.current?.id,
+                    localPositionMs = currentPlayback.positionMs,
+                ) ?: return@launch
                 connectPlayer(connection)
-                if (!valid(ticket, connection) || revision != playRevision) return@launch
+                if (!valid(ticket, connection) || revision != playRevision ||
+                    mutable.value.playback.playing || !allowLocalPlayback()
+                ) return@launch
+                queueRestoreRevision++
+                queueRestoreJob?.cancel()
+                startupPreviewPlayback = null
+                playOnRestoreComplete = false
                 captureQueueSnapshotBeforeReplacement(plan.songs)
+                val sourceLabel = sanitizeCheckpointDeviceText(detail.summary.deviceLabel, 120)
                 activeQueueOriginType = "checkpoint"
-                activeQueueOriginLabel = detail.summary.deviceLabel
-                // Pre-seed fingerprint so restoring a paused remote queue while playing does not re-PUT it.
-                lastSyncedCheckpointKey = buildPlaybackCheckpointPayload(
+                activeQueueOriginLabel = sourceLabel
+                val restoredFingerprint = buildPlaybackCheckpointPayload(
                     PlaybackSnapshot(
                         current = plan.songs[plan.targetIndex],
                         queue = plan.songs,
@@ -6039,27 +6112,29 @@ class ClientViewModel(
                     localCheckpointDeviceId(),
                     localCheckpointDeviceLabel(),
                 )?.let(::checkpointSyncFingerprint)
+                val alreadyAtRestoredFingerprint = lastObservedCheckpointFingerprint == restoredFingerprint
+                lastSyncedCheckpointKey = restoredFingerprint
+                lastObservedCheckpointFingerprint = restoredFingerprint
+                syncedQueueFingerprint = restoredFingerprint
+                pendingRestoredFingerprint = if (alreadyAtRestoredFingerprint) null else restoredFingerprint
                 player.restoreQueue(plan.songs, plan.targetIndex, plan.positionMs, shuffle = false, repeatMode = 0)
-                val accountIdentity = HistoryIdentity(connection.network.address.origin, connection.auth.account.id)
-                checkpointStore?.writeDismissedRevision(accountIdentity, detail.summary.revision)
-                mutable.value = mutable.value.copy(checkpointResumeBusy = false, remoteCheckpoint = null)
-                if (plan.skippedCount > 0) {
-                    emitPlaybackFeedback(PlaybackFeedbackKind.CHECKPOINT_RESUMED_PARTIAL, omittedCount = plan.skippedCount)
-                } else {
-                    emitPlaybackFeedback(PlaybackFeedbackKind.CHECKPOINT_RESUMED)
-                }
+                checkpointStore?.writeAppliedRevision(accountIdentity, detail.summary.revision)
+                mutable.value = mutable.value.copy(
+                    queueRestoring = false,
+                    syncedQueueSourceLabel = sourceLabel,
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (valid(ticket, connection)) {
-                    mutable.value = mutable.value.copy(checkpointResumeBusy = false)
-                    emitPlaybackFeedback(PlaybackFeedbackKind.CHECKPOINT_UNAVAILABLE)
-                }
+                // Silent auto-sync: never surface startup/refresh errors to the user.
             }
         }
     }
     override fun onCleared() {
         appUpdateJob?.cancel()
+        checkpointDebounceJob?.cancel()
+        checkpointSyncJob?.cancel()
+        checkpointResumeJob?.cancel()
         if (ownsLyricsCoordinator) lyrics.clear()
         player.release()
     }

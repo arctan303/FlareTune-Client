@@ -118,16 +118,6 @@
     <string name="ft_queue_save_default_prefix">队列歌单</string>
     <string name="ft_queue_save_no_tracks">当前队列没有可保存到歌单的曲目。</string>
     <string name="ft_feedback_queue_saved_playlist">已存为个人歌单</string>
-    <string name="ft_checkpoint_resume_title">从上次听到哪继续</string>
-    <string name="ft_checkpoint_resume_action">继续听</string>
-    <string name="ft_checkpoint_dismiss">忽略</string>
-    <string name="ft_checkpoint_sync_action">同步当前进度</string>
     <string name="ft_checkpoint_other_device">其他设备</string>
-    <string name="ft_feedback_checkpoint_synced">已同步当前播放进度</string>
-    <string name="ft_feedback_checkpoint_sync_failed">同步播放进度失败</string>
-    <string name="ft_feedback_checkpoint_resumed">已恢复其他设备的播放进度</string>
-    <plurals name="ft_feedback_checkpoint_resumed_partial">
-        <item quantity="other">已恢复播放进度，跳过 %1$d 首不可播曲目</item>
-    </plurals>
-    <string name="ft_feedback_checkpoint_unavailable">无法恢复该播放进度</string>
+    <string name="ft_queue_synced_from">来自你的 %1$s 队列</string>
 </resources>
