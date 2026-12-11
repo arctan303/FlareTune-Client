@@ -94,6 +94,8 @@ interface MusicApi {
 
 interface AccountApi : MusicApi {
     fun syncState(): AccountSyncState? = null
+    fun getListeningPreferences(): ListeningPreferences? = null
+    fun saveListeningPreference(change: ListeningPreferenceChange): Boolean = false
     fun getPlaybackCheckpoint(): PlaybackCheckpointDetail? = null
     fun savePlaybackCheckpoint(payload: PlaybackCheckpointPayload): PlaybackCheckpointSummary = throw ApiFailure(Failure.REQUEST)
     fun clearPlaybackCheckpoint(): Unit = throw ApiFailure(Failure.REQUEST)

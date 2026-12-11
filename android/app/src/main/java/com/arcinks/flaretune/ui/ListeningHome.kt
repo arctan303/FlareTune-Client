@@ -595,7 +595,7 @@ internal fun HomeScreen(
                                     tagPrefix = "home_song_",
                                     availableWidth = shelfAvailableWidth,
                                 ) { song, _ ->
-                                    actions.playSingleAsNext(song)
+                                    actions.playFromDiscovery(song, homeSongs)
                                 }
                             }
                         }
@@ -1917,13 +1917,16 @@ private fun ContinueListeningMixedShelf(
                                         modifier = Modifier.testTag(item.testTag),
                                         artwork = {
                                             val songCoverReq = rememberCoverImageRequest(item.song.coverUrl, rowLoader, itemWidth)
+                                            var loadFailed by remember(songCoverReq) { mutableStateOf(false) }
                                             Box(
                                                 Modifier
                                                     .fillMaxSize()
                                                     .background(MaterialTheme.colorScheme.surfaceVariant),
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                Icon(ClientIcons.Music, null, Modifier.size(32.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                if (rowLoader == null || songCoverReq == null || loadFailed) {
+                                                    DefaultAlbumCover(Modifier.fillMaxSize())
+                                                }
                                                 if (rowLoader != null && songCoverReq != null) {
                                                     SessionArtwork(
                                                         model = songCoverReq,
@@ -1931,6 +1934,8 @@ private fun ContinueListeningMixedShelf(
                                                         contentDescription = null,
                                                         contentScale = ContentScale.Crop,
                                                         modifier = Modifier.fillMaxSize(),
+                                                        onSuccess = { loadFailed = false },
+                                                        onError = { loadFailed = true },
                                                     )
                                                 }
                                             }
@@ -2281,11 +2286,14 @@ internal fun AlbumCard(album: Album, loader: ImageLoader?, modifier: Modifier = 
 @Composable
 private fun AlbumArtwork(album: Album, loader: ImageLoader?, modifier: Modifier, radius: Dp = 8.dp) {
     val coverReq = rememberCoverImageRequestPx(album.coverUrl, loader, PlayerPrewarmArtworkPx)
+    var loadFailed by remember(coverReq) { mutableStateOf(false) }
     Box(
         modifier.clip(RoundedCornerShape(radius)).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(ClientIcons.Music, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (loader == null || coverReq == null || loadFailed) {
+            DefaultAlbumCover(Modifier.fillMaxSize())
+        }
         if (loader != null && coverReq != null) {
             SessionArtwork(
                 model = coverReq,
@@ -2293,6 +2301,8 @@ private fun AlbumArtwork(album: Album, loader: ImageLoader?, modifier: Modifier,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+                onSuccess = { loadFailed = false },
+                onError = { loadFailed = true },
             )
         }
     }

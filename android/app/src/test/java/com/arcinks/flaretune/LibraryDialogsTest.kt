@@ -3,6 +3,7 @@ package com.arcinks.flaretune
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
@@ -18,6 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -38,9 +40,16 @@ class LibraryDialogsTest {
                     { calls += "artist" }, { calls += "album" }, { calls += "dismiss" }, { calls += "remove" })
             }
         }
-        listOf("favorite", "next", "enqueue", "playlist", "artist", "album", "remove").forEach {
+        listOf("favorite", "next", "enqueue", "playlist").forEach {
             rule.onNodeWithTag("song_action_$it").performScrollTo().performClick()
         }
+        rule.onNodeWithTag("song_action_artist").assertDoesNotExist()
+        rule.onNodeWithTag("song_action_information").performScrollTo().performClick()
+        listOf("artist", "album").forEach {
+            rule.onNodeWithTag("song_action_$it").performScrollTo().performClick()
+        }
+        rule.onNodeWithTag("song_actions_back").performClick()
+        rule.onNodeWithTag("song_action_remove").performScrollTo().performClick()
         rule.runOnIdle { assertEquals(listOf("favorite", "next", "queue", "playlist", "artist", "album", "remove"), calls) }
         rule.onNodeWithTag("song_actions_sheet").assertExists()
         rule.onNodeWithTag("song_actions_close").performScrollTo().performClick()
@@ -77,6 +86,60 @@ class LibraryDialogsTest {
         rule.onNodeWithTag("song_action_favorite").assertIsNotEnabled()
         rule.onNodeWithTag("song_actions_close").performScrollTo().assertIsNotEnabled()
         rule.runOnIdle { assertEquals(0, calls) }
+    }
+
+    @Test fun songInformationSlidesBothWaysWithinTheSameActionSheet() {
+        rule.setContent {
+            FlareTuneTheme { SongActionsSheet(track, false, false, null, {}, {}, {}, {}, {}, {}, {}) }
+        }
+        val information = rule.onNodeWithTag("song_action_information").performScrollTo()
+        val rootLeft = information.getUnclippedBoundsInRoot().left
+        val sheet = rule.runOnIdle { ShadowDialog.getLatestDialog() as ComponentDialog }
+        val back = rule.onNodeWithTag("song_actions_back")
+        rule.mainClock.autoAdvance = false
+        val enteringLeft = try {
+            information.performClick()
+            rule.mainClock.advanceTimeBy(48)
+            back.getUnclippedBoundsInRoot().left
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        rule.onNodeWithTag("song_action_copy_id").assertExists()
+        val backLeft = back.getUnclippedBoundsInRoot().left
+        assertTrue(enteringLeft > backLeft)
+
+        rule.mainClock.autoAdvance = false
+        val exitPositions = try {
+            back.performClick()
+            buildList {
+                repeat(8) {
+                    rule.mainClock.advanceTimeByFrame()
+                    val exiting = rule.onAllNodesWithTag("song_actions_back", useUnmergedTree = true)
+                    if (exiting.fetchSemanticsNodes().size == 1) add(exiting[0].getUnclippedBoundsInRoot().left)
+                }
+            }
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        assertTrue("Expected the outgoing page at the right of $backLeft, sampled $exitPositions", exitPositions.any { it > backLeft })
+        rule.onNodeWithTag("song_actions_sheet").assertExists()
+        rule.onNodeWithTag("song_action_copy_id").assertDoesNotExist()
+        assertEquals(rootLeft, rule.onNodeWithTag("song_action_information").getUnclippedBoundsInRoot().left)
+        rule.runOnIdle { assertSame(sheet, ShadowDialog.getLatestDialog()) }
+    }
+
+    @Test fun systemBackReturnsFromSongInformationToTheSameActionSheet() {
+        rule.setContent {
+            FlareTuneTheme { SongActionsSheet(track, false, false, null, {}, {}, {}, {}, {}, {}, {}) }
+        }
+        rule.onNodeWithTag("song_action_information").performScrollTo().performClick()
+        rule.onNodeWithTag("song_action_copy_id").assertExists()
+        rule.runOnIdle {
+            (ShadowDialog.getLatestDialog() as ComponentDialog).onBackPressedDispatcher.onBackPressed()
+        }
+        rule.onNodeWithTag("song_actions_sheet").assertExists()
+        rule.onNodeWithTag("song_action_copy_id").assertDoesNotExist()
+        rule.onNodeWithTag("song_action_information").assertExists()
     }
 
     @Test fun playlistFormCountsUnicodeCodePointsAndTrimsSubmittedValues() {
@@ -413,6 +476,7 @@ class LibraryDialogsTest {
                 )
             }
         }
+        rule.onNodeWithTag("song_action_information").performScrollTo().performClick()
         rule.onNodeWithTag("song_action_copy_info").performScrollTo().performClick()
         rule.runOnIdle {
             assertEquals("After the rain - The Slow Hours", clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
@@ -422,6 +486,8 @@ class LibraryDialogsTest {
         rule.runOnIdle {
             assertEquals("After the rain", clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
         }
+        rule.onNodeWithTag("song_action_copy_id").performScrollTo().performClick()
+        rule.runOnIdle { assertEquals("id:a", clipboard?.primaryClip?.getItemAt(0)?.text?.toString()) }
     }
 
     private fun dragMember(from: String, to: String) {

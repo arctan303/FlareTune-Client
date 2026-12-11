@@ -60,15 +60,20 @@ internal class CoilBitmapLoader(
         return future
     }
 
+    private fun defaultCoverOrFailure(cause: Throwable): ListenableFuture<Bitmap> {
+        val fallback = renderDefaultAlbumCoverBitmap(context, targetPx)
+        return if (fallback != null) Futures.immediateFuture(fallback) else Futures.immediateFailedFuture(cause)
+    }
+
     override fun loadBitmap(uri: Uri): ListenableFuture<Bitmap> {
         val coverUrl = uri.toString().trim()
-        if (coverUrl.isEmpty()) {
-            return Futures.immediateFailedFuture(IllegalArgumentException("Cover URI is empty"))
+        if (coverUrl.isEmpty() || coverUrl == DEFAULT_ALBUM_ARTWORK_URI) {
+            return defaultCoverOrFailure(IllegalArgumentException("Cover URI is empty"))
         }
         val loader = imageLoaderProvider()
         if (loader == null) {
             return fallbackLoaderProvider()?.loadBitmap(uri)
-                ?: Futures.immediateFailedFuture(IllegalStateException("ImageLoader is unavailable"))
+                ?: defaultCoverOrFailure(IllegalStateException("ImageLoader is unavailable"))
         }
 
         val cachedKey = findBestCoverMemoryCacheKey(loader, coverUrl, targetPx)
@@ -95,16 +100,33 @@ internal class CoilBitmapLoader(
                         if (safe != null) {
                             future.set(safe)
                         } else {
-                            future.setException(IllegalStateException("Decoded cover could not be converted to software bitmap"))
+                            val fallback = renderDefaultAlbumCoverBitmap(context, targetPx)
+                            if (fallback != null) {
+                                future.set(fallback)
+                            } else {
+                                future.setException(IllegalStateException("Decoded cover could not be converted to software bitmap"))
+                            }
                         }
                     }
-                    is ErrorResult -> future.setException(result.throwable)
+                    is ErrorResult -> {
+                        val fallback = renderDefaultAlbumCoverBitmap(context, targetPx)
+                        if (fallback != null) {
+                            future.set(fallback)
+                        } else {
+                            future.setException(result.throwable)
+                        }
+                    }
                 }
             } catch (t: Throwable) {
                 if (t is CancellationException) {
                     future.cancel(false)
                 } else {
-                    future.setException(t)
+                    val fallback = renderDefaultAlbumCoverBitmap(context, targetPx)
+                    if (fallback != null) {
+                        future.set(fallback)
+                    } else {
+                        future.setException(t)
+                    }
                 }
             }
         }

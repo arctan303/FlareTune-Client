@@ -51,10 +51,10 @@ class SearchHistoryStore(private val storage: HistoryStorage) {
     @Synchronized fun addTerm(identity: HistoryIdentity, term: String): SearchHistorySnapshot {
         val clean = searchTerm(term)
         val old = load(identity)
-        return save(identity, old.copy(terms = (listOf(clean) + old.terms.filterNot { it.equals(clean, true) }).take(10)))
+        return save(identity, old.copy(terms = (listOf(clean) + old.terms.filterNot { sameSearchTerm(it, clean) }).take(10)))
     }
     @Synchronized fun removeTerm(identity: HistoryIdentity, term: String): SearchHistorySnapshot = load(identity).let { old ->
-        save(identity, old.copy(terms = old.terms.filterNot { it.equals(term.trim(), true) }))
+        save(identity, old.copy(terms = old.terms.filterNot { sameSearchTerm(it, term.trim()) }))
     }
     @Synchronized fun clearTerms(identity: HistoryIdentity): SearchHistorySnapshot = save(identity, load(identity).copy(terms = emptyList()))
     @Synchronized fun addEntity(identity: HistoryIdentity, entity: SearchEntity): SearchHistorySnapshot {
@@ -76,7 +76,17 @@ class SearchHistoryStore(private val storage: HistoryStorage) {
         snapshot
     }
     private fun sameEntity(left: SearchEntity, right: SearchEntity): Boolean = sameSearchEntity(left, right)
-    private fun searchTerm(value: String): String = value.trim().also { if (it.isEmpty() || it.length > 200 || it.any { c -> c.code < 32 || c.code == 127 }) localStateFailure() }
+    private fun sameSearchTerm(left: String, right: String): Boolean {
+        val leftId = SongIdSearch.id(left)
+        val rightId = SongIdSearch.id(right)
+        return if (leftId != null || rightId != null) leftId == rightId else left.equals(right, ignoreCase = true)
+    }
+
+    private fun searchTerm(value: String): String = value.trim().also {
+        if (it.isEmpty() || (it.length > 200 && SongIdSearch.id(it) == null) || it.any { c -> c.code < 32 || c.code == 127 }) {
+            localStateFailure()
+        }
+    }
     private fun validateEntity(entity: SearchEntity): SearchEntity = entity.also {
         if (it.type !in setOf("song", "artist") || it.id.isBlank() || it.id.length > (if (it.type == "artist") 300 else 256) ||
             listOf(it.id, it.name, it.artist, it.album).any { field -> field.length > 2000 || field.any { c -> c.code < 32 || c.code == 127 } } ||

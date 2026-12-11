@@ -33,6 +33,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -88,6 +89,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -143,6 +145,18 @@ internal val LocalArtworkConnectionVerified = compositionLocalOf { true }
 internal val LocalColdHomeRevealFinished = compositionLocalOf { true }
 
 @Composable
+internal fun DefaultAlbumCover(
+    modifier: Modifier = Modifier,
+) {
+    Image(
+        painter = painterResource(R.drawable.ic_default_album_cover),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier,
+    )
+}
+
+@Composable
 internal fun SessionArtwork(
     model: Any?,
     contentDescription: String?,
@@ -167,12 +181,21 @@ internal fun SessionArtwork(
         }
     }
     val placeholderColor = if (isFlareDarkTheme()) 0x14FFFFFF else 0x0F000000
-    // Coil draws the placeholder and the transition in the same painter.
-    val request = remember(context, model, animatorsEnabled, placeholderColor) {
+    // Preserve memory-cached frames and placeholderMemoryCacheKey without flashing a blank crossfade.
+    val request = remember(context, model, imageLoader, animatorsEnabled, placeholderColor) {
+        val memoryCache = imageLoader.memoryCache
+        val hasMemoryFrame = coverModel != null && memoryCache != null && (
+            (coverModel.memoryCacheKey != null && memoryCache[coverModel.memoryCacheKey!!] != null) ||
+                (coverModel.placeholderMemoryCacheKey != null && memoryCache[coverModel.placeholderMemoryCacheKey!!] != null)
+            )
         val builder = coverModel?.newBuilder() ?: ImageRequest.Builder(context).data(model)
-        builder.placeholder(ColorDrawable(placeholderColor))
-            .crossfade(if (animatorsEnabled) 260 else 0)
-            .build()
+        if (hasMemoryFrame) {
+            builder.crossfade(0).build()
+        } else {
+            builder.placeholder(ColorDrawable(placeholderColor))
+                .crossfade(if (animatorsEnabled) 180 else 0)
+                .build()
+        }
     }
     key(retryEpoch) {
         AsyncImage(
@@ -808,6 +831,7 @@ private fun ClientAppContent(
                         lyricWorkbenchSong?.recordingVersion == activeSong.recordingVersion
                     NowPlayingScreen(
                         state = state.playback,
+                        showLyricInterludes = state.listeningPreferences.showLyricInterludes,
                         translationEnabled = state.translationEnabled,
                         translationNotice = state.translationNotice,
                         keepScreenOnEnabled = state.keepScreenOnEnabled,
@@ -880,7 +904,6 @@ private fun ClientAppContent(
                         onRemove = actions::removeQueueItem,
                         onMoveIfUnchanged = actions::moveQueueItemIfUnchanged,
                         onReorderOwnershipChanged = { queueReorderOwned = it },
-                        syncedQueueSourceLabel = state.syncedQueueSourceLabel,
                     ) { index ->
                         actions.selectQueueItem(index)
                     }
@@ -1346,13 +1369,16 @@ internal fun Artwork(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val coverUrl = song.coverUrl?.takeIf { it.isNotBlank() }
+    var loadFailed by remember(coverUrl, loader) { mutableStateOf(false) }
     Box(
         modifier.clip(RoundedCornerShape(radius)).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(ClientIcons.Music, null, Modifier.size(placeholderSize), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        val coverUrl = song.coverUrl
-        if (loader != null && !coverUrl.isNullOrBlank()) {
+        if (loader == null || coverUrl == null || loadFailed) {
+            DefaultAlbumCover(Modifier.fillMaxSize())
+        }
+        if (loader != null && coverUrl != null) {
             val rawPx = if (decodeSize.isSpecified) {
                 with(density) { decodeSize.roundToPx().coerceAtLeast(1) }
             } else {
@@ -1370,6 +1396,8 @@ internal fun Artwork(
             SessionArtwork(
                 model = request, imageLoader = loader, contentDescription = null,
                 contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                onSuccess = { loadFailed = false },
+                onError = { loadFailed = true },
             )
         }
     }
@@ -1471,7 +1499,6 @@ internal fun QueuePanel(
     onMove: ((Int, Int) -> Unit)? = null,
     onMoveIfUnchanged: ((Int, Int, List<Song>) -> Boolean)? = null,
     onReorderOwnershipChanged: (Boolean) -> Unit = {},
-    syncedQueueSourceLabel: String? = null,
     select: (Int) -> Unit,
 ) {
     val listeningInteractions = LocalListeningInteractions.current
@@ -1599,10 +1626,6 @@ internal fun QueuePanel(
         val saveableQueueIds = remember(entries.toList()) {
             extractSaveablePlaylistTrackIds(entries.map { it.song })
         }
-        val syncedSourceDisplay = syncedQueueSourceLabel?.let { raw ->
-            val source = raw.ifBlank { stringResource(R.string.ft_checkpoint_other_device) }
-            stringResource(R.string.ft_queue_synced_from, source)
-        }
         FlareSheetHeader(
             title = stringResource(R.string.ft_queue),
             subtitle = pluralStringResource(R.plurals.ft_track_count, entries.size, entries.size),
@@ -1632,18 +1655,6 @@ internal fun QueuePanel(
                 }
             },
         )
-        if (syncedSourceDisplay != null) {
-            Text(
-                text = syncedSourceDisplay,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .padding(start = 20.dp, end = 20.dp, bottom = 8.dp)
-                    .testTag("queue_synced_source"),
-            )
-        }
         if (queueNotice != null) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),

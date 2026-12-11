@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_settings_song_tap">点按歌曲时</string>
+    <string name="ft_settings_song_tap_insert">插播并立即播放</string>
+    <string name="ft_settings_song_tap_replace">从此曲播放当前列表</string>
+    <string name="ft_settings_lyric_interludes">显示歌词间奏指示器</string>
+    <string name="ft_settings_listening_preferences_local">当前使用此设备的偏好</string>
+</resources>

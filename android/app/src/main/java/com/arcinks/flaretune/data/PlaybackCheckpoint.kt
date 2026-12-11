@@ -2,6 +2,7 @@ package com.arcinks.flaretune.data
 
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.PlaybackSnapshot
+import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.UUID
@@ -114,6 +115,9 @@ internal fun buildPlaybackCheckpointPayload(
 internal fun checkpointSyncFingerprint(payload: PlaybackCheckpointPayload): String =
     "${payload.trackId}|${payload.queueIndex}|${payload.queueTrackIds.joinToString(",")}"
 
+internal fun checkpointSelectionFingerprint(trackId: String, songs: List<Song>): String =
+    JSONArray().put(trackId).put(JSONArray(songs.map { it.id })).toString().checkpointDigest()
+
 /**
  * Resolves a remote checkpoint into a playable local queue and target position.
  * Gracefully skips deleted or source-unavailable tracks; returns null if nothing is playable.
@@ -160,7 +164,7 @@ internal fun resolveCheckpointResumePlan(
     val targetIndex = if (exactTarget >= 0) {
         exactTarget
     } else {
-        playableIndexed.indexOfFirst { it.first >= detail.queueIndex }.takeIf { it >= 0 } ?: 0
+        playableIndexed.indexOfFirst { it.first >= detail.queueIndex }.takeIf { it >= 0 } ?: playableIndexed.lastIndex
     }
     val targetReplaced = exactTarget < 0
     val targetSong = songs[targetIndex]
@@ -180,16 +184,29 @@ internal fun resolveCheckpointResumePlan(
     )
 }
 
+data class AppliedPlaybackCheckpoint(
+    val revision: Long,
+    val fingerprint: String? = null,
+    val locallyClaimed: Boolean = false,
+) {
+    internal fun canRetry(remoteRevision: Long): Boolean =
+        remoteRevision > revision || remoteRevision == revision && !locallyClaimed
+}
+
+private fun AppliedPlaybackCheckpoint.replaces(previous: AppliedPlaybackCheckpoint?): Boolean =
+    revision > 0 && this != previous &&
+        (previous == null || previous.canRetry(revision))
+
 interface PlaybackCheckpointStore {
     fun deviceId(): String
     fun deviceLabel(): String
-    fun readAppliedRevision(identity: HistoryIdentity): Long
-    fun writeAppliedRevision(identity: HistoryIdentity, revision: Long)
+    fun readAppliedCheckpoint(identity: HistoryIdentity): AppliedPlaybackCheckpoint?
+    fun writeAppliedCheckpoint(identity: HistoryIdentity, checkpoint: AppliedPlaybackCheckpoint)
     fun clearAccount(identity: HistoryIdentity)
 }
 
 /**
- * Per-account isolated store for cross-device playback checkpoint applied-revision state,
+ * Per-account isolated store for restored and locally claimed cross-device playback checkpoints,
  * plus a stable account-agnostic device ID.
  */
 class JsonPlaybackCheckpointStore(
@@ -217,25 +234,31 @@ class JsonPlaybackCheckpointStore(
     override fun deviceLabel(): String =
         sanitizeCheckpointDeviceText(deviceLabelProvider(), MAX_CHECKPOINT_DEVICE_LABEL_LENGTH).ifBlank { "Android" }
 
-    override fun readAppliedRevision(identity: HistoryIdentity): Long = synchronized(lock) {
-        val raw = runCatching { storage.read(accountKey(identity)) }.getOrNull() ?: return@synchronized 0L
+    override fun readAppliedCheckpoint(identity: HistoryIdentity): AppliedPlaybackCheckpoint? = synchronized(lock) {
+        val raw = runCatching { storage.read(accountKey(identity)) }.getOrNull() ?: return@synchronized null
         runCatching {
             val doc = JSONObject(raw)
-            if (doc.optInt("version", -1) != 1) return@runCatching 0L
-            val applied = if (doc.has("appliedRevision")) doc.optLong("appliedRevision", 0L)
-            else doc.optLong("dismissedRevision", 0L)
-            applied.coerceAtLeast(0L)
-        }.getOrDefault(0L)
+            if (doc.optInt("version", -1) != 1) return@runCatching null
+            val applied = doc.optLong("appliedRevision", 0L)
+            val dismissed = doc.optLong("dismissedRevision", 0L)
+            val revision = maxOf(applied, dismissed)
+            if (revision <= 0L) return@runCatching null
+            AppliedPlaybackCheckpoint(
+                revision = revision,
+                fingerprint = (doc.opt("fingerprint") as? String)?.takeIf { it.length == 64 },
+                locallyClaimed = dismissed >= revision || doc.optBoolean("locallyClaimed"),
+            )
+        }.getOrNull()
     }
 
-    override fun writeAppliedRevision(identity: HistoryIdentity, revision: Long) {
-        if (revision <= 0L) return
+    override fun writeAppliedCheckpoint(identity: HistoryIdentity, checkpoint: AppliedPlaybackCheckpoint) {
         synchronized(lock) {
-            val current = readAppliedRevision(identity)
-            if (revision <= current) return
+            if (!checkpoint.replaces(readAppliedCheckpoint(identity))) return
             val payload = JSONObject()
                 .put("version", 1)
-                .put("appliedRevision", revision)
+                .put("appliedRevision", checkpoint.revision)
+                .put("fingerprint", checkpoint.fingerprint)
+                .put("locallyClaimed", checkpoint.locallyClaimed)
                 .toString()
             runCatching { storage.write(accountKey(identity), payload) }
         }
@@ -250,29 +273,31 @@ class JsonPlaybackCheckpointStore(
     private fun accountKey(identity: HistoryIdentity): String {
         val normalized = identity.normalized()
         val payload = "FlareTune.Checkpoint.v1|${normalized.origin.length}:${normalized.origin}|${normalized.accountId.length}:${normalized.accountId}"
-        val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
-        return "checkpoint_v1_" + digest.joinToString("") { "%02x".format(it.toInt() and 255) }
+        return "checkpoint_v1_" + payload.checkpointDigest()
     }
 }
+
+private fun String.checkpointDigest(): String =
+    MessageDigest.getInstance("SHA-256").digest(toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it.toInt() and 255) }
 
 class InMemoryPlaybackCheckpointStore(
     private val fixedDeviceId: String = "android-test-device",
     private val fixedDeviceLabel: String = "Android",
 ) : PlaybackCheckpointStore {
-    private val applied = mutableMapOf<HistoryIdentity, Long>()
+    private val applied = mutableMapOf<HistoryIdentity, AppliedPlaybackCheckpoint>()
 
     override fun deviceId(): String = fixedDeviceId
     override fun deviceLabel(): String = fixedDeviceLabel
 
-    override fun readAppliedRevision(identity: HistoryIdentity): Long = synchronized(applied) {
-        applied[identity.normalized()] ?: 0L
+    override fun readAppliedCheckpoint(identity: HistoryIdentity): AppliedPlaybackCheckpoint? = synchronized(applied) {
+        applied[identity.normalized()]
     }
 
-    override fun writeAppliedRevision(identity: HistoryIdentity, revision: Long) {
+    override fun writeAppliedCheckpoint(identity: HistoryIdentity, checkpoint: AppliedPlaybackCheckpoint) {
         synchronized(applied) {
             val key = identity.normalized()
-            val prev = applied[key] ?: 0L
-            if (revision > prev) applied[key] = revision
+            if (checkpoint.replaces(applied[key])) applied[key] = checkpoint
         }
     }
 

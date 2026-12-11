@@ -4,6 +4,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
 import android.os.SystemClock
+import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import com.arcinks.flaretune.data.BluetoothLyricsMode
@@ -31,10 +32,14 @@ internal fun isBluetoothAudioOutputDeviceType(
     sdkInt: Int = Build.VERSION.SDK_INT,
 ): Boolean =
     type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-        (sdkInt >= Build.VERSION_CODES.P && type == AudioDeviceInfo.TYPE_HEARING_AID) ||
-        (sdkInt >= Build.VERSION_CODES.S &&
+        (isSdkAtLeast(Build.VERSION_CODES.P, sdkInt) && type == AudioDeviceInfo.TYPE_HEARING_AID) ||
+        (isSdkAtLeast(Build.VERSION_CODES.S, sdkInt) &&
             (type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLE_SPEAKER)) ||
-        (sdkInt >= Build.VERSION_CODES.TIRAMISU && type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
+        (isSdkAtLeast(Build.VERSION_CODES.TIRAMISU, sdkInt) && type == AudioDeviceInfo.TYPE_BLE_BROADCAST)
+
+// The injected SDK lets tests exercise platform thresholds for these inlined device type IDs.
+@ChecksSdkIntAtLeast(parameter = 0)
+private fun isSdkAtLeast(requiredSdk: Int, sdkInt: Int): Boolean = sdkInt >= requiredSdk
 
 internal fun hasBluetoothAudioOutput(
     deviceTypes: Iterable<Int>,

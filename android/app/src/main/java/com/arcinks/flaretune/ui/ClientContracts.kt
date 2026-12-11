@@ -13,6 +13,8 @@ import com.arcinks.flaretune.data.AppUpdateRelease
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.data.BluetoothLyricsMode
+import com.arcinks.flaretune.data.ListeningPreferences
+import com.arcinks.flaretune.data.ListeningPreferenceChange
 import com.arcinks.flaretune.data.PlayedCollectionType
 import com.arcinks.flaretune.data.SearchEntity
 import com.arcinks.flaretune.data.SavedAccountSummary
@@ -220,6 +222,10 @@ data class ClientUiState(
     val appUpdate: AppUpdateState = AppUpdateState(),
     val offline: OfflineLibraryState = OfflineLibraryState(),
     val audioSettings: AudioPlaybackSettings = AudioPlaybackSettings(),
+    val listeningPreferences: ListeningPreferences = ListeningPreferences(),
+    val listeningPreferencesBusy: Boolean = false,
+    val listeningPreferencesLocal: Boolean = false,
+    val listeningPreferencesNotice: ClientNotice? = null,
     val downloadPrompt: DownloadPrompt? = null,
     val offlineNotice: ClientNotice? = null,
     val audioSettingsNotice: ClientNotice? = null,
@@ -364,6 +370,7 @@ interface ClientActions {
     fun clearAudioCache() {}
     fun clearRetainedDownloads(storageKey: String) {}
     fun setAudioSettings(settings: AudioPlaybackSettings) {}
+    fun setListeningPreference(change: ListeningPreferenceChange) {}
     fun exportCrashLogs() {}
     fun setIncludePrereleaseUpdates(enabled: Boolean) {}
     fun checkForAppUpdate() {}
@@ -430,6 +437,7 @@ interface ClientActions {
     fun addFavorites(songs: List<Song>) {}
     fun playSongs(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {}
     fun playSingleAsNext(song: Song, fromSearch: Boolean = false) {}
+    fun playFromDiscovery(song: Song, songs: List<Song>, fromSearch: Boolean = false) = playSingleAsNext(song, fromSearch)
     fun setSecondaryOverlayActive(active: Boolean) {}
     fun dismissPlaybackFeedback(eventId: Long) {}
     fun dismissLibraryRefreshFeedback(eventId: Long) {}

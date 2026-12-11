@@ -393,4 +393,5 @@
     <string name="ft_artist_merge_local">로컬 라이브러리</string>
     <string name="ft_artist_merge_link_with">%1$s을(를) %2$s와(과) 병합하시겠습니까?</string>
     <string name="ft_artist_merge_unlink_from">%1$s을(를) %2$s에서 분리하시겠습니까?</string>
+    <string name="ft_download_progress">%2$d곡 중 %1$d곡 완료</string>
 </resources>

@@ -110,6 +110,7 @@ class ClientApplication : Application() {
     val discoveryCache by lazy { com.arcinks.flaretune.data.DiscoveryCache(listeningLocalStorage) }
     val playEvents by lazy { com.arcinks.flaretune.data.PlayEventRepository(com.arcinks.flaretune.data.JsonPlayEventStore(listeningLocalStorage), scope) }
     val playlistPreferences by lazy { com.arcinks.flaretune.data.JsonPlaylistPreferencesStore(listeningLocalStorage) }
+    val listeningPreferences by lazy { com.arcinks.flaretune.data.JsonListeningPreferencesStore(listeningLocalStorage) }
     val historyExtras by lazy { com.arcinks.flaretune.data.ListeningHistoryExtrasRepository(com.arcinks.flaretune.data.JsonListeningHistoryExtrasStore(listeningLocalStorage), scope) }
     val playbackCheckpointStore by lazy { com.arcinks.flaretune.data.JsonPlaybackCheckpointStore(listeningLocalStorage) }
     val appUpdater by lazy {

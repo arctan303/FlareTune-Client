@@ -412,6 +412,28 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         )
     }
 
+    override fun getListeningPreferences(): ListeningPreferences? = try {
+        val data = envelopeData(request("/api/account/listening-preferences"))
+        readListeningPreferences(data.optJSONObject("preferences") ?: invalidResponse())
+    } catch (error: ApiFailure) {
+        if (error.httpStatus == 404) null else throw error
+    }
+
+    override fun saveListeningPreference(change: ListeningPreferenceChange): Boolean {
+        val (field, value) = when (change) {
+            is ListeningPreferenceChange.SongClick -> "songClickAction" to change.value.wireValue
+            is ListeningPreferenceChange.LyricInterludes -> "showLyricInterludes" to change.value
+        }
+        return try {
+            val body = JSONObject().put(field, value)
+            val data = envelopeData(mutation(address.endpoint("/api/account/listening-preferences"), "PATCH", body))
+            if (data.opt(field) != value) invalidResponse()
+            true
+        } catch (error: ApiFailure) {
+            if (error.httpStatus == 404) false else throw error
+        }
+    }
+
     override fun getPlaybackCheckpoint(): PlaybackCheckpointDetail? {
         val data = try {
             envelopeData(request("/api/account/playback-checkpoint"))

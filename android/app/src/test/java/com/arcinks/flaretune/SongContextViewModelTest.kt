@@ -108,6 +108,30 @@ class SongContextViewModelTest {
         } finally { f.close() }
     }
 
+    @Test fun globalRefreshAppliesAccountListeningPreferencesToDiscoveryWithoutChangingTheQueueOnRead() = runTest {
+        val f = fixture()
+        try {
+            advanceUntilIdle()
+            assertEquals(ListeningPreferences(), f.model.state.value.listeningPreferences)
+            val first = f.api.fresh
+            val selected = first.copy(id = "yt:otherabcdef")
+            val list = listOf(first, selected)
+            f.model.playFromDiscovery(selected, list)
+            advanceUntilIdle()
+            assertEquals(listOf(selected.id), f.player.state.value.queue.map { it.id })
+
+            f.api.remoteListeningPreferences = ListeningPreferences(SongClickAction.REPLACE, false)
+            f.model.refresh()
+            advanceUntilIdle()
+            assertEquals(f.api.remoteListeningPreferences, f.model.state.value.listeningPreferences)
+            assertEquals(listOf(selected.id), f.player.state.value.queue.map { it.id })
+            f.model.playFromDiscovery(selected, list)
+            advanceUntilIdle()
+            assertEquals(list.map { it.id }, f.player.state.value.queue.map { it.id })
+            assertEquals(selected.id, f.player.state.value.current?.id)
+        } finally { f.close() }
+    }
+
     private fun TestScope.fixture(history: PlaybackHistoryRepository? = null, queue: PlaybackQueueRepository? = null): ContextFixture {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
@@ -128,6 +152,8 @@ class SongContextViewModelTest {
             listOf(SongArtist("yt:artist:UCbritney", "Britney Spears")), "yt:artist:UCbritney", albumId)
     }
     private class ContextApi : AccountApi {
+        var remoteListeningPreferences = ListeningPreferences()
+        override fun getListeningPreferences() = remoteListeningPreferences
         val selected = contextSong("yt:album:MPREb_selected", "Selected edition")
         val fresh = contextSong("yt:album:MPREb_original", "Original edition").copy(
             audioUrl = "https://music.example/media/renewed", coverUrl = "https://music.example/media/original-cover")

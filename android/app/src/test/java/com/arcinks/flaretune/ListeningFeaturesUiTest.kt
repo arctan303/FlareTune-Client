@@ -354,7 +354,7 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("action_feedback_toast").assertExists()
     }
 
-    @Test fun fullscreenLyricManagementRefreshesConfirmsReplacementAndOpensExistingTiming() {
+    @Test fun fullscreenLyricToolsUseOneSheetForRefreshReplacementAndExistingTiming() {
         render(
             initial = fixture(MainDestination.SEARCH).copy(query = "first"),
             initialLyrics = LyricState(
@@ -363,30 +363,37 @@ class ListeningFeaturesUiTest {
             ),
         )
         rule.onNodeWithTag("song_more_first").performClick()
-        rule.onNodeWithTag("song_action_manage_lyrics").assertDoesNotExist()
+        rule.onNodeWithTag("song_action_lyric_tools").assertDoesNotExist()
         rule.onNodeWithTag("song_action_enqueue").performClick()
         rule.onNodeWithTag("mini_player").performClick()
 
-        fun openManagement() {
+        fun openLyricTools() {
             rule.onNodeWithTag("player_more").performClick()
-            rule.onNodeWithTag("song_action_manage_lyrics").performScrollTo().performClick()
+            rule.onNodeWithTag("song_action_lyric_tools").performScrollTo().performClick()
+            rule.onNodeWithTag("song_actions_sheet").assertExists()
+            rule.onNodeWithTag("song_action_manage_lyrics").assertDoesNotExist()
         }
 
-        openManagement()
+        openLyricTools()
         rule.onNodeWithTag("lyric_management_timeline").assertIsNotEnabled()
+        rule.onNodeWithTag("song_actions_back").performClick()
+        rule.onNodeWithTag("song_action_lyric_tools").assertIsDisplayed().performClick()
         rule.onNodeWithTag("lyric_management_refresh").performClick()
         rule.runOnIdle { assertEquals(listOf("refresh:first"), controller.lyricActions) }
 
-        openManagement()
+        openLyricTools()
         rule.onNodeWithTag("lyric_management_rescrape").performClick()
+        rule.onNodeWithTag("song_actions_back").performClick()
+        rule.onNodeWithTag("lyric_management_confirm").assertDoesNotExist()
         rule.runOnIdle { assertEquals(listOf("refresh:first"), controller.lyricActions) }
-        rule.onNodeWithTag("lyric_management_confirm").performClick()
+        rule.onNodeWithTag("lyric_management_rescrape").performClick()
+        rule.onNodeWithTag("lyric_management_confirm").performScrollTo().performClick()
         rule.runOnIdle {
             assertEquals(listOf("refresh:first", "rescrape:first"), controller.lyricActions)
             assertTrue(controller.state.value.playback.playing)
         }
 
-        openManagement()
+        openLyricTools()
         rule.onNodeWithTag("lyric_management_timeline").assertIsEnabled().performClick()
         rule.onNodeWithTag("lyric_timeline_slider").assertExists()
         rule.runOnIdle { assertEquals("timing:first", controller.lyricActions.last()) }
@@ -396,8 +403,8 @@ class ListeningFeaturesUiTest {
         render(fixture())
         rule.onNodeWithTag("mini_player").performClick()
         rule.onNodeWithTag("player_more").performClick()
-        rule.onNodeWithTag("song_action_manage_lyrics").performScrollTo().performClick()
-        rule.onNodeWithTag("lyric_management_search").performScrollTo().performClick()
+        rule.onNodeWithTag("song_action_lyric_tools").performScrollTo().performClick()
+        rule.onNodeWithTag("lyric_management_workbench").performScrollTo().performClick()
         rule.onNodeWithTag("lyric_workbench_page").assertIsDisplayed()
         rule.onNodeWithTag("lyric_workbench_title").performTextReplacement("踊り子")
         rule.onNodeWithTag("lyric_workbench_artist").performTextReplacement("Vaundy")

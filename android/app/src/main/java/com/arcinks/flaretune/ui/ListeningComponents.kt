@@ -499,6 +499,7 @@ internal fun FlareModalSheet(
     sheetGesturesEnabled: Boolean = true,
     dismissHandle: FlareSheetDismissHandle? = null,
     blockDismiss: Boolean = false,
+    onNavigateBack: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -541,15 +542,17 @@ internal fun FlareModalSheet(
         onDismissRequest = { if (!dismissing) latestOnDismiss() },
         sheetState = sheetState,
         sheetGesturesEnabled = sheetGesturesEnabled,
-        properties = if (blockDismiss) {
-            ModalBottomSheetProperties(shouldDismissOnBackPress = false, shouldDismissOnClickOutside = false)
-        } else ModalBottomSheetDefaults.properties,
+        properties = ModalBottomSheetProperties(
+            shouldDismissOnBackPress = !blockDismiss && onNavigateBack == null,
+            shouldDismissOnClickOutside = !blockDismiss,
+        ),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 2.dp,
         modifier = modifier,
     ) {
         CompositionLocalProvider(LocalFlareSheetDismiss provides animatedDismiss) {
+            BackHandler(enabled = onNavigateBack != null) { if (!blockDismiss) onNavigateBack?.invoke() }
             content()
         }
     }

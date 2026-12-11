@@ -1,18 +1,24 @@
 package com.arcinks.flaretune.offline
 
+import android.app.Notification
+import android.app.NotificationManager
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
 import android.content.ComponentName
+import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.NetworkInfo
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import com.arcinks.flaretune.ClientApplication
+import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.AccountApi
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.ApiFailure
@@ -82,6 +88,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -1361,6 +1368,146 @@ class OfflineMediaTest {
                 repo.setUiVisible(false)
                 repo.detach()
             }
+        }
+    }
+
+    @Config(sdk = [35])
+    @Test fun foregroundBatchRunsTwoDistinctTransfersAfterLeavingTheActivityAndRemovesItsNotification() = runBlocking<Unit> {
+        setNetwork(NetworkCapabilities.TRANSPORT_WIFI)
+        val app = RuntimeEnvironment.getApplication() as ClientApplication
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val repo = app.offlineMedia
+        val catalog = mutableListOf<Song>()
+        withMediaHost(TestApi(catalog)) { host, owner ->
+            val tracks = (1..3).map { number ->
+                song("batch-$number").copy(audioUrl = host.url("/media/$number.mp3").toString())
+            }
+            catalog += tracks
+            val store = store(owner)
+            store.write(OfflineIndex(downloads = tracks.associate { it.id to DownloadRecord(it,
+                status = OfflineDownloadStatus.PAUSED, lyricsStatus = OfflineLyricsStatus.COMPLETE) }))
+            val firstTwo = CountDownLatch(1)
+            val third = CountDownLatch(1)
+            host.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val allowed = if (request.path == "/media/3.mp3") third else firstTwo
+                    if (!allowed.await(10, TimeUnit.SECONDS)) return MockResponse().setResponseCode(503)
+                    return MockResponse().setBody("SONG").setHeader("ETag", requireNotNull(tracks.first().recordingVersion))
+                }
+            }
+            val service = Robolectric.buildService(OfflineDownloadService::class.java).create()
+            try {
+                repo.attach(owner)
+                repo.setUiVisible(true)
+                repo.enqueueDownloads(tracks.take(2), connection = owner)
+                val start = requireNotNull(shadowOf(app).nextStartedService)
+                val running = service.get()
+                running.onStartCommand(start, 0, 1)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC, running.foregroundServiceType)
+                val initial = requireNotNull(shadowOf(running).lastForegroundNotification)
+                assertEquals(listOf(app.getString(R.string.ft_pause), app.getString(R.string.ft_cancel)),
+                    initial.actions.map { it.title.toString() })
+                assertEquals(Notification.VISIBILITY_PRIVATE, initial.visibility)
+                val scheduler = app.getSystemService(JobScheduler::class.java)
+                scheduler.cancelAll()
+                repo.enqueueDownloads(listOf(tracks.last()), connection = owner)
+                assertTrue("A durable JobScheduler wakeup remains available if the foreground process is reclaimed",
+                    scheduler.allPendingJobs.any { it.service.className == OfflineDownloadJobService::class.java.name })
+                repo.setUiVisible(false)
+
+                assertEquals(setOf("/media/1.mp3", "/media/2.mp3"), setOf(host.nextRequest().path, host.nextRequest().path))
+                assertNull("The third request must wait for a free audio worker", host.takeRequest(250, TimeUnit.MILLISECONDS))
+                firstTwo.countDown()
+                assertEquals("/media/3.mp3", host.nextRequest().path)
+                withTimeout(5_000) { repo.downloadProgress.first { it?.completed == 2 && it.total == 3 } }
+                shadowOf(Looper.getMainLooper()).idle()
+                val posted = app.getSystemService(NotificationManager::class.java).activeNotifications.single().notification
+                assertEquals(2, posted.extras.getInt(Notification.EXTRA_PROGRESS))
+                assertEquals(3, posted.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
+                assertFalse(posted.extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE))
+                third.countDown()
+                withTimeout(5_000) { repo.downloadProgress.first { it == null } }
+                val lateCancel = shadowOf(initial.actions.last().actionIntent).savedIntent
+                running.onStartCommand(lateCancel, 0, 2)
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(app.getSystemService(NotificationManager::class.java).activeNotifications.isEmpty())
+                assertEquals(2, shadowOf(running).stopSelfResultId)
+                assertEquals(3, host.requestCount)
+                assertTrue(store.read().downloads.values.all { it.status == OfflineDownloadStatus.COMPLETE })
+            } finally {
+                firstTwo.countDown()
+                third.countDown()
+                service.destroy()
+                repo.setUiVisible(false)
+                repo.detach()
+            }
+        }
+    }
+
+    @Test fun batchControlsPreservePausedPartialsAndCannotCancelAnotherAccountsDownload() = runBlocking<Unit> {
+        setNetwork(NetworkCapabilities.TRANSPORT_WIFI)
+        val track = song("shared-id")
+        val completed = song("complete")
+        // A source rollback can make a replacement and the retained recording share their media key.
+        val previous = track
+        val unblock = CountDownLatch(1)
+        val api = object : AccountApi by TestApi(listOf(track)) {
+            override fun song(id: String): Song {
+                unblock.await(10, TimeUnit.SECONDS)
+                return track
+            }
+        }
+        val first = connection("batch-first", api)
+        val second = connection("batch-second", api)
+        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
+        val firstStore = store(first)
+        val record = DownloadRecord(track, OfflineDownloadStatus.PAUSED, OfflineLyricsStatus.COMPLETE,
+            previousSong = previous, previousBytes = 4)
+        val partial = firstStore.partial(requireNotNull(OfflineMediaRepository.mediaKey(track)), record.intentId)
+        val previousFile = firstStore.complete(requireNotNull(OfflineMediaRepository.mediaKey(previous)))
+        val completedFile = firstStore.complete(requireNotNull(OfflineMediaRepository.mediaKey(completed)))
+        partial.parentFile?.mkdirs()
+        partial.writeText("SO")
+        previousFile.writeText("OLD!")
+        completedFile.writeText("DONE")
+        firstStore.write(OfflineIndex(downloads = mapOf(track.id to record, completed.id to DownloadRecord(completed,
+            OfflineDownloadStatus.COMPLETE, OfflineLyricsStatus.COMPLETE, completedBytes = 4))))
+        try {
+            repo.attach(first)
+            repo.setUiVisible(true)
+            repo.enqueueDownloads(listOf(track), connection = first)
+            val firstToken = requireNotNull(repo.downloadProgress.value).token
+            assertTrue(repo.activateForegroundDownloads(firstToken))
+            repo.controlForegroundDownloads(firstToken, cancel = false)
+            assertEquals(OfflineDownloadStatus.PAUSED, firstStore.read().downloads.getValue(track.id).status)
+            assertEquals("SO", partial.readText())
+            assertNull(repo.downloadProgress.value)
+
+            repo.enqueueDownloads(listOf(track), connection = first)
+            val secondToken = requireNotNull(repo.downloadProgress.value).token
+            assertNotEquals(firstToken, secondToken)
+            assertTrue(repo.activateForegroundDownloads(secondToken))
+            repo.controlForegroundDownloads(firstToken, cancel = true)
+            assertEquals("SO", partial.readText())
+            repo.controlForegroundDownloads(secondToken, cancel = true)
+            assertFalse(partial.exists())
+            assertEquals(previous.recordingVersion, firstStore.read().downloads.getValue(track.id).song.recordingVersion)
+            assertEquals("OLD!", previousFile.readText())
+            assertEquals("DONE", completedFile.readText())
+
+            repo.attach(second)
+            repo.enqueueDownloads(listOf(track), connection = second)
+            val currentToken = requireNotNull(repo.downloadProgress.value).token
+            assertTrue(repo.activateForegroundDownloads(currentToken))
+            repo.controlForegroundDownloads(secondToken, cancel = true)
+            assertTrue(store(second).read().downloads.getValue(track.id).status.runnable)
+            assertEquals(currentToken, repo.downloadProgress.value?.token)
+        } finally {
+            repo.detach()
+            unblock.countDown()
+            first.network.retire()
+            second.network.retire()
         }
     }
 

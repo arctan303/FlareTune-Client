@@ -274,7 +274,7 @@ internal const val EXTRA_ORIGINAL_ARTIST = "original_artist"
 internal fun Song.item(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(audioUrl)
     .setCustomCacheKey(OfflineMediaRepository.playbackMediaKey(this))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
-        .setArtworkUri(coverUrl?.let(Uri::parse))
+        .setArtworkUri(Uri.parse(coverUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_ALBUM_ARTWORK_URI))
         .setExtras(Bundle().apply {
             putString(EXTRA_ORIGINAL_TITLE, title)
             putString(EXTRA_ORIGINAL_ARTIST, artist)
@@ -307,7 +307,7 @@ internal fun MediaItem.song(): Song {
         album = mediaMetadata.albumTitle?.toString() ?: "",
         durationSeconds = extras?.getDouble("duration_seconds") ?: 0.0,
         audioUrl = extras?.getString("audio_url") ?: "",
-        coverUrl = mediaMetadata.artworkUri?.toString(),
+        coverUrl = mediaMetadata.artworkUri?.toString()?.takeUnless { it == DEFAULT_ALBUM_ARTWORK_URI },
         language = extras?.getString("language"),
         source = links.source,
         artists = links.artists,

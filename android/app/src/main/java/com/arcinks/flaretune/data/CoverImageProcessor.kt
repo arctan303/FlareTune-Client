@@ -5,11 +5,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
-import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import androidx.exifinterface.media.ExifInterface
 import java.io.ByteArrayOutputStream
-import java.io.File
 
 fun interface CoverImageProcessor {
     /** Transient picker URI in, metadata-free 1024 square WebP out. Never persists the URI. */
@@ -83,15 +82,10 @@ class AndroidCoverImageProcessor(private val context: Context) : CoverImageProce
         } finally { bitmaps.forEach { if (!it.isRecycled) it.recycle() } }
     }
 
-    @Suppress("DEPRECATION")
     private fun orient(bitmap: Bitmap, bytes: ByteArray): Bitmap {
-        // API23 has only the filename constructor. The private temporary is always removed.
-        val temporary = File.createTempFile("cover-", ".image", context.cacheDir)
         val orientation = try {
-            temporary.writeBytes(bytes)
-            ExifInterface(temporary.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            ExifInterface(bytes.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
         } catch (_: Exception) { ExifInterface.ORIENTATION_NORMAL }
-        finally { temporary.delete() }
         val matrix = Matrix()
         when (orientation) {
             ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)

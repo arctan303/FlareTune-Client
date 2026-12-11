@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -116,7 +117,10 @@ internal fun WideMiniPlayerArtwork(
             .background(Color(0xFF343740)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(ClientIcons.Music, contentDescription = null, modifier = Modifier.size(26.dp), tint = Color.White.copy(alpha = 0.72f))
+        var loadFailed by remember(coverUrl, loader) { mutableStateOf(false) }
+        if (loader == null || coverUrl.isNullOrBlank() || loadFailed) {
+            DefaultAlbumCover(Modifier.fillMaxSize())
+        }
         if (loader != null && !coverUrl.isNullOrBlank()) {
             val allowHardwareForLoad = remember(coverUrl) { cachedTone != null }
             val request = remember(context, coverUrl, targetPx, loader, allowHardwareForLoad) {
@@ -130,6 +134,7 @@ internal fun WideMiniPlayerArtwork(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
                 onSuccess = { result ->
+                    loadFailed = false
                     if (!toneKnown) {
                         val bitmap = (result.result.drawable as? BitmapDrawable)?.bitmap
                         scope.launch {
@@ -140,7 +145,10 @@ internal fun WideMiniPlayerArtwork(
                         }
                     }
                 },
-                onError = { if (!toneKnown) reportTone(coverUrl, null) },
+                onError = {
+                    loadFailed = true
+                    if (!toneKnown) reportTone(coverUrl, null)
+                },
             )
         }
     }

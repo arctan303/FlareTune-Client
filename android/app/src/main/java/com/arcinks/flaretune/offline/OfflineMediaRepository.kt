@@ -20,6 +20,7 @@ import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.DiagnosticEvents
 import com.arcinks.flaretune.data.DiagnosticOperation
+import com.arcinks.flaretune.data.DiagnosticResult
 import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.data.HistoryIdentity
 import com.arcinks.flaretune.data.LyricRequestLane
@@ -63,7 +64,7 @@ import java.util.UUID
 
 /** Owns one offline catalog binding. Caches and downloads stay partitioned on disk. */
 @OptIn(UnstableApi::class)
-class OfflineMediaRepository(context: Context) {
+class OfflineMediaRepository(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val changes = Channel<Unit>(Channel.CONFLATED)
     private val lock = Any()
@@ -127,6 +128,8 @@ class OfflineMediaRepository(context: Context) {
     val networkAvailable = mutableNetworkAvailable.asStateFlow()
     private val mutableState = MutableStateFlow(emptyState())
     val state = mutableState.asStateFlow()
+    private val mutableDownloadProgress = MutableStateFlow<OfflineDownloadProgress?>(null)
+    internal val downloadProgress = mutableDownloadProgress.asStateFlow()
     private var binding: Binding? = null
     private val ownerEpochs = mutableMapOf<String, Long>()
     private var publishedBinding: Binding? = null
@@ -156,6 +159,7 @@ class OfflineMediaRepository(context: Context) {
 
     private class Binding(val connection: ActiveConnection, val owner: String, val store: OfflineStore, var index: OfflineIndex? = null) {
         val retries = mutableMapOf<String, Any>()
+        var foregroundDownloads: ForegroundDownloads? = null
         val browsingStore = OfflineBrowsingStore(store.directory, connection.network.address)
         var browsing: OfflineBrowsingSnapshot? = null
         var playlistWriteRevision = 0L
@@ -165,6 +169,11 @@ class OfflineMediaRepository(context: Context) {
         var playlistSyncOnlyChanged = false
         var playlistSyncObservedRevision: Long? = null
         var audioVersionSync: Deferred<LibrarySyncResult>? = null
+    }
+
+    private class ForegroundDownloads(val token: String = UUID.randomUUID().toString()) {
+        val songs = mutableSetOf<String>()
+        var running = false
     }
 
     private data class ObservedAudio(val revision: Long, val song: Song)
@@ -197,6 +206,7 @@ class OfflineMediaRepository(context: Context) {
             binding = next
             onlineObserver = scope.launch {
                 connection.network.onlineVerified.collect {
+                    synchronized(lock) { updateDownloadProgress(next) }
                     invalidate()
                     if (it) kickWorker()
                 }
@@ -216,7 +226,9 @@ class OfflineMediaRepository(context: Context) {
     fun revoke(identity: HistoryIdentity) {
         synchronized(lock) {
             val owner = identityKey(identity)
-            if (revoked.add(owner)) settings.edit().putStringSet("revoked_owners", revoked.toSet()).commit()
+            if (revoked.add(owner) && !settings.edit().putStringSet("revoked_owners", revoked.toSet()).commit()) {
+                DiagnosticEvents.record(DiagnosticOperation.LOCAL, DiagnosticResult.STORAGE)
+            }
             if (binding?.owner == owner) clearBinding()
             lyricsCache.clearAccount(identity)
         }
@@ -234,6 +246,7 @@ class OfflineMediaRepository(context: Context) {
     private fun clearBinding() {
         binding?.playlistSync?.cancel()
         binding?.audioVersionSync?.cancel()
+        binding?.foregroundDownloads = null
         binding = null
         publishedBinding = null
         worker?.cancel()
@@ -242,6 +255,7 @@ class OfflineMediaRepository(context: Context) {
         backgroundWorker = null
         onlineObserver?.cancel()
         onlineObserver = null
+        mutableDownloadProgress.value = null
         mutableState.value = emptyState()
     }
 
@@ -979,6 +993,7 @@ class OfflineMediaRepository(context: Context) {
             }
             index.copy(downloads = records)
         }
+        startForegroundDownloads(active)
         kickWorker()
         scheduleBackgroundIfNeeded()
     }
@@ -1016,6 +1031,7 @@ class OfflineMediaRepository(context: Context) {
                     val next = revised.downloads[songId] ?: current
                     revised.copy(downloads = revised.downloads + (songId to resume(asAvailable(active, next), allowMobileOnce)))
                 }) {
+                    startForegroundDownloads(active)
                     kickWorker()
                     scheduleBackgroundIfNeeded()
                 }
@@ -1030,7 +1046,11 @@ class OfflineMediaRepository(context: Context) {
         else record.copy(status = OfflineDownloadStatus.QUEUED, completedBytes = 0)
 
     private fun resume(record: DownloadRecord, mobile: Boolean) = record.copy(
-        status = if (record.status == OfflineDownloadStatus.COMPLETE && record.completedBytes > 0) record.status else OfflineDownloadStatus.QUEUED,
+        status = when {
+            record.status == OfflineDownloadStatus.DOWNLOADING -> record.status
+            record.status == OfflineDownloadStatus.COMPLETE && record.completedBytes > 0 -> record.status
+            else -> OfflineDownloadStatus.QUEUED
+        },
         lyricsStatus = if (record.lyricsStatus in LYRIC_RETRYABLE) OfflineLyricsStatus.QUEUED else record.lyricsStatus,
         mobileOnce = mobile,
     )
@@ -1042,6 +1062,7 @@ class OfflineMediaRepository(context: Context) {
                 val paused = index.downloads.values.firstOrNull { it.lyricsStatus == OfflineLyricsStatus.PAUSED } ?: return@update index
                 index.copy(downloads = index.downloads + (paused.song.id to paused.copy(lyricsStatus = OfflineLyricsStatus.QUEUED)))
             }
+            startForegroundDownloads(active)
             kickWorker()
             scheduleBackgroundIfNeeded()
         }
@@ -1067,11 +1088,15 @@ class OfflineMediaRepository(context: Context) {
             update(active) { index ->
                 index.copy(downloads = if (fallback == null) index.downloads - songId else index.downloads + (songId to fallback))
             }
-            listOfNotNull(mediaKey(record.song), record.previousSong?.takeIf { fallback == null }?.let(::mediaKey)).forEach { key ->
-                active.store.complete(key).delete()
-            }
+            deleteUnretainedAudio(active, record, fallback?.song)
         }
         invalidate()
+    }
+
+    private fun deleteUnretainedAudio(active: Binding, record: DownloadRecord, retained: Song?) {
+        val retainedKey = retained?.let(::mediaKey)
+        listOfNotNull(mediaKey(record.song), record.previousSong?.let(::mediaKey)).distinct()
+            .filterNot { it == retainedKey }.forEach { active.store.complete(it).delete() }
     }
 
     @android.annotation.SuppressLint("UseKtx") // The settings screen checks the synchronous commit result.
@@ -1163,6 +1188,7 @@ class OfflineMediaRepository(context: Context) {
                         partialFile(active, retired)?.delete()
                     }
                 }
+                updateDownloadProgress(active)
                 true
             }
         }
@@ -1377,6 +1403,7 @@ class OfflineMediaRepository(context: Context) {
             connectivity.value = status
             mutableNetworkAvailable.value = status.connected
             networkReady.complete(Unit)
+            synchronized(lock) { binding?.let(::updateDownloadProgress) }
             invalidate()
             kickWorker()
             scheduleBackgroundIfNeeded()
@@ -1400,10 +1427,107 @@ class OfflineMediaRepository(context: Context) {
     private fun candidate(active: Binding, song: Song): Boolean = supportsOffline(song) &&
         (song.audioUrl.isBlank() || song.audioUrl == localMediaUri(song) || isManagedAudioUrl(active.connection, song.audioUrl))
 
+    private fun startForegroundDownloads(active: Binding) {
+        val token = synchronized(lock) {
+            if (!uiVisible || !online(active) || active.foregroundDownloads != null ||
+                !queue.actionable(index(active).downloads.values) { it || connectivity.value.wifi }) return
+            val batch = ForegroundDownloads()
+            active.foregroundDownloads = batch
+            updateDownloadProgress(active)
+            batch.token
+        }
+        if (!OfflineDownloadService.start(context, token)) releaseForegroundDownloads(token)
+    }
+
+    /** Only the promoted service can keep the in-process worker alive when the Activity stops. */
+    internal fun activateForegroundDownloads(token: String): Boolean = synchronized(lock) {
+        val active = capture() ?: return false
+        val batch = active.foregroundDownloads?.takeIf { it.token == token } ?: return false
+        if (mutableDownloadProgress.value?.token != token) return false
+        if (batch.running) return true
+        batch.running = true
+        backgroundWorker?.cancel()
+        kickWorker()
+        true
+    }
+
+    internal fun releaseForegroundDownloads(token: String) {
+        synchronized(lock) {
+            val active = binding ?: return
+            if (active.foregroundDownloads?.token != token) return
+            endForegroundDownloads(active)
+            if (!uiVisible) worker?.cancel()
+        }
+        scope.launch { scheduleBackgroundIfNeeded() }
+    }
+
+    private fun endForegroundDownloads(active: Binding) {
+        active.foregroundDownloads = null
+        mutableDownloadProgress.value = null
+    }
+
+    private fun updateDownloadProgress(active: Binding) {
+        val batch = active.foregroundDownloads ?: return
+        val records = index(active).downloads
+        val wifi = connectivity.value.wifi
+        if (!online(active) || !queue.actionable(records.values) { it || wifi }) {
+            endForegroundDownloads(active)
+            scope.launch { scheduleBackgroundIfNeeded() }
+            return
+        }
+        records.values.forEach { record ->
+            if ((record.mobileOnce || wifi) && (record.status.runnable || record.lyricsStatus.runnable)) {
+                batch.songs.add(record.song.id)
+            }
+        }
+        val completed = batch.songs.count { id ->
+            records[id]?.let { it.status == OfflineDownloadStatus.COMPLETE && !it.lyricsStatus.runnable } == true
+        }
+        mutableDownloadProgress.value = OfflineDownloadProgress(batch.token, completed, batch.songs.size)
+    }
+
+    /** Notification actions are one atomic change, admitted only for the live binding and batch. */
+    internal suspend fun controlForegroundDownloads(token: String, cancel: Boolean) = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            val active = capture() ?: return@synchronized
+            val batch = active.foregroundDownloads?.takeIf { it.running && it.token == token } ?: return@synchronized
+            val discarded = mutableListOf<Pair<DownloadRecord, Song?>>()
+            update(active) { index ->
+                val records = index.downloads.toMutableMap()
+                for (id in batch.songs) {
+                    val record = records[id] ?: continue
+                    if (!record.status.runnable && !record.lyricsStatus.runnable) continue
+                    active.retries.remove(id)
+                    if (cancel && record.status.runnable) {
+                        val previous = record.previousSong?.let { song ->
+                            DownloadRecord(song, OfflineDownloadStatus.COMPLETE, OfflineLyricsStatus.COMPLETE,
+                                lyrics = record.previousLyrics, completedBytes = record.previousBytes)
+                        }
+                        if (previous == null) records.remove(id) else records[id] = previous
+                        discarded.add(record to previous?.song)
+                    } else {
+                        records[id] = record.copy(
+                            status = if (!cancel && record.status.runnable) OfflineDownloadStatus.PAUSED else record.status,
+                            lyricsStatus = if (!record.lyricsStatus.runnable) record.lyricsStatus
+                                else if (cancel) OfflineLyricsStatus.FAILED else OfflineLyricsStatus.PAUSED,
+                            lyricsReference = if (cancel) null else record.lyricsReference,
+                            mobileOnce = false,
+                        )
+                    }
+                }
+                index.copy(downloads = records)
+            }
+            discarded.forEach { (record, retained) -> deleteUnretainedAudio(active, record, retained) }
+            // Interrupt open sockets after saving the intent. Workers can only requeue records they still own.
+            worker?.cancel()
+            backgroundWorker?.cancel()
+        }
+    }
+
     internal fun setUiVisible(visible: Boolean) {
         synchronized(lock) {
             uiVisible = visible
-            if (!visible) worker?.cancel()
+            if (!visible && binding?.foregroundDownloads?.running != true) worker?.cancel()
         }
         if (visible) kickWorker() else scope.launch { scheduleBackgroundIfNeeded() }
     }
@@ -1411,14 +1535,15 @@ class OfflineMediaRepository(context: Context) {
     private fun kickWorker() {
         synchronized(lock) {
             val active = capture() ?: return
-            if (!uiVisible || !online(active) || worker != null) return
+            fun canRun() = synchronized(lock) { uiVisible || active.foregroundDownloads?.running == true }
+            if (!canRun() || !online(active) || worker != null) return
             val started = scope.launch {
-                runWorker(active) { mobile -> uiVisible && (mobile || connectivity.value.wifi) }
+                runWorker(active) { mobile -> canRun() && (mobile || connectivity.value.wifi) }
             }
             worker = started
             started.invokeOnCompletion { error ->
                 synchronized(lock) { if (worker === started) worker = null }
-                if (uiVisible && online(active)) {
+                if (canRun() && online(active)) {
                     val actionable = synchronized(lock) {
                         authorized(active) && queue.actionable(index(active).downloads.values,
                             canContinue = { mobile -> mobile || connectivity.value.wifi })
@@ -1534,6 +1659,7 @@ class OfflineMediaRepository(context: Context) {
             attempt.ensureActive()
             attach(connection)
             val binding = capture(connection) ?: return@withContext false
+            if (binding.foregroundDownloads?.running == true) return@withContext true
             backgroundWorker = attempt
             binding
         }

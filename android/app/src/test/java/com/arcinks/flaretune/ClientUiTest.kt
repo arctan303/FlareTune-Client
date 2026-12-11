@@ -189,6 +189,28 @@ class ClientUiTest {
         rule.runOnIdle { assertEquals(0, actions.passwordChanges) }
     }
 
+    @Test fun compactMiniPlayerShowsTheSyncedQueueSource() = assertSyncedQueueSourceInMiniPlayer("dock_compact")
+
+    @Test
+    @Config(qualifiers = "w960dp-h720dp-mdpi")
+    fun wideMiniPlayerShowsTheSyncedQueueSource() = assertSyncedQueueSourceInMiniPlayer("dock_wide")
+
+    private fun assertSyncedQueueSourceInMiniPlayer(dockTag: String) {
+        val initial = fixture()
+        val state = mutableStateOf(initial.copy(
+            playback = initial.playback.copy(playing = false),
+            syncedQueueSourceLabel = "Web",
+        ))
+        rule.setContent { FlareTuneTheme { ClientApp(state.value, actions) } }
+        rule.onNodeWithTag(dockTag).assertIsDisplayed()
+        val sourceText = rule.activity.getString(R.string.ft_queue_synced_from, "Web")
+        rule.onNode(hasText(sourceText) and hasAnyAncestor(hasTestTag("mini_player")), useUnmergedTree = true)
+            .assertIsDisplayed()
+
+        rule.runOnIdle { state.value = state.value.copy(syncedQueueSourceLabel = null) }
+        rule.onNodeWithText(sourceText, useUnmergedTree = true).assertDoesNotExist()
+    }
+
     @Test
     @Config(qualifiers = "zh-rCN-w390dp-h844dp-night-mdpi")
     fun compactHomeShowsRichContentAboveSeparateNavigationAndPlayer() {

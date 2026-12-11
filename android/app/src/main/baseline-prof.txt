@@ -20,6 +20,6 @@ Lcom/arcinks/flaretune/ui/ListeningHomeKt;
 SPLcom/arcinks/flaretune/ui/ListeningHomeKt;->HomeScreen-EQC0FA8(Lcom/arcinks/flaretune/ui/ClientUiState;Lcom/arcinks/flaretune/ui/ClientActions;Lcoil/ImageLoader;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;FFILandroidx/compose/runtime/Composer;II)V
 Lcom/arcinks/flaretune/ui/NowPlayingScreenKt;
 SPLcom/arcinks/flaretune/ui/NowPlayingScreenKt;->NowPlayingScreen(Lcom/arcinks/flaretune/ui/PlaybackSnapshot;Lcom/arcinks/flaretune/model/LyricState;ZLcom/arcinks/flaretune/model/ClientNotice;ZLcom/arcinks/flaretune/ui/ClientActions;Lcoil/ImageLoader;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Landroidx/compose/ui/Modifier;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;ZLkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lcom/arcinks/flaretune/ui/PlayerTransitionRegistry;ZLkotlin/jvm/functions/Function1;ZLandroidx/compose/runtime/Composer;III)V
-HSPLcom/arcinks/flaretune/ui/NowPlayingScreenKt;->stackBlurArgb([IIII)V
+HSPLcom/arcinks/flaretune/ui/PlayerArtworkBackdropKt;->stackBlurArgb([IIII)V
 Lcom/arcinks/flaretune/playback/PlaybackService;
 SPLcom/arcinks/flaretune/playback/PlaybackService;->onCreate()V
