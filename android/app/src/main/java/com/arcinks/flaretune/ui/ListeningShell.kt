@@ -147,7 +147,7 @@ internal fun secondaryPageTransition(forward: Boolean, offsetPx: Int): ContentTr
     return (enter togetherWith exit).apply { targetContentZIndex = if (forward) 1f else -1f }
 }
 
-private fun Modifier.blockInactivePage(active: Boolean): Modifier {
+internal fun Modifier.blockInactivePage(active: Boolean): Modifier {
     if (active) return this
     return this
         .focusProperties { canFocus = false }
@@ -874,7 +874,12 @@ internal fun ListeningShell(
                                 shrinkHorizontally(FlareMotion.standardTween(), shrinkTowards = Alignment.Start),
                         ) {
                             ShellMiniPlayer(
-                                state.playback, state.lyricState, state.translationEnabled, actions, imageLoader, openPlayer,
+                                playback = state.playback,
+                                translationEnabled = state.translationEnabled,
+                                syncedQueueSourceLabel = state.syncedQueueSourceLabel,
+                                actions = actions,
+                                loader = imageLoader,
+                                openPlayer = openPlayer,
                                 dockHeight = dockHeight,
                                 wideStyle = true,
                                 miniPlayerActive = miniPlayerActive,
@@ -915,7 +920,12 @@ internal fun ListeningShell(
                                     .background(dividerColor),
                             )
                             ShellMiniPlayer(
-                                state.playback, state.lyricState, state.translationEnabled, actions, imageLoader, openPlayer,
+                                playback = state.playback,
+                                translationEnabled = state.translationEnabled,
+                                syncedQueueSourceLabel = state.syncedQueueSourceLabel,
+                                actions = actions,
+                                loader = imageLoader,
+                                openPlayer = openPlayer,
                                 dockHeight = FlareTokens.CompactMiniPlayerHeight + compactMiniExtraHeight,
                                 wideStyle = false,
                                 miniPlayerActive = miniPlayerActive,

@@ -52,13 +52,14 @@ internal fun JSONObject.readLyricInterludes(): List<LyricInterlude> {
 
 internal data class SessionObservation(val auth: AuthSession?, val token: String?, val accountState: String?, val anonymous: Boolean = false)
 
+private val legacyYouTubeSongId = Regex("yt:([A-Za-z0-9_-]{11})")
+
+internal fun migratedYouTubeSongId(id: String): String? =
+    legacyYouTubeSongId.matchEntire(id)?.groupValues?.get(1)?.let { "trk_youtube_$it" }
+
 class FlareTuneApi(val network: SessionNetwork) : AccountApi {
-    private val legacyYouTubeSongId = Regex("yt:([A-Za-z0-9_-]{11})")
     private val canonicalTrackId = Regex("trk_[A-Za-z0-9_-]+")
     private val playEventTrackId = Regex("[A-Za-z0-9_-]{1,256}")
-
-    private fun migratedYouTubeSongId(id: String): String? =
-        legacyYouTubeSongId.matchEntire(id)?.groupValues?.get(1)?.let { "trk_youtube_$it" }
 
     override fun storedTrackIdForResolve(id: String): String? =
         migratedYouTubeSongId(id) ?: id.takeIf(canonicalTrackId::matches)
@@ -404,7 +405,113 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             if (error.httpStatus == 404) return null
             throw error
         }
-        return AccountSyncState(nonNegativeLong(data, "catalogRevision"), nonNegativeLong(data, "libraryRevision"))
+        val checkpoint = data.optJSONObject("playbackCheckpoint")?.let(::parsePlaybackCheckpointSummary)
+        return AccountSyncState(
+            catalogRevision = nonNegativeLong(data, "catalogRevision"),
+            libraryRevision = nonNegativeLong(data, "libraryRevision"),
+            playbackCheckpoint = checkpoint,
+        )
+    }
+
+    override fun getListeningPreferences(): ListeningPreferences? = try {
+        val data = envelopeData(request("/api/account/listening-preferences"))
+        readListeningPreferences(data.optJSONObject("preferences") ?: invalidResponse())
+    } catch (error: ApiFailure) {
+        if (error.httpStatus == 404) null else throw error
+    }
+
+    override fun saveListeningPreference(change: ListeningPreferenceChange): Boolean {
+        val (field, value) = when (change) {
+            is ListeningPreferenceChange.SongClick -> "songClickAction" to change.value.wireValue
+            is ListeningPreferenceChange.LyricInterludes -> "showLyricInterludes" to change.value
+        }
+        return try {
+            val body = JSONObject().put(field, value)
+            val data = envelopeData(mutation(address.endpoint("/api/account/listening-preferences"), "PATCH", body))
+            if (data.opt(field) != value) invalidResponse()
+            true
+        } catch (error: ApiFailure) {
+            if (error.httpStatus == 404) false else throw error
+        }
+    }
+
+    override fun getPlaybackCheckpoint(): PlaybackCheckpointDetail? {
+        val data = try {
+            envelopeData(request("/api/account/playback-checkpoint"))
+        } catch (error: ApiFailure) {
+            if (error.httpStatus == 404) return null
+            throw error
+        }
+        val row = data.optJSONObject("checkpoint") ?: return null
+        val summary = parsePlaybackCheckpointSummary(row) ?: invalidResponse()
+        val queueIdsArray = row.optJSONArray("queueTrackIds")
+        val queueTrackIds = if (queueIdsArray != null) {
+            (0 until queueIdsArray.length().coerceAtMost(MAX_CHECKPOINT_QUEUE_TRACKS)).mapNotNull { index ->
+                (queueIdsArray.opt(index) as? String)?.let(::validCheckpointTrackId)
+            }.distinct()
+        } else emptyList()
+        val queueIndex = nonNegativeInt(row, "queueIndex", 0)
+        val track = row.optJSONObject("track")?.let(::parseTrackMetadata)
+        val queueTracks = row.optJSONArray("queueTracks")?.let(::parseTracks).orEmpty()
+        val unavailableArray = row.optJSONArray("unavailableTrackIds")
+        val unavailableTrackIds = if (unavailableArray != null) {
+            (0 until unavailableArray.length().coerceAtMost(MAX_CHECKPOINT_QUEUE_TRACKS + 1)).mapNotNull { index ->
+                (unavailableArray.opt(index) as? String)?.let(::validCheckpointTrackId)
+            }.distinct()
+        } else emptyList()
+        return PlaybackCheckpointDetail(
+            summary = summary,
+            queueTrackIds = queueTrackIds,
+            queueIndex = queueIndex,
+            track = track,
+            queueTracks = queueTracks,
+            unavailableTrackIds = unavailableTrackIds,
+        )
+    }
+
+    override fun savePlaybackCheckpoint(payload: PlaybackCheckpointPayload): PlaybackCheckpointSummary {
+        val trackId = validCheckpointTrackId(payload.trackId) ?: throw ApiFailure(Failure.REQUEST)
+        val clampedPosition = payload.positionSec.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(86_400.0) ?: 0.0
+        val cleanQueue = payload.queueTrackIds.asSequence()
+            .mapNotNull(::validCheckpointTrackId)
+            .distinct()
+            .take(MAX_CHECKPOINT_QUEUE_TRACKS)
+            .toList()
+        val queueIds = cleanQueue.ifEmpty { listOf(trackId) }
+        val queueIndex = queueIds.indexOf(trackId).takeIf { it >= 0 } ?: payload.queueIndex.coerceIn(0, queueIds.lastIndex)
+        val body = JSONObject()
+            .put("trackId", trackId)
+            .put("positionSec", clampedPosition)
+            .put("queueTrackIds", JSONArray(queueIds))
+            .put("queueIndex", queueIndex)
+            .put("deviceId", sanitizeCheckpointDeviceText(payload.deviceId, 128))
+            .put("deviceLabel", sanitizeCheckpointDeviceText(payload.deviceLabel, 120))
+        val data = envelopeData(mutation(address.endpoint("/api/account/playback-checkpoint"), "PUT", body, maxBodyBytes = 24 * 1024))
+        val row = data.optJSONObject("checkpoint") ?: invalidResponse()
+        return parsePlaybackCheckpointSummary(row) ?: invalidResponse()
+    }
+
+    override fun clearPlaybackCheckpoint() {
+        envelopeData(mutation(address.endpoint("/api/account/playback-checkpoint"), "DELETE", JSONObject(), maxBodyBytes = 4 * 1024))
+    }
+
+    private fun parsePlaybackCheckpointSummary(row: JSONObject): PlaybackCheckpointSummary? {
+        val trackId = (row.opt("trackId") as? String)?.let(::validCheckpointTrackId) ?: return null
+        val revision = nonNegativeLong(row, "revision", 0L).takeIf { it > 0L } ?: return null
+        val updatedAt = nonNegativeLong(row, "updatedAt", 0L)
+        val positionSec = (row.opt("positionSec") as? Number)?.toDouble()
+            ?.takeIf { it.isFinite() && it >= 0.0 }
+            ?.coerceAtMost(86_400.0) ?: 0.0
+        val deviceId = sanitizeCheckpointDeviceText((row.opt("deviceId") as? String).orEmpty(), 128)
+        val deviceLabel = sanitizeCheckpointDeviceText((row.opt("deviceLabel") as? String).orEmpty(), 120)
+        return PlaybackCheckpointSummary(
+            revision = revision,
+            updatedAt = updatedAt,
+            trackId = trackId,
+            positionSec = positionSec,
+            deviceId = deviceId,
+            deviceLabel = deviceLabel,
+        )
     }
 
     override fun recentLibrarySongs(): SongPage {

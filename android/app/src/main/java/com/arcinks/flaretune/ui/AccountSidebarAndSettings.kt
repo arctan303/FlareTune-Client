@@ -134,6 +134,8 @@ import com.arcinks.flaretune.data.AppLanguage
 import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.data.AppUpdateError
 import com.arcinks.flaretune.data.BluetoothLyricsMode
+import com.arcinks.flaretune.data.ListeningPreferenceChange
+import com.arcinks.flaretune.data.SongClickAction
 import com.arcinks.flaretune.data.SavedAccountSummary
 import com.arcinks.flaretune.playback.SleepTimerMode
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
@@ -231,7 +233,7 @@ internal fun formatSleepRemainingText(remainingMs: Long): String {
 }
 
 @Composable
-private fun rememberLiveSleepTimerSubtitle(): String? {
+internal fun rememberLiveSleepTimerSubtitle(): String? {
     val sleepState by rememberSleepTimerState()
     var nowMs by remember(sleepState) { mutableLongStateOf(SystemClock.elapsedRealtime()) }
     LaunchedEffect(sleepState.mode, sleepState.endElapsedRealtimeMs) {
@@ -1793,7 +1795,7 @@ private fun pluralStringOrEmptyHistory(count: Int): String? = if (count > 0) {
 }
 
 @Composable
-private fun SettingsSectionCard(
+internal fun SettingsSectionCard(
     title: String? = null,
     tag: String? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -2160,6 +2162,8 @@ private fun SettingsDetailPane(
 
         SettingsCategory.PLAYBACK -> {
             SettingsSectionCard(tag = "ft_settings_section_playback") {
+                ListeningPreferenceRows(state, actions)
+                SettingsDivider()
                 AudioPlaybackSettingsRows(state.audioSettings, actions)
                 state.audioSettingsNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
                 SettingsDivider()
@@ -2659,13 +2663,51 @@ private fun SettingsBluetoothLyricsSelectorRow(
 }
 
 @Composable
+private fun ListeningPreferenceRows(state: ClientUiState, actions: ClientActions) {
+    val enabled = !state.listeningPreferencesBusy
+    SettingsDropdownRow(
+        icon = ClientIcons.Play,
+        title = stringResource(R.string.ft_settings_song_tap),
+        selected = state.listeningPreferences.songClickAction,
+        options = listOf(
+            SettingsDropdownOption(SongClickAction.INSERT, stringResource(R.string.ft_settings_song_tap_insert), "settings_song_tap_insert"),
+            SettingsDropdownOption(SongClickAction.REPLACE, stringResource(R.string.ft_settings_song_tap_replace), "settings_song_tap_replace"),
+        ),
+        rowTag = "settings_song_tap",
+        triggerTag = "settings_song_tap_trigger",
+        enabled = enabled,
+        onSelect = { actions.setListeningPreference(ListeningPreferenceChange.SongClick(it)) },
+    )
+    SettingsDivider()
+    SettingsSwitchRow(
+        icon = ClientIcons.Lyrics,
+        title = stringResource(R.string.ft_settings_lyric_interludes),
+        subtitle = null,
+        checked = state.listeningPreferences.showLyricInterludes,
+        onCheckedChange = { actions.setListeningPreference(ListeningPreferenceChange.LyricInterludes(it)) },
+        tag = "settings_lyric_interludes_switch",
+        enabled = enabled,
+    )
+    if (state.listeningPreferencesLocal || !state.offline.connected) {
+        Text(
+            stringResource(R.string.ft_settings_listening_preferences_local),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
+    state.listeningPreferencesNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+}
+
+@Composable
 internal fun SettingsSwitchRow(
     title: String,
-    subtitle: String,
+    subtitle: String?,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     tag: String,
     icon: ImageVector? = null,
+    enabled: Boolean = true,
 ) {
     Row(
         Modifier
@@ -2673,6 +2715,7 @@ internal fun SettingsSwitchRow(
             .heightIn(min = 56.dp)
             .toggleable(
                 value = checked,
+                enabled = enabled,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             )
@@ -2691,15 +2734,14 @@ internal fun SettingsSwitchRow(
         }
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(2.dp))
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (subtitle != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Switch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = null,
         )
     }
@@ -2758,7 +2800,7 @@ internal fun SettingsActionRow(
 @Composable
 internal fun SettingsInfoRow(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     trailingText: String? = null,
     icon: ImageVector? = null,
 ) {
@@ -2780,12 +2822,14 @@ internal fun SettingsInfoRow(
         }
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(2.dp))
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (subtitle != null) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
         if (!trailingText.isNullOrBlank()) {
             Spacer(Modifier.width(12.dp))

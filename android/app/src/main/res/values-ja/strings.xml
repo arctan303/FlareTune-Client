@@ -393,4 +393,5 @@
     <string name="ft_artist_merge_local">ローカルライブラリ</string>
     <string name="ft_artist_merge_link_with">%1$s を %2$s と統合しますか？</string>
     <string name="ft_artist_merge_unlink_from">%1$s を %2$s から分離しますか？</string>
+    <string name="ft_download_progress">%2$d 曲中 %1$d 曲完了</string>
 </resources>

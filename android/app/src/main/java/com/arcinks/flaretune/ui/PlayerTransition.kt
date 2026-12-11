@@ -525,20 +525,24 @@ internal fun FlyingArtworkOverlay(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    ClientIcons.Music,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(0.24f),
-                    tint = Color.White.copy(alpha = 0.42f),
-                )
+                var loadFailed by remember(coverRequest) { mutableStateOf(false) }
+                if (imageLoader == null || coverRequest == null || loadFailed) {
+                    DefaultAlbumCover(Modifier.fillMaxSize())
+                }
                 if (imageLoader != null && coverRequest != null) {
                     SessionArtwork(
                         model = coverRequest,
                         imageLoader = imageLoader,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        onSuccess = { registry.flyingArtworkReady = true },
-                        onError = { registry.flyingArtworkReady = true },
+                        onSuccess = {
+                            loadFailed = false
+                            registry.flyingArtworkReady = true
+                        },
+                        onError = {
+                            loadFailed = true
+                            registry.flyingArtworkReady = true
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

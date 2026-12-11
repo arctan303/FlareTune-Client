@@ -2,6 +2,7 @@ package com.arcinks.flaretune.offline
 
 import com.arcinks.flaretune.data.InstanceAddress
 import com.arcinks.flaretune.data.AccountSyncState
+import com.arcinks.flaretune.data.SongIdSearch
 import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.AlbumDetail
 import com.arcinks.flaretune.model.Artist
@@ -58,6 +59,9 @@ internal data class OfflineBrowsingSnapshot(
     }
 
     fun search(query: String, localSongs: List<Song> = emptyList()): OfflineBrowsingSearch {
+        val exact = SongIdSearch.isExact(query)
+        val exactId = SongIdSearch.id(query)
+        if (exact && exactId == null) return OfflineBrowsingSearch()
         val terms = query.trim().lowercase(Locale.ROOT).split(WHITESPACE).filter(String::isNotEmpty)
         if (terms.isEmpty()) return OfflineBrowsingSearch()
         fun matches(vararg values: String): Boolean {
@@ -85,6 +89,9 @@ internal data class OfflineBrowsingSnapshot(
             songsByLanguage.values.asSequence().flatMap { it.asSequence() },
             localSongs.asSequence(),
         ).flatten()
+        if (exactId != null) return OfflineBrowsingSearch(
+            songs = listOfNotNull(songCatalog.firstOrNull { it.id == exactId }),
+        )
         val albumCatalog = albumDetails.values.asSequence().map { it.album } + searchAlbums.asSequence() +
             artistDetails.values.asSequence().flatMap { it.albums.asSequence() } +
             albumsByLanguage.values.asSequence().flatMap { it.asSequence() } + savedAlbums.asSequence()

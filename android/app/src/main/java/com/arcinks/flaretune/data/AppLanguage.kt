@@ -13,6 +13,10 @@ internal const val APP_LANGUAGE_PREFS_NAME = "app_language_v1"
 internal const val KEY_APP_LANGUAGE = "app_language"
 internal const val KEY_LAST_SYNCED_SYSTEM_LOCALE = "last_synced_system_locale"
 
+private fun SharedPreferences.Editor.commitLanguageChange() {
+    if (!commit()) throw ApiFailure(Failure.STORAGE)
+}
+
 /**
  * Interface languages of the app.
  *
@@ -71,8 +75,9 @@ class AndroidAppLanguagePreferences(context: Context) : AppLanguagePreferences {
 
     // Read through the caller's own context: during Application.attachBaseContext the application
     // context does not exist yet, and getSharedPreferences already returns the process-wide instance.
-    private val preferences: SharedPreferences =
+    private val preferences: SharedPreferences by lazy {
         context.getSharedPreferences(APP_LANGUAGE_PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
     override fun read(): AppLanguage = try {
         AppLanguage.fromId(preferences.getString(KEY_APP_LANGUAGE, null))
@@ -82,9 +87,7 @@ class AndroidAppLanguagePreferences(context: Context) : AppLanguagePreferences {
 
     override fun write(language: AppLanguage) {
         try {
-            if (!preferences.edit().putString(KEY_APP_LANGUAGE, language.id).commit()) {
-                throw ApiFailure(Failure.STORAGE)
-            }
+            preferences.edit().putString(KEY_APP_LANGUAGE, language.id).commitLanguageChange()
         } catch (_: Exception) {
             throw ApiFailure(Failure.STORAGE)
         }
@@ -95,7 +98,7 @@ class AndroidAppLanguagePreferences(context: Context) : AppLanguagePreferences {
                     ?: LocaleList.getEmptyLocaleList()
                 preferences.edit()
                     .putString(KEY_LAST_SYNCED_SYSTEM_LOCALE, language.languageTag ?: "")
-                    .commit()
+                    .commitLanguageChange()
             }
         }
     }
@@ -151,13 +154,13 @@ object AppLocale {
                     localeManager.applicationLocales = targetLocales
                     preferences.edit()
                         .putString(KEY_LAST_SYNCED_SYSTEM_LOCALE, saved.languageTag ?: "")
-                        .commit()
+                        .commitLanguageChange()
                 } else {
                     val fromSystem = AppLanguage.fromLocaleList(systemLocales)
                     preferences.edit()
                         .putString(KEY_APP_LANGUAGE, fromSystem.id)
                         .putString(KEY_LAST_SYNCED_SYSTEM_LOCALE, systemTags)
-                        .commit()
+                        .commitLanguageChange()
                 }
             } else {
                 val lastSynced = preferences.getString(KEY_LAST_SYNCED_SYSTEM_LOCALE, "") ?: ""
@@ -166,7 +169,7 @@ object AppLocale {
                     preferences.edit()
                         .putString(KEY_APP_LANGUAGE, fromSystem.id)
                         .putString(KEY_LAST_SYNCED_SYSTEM_LOCALE, systemTags)
-                        .commit()
+                        .commitLanguageChange()
                 }
             }
         }

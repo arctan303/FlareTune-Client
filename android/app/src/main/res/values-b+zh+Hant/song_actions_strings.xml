@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_song_action_information">歌曲資訊</string>
+    <string name="ft_song_action_lyric_tools">歌詞工具</string>
+    <string name="ft_song_action_copy_id">複製歌曲 ID</string>
+    <string name="ft_song_action_id_copied">已複製歌曲 ID</string>
+</resources>

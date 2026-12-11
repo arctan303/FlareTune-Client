@@ -13,6 +13,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSourceBitmapLoader
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -28,16 +29,21 @@ import com.arcinks.flaretune.MainActivity
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.BluetoothLyricsMode
+import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.offline.OfflineMediaRepository
+import com.arcinks.flaretune.ui.PlaybackSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.abs
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 class PlaybackService : MediaSessionService() {
@@ -66,7 +72,7 @@ class PlaybackService : MediaSessionService() {
     private val persistenceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val bitmapScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     // A newly created empty Player must not erase the queue being loaded from disk.
-    private var seenNonEmptyQueue = false
+    private val queuePersistence = QueuePersistenceTracker(SystemClock::elapsedRealtime)
 
     @Suppress("DEPRECATION")
     override fun onCreate() {
@@ -223,7 +229,17 @@ class PlaybackService : MediaSessionService() {
         val prewarmer = CoverArtworkPrewarmer(this, { runtime.imageLoader }, bitmapScope).also {
             coverPrewarmer = it
         }
+        val playbackActive = MutableStateFlow(player.isPlaying)
         playerListener = object : Player.Listener {
+            override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                    queuePersistence.markStructureChanged()
+                }
+            }
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playbackActive.value = isPlaying
+                if (!isPlaying) recovery.sample()
+            }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (sleepTimer?.state?.value?.mode == SleepTimerMode.END_OF_TRACK &&
                     reason in setOf(Player.MEDIA_ITEM_TRANSITION_REASON_SEEK, Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)) {
@@ -253,8 +269,20 @@ class PlaybackService : MediaSessionService() {
             }
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.size() == 1 && events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) return
+                playbackActive.value = player.isPlaying
                 historyTracker.observe(player.currentMediaItem?.song(), player.isPlaying)
-                saveQueue(player)
+                val shouldSaveQueue = events.containsAny(
+                    Player.EVENT_TIMELINE_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
+                    Player.EVENT_POSITION_DISCONTINUITY,
+                    Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+                    Player.EVENT_REPEAT_MODE_CHANGED,
+                ) || (!player.isPlaying && events.containsAny(
+                    Player.EVENT_IS_PLAYING_CHANGED,
+                    Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                    Player.EVENT_PLAYBACK_STATE_CHANGED,
+                ))
+                if (shouldSaveQueue) saveQueue(player, immediate = true)
                 observeListening(player)
                 systemControls?.observePlayer(player)
                 refreshBluetoothLyricsMetadata(player)
@@ -304,20 +332,32 @@ class PlaybackService : MediaSessionService() {
         persistenceScope.launch { runtime.audioSettings.collect(crossfade::adopt) }
         persistenceScope.launch { connection.network.onlineVerified.collect { recovery.onConnectivityChanged() } }
         persistenceScope.launch {
-            while (isActive) {
-                crossfade.tick()
-                withTimeoutOrNull(crossfade.nextTickMs) { transitionWakeups.receive() }
+            runtime.uiBackgroundEvents.collect {
+                mediaSession?.player?.let { current -> saveQueue(current, immediate = true) }
             }
         }
         persistenceScope.launch {
-            var ticks = 0
             while (isActive) {
-                delay(500)
-                mediaSession?.player?.let { current ->
+                crossfade.tick()
+                val delayMs = crossfade.nextTickMs
+                if (delayMs == null) {
+                    transitionWakeups.receive()
+                } else {
+                    withTimeoutOrNull(delayMs) { transitionWakeups.receive() }
+                }
+            }
+        }
+        persistenceScope.launch {
+            playbackActive.collectLatest { playing ->
+                if (!playing) return@collectLatest
+                while (isActive) {
+                    delay(500)
+                    val current = mediaSession?.player ?: return@collectLatest
+                    if (!current.isPlaying) return@collectLatest
                     recovery.sample()
                     observeListening(current)
                     advanceBluetoothLyricsPosition(current)
-                    if (++ticks % 4 == 0) saveQueue(current)
+                    saveQueue(current, immediate = false)
                 }
             }
         }
@@ -392,13 +432,11 @@ class PlaybackService : MediaSessionService() {
             failed = player.playerError != null,
         ))
     }
-    private fun saveQueue(player: Player) {
+    private fun saveQueue(player: Player, immediate: Boolean = true) {
         val captured = network ?: return
         val runtime = (application as ClientApplication).playbackRuntime
         if (runtime.connection?.network !== captured || !captured.isActive) return
-        val snapshot = player.playbackSnapshot()
-        if (snapshot.queue.isNotEmpty()) seenNonEmptyQueue = true
-        if (!seenNonEmptyQueue) return
+        val snapshot = queuePersistence.buildSnapshotIfDirty(player, immediate) ?: return
         // Check immediately before save as well; repository generation guards async disk work.
         if (runtime.connection?.network === captured && captured.isActive) runtime.queueRepository?.save(snapshot)
     }
@@ -453,5 +491,112 @@ class PlaybackService : MediaSessionService() {
         mediaSession = null
         network = null
         super.onDestroy()
+    }
+}
+
+/**
+ * Tracks queue structure and playback cursor dirtiness on the player looper so
+ * unchanged states skip disk writes and progress updates avoid re-parsing up to
+ * 500 [MediaItem] entries on every tick.
+ */
+internal class QueuePersistenceTracker(
+    private val elapsedRealtime: () -> Long,
+    private val progressIntervalMs: Long = PROGRESS_PERSIST_INTERVAL_MS,
+    private val minProgressDeltaMs: Long = MIN_PROGRESS_DELTA_MS,
+) {
+    private data class SavedCursor(
+        val structureRevision: Long,
+        val empty: Boolean,
+        val currentIndex: Int,
+        val positionMs: Long,
+        val shuffle: Boolean,
+        val repeatMode: Int,
+    )
+
+    private var seenNonEmptyQueue = false
+    private var structureDirty = true
+    private var structureRevision = 0L
+    private var cachedQueue: List<Song> = emptyList()
+    private var lastSaved: SavedCursor? = null
+    private var lastSavedAtMs: Long = Long.MIN_VALUE
+
+    fun markStructureChanged() {
+        structureDirty = true
+    }
+
+    fun buildSnapshotIfDirty(player: Player, immediate: Boolean): PlaybackSnapshot? {
+        val count = player.mediaItemCount
+        if (count > 0) seenNonEmptyQueue = true
+        if (!seenNonEmptyQueue) return null
+
+        val needsRebuild = structureDirty || cachedQueue.size != count
+        val empty = count == 0
+        val currentIndex = if (empty) -1 else player.currentMediaItemIndex
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        val shuffle = player.shuffleModeEnabled
+        val repeatMode = player.repeatMode
+
+        val previous = lastSaved
+        val metadataChanged = previous == null ||
+            previous.empty != empty ||
+            previous.currentIndex != currentIndex ||
+            previous.shuffle != shuffle ||
+            previous.repeatMode != repeatMode
+        val positionChanged = previous == null || previous.positionMs != positionMs
+
+        if (!needsRebuild && !metadataChanged && !positionChanged) {
+            return null
+        }
+
+        val now = elapsedRealtime()
+        if (!immediate && !needsRebuild && !metadataChanged) {
+            val elapsed = if (lastSavedAtMs == Long.MIN_VALUE) Long.MAX_VALUE else now - lastSavedAtMs
+            val delta = abs(positionMs - previous.positionMs)
+            if (elapsed < progressIntervalMs || delta < minProgressDeltaMs) {
+                return null
+            }
+        }
+
+        if (needsRebuild) {
+            val rebuilt = if (empty) emptyList() else List(count) { player.getMediaItemAt(it).song() }
+            if (rebuilt != cachedQueue) {
+                cachedQueue = rebuilt
+                structureRevision++
+            }
+            structureDirty = false
+            if (previous != null && previous.structureRevision == structureRevision && !metadataChanged && !positionChanged) {
+                return null
+            }
+        }
+
+        val queue = cachedQueue
+        val cursor = SavedCursor(
+            structureRevision = structureRevision,
+            empty = queue.isEmpty(),
+            currentIndex = if (queue.isEmpty()) -1 else currentIndex,
+            positionMs = positionMs,
+            shuffle = shuffle,
+            repeatMode = repeatMode,
+        )
+        lastSaved = cursor
+        lastSavedAtMs = now
+
+        return PlaybackSnapshot(
+            current = queue.getOrNull(cursor.currentIndex),
+            queue = queue,
+            currentIndex = cursor.currentIndex,
+            playing = false,
+            buffering = false,
+            positionMs = cursor.positionMs,
+            durationMs = 0L,
+            shuffle = cursor.shuffle,
+            repeatMode = cursor.repeatMode,
+            failed = false,
+        )
+    }
+
+    companion object {
+        const val PROGRESS_PERSIST_INTERVAL_MS = 8_000L
+        const val MIN_PROGRESS_DELTA_MS = 1_000L
     }
 }

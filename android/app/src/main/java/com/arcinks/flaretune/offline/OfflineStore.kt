@@ -53,58 +53,144 @@ internal data class OfflineIndex(
 )
 
 internal class OfflineStore(val directory: File, private val address: InstanceAddress? = null) {
+    private val lock = Any()
     private val file = directory.resolve("library.json")
     val downloads = directory.resolve("downloads")
     val covers = directory.resolve("covers")
+    val lyricsDir = directory.resolve("lyrics")
+    private val writtenLyrics = mutableMapOf<String, LyricDocument>()
+
     fun complete(key: String) = downloads.resolve("${offlineHash(key)}.audio")
     fun partial(key: String, intentId: String) = downloads.resolve("${offlineHash(key)}-$intentId.part")
     fun cover(url: String) = covers.resolve(offlineHash(url))
+    internal fun lyricsFile(fileKey: String) = lyricsDir.resolve("$fileKey.json")
 
-    fun read(): OfflineIndex {
+    fun read(): OfflineIndex = synchronized(lock) {
         val json = try { JSONObject(file.readText()) }
         catch (_: java.io.FileNotFoundException) { return OfflineIndex() }
         if (json.optInt("version") != 1) throw IOException("Unsupported offline index")
+        var migratedLegacyLyrics = false
         val songs = json.rows("songs").map(::readSong).mapNotNull { song ->
             OfflineMediaRepository.mediaKey(song)?.let { it to song }
         }.toMap()
         val downloads = json.rows("downloads").map { row ->
             val song = readSong(row.getJSONObject("song"))
             val status = OfflineDownloadStatus.valueOf(row.getString("status"))
+            val previousSong = row.optJSONObject("previousSong")?.let(::readSong)
+            val (lyrics, legacyCurrent) = readDownloadLyrics(row, "lyricsFile", "lyrics")
+            val (previousLyrics, legacyPrevious) = readDownloadLyrics(row, "previousLyricsFile", "previousLyrics")
+            if (legacyCurrent || legacyPrevious) migratedLegacyLyrics = true
             val record = DownloadRecord(
                 song = song,
                 status = if (status == OfflineDownloadStatus.DOWNLOADING) OfflineDownloadStatus.QUEUED else status,
                 lyricsStatus = OfflineLyricsStatus.valueOf(row.getString("lyricsStatus")),
                 lyricsReference = row.text("lyricsReference"),
-                lyrics = row.optJSONObject("lyrics")?.let(::readLyrics),
+                lyrics = lyrics,
                 completedBytes = row.optLong("completedBytes"),
-                previousSong = row.optJSONObject("previousSong")?.let(::readSong),
+                previousSong = previousSong,
                 previousBytes = row.optLong("previousBytes"),
-                previousLyrics = row.optJSONObject("previousLyrics")?.let(::readLyrics),
+                previousLyrics = previousLyrics,
                 intentId = row.text("intentId")?.takeIf { it.matches(INTENT_ID) } ?: UUID.randomUUID().toString(),
                 // A mobile exception applies only while its initiating app process is alive.
             )
             song.id to record
         }.toMap()
-        return OfflineIndex(songs, downloads, json.rows("playlists").map { readPlaylist(it, address) },
+        val index = OfflineIndex(songs, downloads, json.rows("playlists").map { readPlaylist(it, address) },
             json.text("pendingLyricsSong")?.let { it to json.text("pendingLyricsReference") })
+        if (migratedLegacyLyrics) {
+            runCatching { writeLocked(index) }
+        }
+        index
     }
 
-    fun write(index: OfflineIndex) {
+    fun write(index: OfflineIndex) = synchronized(lock) {
+        writeLocked(index)
+    }
+
+    private fun writeLocked(index: OfflineIndex) {
+        val neededLyrics = linkedMapOf<String, LyricDocument>()
+        val downloadRows = index.downloads.values.map { record ->
+            val currentLyricsKey = record.lyrics?.let { doc ->
+                lyricsFileKey(record.song.id, record.song.recordingVersion).also { key -> neededLyrics[key] = doc }
+            }
+            val previousLyricsKey = record.previousLyrics?.let { doc ->
+                val prevId = record.previousSong?.id ?: record.song.id
+                val prevVersion = record.previousSong?.recordingVersion
+                val baseKey = lyricsFileKey(prevId, prevVersion)
+                val key = if (baseKey == currentLyricsKey) lyricsFileKey(prevId, prevVersion, fallbackSlot = "previous") else baseKey
+                key.also { neededLyrics[it] = doc }
+            }
+            JSONObject().put("song", writeSong(record.song))
+                .put("status", record.status.name).put("lyricsStatus", record.lyricsStatus.name)
+                .put("lyricsReference", record.lyricsReference)
+                .put("lyricsFile", currentLyricsKey)
+                .put("completedBytes", record.completedBytes).put("previousBytes", record.previousBytes)
+                .put("previousSong", record.previousSong?.let(::writeSong))
+                .put("previousLyricsFile", previousLyricsKey)
+                .put("intentId", record.intentId)
+        }
+        for ((fileKey, document) in neededLyrics) {
+            val target = lyricsFile(fileKey)
+            if (writtenLyrics[fileKey] != document || !target.isFile) {
+                target.writeAtomically(writeLyrics(document).toString().toByteArray(Charsets.UTF_8))
+                writtenLyrics[fileKey] = document
+            }
+        }
         val json = JSONObject().put("version", 1)
             .put("pendingLyricsSong", index.pendingLyrics?.first)
             .put("pendingLyricsReference", index.pendingLyrics?.second)
             .put("songs", JSONArray(index.songs.values.map(::writeSong)))
             .put("playlists", JSONArray(index.playlists.map { writePlaylist(it, address) }))
-            .put("downloads", JSONArray(index.downloads.values.map { record ->
-                JSONObject().put("song", writeSong(record.song))
-                    .put("status", record.status.name).put("lyricsStatus", record.lyricsStatus.name)
-                    .put("lyricsReference", record.lyricsReference).put("lyrics", record.lyrics?.let(::writeLyrics))
-                    .put("completedBytes", record.completedBytes).put("previousBytes", record.previousBytes)
-                    .put("previousSong", record.previousSong?.let(::writeSong))
-                    .put("previousLyrics", record.previousLyrics?.let(::writeLyrics))
-                    .put("intentId", record.intentId)
-            }))
+            .put("downloads", JSONArray(downloadRows))
         file.writeAtomically(json.toString().toByteArray(Charsets.UTF_8))
+        pruneOrphanedLyricsLocked(neededLyrics.keys)
+    }
+
+    private fun readDownloadLyrics(
+        row: JSONObject,
+        fileField: String,
+        legacyField: String,
+    ): Pair<LyricDocument?, Boolean> {
+        val fileKey = row.text(fileField)?.takeIf { it.matches(LYRICS_FILE_KEY) }
+        if (fileKey != null) {
+            val fromFile = readLyricsFileLocked(fileKey)
+            if (fromFile != null) {
+                writtenLyrics[fileKey] = fromFile
+                return fromFile to (row.optJSONObject(legacyField) != null)
+            }
+        }
+        val inline = row.optJSONObject(legacyField)?.let { runCatching { readLyrics(it) }.getOrNull() }
+        return inline to (inline != null)
+    }
+
+    private fun readLyricsFileLocked(fileKey: String): LyricDocument? {
+        val target = lyricsFile(fileKey)
+        if (!target.isFile) return null
+        return runCatching { readLyrics(JSONObject(target.readText())) }.getOrNull()
+    }
+
+    private fun pruneOrphanedLyricsLocked(retainedKeys: Set<String>) {
+        writtenLyrics.keys.retainAll(retainedKeys)
+        if (!lyricsDir.isDirectory) return
+        val expectedNames = retainedKeys.mapTo(mutableSetOf()) { "$it.json" }
+        lyricsDir.listFiles().orEmpty().forEach { child ->
+            if (child.isFile && child.name.endsWith(".json") && child.name !in expectedNames) {
+                child.delete()
+            }
+        }
+    }
+
+    companion object {
+        private val LYRICS_FILE_KEY = Regex("[0-9a-f]{64}")
+
+        internal fun lyricsFileKey(songId: String, recordingVersion: String?, fallbackSlot: String? = null): String {
+            val raw = if (fallbackSlot == null) {
+                "$songId\u0000${recordingVersion ?: ""}"
+            } else {
+                "$songId\u0000$fallbackSlot\u0000${recordingVersion ?: ""}"
+            }
+            return offlineHash(raw)
+        }
     }
 }
 
@@ -196,9 +282,12 @@ internal fun readPlaylistSummary(row: JSONObject): PlaylistSummary {
     )
 }
 
-private fun writeLyrics(document: LyricDocument): JSONObject = JSONObject()
+internal fun writeLyrics(document: LyricDocument): JSONObject = JSONObject()
     .put("instrumental", document.instrumental).put("syncMode", document.syncMode)
-    .put("translationState", document.translationState.name).put("translationLanguage", document.translationLanguage)
+    .put("translationState", document.translationState.name)
+    .put("translationSupported", document.translationSupported)
+    .put("sourceId", document.sourceId)
+    .put("translationLanguage", document.translationLanguage)
     .put("translationTarget", document.translationTargetLanguage)
     .put("lines", JSONArray(document.lines.map { line ->
         JSONObject().put("text", line.text).put("translation", line.translation)
@@ -213,9 +302,11 @@ private fun writeLyrics(document: LyricDocument): JSONObject = JSONObject()
         }))
     }
 
-private fun readLyrics(json: JSONObject): LyricDocument = LyricDocument(
+internal fun readLyrics(json: JSONObject): LyricDocument = LyricDocument(
     instrumental = json.optBoolean("instrumental"), syncMode = json.optString("syncMode", "none"),
     translationState = LyricTranslationStatus.valueOf(json.getString("translationState")),
+    translationSupported = json.optBoolean("translationSupported", false),
+    sourceId = json.text("sourceId"),
     translationLanguage = json.text("translationLanguage"), translationTargetLanguage = json.text("translationTarget"),
     interludes = json.readLyricInterludes(),
     lines = json.rows("lines").map { line ->

@@ -189,6 +189,47 @@ class PlaybackQueuePersistenceTest {
         assertEquals(queue("new"), store.read(a))
     }
 
+    @Test fun identicalSaveSkipsRedundantStoreWriteUntilQueueActuallyChanges() = runTest {
+        val delegate = InMemoryPlaybackQueueStore()
+        var writes = 0
+        val store = object : PlaybackQueueStore by delegate {
+            override fun write(identity: HistoryIdentity, queue: SavedPlaybackQueue) {
+                writes++
+                delegate.write(identity, queue)
+            }
+        }
+        val repository = PlaybackQueueRepository(store, backgroundScope, StandardTestDispatcher(testScheduler))
+        repository.bind(a)
+        runCurrent()
+
+        val initial = queue("one")
+        repository.save(snapshot(initial))
+        runCurrent()
+        assertEquals(1, writes)
+
+        // Exact duplicate snapshot must not trigger another disk write.
+        repository.save(snapshot(initial))
+        runCurrent()
+        assertEquals(1, writes)
+        assertEquals(initial, repository.state.value)
+
+        // Position change triggers a write.
+        val moved = initial.copy(positionMs = 9_999L)
+        repository.save(snapshot(moved))
+        runCurrent()
+        assertEquals(2, writes)
+        assertEquals(moved, store.read(a))
+
+        // Clearing resets dirty cache so re-saving the same queue writes again.
+        repository.save(PlaybackSnapshot())
+        runCurrent()
+        assertNull(store.read(a))
+        repository.save(snapshot(moved))
+        runCurrent()
+        assertEquals(3, writes)
+        assertEquals(moved, store.read(a))
+    }
+
     @Test fun reloadRetriesFailedLoadAndSameIdentityBindKeepsLoadedState() = runTest {
         val delegate = InMemoryPlaybackQueueStore()
         delegate.write(a, queue("persisted"))

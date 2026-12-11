@@ -21,6 +21,35 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Account-isolated local cache for terminal lyric results. */
+interface LyricsCache {
+    fun epoch(identity: HistoryIdentity): Long = 0L
+    fun get(identity: HistoryIdentity, songId: String, recordingVersion: String?): LyricDocument?
+    fun put(identity: HistoryIdentity, songId: String, recordingVersion: String?, document: LyricDocument, etag: String? = null)
+    fun putIfEpoch(
+        identity: HistoryIdentity,
+        expectedEpoch: Long,
+        songId: String,
+        recordingVersion: String?,
+        document: LyricDocument,
+        etag: String? = null,
+        admit: () -> Boolean = { true },
+    ): Boolean {
+        if (!admit() || epoch(identity) != expectedEpoch) return false
+        put(identity, songId, recordingVersion, document, etag)
+        return true
+    }
+    fun remove(identity: HistoryIdentity, songId: String)
+    fun clearAccount(identity: HistoryIdentity)
+    fun clearAll()
+}
+
+fun LyricDocument.isCacheableTerminalLyrics(): Boolean {
+    if (instrumental) return true
+    return translationState != LyricTranslationStatus.PENDING &&
+        translationState != LyricTranslationStatus.FAILED
+}
+
 /**
  * Owns one ephemeral lyric result for the current song and authenticated session.
  * The UI receives display state only; result references never leave this owner.
@@ -32,6 +61,7 @@ class LyricsCoordinator(
     private val maxPollAttempts: Int = 20,
     private val savedLyrics: suspend (ActiveConnection, Song) -> LyricDocument? = { _, _ -> null },
     private val requests: LyricRequestLane? = null,
+    private val lyricsCache: LyricsCache? = requests?.lyricsCache,
 ) {
     init {
         require(pollIntervalMs >= 0)
@@ -46,6 +76,7 @@ class LyricsCoordinator(
     private var generation = 0L
     private var positionMs = 0L
     private var resultRef: String? = null
+    private var allowRefRefreshForTranslation = false
     private var job: Job? = null
 
     fun activate(connection: ActiveConnection?, song: Song?) = synchronized(lock) {
@@ -64,6 +95,7 @@ class LyricsCoordinator(
 
         invalidateRequestLocked()
         resultRef = null
+        allowRefRefreshForTranslation = false
         if (!sameSong || !sameIdentity) positionMs = 0L
         if (song.language == "instrumental") {
             showInstrumentalLocked(song.id)
@@ -99,40 +131,79 @@ class LyricsCoordinator(
             polling = false,
             notice = null,
         )
-        startLocked(active, currentSong.id, reference = resultRef, translate = false)
+        startLocked(active, currentSong.id, reference = resultRef, translate = false, bypassCache = true)
     }
 
     fun requestTranslation() = synchronized(lock) {
         val active = usableConnectionLocked() ?: return@synchronized
         val currentSong = song ?: return@synchronized
         val current = mutableState.value
-        val reference = resultRef ?: return@synchronized
+        val reference = resultRef
+        if (reference == null && !allowRefRefreshForTranslation) return@synchronized
         if (job?.isActive == true || !current.canRequestLyricTranslation) return@synchronized
-        startLocked(active, currentSong.id, reference, translate = true)
+        startLocked(active, currentSong.id, reference, translate = true, bypassCache = true)
     }
 
-    fun refreshAfterCalibration(active: ActiveConnection, adjustedSong: Song, document: LyricDocument) = synchronized(lock) {
-        val current = song ?: return@synchronized
-        if (!sameIdentity(connection, active) || !active.network.isActive ||
-            current.id != adjustedSong.id || current.recordingVersion != adjustedSong.recordingVersion
-        ) return@synchronized
-        showDocumentLocked(current.id, document, false)
-        startLocked(active, current.id, reference = null, translate = false, savedCalibration = document)
+    fun refreshAfterCalibration(active: ActiveConnection, adjustedSong: Song, document: LyricDocument) {
+        val owner = identityOf(active)
+        val expectedEpoch = lyricsCache?.epoch(owner) ?: 0L
+        synchronized(lock) {
+            val current = song ?: return@synchronized
+            if (!sameIdentity(connection, active) || !active.network.isActive ||
+                current.id != adjustedSong.id || current.recordingVersion != adjustedSong.recordingVersion
+            ) return@synchronized
+            showDocumentLocked(current.id, document, false, allowRefRefresh = true)
+            startLocked(active, current.id, reference = null, translate = false, savedCalibration = document, bypassCache = true)
+            syncCacheLocked(active, owner, expectedEpoch, adjustedSong, document, generation)
+        }
     }
 
-    fun showPublishedLyrics(active: ActiveConnection, target: Song, document: LyricDocument) = synchronized(lock) {
-        val current = song ?: return@synchronized
-        if (!sameIdentity(connection, active) || !active.network.isActive ||
-            current.id != target.id || current.recordingVersion != target.recordingVersion
-        ) return@synchronized
-        invalidateRequestLocked()
-        showDocumentLocked(current.id, document, false)
-        if (document.translationState == LyricTranslationStatus.PENDING && resultRef != null) {
-            startLocked(active, current.id, reference = resultRef, translate = false)
+    fun showPublishedLyrics(active: ActiveConnection, target: Song, document: LyricDocument) {
+        val owner = identityOf(active)
+        val expectedEpoch = lyricsCache?.epoch(owner) ?: 0L
+        synchronized(lock) {
+            val current = song ?: return@synchronized
+            if (!sameIdentity(connection, active) || !active.network.isActive ||
+                current.id != target.id || current.recordingVersion != target.recordingVersion
+            ) return@synchronized
+            invalidateRequestLocked()
+            showDocumentLocked(current.id, document, false, allowRefRefresh = true)
+            val ticket = generation
+            syncCacheLocked(active, owner, expectedEpoch, target, document, ticket)
+            if (document.translationState == LyricTranslationStatus.PENDING && resultRef != null) {
+                startLocked(active, current.id, reference = resultRef, translate = false, bypassCache = true)
+            }
         }
     }
 
     fun clear() = synchronized(lock) { clearLocked() }
+
+    private fun identityOf(active: ActiveConnection) =
+        HistoryIdentity(active.network.address.origin, active.auth.account.id).normalized()
+
+    private fun syncCacheLocked(
+        active: ActiveConnection,
+        owner: HistoryIdentity,
+        expectedEpoch: Long,
+        target: Song,
+        document: LyricDocument,
+        ticket: Long,
+    ) {
+        val cache = lyricsCache ?: return
+        val songId = target.id
+        val version = target.recordingVersion
+        scope.launch(ioDispatcher) {
+            runCatching {
+                if (document.isCacheableTerminalLyrics()) {
+                    cache.putIfEpoch(owner, expectedEpoch, songId, version, document) {
+                        synchronized(lock) { currentLocked(ticket, active, songId) }
+                    }
+                } else if (synchronized(lock) { currentLocked(ticket, active, songId) }) {
+                    cache.remove(owner, songId)
+                }
+            }
+        }
+    }
 
     private fun languageKey(language: String?) = language?.takeUnless { it.isBlank() }
 
@@ -162,6 +233,7 @@ class LyricsCoordinator(
         connection = null
         song = null
         resultRef = null
+        allowRefRefreshForTranslation = false
         positionMs = 0L
         mutableState.value = LyricState()
     }
@@ -177,6 +249,7 @@ class LyricsCoordinator(
 
     private fun showInstrumentalLocked(songId: String) {
         resultRef = null
+        allowRefRefreshForTranslation = false
         mutableState.value = LyricState(
             songId = songId,
             status = LyricStatus.INSTRUMENTAL,
@@ -196,8 +269,12 @@ class LyricsCoordinator(
     }
 
     private fun startLocked(
-        active: ActiveConnection, songId: String, reference: String?, translate: Boolean,
+        active: ActiveConnection,
+        songId: String,
+        reference: String?,
+        translate: Boolean,
         savedCalibration: LyricDocument? = null,
+        bypassCache: Boolean = false,
     ) {
         invalidateRequestLocked()
         val ticket = generation
@@ -205,7 +282,7 @@ class LyricsCoordinator(
         // Lazy start installs the owner before an immediate dispatcher can run it.
         val next = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                readAndPoll(active, songId, ticket, reference, translate, savedCalibration)
+                readAndPoll(active, songId, ticket, reference, translate, savedCalibration, bypassCache)
             } finally {
                 synchronized(lock) {
                     if (currentLocked(ticket, active, songId)) {
@@ -226,6 +303,7 @@ class LyricsCoordinator(
         initialReference: String?,
         initialTranslation: Boolean,
         savedCalibration: LyricDocument?,
+        bypassCache: Boolean,
     ) {
         var reference = initialReference
         var translate = initialTranslation
@@ -234,7 +312,9 @@ class LyricsCoordinator(
         var failedGraceAttempts = 0
         var laneWaitAttempts = 0
         val maxFailedGraceChecks = minOf(maxPollAttempts, 4)
-        if (!initialTranslation && initialReference == null && savedCalibration == null) {
+        val owner = identityOf(active)
+        val cacheEpoch = lyricsCache?.epoch(owner) ?: 0L
+        if (!bypassCache && !initialTranslation && initialReference == null && savedCalibration == null) {
             val currentSong = synchronized(lock) { song?.takeIf { currentLocked(ticket, active, songId) } }
             val local = if (currentSong == null) null else try { savedLyrics(active, currentSong) }
                 catch (cancelled: CancellationException) { throw cancelled }
@@ -242,15 +322,30 @@ class LyricsCoordinator(
             if (local != null) {
                 synchronized(lock) {
                     if (!currentLocked(ticket, active, songId)) return
-                    showDocumentLocked(songId, local, false, fromDisk = true)
+                    showDocumentLocked(songId, local, false, fromDisk = true, allowRefRefresh = true)
                 }
-                if (!active.network.onlineVerified.value) return
+                if (local.isCacheableTerminalLyrics() || !active.network.onlineVerified.value) return
+            } else if (currentSong != null && lyricsCache != null) {
+                val cached = try {
+                    withContext(ioDispatcher) {
+                        lyricsCache.get(owner, currentSong.id, currentSong.recordingVersion)
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { null }
+                if (cached != null && cached.isCacheableTerminalLyrics()) {
+                    synchronized(lock) {
+                        if (!currentLocked(ticket, active, songId)) return
+                        showDocumentLocked(songId, cached, false, fromDisk = true, allowRefRefresh = true)
+                    }
+                    return
+                }
             }
         }
         while (true) {
             if (!synchronized(lock) { currentLocked(ticket, active, songId) }) return
+            val resolvingRefForTranslation = translate && reference == null
             val document = try {
-                if (requests != null) requests.read(active, songId, reference, translate) {
+                if (requests != null) requests.read(active, songId, reference, translate = translate && !resolvingRefForTranslation) {
                     synchronized(lock) { currentLocked(ticket, active, songId) }
                 } else withContext(ioDispatcher) {
                     // Blocking transports may complete after cancellation. This check
@@ -258,7 +353,7 @@ class LyricsCoordinator(
                     if (!synchronized(lock) { currentLocked(ticket, active, songId) }) {
                         throw CancellationException("Lyric request retired")
                     }
-                    if (translate) active.api.translateLyrics(songId, requireNotNull(reference))
+                    if (translate && !resolvingRefForTranslation) active.api.translateLyrics(songId, requireNotNull(reference))
                     else active.api.lyrics(songId, reference)
                 }
             } catch (_: LyricLaneBusy) {
@@ -311,7 +406,7 @@ class LyricsCoordinator(
                     translate = false
                     continue
                 }
-                synchronized(lock) {
+                val cacheEmptyForSong = synchronized(lock) {
                     if (!currentLocked(ticket, active, songId)) return
                     if (failure?.failure in setOf(Failure.SESSION_EXPIRED, Failure.RETIRED)) {
                         clearLocked()
@@ -324,7 +419,9 @@ class LyricsCoordinator(
                     }
                     if (failure?.httpStatus == 404 && failure.reason == "lyrics_not_found") {
                         resultRef = null
+                        allowRefRefreshForTranslation = false
                         mutableState.value = LyricState(songId = songId, status = LyricStatus.EMPTY)
+                        song
                     } else {
                         val previous = mutableState.value
                         val translationOperation = initialTranslation ||
@@ -338,9 +435,35 @@ class LyricsCoordinator(
                             polling = false, notice = safeNotice(error),
                         ) else previous.copy(status = LyricStatus.FAILED, activeLyricIndex = -1,
                             polling = false, notice = safeNotice(error))
+                        null
+                    }
+                }
+                if (cacheEmptyForSong != null && lyricsCache != null) {
+                    withContext(ioDispatcher) {
+                        runCatching {
+                            lyricsCache.putIfEpoch(
+                                identity = owner,
+                                expectedEpoch = cacheEpoch,
+                                songId = cacheEmptyForSong.id,
+                                recordingVersion = cacheEmptyForSong.recordingVersion,
+                                document = LyricDocument(translationState = LyricTranslationStatus.UNAVAILABLE),
+                            ) {
+                                synchronized(lock) { currentLocked(ticket, active, songId) }
+                            }
+                        }
                     }
                 }
                 return
+            }
+
+            if (resolvingRefForTranslation) {
+                val freshRef = document.resultRef?.takeIf { it.isNotBlank() }
+                if (!document.instrumental && document.translationSupported && freshRef != null &&
+                    document.translationState in setOf(LyricTranslationStatus.IDLE, LyricTranslationStatus.FAILED)
+                ) {
+                    reference = freshRef
+                    continue
+                }
             }
 
             val nextReference = document.resultRef?.takeIf { it.isNotBlank() }
@@ -349,11 +472,33 @@ class LyricsCoordinator(
             val pendingPoll = pending && nextReference != null && pollAttempts < maxPollAttempts
             val initialFailedGracePoll = !initialTranslation && document.needsFailureGrace(failedGraceAttempts, maxFailedGraceChecks)
             val pollAgain = pendingPoll || initialFailedGracePoll
-            synchronized(lock) {
+            val currentSong = synchronized(lock) {
                 if (!currentLocked(ticket, active, songId)) return
                 showDocumentLocked(songId, document, pollAgain)
+                song
             }
-            if (!pollAgain) return
+            if (!pollAgain) {
+                if (currentSong != null && lyricsCache != null) {
+                    withContext(ioDispatcher) {
+                        runCatching {
+                            if (document.isCacheableTerminalLyrics()) {
+                                lyricsCache.putIfEpoch(
+                                    identity = owner,
+                                    expectedEpoch = cacheEpoch,
+                                    songId = currentSong.id,
+                                    recordingVersion = currentSong.recordingVersion,
+                                    document = document,
+                                ) {
+                                    synchronized(lock) { currentLocked(ticket, active, songId) }
+                                }
+                            } else if (bypassCache && synchronized(lock) { currentLocked(ticket, active, songId) }) {
+                                lyricsCache.remove(owner, currentSong.id)
+                            }
+                        }
+                    }
+                }
+                return
+            }
             delay(pollIntervalMs)
             if (initialFailedGracePoll) failedGraceAttempts++ else pollAttempts++
             reference = nextReference
@@ -361,12 +506,19 @@ class LyricsCoordinator(
         }
     }
 
-    private fun showDocumentLocked(songId: String, document: LyricDocument, polling: Boolean, fromDisk: Boolean = false) {
+    private fun showDocumentLocked(
+        songId: String,
+        document: LyricDocument,
+        polling: Boolean,
+        fromDisk: Boolean = false,
+        allowRefRefresh: Boolean = false,
+    ) {
         if (document.instrumental) {
             showInstrumentalLocked(songId)
             return
         }
         resultRef = document.resultRef?.takeIf { it.isNotBlank() }
+        allowRefRefreshForTranslation = allowRefRefresh
         val next = LyricState(
             songId = songId,
             status = if (document.lines.isEmpty()) LyricStatus.EMPTY else LyricStatus.READY,

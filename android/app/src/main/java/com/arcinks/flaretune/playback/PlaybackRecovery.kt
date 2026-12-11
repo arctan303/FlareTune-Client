@@ -123,6 +123,7 @@ internal class PlaybackRecovery(
         when (playbackState) {
             Player.STATE_BUFFERING -> DiagnosticEvents.record(DiagnosticOperation.PLAYBACK, DiagnosticResult.BUFFERING)
             Player.STATE_READY -> DiagnosticEvents.record(DiagnosticOperation.PLAYBACK, DiagnosticResult.READY)
+            Player.STATE_IDLE, Player.STATE_ENDED -> Unit
         }
     }
 

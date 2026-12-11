@@ -19,7 +19,8 @@ data class AudioPlaybackSettings(
 }
 
 internal class AudioPlaybackPreferences(context: Context) {
-    private val storage = context.getSharedPreferences("playback_audio_v1", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext ?: context
+    private val storage by lazy { appContext.getSharedPreferences("playback_audio_v1", Context.MODE_PRIVATE) }
 
     fun read(): AudioPlaybackSettings {
         val preset = AudioEffectPreset.entries.firstOrNull { it.name == storage.getString("preset", null) }

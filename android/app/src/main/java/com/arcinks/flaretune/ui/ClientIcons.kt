@@ -60,6 +60,24 @@ object ClientIcons {
         lineTo(13.7f, 5.8f)
         curveTo(13.7f, 4.81f, 14.51f, 4f, 15.5f, 4f); close()
     }
+    val NextArrow = filled("NextArrow") {
+        moveTo(4.5f, 5.6f)
+        curveTo(4.5f, 4.46f, 5.76f, 3.79f, 6.72f, 4.42f)
+        lineTo(15.35f, 10.82f)
+        curveTo(16.16f, 11.42f, 16.16f, 12.58f, 15.35f, 13.18f)
+        lineTo(6.72f, 19.58f)
+        curveTo(5.76f, 20.21f, 4.5f, 19.54f, 4.5f, 18.4f); close()
+    }
+    val NextBar = filled("NextBar") {
+        moveTo(18.1f, 4.5f); lineTo(18.9f, 4.5f)
+        curveTo(19.62f, 4.5f, 20.2f, 5.08f, 20.2f, 5.8f)
+        lineTo(20.2f, 18.2f)
+        curveTo(20.2f, 18.92f, 19.62f, 19.5f, 18.9f, 19.5f)
+        lineTo(18.1f, 19.5f)
+        curveTo(17.38f, 19.5f, 16.8f, 18.92f, 16.8f, 18.2f)
+        lineTo(16.8f, 5.8f)
+        curveTo(16.8f, 5.08f, 17.38f, 4.5f, 18.1f, 4.5f); close()
+    }
     val Next = filled("Next") {
         moveTo(4.5f, 5.6f)
         curveTo(4.5f, 4.46f, 5.76f, 3.79f, 6.72f, 4.42f)
@@ -75,6 +93,24 @@ object ClientIcons {
         curveTo(17.38f, 19.5f, 16.8f, 18.92f, 16.8f, 18.2f)
         lineTo(16.8f, 5.8f)
         curveTo(16.8f, 5.08f, 17.38f, 4.5f, 18.1f, 4.5f); close()
+    }
+    val PreviousArrow = filled("PreviousArrow") {
+        moveTo(19.5f, 5.6f)
+        curveTo(19.5f, 4.46f, 18.24f, 3.79f, 17.28f, 4.42f)
+        lineTo(8.65f, 10.82f)
+        curveTo(7.84f, 11.42f, 7.84f, 12.58f, 8.65f, 13.18f)
+        lineTo(17.28f, 19.58f)
+        curveTo(18.24f, 20.21f, 19.5f, 19.54f, 19.5f, 18.4f); close()
+    }
+    val PreviousBar = filled("PreviousBar") {
+        moveTo(5.1f, 4.5f); lineTo(5.9f, 4.5f)
+        curveTo(6.62f, 4.5f, 7.2f, 5.08f, 7.2f, 5.8f)
+        lineTo(7.2f, 18.2f)
+        curveTo(7.2f, 18.92f, 6.62f, 19.5f, 5.9f, 19.5f)
+        lineTo(5.1f, 19.5f)
+        curveTo(4.38f, 19.5f, 3.8f, 18.92f, 3.8f, 18.2f)
+        lineTo(3.8f, 5.8f)
+        curveTo(3.8f, 5.08f, 4.38f, 4.5f, 5.1f, 4.5f); close()
     }
     val Previous = filled("Previous") {
         moveTo(19.5f, 5.6f)

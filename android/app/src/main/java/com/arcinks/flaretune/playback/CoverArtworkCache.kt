@@ -6,11 +6,13 @@ import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import coil.ImageLoader
 import coil.memory.MemoryCache
 import coil.request.ImageRequest
+import com.arcinks.flaretune.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -18,6 +20,30 @@ import kotlinx.coroutines.launch
 
 internal const val THUMB_ARTWORK_PX = 192
 internal const val PLAYER_PREWARM_ARTWORK_PX = 512
+internal const val DEFAULT_ALBUM_ARTWORK_URI = "flaretune://default-album-cover"
+
+@Volatile
+private var cachedDefaultAlbumCover: Bitmap? = null
+
+internal fun renderDefaultAlbumCoverBitmap(
+    context: Context,
+    sizePx: Int = PLAYER_PREWARM_ARTWORK_PX,
+): Bitmap? {
+    val existing = cachedDefaultAlbumCover
+    if (existing != null && !existing.isRecycled && existing.width == sizePx && existing.height == sizePx) {
+        return toSafeSoftwareBitmap(existing)
+    }
+    val drawable = ContextCompat.getDrawable(context, R.drawable.ic_default_album_cover) ?: return null
+    val rendered = runCatching {
+        val bitmap = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        drawable.setBounds(0, 0, sizePx, sizePx)
+        drawable.draw(canvas)
+        bitmap
+    }.getOrNull() ?: return null
+    cachedDefaultAlbumCover = rendered
+    return toSafeSoftwareBitmap(rendered)
+}
 
 internal fun quantizeArtworkDecodePx(requestedPx: Int): Int = when {
     requestedPx <= 0 -> PLAYER_PREWARM_ARTWORK_PX
@@ -114,7 +140,9 @@ internal fun collectNeighborCoverUrls(
     if (previousIndex != C.INDEX_UNSET && previousIndex in 0 until mediaItemCount) indices.add(previousIndex)
     val urls = LinkedHashSet<String>(indices.size)
     for (index in indices) {
-        coverUrlAt(index)?.trim()?.takeIf { it.isNotEmpty() }?.let(urls::add)
+        coverUrlAt(index)?.trim()
+            ?.takeIf { it.isNotEmpty() && it != DEFAULT_ALBUM_ARTWORK_URI }
+            ?.let(urls::add)
     }
     return urls.toList()
 }

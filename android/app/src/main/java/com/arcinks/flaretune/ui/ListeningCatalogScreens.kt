@@ -1683,7 +1683,7 @@ internal fun ListeningSearchPage(
                                             modifier = Modifier.testTag("song_" + song.id),
                                         ) {
                                             if (multiSelect.active) multiSelect.toggle(song.id)
-                                            else actions.playSingleAsNext(song, fromSearch = true)
+                                            else actions.playFromDiscovery(song, state.songs, fromSearch = true)
                                         }
                                     }
                                     if (state.hasMore) item {
@@ -1952,7 +1952,7 @@ internal fun ListeningSearchPage(
                                         onLongSelect = { multiSelect.enter(it.id) },
                                     ) { song, _ ->
                                         if (multiSelect.active) multiSelect.toggle(song.id)
-                                        else actions.playSingleAsNext(song, fromSearch = true)
+                                        else actions.playFromDiscovery(song, state.songs, fromSearch = true)
                                     }
                                 }
                             }

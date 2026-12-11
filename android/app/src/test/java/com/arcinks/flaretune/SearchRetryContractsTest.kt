@@ -21,6 +21,47 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SearchRetryContractsTest {
+    @Test fun exactSongIdReplacesKeywordResultsAndOnlyCallsTheSingleSongLookup() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val api = SearchApi()
+        val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
+        val connection = ActiveConnection(network, api, AuthSession(Account("account", "listener", "Listener"), "csrf", false))
+        val model = ClientViewModel(SearchConnections(connection), SearchPlayback(), dispatcher)
+        try {
+            advanceUntilIdle()
+            model.navigate(MainDestination.SEARCH)
+            model.search("a keyword")
+            advanceUntilIdle()
+            assertTrue(model.state.value.artists.isNotEmpty())
+            api.calls.clear()
+
+            model.search("ID:trk_yt_A-b")
+            advanceUntilIdle()
+            assertEquals(listOf("detail:trk_yt_A-b:0"), api.calls)
+            assertEquals(listOf("trk_yt_A-b"), model.state.value.songs.map { it.id })
+            assertTrue(model.state.value.artists.isEmpty())
+            assertTrue(model.state.value.searchAlbums.isEmpty())
+            assertFalse(model.state.value.hasMore)
+
+            api.calls.clear()
+            model.search("id:../bad")
+            advanceUntilIdle()
+            assertTrue(api.calls.isEmpty())
+            assertTrue(model.state.value.songs.isEmpty())
+
+            api.failingCategory = "detail"
+            model.search("id:trk_yt_unavailable")
+            advanceUntilIdle()
+            assertEquals(listOf("detail:trk_yt_unavailable:0"), api.calls)
+            assertEquals(ClientNotice.REQUEST_FAILED, model.state.value.notice)
+        } finally {
+            model.viewModelScope.cancel()
+            network.retire()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun eachSearchRetryTouchesOnlyItsOwnCategoryAndRetainsTheOthers() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
@@ -243,6 +284,10 @@ class SearchRetryContractsTest {
             record("songs", query, offset)
             onSongs?.invoke()
             return songPages[offset] ?: SongPage(listOf(Song("song-$query", query, audioUrl = "https://music.example/media/song")), 20, false)
+        }
+        override fun song(id: String): Song {
+            record("detail", id, 0)
+            return Song(id, "Matched recording", audioUrl = "https://music.example/media/recording")
         }
         override fun artists(query: String, offset: Int, language: String): ArtistPage {
             record("artists", query, offset)

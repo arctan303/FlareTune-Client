@@ -33,6 +33,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -88,6 +89,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -121,6 +123,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.ClientNotice
+import com.arcinks.flaretune.model.LyricState
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.playback.SleepTimerState
 import com.arcinks.flaretune.ui.theme.FlareTokens
@@ -140,6 +143,18 @@ private enum class PlayerPanel { NONE, PLAYER, QUEUE }
 
 internal val LocalArtworkConnectionVerified = compositionLocalOf { true }
 internal val LocalColdHomeRevealFinished = compositionLocalOf { true }
+
+@Composable
+internal fun DefaultAlbumCover(
+    modifier: Modifier = Modifier,
+) {
+    Image(
+        painter = painterResource(R.drawable.ic_default_album_cover),
+        contentDescription = null,
+        contentScale = ContentScale.Crop,
+        modifier = modifier,
+    )
+}
 
 @Composable
 internal fun SessionArtwork(
@@ -166,12 +181,21 @@ internal fun SessionArtwork(
         }
     }
     val placeholderColor = if (isFlareDarkTheme()) 0x14FFFFFF else 0x0F000000
-    // Coil draws the placeholder and the transition in the same painter.
-    val request = remember(context, model, animatorsEnabled, placeholderColor) {
+    // Preserve memory-cached frames and placeholderMemoryCacheKey without flashing a blank crossfade.
+    val request = remember(context, model, imageLoader, animatorsEnabled, placeholderColor) {
+        val memoryCache = imageLoader.memoryCache
+        val hasMemoryFrame = coverModel != null && memoryCache != null && (
+            (coverModel.memoryCacheKey != null && memoryCache[coverModel.memoryCacheKey!!] != null) ||
+                (coverModel.placeholderMemoryCacheKey != null && memoryCache[coverModel.placeholderMemoryCacheKey!!] != null)
+            )
         val builder = coverModel?.newBuilder() ?: ImageRequest.Builder(context).data(model)
-        builder.placeholder(ColorDrawable(placeholderColor))
-            .crossfade(if (animatorsEnabled) 260 else 0)
-            .build()
+        if (hasMemoryFrame) {
+            builder.crossfade(0).build()
+        } else {
+            builder.placeholder(ColorDrawable(placeholderColor))
+                .crossfade(if (animatorsEnabled) 180 else 0)
+                .build()
+        }
     }
     key(retryEpoch) {
         AsyncImage(
@@ -220,6 +244,7 @@ fun ClientApp(
     imageLoader: ImageLoader? = null,
     positionMsFlow: StateFlow<Long>? = null,
     sleepTimerFlow: StateFlow<SleepTimerState>? = null,
+    lyricStateFlow: StateFlow<LyricState>? = null,
     playColdOpenSplash: Boolean = false,
     splashHandoff: SplashHandoffMetrics? = null,
     systemSplashRemoved: Boolean = true,
@@ -228,6 +253,7 @@ fun ClientApp(
     CompositionLocalProvider(
         LocalPlaybackPositionMs provides positionMsFlow,
         LocalSleepTimer provides sleepTimerFlow,
+        LocalLyricState provides lyricStateFlow,
         LocalArtworkConnectionVerified provides state.offline.connected,
     ) {
         ClientAppContent(
@@ -805,7 +831,7 @@ private fun ClientAppContent(
                         lyricWorkbenchSong?.recordingVersion == activeSong.recordingVersion
                     NowPlayingScreen(
                         state = state.playback,
-                        lyricState = state.lyricState,
+                        showLyricInterludes = state.listeningPreferences.showLyricInterludes,
                         translationEnabled = state.translationEnabled,
                         translationNotice = state.translationNotice,
                         keepScreenOnEnabled = state.keepScreenOnEnabled,
@@ -871,6 +897,7 @@ private fun ClientAppContent(
                         state = state.playback,
                         loader = imageLoader,
                         close = closeQueue,
+                        online = state.offline.connected,
                         queueNotice = state.queueNotice,
                         queueNeedsNetwork = state.queueNeedsNetwork,
                         onRetryRestore = actions::retryQueueRestore,
@@ -1342,13 +1369,16 @@ internal fun Artwork(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
+    val coverUrl = song.coverUrl?.takeIf { it.isNotBlank() }
+    var loadFailed by remember(coverUrl, loader) { mutableStateOf(false) }
     Box(
         modifier.clip(RoundedCornerShape(radius)).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(ClientIcons.Music, null, Modifier.size(placeholderSize), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        val coverUrl = song.coverUrl
-        if (loader != null && !coverUrl.isNullOrBlank()) {
+        if (loader == null || coverUrl == null || loadFailed) {
+            DefaultAlbumCover(Modifier.fillMaxSize())
+        }
+        if (loader != null && coverUrl != null) {
             val rawPx = if (decodeSize.isSpecified) {
                 with(density) { decodeSize.roundToPx().coerceAtLeast(1) }
             } else {
@@ -1366,6 +1396,8 @@ internal fun Artwork(
             SessionArtwork(
                 model = request, imageLoader = loader, contentDescription = null,
                 contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                onSuccess = { loadFailed = false },
+                onError = { loadFailed = true },
             )
         }
     }
@@ -1459,6 +1491,7 @@ internal fun QueuePanel(
     state: PlaybackSnapshot,
     loader: ImageLoader?,
     close: () -> Unit,
+    online: Boolean = true,
     queueNotice: ClientNotice? = null,
     queueNeedsNetwork: Boolean = false,
     onRetryRestore: (() -> Unit)? = null,
@@ -1588,12 +1621,31 @@ internal fun QueuePanel(
             .navigationBarsPadding()
             .testTag("queue_panel"),
     ) {
+        val defaultQueuePlaylistPrefix = stringResource(R.string.ft_queue_save_default_prefix)
+        val queueSaveLocale = appLocale()
+        val saveableQueueIds = remember(entries.toList()) {
+            extractSaveablePlaylistTrackIds(entries.map { it.song })
+        }
         FlareSheetHeader(
             title = stringResource(R.string.ft_queue),
             subtitle = pluralStringResource(R.plurals.ft_track_count, entries.size, entries.size),
             onClose = close,
             trailingActions = {
                 if (entries.isNotEmpty() && listeningInteractions != null) {
+                    ActionIcon(
+                        ClientIcons.PlaylistAdd,
+                        stringResource(R.string.ft_queue_save_as_playlist),
+                        {
+                            val defaultName = formatDefaultQueuePlaylistName(
+                                defaultQueuePlaylistPrefix,
+                                System.currentTimeMillis(),
+                                queueSaveLocale,
+                            )
+                            listeningInteractions.saveQueueAsPlaylist(entries.map { it.song }, defaultName)
+                        },
+                        enabled = online && saveableQueueIds.isNotEmpty(),
+                        modifier = Modifier.testTag("queue_save_as_playlist"),
+                    )
                     ActionIcon(
                         ClientIcons.Trash,
                         stringResource(R.string.ft_listening_clear_queue),

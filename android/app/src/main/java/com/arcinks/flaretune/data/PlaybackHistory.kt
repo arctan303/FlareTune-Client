@@ -125,7 +125,8 @@ class JsonPlaybackHistoryStore(private val storage: HistoryStorage) : PlaybackHi
     }
 }
 
-private class PreferenceHistoryStorage(private val preferences: SharedPreferences) : HistoryStorage {
+private class PreferenceHistoryStorage(private val preferencesProvider: () -> SharedPreferences) : HistoryStorage {
+    private val preferences by lazy(preferencesProvider)
     override fun read(key: String): String? = preferences.getString(key, null)
     override fun write(key: String, value: String) {
         if (!preferences.edit().putString(key, value).commit()) failStorage()
@@ -136,7 +137,9 @@ private class PreferenceHistoryStorage(private val preferences: SharedPreference
 }
 
 class AndroidPlaybackHistoryStore(context: Context) : PlaybackHistoryStore by JsonPlaybackHistoryStore(
-    PreferenceHistoryStorage(storageOperation { context.applicationContext.getSharedPreferences("playback_history_v1", Context.MODE_PRIVATE) }),
+    PreferenceHistoryStorage {
+        storageOperation { context.applicationContext.getSharedPreferences("playback_history_v1", Context.MODE_PRIVATE) }
+    },
 )
 
 private class MemoryHistoryStorage : HistoryStorage {

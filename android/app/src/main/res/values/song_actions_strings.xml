@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_song_action_information">Song information</string>
+    <string name="ft_song_action_lyric_tools">Lyric tools</string>
+    <string name="ft_song_action_copy_id">Copy song ID</string>
+    <string name="ft_song_action_id_copied">Song ID copied</string>
+</resources>

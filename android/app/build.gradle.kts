@@ -62,8 +62,8 @@ android {
         minSdk = 23
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 12
-        versionName = "1.0.2"
+        versionCode = 13
+        versionName = "1.0.3"
         manifestPlaceholders["googleCallbackScheme"] = "flaretune"
         buildConfigField("String", "GOOGLE_CALLBACK_SCHEME", "\"flaretune\"")
         buildConfigField("boolean", "IS_DEBUG_PACKAGE", "false")
@@ -114,6 +114,13 @@ android {
         buildConfig = true
     }
 
+    bundle {
+        language {
+            // The in-app language selector needs every supported locale on an offline device.
+            enableSplit = false
+        }
+    }
+
     testOptions {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
@@ -149,6 +156,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.coil.compose)
     implementation(libs.androidx.browser)
+    implementation(libs.androidx.exifinterface)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.junit)
     androidTestImplementation(libs.mockwebserver)

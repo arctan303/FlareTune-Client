@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_settings_song_tap">曲を選択したとき</string>
+    <string name="ft_settings_song_tap_insert">キューに挿入してすぐに再生</string>
+    <string name="ft_settings_song_tap_replace">選択した曲からこのリストを再生</string>
+    <string name="ft_settings_lyric_interludes">歌詞の間奏インジケーターを表示</string>
+    <string name="ft_settings_listening_preferences_local">この端末の設定を使用中</string>
+</resources>

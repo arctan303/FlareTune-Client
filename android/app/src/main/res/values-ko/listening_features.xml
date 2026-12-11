@@ -114,4 +114,10 @@
     <string name="ft_availability_auth_expired">소스 인증이 만료됨</string>
     <string name="ft_availability_temporarily_unavailable">일시적으로 사용할 수 없음</string>
     <string name="ft_availability_deleted">소스에서 삭제됨</string>
+    <string name="ft_queue_save_as_playlist">재생목록으로 저장</string>
+    <string name="ft_queue_save_default_prefix">대기열</string>
+    <string name="ft_queue_save_no_tracks">이 대기열에는 재생목록에 저장할 수 있는 곡이 없습니다.</string>
+    <string name="ft_feedback_queue_saved_playlist">재생목록으로 저장했습니다</string>
+    <string name="ft_checkpoint_other_device">다른 기기</string>
+    <string name="ft_queue_synced_from">내 %1$s 대기열에서 동기화됨</string>
 </resources>

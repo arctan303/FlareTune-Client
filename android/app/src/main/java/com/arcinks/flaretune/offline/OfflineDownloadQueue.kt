@@ -37,9 +37,9 @@ import java.io.IOException
 import java.security.MessageDigest
 
 internal val OfflineDownloadStatus.runnable: Boolean get() = this == OfflineDownloadStatus.QUEUED || this == OfflineDownloadStatus.DOWNLOADING
-private val OfflineLyricsStatus.runnable: Boolean get() = this == OfflineLyricsStatus.QUEUED || this == OfflineLyricsStatus.PENDING
+internal val OfflineLyricsStatus.runnable: Boolean get() = this == OfflineLyricsStatus.QUEUED || this == OfflineLyricsStatus.PENDING
 
-/** Audio and lyrics advance independently. Each lane has one worker across account generations. */
+/** Audio and lyrics advance independently. Two audio workers share the account queue; lyrics stay serial. */
 @OptIn(UnstableApi::class)
 internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = null) {
     private val worker = Mutex()
@@ -58,89 +58,106 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
         changed: () -> Unit,
     ) = worker.withLock {
         coroutineScope {
-            launch {
-                while (true) {
-                    val candidate = read().firstOrNull { it.status.runnable && canContinue(it.mobileOnce) } ?: break
-                    fun current() = read().firstOrNull { it.song.id == candidate.song.id }
-                    val loading = candidate.copy(status = OfflineDownloadStatus.DOWNLOADING)
-                    if (candidate != loading && !replace(candidate, loading)) continue
-                    val transferStarted = System.nanoTime()
-                    DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, DiagnosticResult.STARTED)
-                    var expectedVersion = candidate.song.recordingVersion
-                    fun mayTransfer(): Boolean = current()?.let {
-                        it.intentId == candidate.intentId && it.song.recordingVersion == expectedVersion &&
-                            it.status == OfflineDownloadStatus.DOWNLOADING && canContinue(it.mobileOnce)
-                    } == true
-                    val status = try {
-                        if (!mayTransfer()) throw TransferInterrupted()
-                        val song = resolveDownload(connection, loading.song)
-                        currentCoroutineContext().ensureActive()
-                        val key = requireNotNull(OfflineMediaRepository.mediaKey(song))
-                        val latest = current()?.takeIf { it.intentId == candidate.intentId &&
-                            it.song.recordingVersion == expectedVersion && it.status == OfflineDownloadStatus.DOWNLOADING }
-                            ?: throw TransferInterrupted()
-                        if (expectedVersion != null && song.recordingVersion != expectedVersion) {
-                            if (replaceVersion(latest, song)) continue
-                            throw TransferInterrupted()
+            val audioClaims = mutableSetOf<String>()
+            val deferredAudio = mutableSetOf<String>()
+            repeat(2) {
+                launch {
+                    while (true) {
+                        val candidate = synchronized(audioClaims) {
+                            read().firstOrNull {
+                                it.status.runnable && it.song.id !in audioClaims && it.song.id !in deferredAudio &&
+                                    canContinue(it.mobileOnce)
+                            }?.also { audioClaims.add(it.song.id) }
+                        } ?: break
+                        try {
+                            fun current() = read().firstOrNull { it.song.id == candidate.song.id }
+                            val loading = candidate.copy(status = OfflineDownloadStatus.DOWNLOADING)
+                            if (candidate != loading && !replace(candidate, loading)) continue
+                            val transferStarted = System.nanoTime()
+                            DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, DiagnosticResult.STARTED)
+                            var expectedVersion = candidate.song.recordingVersion
+                            fun mayTransfer(): Boolean = current()?.let {
+                                it.intentId == candidate.intentId && it.song.recordingVersion == expectedVersion &&
+                                    it.status == OfflineDownloadStatus.DOWNLOADING && canContinue(it.mobileOnce)
+                            } == true
+                            val status = try {
+                                if (!mayTransfer()) throw TransferInterrupted()
+                                val song = resolveDownload(connection, loading.song)
+                                currentCoroutineContext().ensureActive()
+                                val key = requireNotNull(OfflineMediaRepository.mediaKey(song))
+                                val latest = current()?.takeIf { it.intentId == candidate.intentId &&
+                                    it.song.recordingVersion == expectedVersion && it.status == OfflineDownloadStatus.DOWNLOADING }
+                                    ?: throw TransferInterrupted()
+                                if (expectedVersion != null && song.recordingVersion != expectedVersion) {
+                                    if (replaceVersion(latest, song)) continue
+                                    throw TransferInterrupted()
+                                }
+                                val resolved = latest.copy(song = song)
+                                if (resolved != latest && !replace(latest, resolved)) throw TransferInterrupted()
+                                expectedVersion = song.recordingVersion
+                                if (!mayTransfer()) throw TransferInterrupted()
+                                val pending = preparePartial(resolved, key) ?: throw TransferInterrupted()
+                                fun open(append: Boolean) = openPartial(resolved, pending, append)
+                                val knownSize = song.audioSizeBytes
+                                if (knownSize != null) {
+                                    if (pending.length() > knownSize) pending.delete()
+                                    if ((knownSize - pending.length()) > requireNotNull(pending.parentFile).immediatelyUsableBytes()) throw InsufficientSpace()
+                                }
+                                val completedBytes = if (knownSize != null && pending.length() == knownSize) {
+                                    knownSize
+                                } else if (knownSize != null && promote(key, { open(false) }, ::mayTransfer)) {
+                                    knownSize
+                                } else {
+                                    transfer(connection, song, pending, ::open, ::mayTransfer, changed)
+                                }
+                                if (!mayTransfer()) throw TransferInterrupted()
+                                if (completedBytes <= 0 || pending.length() != completedBytes) throw IOException("Incomplete media")
+                                val sha = song.audioSha256
+                                if (sha != null && !matchesSha256(pending, sha)) {
+                                    pending.delete()
+                                    throw IOException("Invalid media digest")
+                                }
+                                if (!finalize(resolved, pending, completedBytes)) throw TransferInterrupted()
+                                saveCover(song.coverUrl)
+                                OfflineDownloadStatus.COMPLETE
+                            } catch (cancelled: CancellationException) {
+                                DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, DiagnosticResult.CANCELLED)
+                                current()?.takeIf {
+                                    it.intentId == candidate.intentId && it.song.recordingVersion == expectedVersion &&
+                                        it.status == OfflineDownloadStatus.DOWNLOADING
+                                }?.let { replace(it, it.copy(status = OfflineDownloadStatus.QUEUED)) }
+                                throw cancelled
+                            } catch (_: InsufficientSpace) {
+                                OfflineDownloadStatus.NO_SPACE
+                            } catch (_: TransferInterrupted) {
+                                OfflineDownloadStatus.QUEUED
+                            } catch (error: Exception) {
+                                DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, DiagnosticEvents.failure(error),
+                                    status = (error as? ApiFailure)?.httpStatus)
+                                if (mayTransfer()) OfflineDownloadStatus.FAILED else OfflineDownloadStatus.QUEUED
+                            }
+                            val outcome = when (status) {
+                                OfflineDownloadStatus.COMPLETE -> DiagnosticResult.COMPLETE
+                                OfflineDownloadStatus.NO_SPACE -> DiagnosticResult.NO_SPACE
+                                OfflineDownloadStatus.FAILED -> DiagnosticResult.FAILED
+                                else -> DiagnosticResult.QUEUED
+                            }
+                            DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, outcome,
+                                durationMs = (System.nanoTime() - transferStarted) / 1_000_000)
+                            val latest = current()
+                            if (latest != null && latest.intentId == candidate.intentId &&
+                                latest.song.recordingVersion == expectedVersion && latest.status == OfflineDownloadStatus.DOWNLOADING) {
+                                replace(latest, latest.copy(status = status))
+                            }
+                            if (status == OfflineDownloadStatus.QUEUED) {
+                                // An interrupted transfer's replacement belongs to the next drain.
+                                synchronized(audioClaims) { deferredAudio.add(candidate.song.id) }
+                                break
+                            }
+                        } finally {
+                            synchronized(audioClaims) { audioClaims.remove(candidate.song.id) }
                         }
-                        val resolved = latest.copy(song = song)
-                        if (resolved != latest && !replace(latest, resolved)) throw TransferInterrupted()
-                        expectedVersion = song.recordingVersion
-                        if (!mayTransfer()) throw TransferInterrupted()
-                        val pending = preparePartial(resolved, key) ?: throw TransferInterrupted()
-                        fun open(append: Boolean) = openPartial(resolved, pending, append)
-                        val knownSize = song.audioSizeBytes
-                        if (knownSize != null) {
-                            if (pending.length() > knownSize) pending.delete()
-                            if ((knownSize - pending.length()) > requireNotNull(pending.parentFile).immediatelyUsableBytes()) throw InsufficientSpace()
-                        }
-                        val completedBytes = if (knownSize != null && pending.length() == knownSize) {
-                            knownSize
-                        } else if (knownSize != null && promote(key, { open(false) }, ::mayTransfer)) {
-                            knownSize
-                        } else {
-                            transfer(connection, song, pending, ::open, ::mayTransfer, changed)
-                        }
-                        if (!mayTransfer()) throw TransferInterrupted()
-                        if (completedBytes <= 0 || pending.length() != completedBytes) throw IOException("Incomplete media")
-                        val sha = song.audioSha256
-                        if (sha != null && !matchesSha256(pending, sha)) {
-                            pending.delete()
-                            throw IOException("Invalid media digest")
-                        }
-                        if (!finalize(resolved, pending, completedBytes)) throw TransferInterrupted()
-                        saveCover(song.coverUrl)
-                        OfflineDownloadStatus.COMPLETE
-                    } catch (cancelled: CancellationException) {
-                        DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, DiagnosticResult.CANCELLED)
-                        current()?.takeIf {
-                            it.intentId == candidate.intentId && it.song.recordingVersion == expectedVersion &&
-                                it.status == OfflineDownloadStatus.DOWNLOADING
-                        }?.let { replace(it, it.copy(status = OfflineDownloadStatus.QUEUED)) }
-                        throw cancelled
-                    } catch (_: InsufficientSpace) {
-                        OfflineDownloadStatus.NO_SPACE
-                    } catch (_: TransferInterrupted) {
-                        OfflineDownloadStatus.QUEUED
-                    } catch (error: Exception) {
-                        DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, DiagnosticEvents.failure(error),
-                            status = (error as? ApiFailure)?.httpStatus)
-                        if (mayTransfer()) OfflineDownloadStatus.FAILED else OfflineDownloadStatus.QUEUED
                     }
-                    val outcome = when (status) {
-                        OfflineDownloadStatus.COMPLETE -> DiagnosticResult.COMPLETE
-                        OfflineDownloadStatus.NO_SPACE -> DiagnosticResult.NO_SPACE
-                        OfflineDownloadStatus.FAILED -> DiagnosticResult.FAILED
-                        else -> DiagnosticResult.QUEUED
-                    }
-                    DiagnosticEvents.record(DiagnosticOperation.DOWNLOAD, outcome,
-                        durationMs = (System.nanoTime() - transferStarted) / 1_000_000)
-                    val latest = current()
-                    if (latest != null && latest.intentId == candidate.intentId &&
-                        latest.song.recordingVersion == expectedVersion && latest.status == OfflineDownloadStatus.DOWNLOADING) {
-                        replace(latest, latest.copy(status = status))
-                    }
-                    if (status == OfflineDownloadStatus.QUEUED) break
                 }
             }
             launch {
@@ -354,7 +371,7 @@ internal class OfflineDownloadQueue(private val requests: LyricRequestLane? = nu
             ) return false
             val after = latest.copy(lyricsStatus = status, lyricsReference = reference,
                 lyrics = document?.takeIf { it.instrumental || it.lines.isNotEmpty() || status == OfflineLyricsStatus.COMPLETE }
-                    ?.copy(resultRef = null, translationSupported = false) ?: latest.lyrics)
+                    ?.copy(resultRef = null) ?: latest.lyrics)
             if (latest == after) return true
             if (replace(latest, after)) {
                 if (latest.lyricsStatus != status) {

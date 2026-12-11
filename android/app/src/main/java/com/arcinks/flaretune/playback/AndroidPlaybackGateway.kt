@@ -37,6 +37,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -74,6 +76,7 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
     override val imageLoader: ImageLoader? get() = runtime.imageLoader
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val visible = MutableStateFlow(false)
+    private val playing = MutableStateFlow(false)
     private var future: ListenableFuture<MediaController>? = null
     private var controller: MediaController? = null
     private val listener = object : Player.Listener {
@@ -83,14 +86,17 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
     }
     init {
         scope.launch {
-            visible.collectLatest { shown ->
-                if (!shown) return@collectLatest
-                syncProgressFromController()
-                while (isActive) {
-                    delay(200)
+            combine(visible, playing) { shown, active -> shown to active }
+                .distinctUntilChanged()
+                .collectLatest { (shown, active) ->
+                    if (!shown) return@collectLatest
                     syncProgressFromController()
+                    if (!active) return@collectLatest
+                    while (isActive) {
+                        delay(200)
+                        syncProgressFromController()
+                    }
                 }
-            }
         }
     }
     private fun syncProgressFromController() {
@@ -140,6 +146,7 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
         val snapshot = player.playbackSnapshot()
         state.value = snapshot
         livePositionMs.value = snapshot.positionMs
+        playing.value = snapshot.playing
     }
     override fun play(songs: List<Song>, index: Int) {
         if (songs.isEmpty() || index !in songs.indices || speakerPlayback.state.value.locked) return
@@ -166,6 +173,7 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
         runtime.sleepTimer.cancel()
         controller?.run { stop(); clearMediaItems() }
         runtime.queueRepository?.save(PlaybackSnapshot())
+        playing.value = false
         livePositionMs.value = 0L
         state.value = state.value.copy(current = null, queue = emptyList(), currentIndex = -1,
             previousQueueIndex = null, nextQueueIndex = null,
@@ -245,12 +253,17 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
         state.value = PlaybackSnapshot()
     }
     private fun disconnect() {
+        playing.value = false
         controller?.removeListener(listener)
         future?.let { MediaController.releaseFuture(it) }
         future = null
         controller = null
     }
-    override fun setUiVisible(visible: Boolean) { this.visible.value = visible }
+    override fun setUiVisible(visible: Boolean) {
+        val wasVisible = this.visible.value
+        this.visible.value = visible
+        if (wasVisible && !visible) runtime.notifyUiBackgrounded()
+    }
     override fun release() { disconnect(); scope.cancel() }
 }
 
@@ -261,7 +274,7 @@ internal const val EXTRA_ORIGINAL_ARTIST = "original_artist"
 internal fun Song.item(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(audioUrl)
     .setCustomCacheKey(OfflineMediaRepository.playbackMediaKey(this))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
-        .setArtworkUri(coverUrl?.let(Uri::parse))
+        .setArtworkUri(Uri.parse(coverUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_ALBUM_ARTWORK_URI))
         .setExtras(Bundle().apply {
             putString(EXTRA_ORIGINAL_TITLE, title)
             putString(EXTRA_ORIGINAL_ARTIST, artist)
@@ -294,7 +307,7 @@ internal fun MediaItem.song(): Song {
         album = mediaMetadata.albumTitle?.toString() ?: "",
         durationSeconds = extras?.getDouble("duration_seconds") ?: 0.0,
         audioUrl = extras?.getString("audio_url") ?: "",
-        coverUrl = mediaMetadata.artworkUri?.toString(),
+        coverUrl = mediaMetadata.artworkUri?.toString()?.takeUnless { it == DEFAULT_ALBUM_ARTWORK_URI },
         language = extras?.getString("language"),
         source = links.source,
         artists = links.artists,

@@ -189,6 +189,28 @@ class ClientUiTest {
         rule.runOnIdle { assertEquals(0, actions.passwordChanges) }
     }
 
+    @Test fun compactMiniPlayerShowsTheSyncedQueueSource() = assertSyncedQueueSourceInMiniPlayer("dock_compact")
+
+    @Test
+    @Config(qualifiers = "w960dp-h720dp-mdpi")
+    fun wideMiniPlayerShowsTheSyncedQueueSource() = assertSyncedQueueSourceInMiniPlayer("dock_wide")
+
+    private fun assertSyncedQueueSourceInMiniPlayer(dockTag: String) {
+        val initial = fixture()
+        val state = mutableStateOf(initial.copy(
+            playback = initial.playback.copy(playing = false),
+            syncedQueueSourceLabel = "Web",
+        ))
+        rule.setContent { FlareTuneTheme { ClientApp(state.value, actions) } }
+        rule.onNodeWithTag(dockTag).assertIsDisplayed()
+        val sourceText = rule.activity.getString(R.string.ft_queue_synced_from, "Web")
+        rule.onNode(hasText(sourceText) and hasAnyAncestor(hasTestTag("mini_player")), useUnmergedTree = true)
+            .assertIsDisplayed()
+
+        rule.runOnIdle { state.value = state.value.copy(syncedQueueSourceLabel = null) }
+        rule.onNodeWithText(sourceText, useUnmergedTree = true).assertDoesNotExist()
+    }
+
     @Test
     @Config(qualifiers = "zh-rCN-w390dp-h844dp-night-mdpi")
     fun compactHomeShowsRichContentAboveSeparateNavigationAndPlayer() {
@@ -384,9 +406,10 @@ class ClientUiTest {
             lines = listOf(LyricLine("Line 1", timeSeconds = 0.0)),
             activeLyricIndex = 0,
         )
-        val state = mutableStateOf(fixture().copy(lyricState = lyrics))
+        val lyricFlow = MutableStateFlow(lyrics)
+        val state = mutableStateOf(fixture())
         actions.onNavigate = { state.value = state.value.copy(destination = it) }
-        rule.setContent { FlareTuneTheme { ClientApp(state.value, actions, null) } }
+        rule.setContent { FlareTuneTheme { ClientApp(state.value, actions, null, lyricStateFlow = lyricFlow) } }
         rule.onNodeWithTag("mini_player").performClick()
         rule.onNodeWithTag("player_lyrics_toggle").assertIsDisplayed()
         rule.onNodeWithTag("player_lyrics_toggle").performClick()
@@ -394,8 +417,8 @@ class ClientUiTest {
         rule.runOnIdle {
             state.value = state.value.copy(
                 playback = state.value.playback.copy(current = songs[1], currentIndex = 1),
-                lyricState = lyrics.copy(songId = songs[1].id),
             )
+            lyricFlow.value = lyrics.copy(songId = songs[1].id)
         }
         rule.onNodeWithTag("player_lyrics_list").assertExists()
         rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
@@ -404,22 +427,24 @@ class ClientUiTest {
     }
 
     @Test fun translationSwitchAndGenerationRemainSeparateAndMiniPlayerObeysSwitch() {
+        val lyricFlow = MutableStateFlow(
+            LyricState(
+                songId = songs[0].id,
+                status = LyricStatus.READY,
+                lines = listOf(LyricLine("Hello world", translation = "你好世界", timeSeconds = 0.0)),
+                activeLyricIndex = 0,
+                translationState = LyricTranslationStatus.IDLE,
+                translationSupported = true,
+            ),
+        )
         val state = mutableStateOf(
             fixture().copy(
-                lyricState = LyricState(
-                    songId = songs[0].id,
-                    status = LyricStatus.READY,
-                    lines = listOf(LyricLine("Hello world", translation = "你好世界", timeSeconds = 0.0)),
-                    activeLyricIndex = 0,
-                    translationState = LyricTranslationStatus.IDLE,
-                    translationSupported = true,
-                ),
                 translationEnabled = false,
             ),
         )
         actions.onSetTranslationEnabled = { enabled -> state.value = state.value.copy(translationEnabled = enabled) }
         val loader = fixtureLoader()
-        rule.setContent { FlareTuneTheme { ClientApp(state.value, actions, loader) } }
+        rule.setContent { FlareTuneTheme { ClientApp(state.value, actions, loader, lyricStateFlow = lyricFlow) } }
 
         // Mini player hides translation while translationEnabled == false.
         rule.onNodeWithTag("mini_player").assertIsDisplayed()
@@ -439,13 +464,11 @@ class ClientUiTest {
 
         // Without inline translations in IDLE mode, the unified translation button requests generation.
         rule.runOnIdle {
-            state.value = state.value.copy(
-                translationEnabled = false,
-                lyricState = state.value.lyricState.copy(
-                    lines = listOf(LyricLine("Hello world", translation = null, timeSeconds = 0.0)),
-                    translationState = LyricTranslationStatus.IDLE,
-                    translationSupported = true,
-                ),
+            state.value = state.value.copy(translationEnabled = false)
+            lyricFlow.value = lyricFlow.value.copy(
+                lines = listOf(LyricLine("Hello world", translation = null, timeSeconds = 0.0)),
+                translationState = LyricTranslationStatus.IDLE,
+                translationSupported = true,
             )
         }
         rule.onNodeWithTag("player_translate_button").performClick()
@@ -456,10 +479,8 @@ class ClientUiTest {
 
         // Restore inline translation and close full player; mini player reflects translationEnabled == true.
         rule.runOnIdle {
-            state.value = state.value.copy(
-                lyricState = state.value.lyricState.copy(
-                    lines = listOf(LyricLine("Hello world", translation = "你好世界", timeSeconds = 0.0)),
-                ),
+            lyricFlow.value = lyricFlow.value.copy(
+                lines = listOf(LyricLine("Hello world", translation = "你好世界", timeSeconds = 0.0)),
             )
         }
         rule.onNodeWithTag("player_close").performClick()
@@ -691,9 +712,10 @@ class ClientUiTest {
             activeLyricIndex = 0,
             translationState = LyricTranslationStatus.READY,
         )
-        val state = mutableStateOf(fixture().copy(lyricState = lyrics, translationEnabled = true))
+        val lyricFlow = MutableStateFlow(lyrics)
+        val state = mutableStateOf(fixture().copy(translationEnabled = true))
         actions.onNavigate = { state.value = state.value.copy(destination = it) }
-        rule.setContent { FlareTuneTheme { ClientApp(state.value, actions, fixtureLoader()) } }
+        rule.setContent { FlareTuneTheme { ClientApp(state.value, actions, fixtureLoader(), lyricStateFlow = lyricFlow) } }
         rule.onNodeWithTag("mini_player").performClick()
         val artBounds = rule.onNodeWithTag("player_artwork").fetchSemanticsNode().boundsInRoot
         val seekBounds = rule.onNodeWithTag("player_seek").fetchSemanticsNode().boundsInRoot
@@ -812,15 +834,15 @@ class ClientUiTest {
             syncMode = "word",
             translationState = LyricTranslationStatus.READY,
         )
+        val lyricFlow = MutableStateFlow(wordLyrics)
         val state = mutableStateOf(
             fixture(MainDestination.HOME).copy(
                 playback = PlaybackSnapshot(songs[0], songs, 0, playing = false, positionMs = 1_100, durationMs = 180_000),
-                lyricState = wordLyrics,
             ),
         )
         rule.setContent {
             FlareTuneTheme {
-                ClientApp(state.value, actions, imageLoader = null)
+                ClientApp(state.value, actions, imageLoader = null, lyricStateFlow = lyricFlow)
             }
         }
         rule.waitForIdle()
@@ -1072,13 +1094,13 @@ class ClientUiTest {
     @Test fun portraitTabletWith200FontScaleKeepsControlsUnclippedAndNonOverlapping() {
         val state = fixture(MainDestination.HOME).copy(
             playback = PlaybackSnapshot(songs[0], songs, 0, playing = true, positionMs = 45_000, durationMs = 180_000),
-            lyricState = LyricState(songId = songs[0].id, status = LyricStatus.READY, lines = listOf(LyricLine("Line one", timeSeconds = 1.0))),
         )
+        val lyrics = LyricState(songId = songs[0].id, status = LyricStatus.READY, lines = listOf(LyricLine("Line one", timeSeconds = 1.0)))
         rule.setContent {
             FlareTuneTheme {
                 NowPlayingScreen(
                     state = state.playback,
-                    lyricState = state.lyricState,
+                    lyricState = lyrics,
                     actions = actions,
                     imageLoader = null,
                     onClose = {},
@@ -1107,7 +1129,7 @@ class ClientUiTest {
             FlareTuneTheme {
                 NowPlayingScreen(
                     state = snap.playback,
-                    lyricState = snap.lyricState,
+                    lyricState = LyricState(),
                     translationEnabled = false,
                     actions = actions,
                     imageLoader = null,
@@ -1585,7 +1607,7 @@ class ClientUiTest {
             FlareTuneTheme {
                 NowPlayingScreen(
                     state = snap.playback,
-                    lyricState = snap.lyricState,
+                    lyricState = LyricState(),
                     translationEnabled = false,
                     actions = actions,
                     imageLoader = null,

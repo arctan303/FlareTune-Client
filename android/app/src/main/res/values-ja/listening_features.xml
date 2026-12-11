@@ -114,4 +114,10 @@
     <string name="ft_availability_auth_expired">ソース認証の有効期限切れ</string>
     <string name="ft_availability_temporarily_unavailable">一時的に利用できません</string>
     <string name="ft_availability_deleted">ソースから削除されました</string>
+    <string name="ft_queue_save_as_playlist">プレイリストに保存</string>
+    <string name="ft_queue_save_default_prefix">キュー</string>
+    <string name="ft_queue_save_no_tracks">このキューにはプレイリストに保存できる曲がありません。</string>
+    <string name="ft_feedback_queue_saved_playlist">プレイリストに保存しました</string>
+    <string name="ft_checkpoint_other_device">他の端末</string>
+    <string name="ft_queue_synced_from">%1$s のキューから同期</string>
 </resources>

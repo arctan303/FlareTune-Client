@@ -119,4 +119,10 @@
     <string name="ft_availability_auth_expired">Source authorization expired</string>
     <string name="ft_availability_temporarily_unavailable">Temporarily unavailable</string>
     <string name="ft_availability_deleted">Removed from source</string>
+    <string name="ft_queue_save_as_playlist">Save as playlist</string>
+    <string name="ft_queue_save_default_prefix">Queue</string>
+    <string name="ft_queue_save_no_tracks">No tracks in this queue can be saved to a playlist.</string>
+    <string name="ft_feedback_queue_saved_playlist">Saved as playlist</string>
+    <string name="ft_checkpoint_other_device">other device</string>
+    <string name="ft_queue_synced_from">From your %1$s queue</string>
 </resources>

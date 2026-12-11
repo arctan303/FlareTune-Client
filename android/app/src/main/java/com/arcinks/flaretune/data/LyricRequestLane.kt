@@ -22,6 +22,7 @@ class LyricRequestLane internal constructor(
     private val rememberPending: (ActiveConnection, Pair<String, String?>?) -> Unit = { _, _ -> },
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
+    internal val lyricsCache: LyricsCache? = null,
 ) {
     private data class Pending(val song: String, val reference: String?, val grace: Int = 0)
     private data class Result(val document: LyricDocument, val at: Long)

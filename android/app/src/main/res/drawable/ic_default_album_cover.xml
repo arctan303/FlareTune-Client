@@ -1,0 +1,82 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="512dp"
+    android:height="512dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+
+    <!-- Deep slate studio background -->
+    <path android:pathData="M0,0h512v512h-512z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="48"
+                android:startY="24"
+                android:endX="464"
+                android:endY="488"
+                android:type="linear">
+                <item android:color="#FF282C38" android:offset="0.0" />
+                <item android:color="#FF1B1E27" android:offset="0.52" />
+                <item android:color="#FF12141B" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft ambient radial glow -->
+    <path android:pathData="M256,256m-220,0a220,220 0,1 1,440 0a220,220 0,1 1,-440 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:centerX="256"
+                android:centerY="236"
+                android:gradientRadius="220"
+                android:type="radial">
+                <item android:color="#2638BDF8" android:offset="0.0" />
+                <item android:color="#0C38BDF8" android:offset="0.55" />
+                <item android:color="#0038BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle vinyl groove rings -->
+    <path
+        android:pathData="M256,256m-188,0a188,188 0,1 1,376 0a188,188 0,1 1,-376 0"
+        android:strokeWidth="1.5"
+        android:strokeColor="#14FFFFFF" />
+    <path
+        android:pathData="M256,256m-152,0a152,152 0,1 1,304 0a152,152 0,1 1,-304 0"
+        android:strokeWidth="1.5"
+        android:strokeColor="#12FFFFFF" />
+    <path
+        android:pathData="M256,256m-116,0a116,116 0,1 1,232 0a116,116 0,1 1,-232 0"
+        android:strokeWidth="1.5"
+        android:strokeColor="#18FFFFFF" />
+
+    <!-- Center disc medallion -->
+    <path android:pathData="M256,256m-84,0a84,84 0,1 1,168 0a84,84 0,1 1,-168 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="196"
+                android:startY="184"
+                android:endX="316"
+                android:endY="328"
+                android:type="linear">
+                <item android:color="#24FFFFFF" android:offset="0.0" />
+                <item android:color="#0DFFFFFF" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path
+        android:pathData="M256,256m-84,0a84,84 0,1 1,168 0a84,84 0,1 1,-168 0"
+        android:strokeWidth="1.5"
+        android:strokeColor="#22FFFFFF" />
+
+    <!-- FlareTune straight-flag note centered in medallion (origin 256,256, scale 2.15) -->
+    <group
+        android:translateX="256"
+        android:translateY="256"
+        android:scaleX="2.15"
+        android:scaleY="2.15">
+        <path
+            android:fillColor="#D9FFFFFF"
+            android:pathData="M-1.5,-21.6 Q-1.5,-23.7 0.56,-23.31 L17.45,-20.1 Q19.1,-19.79 19.1,-18.11 V-15.14 Q19.1,-13.58 17.57,-13.87 L7.69,-15.75 Q6.1,-16.05 6.1,-14.43 V10.8 C6.1,12.45 5.9,13.83 5.605,14.87 A12.6,10.2 -14.9 1,1 -2.15,3.45 Q-1.5,3.62 -1.5,3.12 Z" />
+    </group>
+</vector>

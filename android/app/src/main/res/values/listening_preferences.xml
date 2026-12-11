@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ft_settings_song_tap">When selecting a song</string>
+    <string name="ft_settings_song_tap_insert">Insert and play immediately</string>
+    <string name="ft_settings_song_tap_replace">Play this list from the selected song</string>
+    <string name="ft_settings_lyric_interludes">Show the lyric interlude indicator</string>
+    <string name="ft_settings_listening_preferences_local">Using this device’s preferences</string>
+</resources>

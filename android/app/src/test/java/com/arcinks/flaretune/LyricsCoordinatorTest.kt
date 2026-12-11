@@ -125,7 +125,9 @@ class LyricsCoordinatorTest {
         val connection = requireNotNull(LyricsFakeConnections(api).current)
         val dispatcher = StandardTestDispatcher(testScheduler)
         val lane = LyricRequestLane(io = dispatcher)
-        val coordinator = LyricsCoordinator(this, dispatcher, savedLyrics = { _, _ -> old }, requests = lane)
+        val coordinator = LyricsCoordinator(this, dispatcher, savedLyrics = { _, target ->
+            if (target.id == song.id) old.copy(translationState = LyricTranslationStatus.PENDING) else null
+        }, requests = lane)
         coordinator.activate(connection, song)
         runCurrent()
         coordinator.updatePosition(1_100)
@@ -682,6 +684,29 @@ class LyricsCoordinatorTest {
         assertFalse(coordinator.state.value.polling)
         assertEquals(LyricStatus.READY, coordinator.state.value.status)
         assertEquals(LyricTranslationStatus.FAILED, coordinator.state.value.translationState)
+    }
+
+    @Test fun terminalSavedLyricsServeImmediatelyWithoutCallingNetwork() = runTest {
+        val api = LyricsFakeApi()
+        val connection = requireNotNull(LyricsFakeConnections(api).current)
+        val offlineDoc = lyricDoc(text = "Downloaded offline line", translationState = LyricTranslationStatus.READY)
+        val coordinator = LyricsCoordinator(
+            this,
+            StandardTestDispatcher(testScheduler),
+            savedLyrics = { _, target -> if (target.id == song.id) offlineDoc else null },
+        )
+        coordinator.activate(connection, song)
+        advanceUntilIdle()
+        assertEquals(LyricStatus.READY, coordinator.state.value.status)
+        assertEquals("Downloaded offline line", coordinator.state.value.lines.single().text)
+        assertTrue("Terminal offline lyrics should not trigger network GET", api.reads.isEmpty())
+
+        // Explicit retry still forces a fresh network read
+        api.read = { _, _ -> lyricDoc(text = "Refreshed from server", translationState = LyricTranslationStatus.READY) }
+        coordinator.retry()
+        advanceUntilIdle()
+        assertEquals(1, api.reads.size)
+        assertEquals("Refreshed from server", coordinator.state.value.lines.single().text)
     }
 }
 

@@ -3,6 +3,7 @@ package com.arcinks.flaretune.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -10,6 +11,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.scrollBy
@@ -32,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -46,6 +49,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -60,6 +64,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.window.DialogProperties
@@ -69,6 +74,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ApiFailure
+import com.arcinks.flaretune.data.SongIdSearch
 import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.ClientNotice
@@ -94,10 +100,29 @@ internal fun copySongInfoToClipboard(context: Context, song: Song): String {
     return text
 }
 
+internal fun copySongIdToClipboard(context: Context, song: Song): Boolean {
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+    val reference = SongIdSearch.reference(song.id) ?: return false
+    clipboard.setPrimaryClip(ClipData.newPlainText(context.getString(R.string.ft_song_action_copy_id), reference))
+    return true
+}
+
+private enum class SongActionPage(val title: Int) {
+    INFORMATION(R.string.ft_song_action_information),
+    LYRICS(R.string.ft_song_action_lyric_tools),
+}
+
+internal data class SongLyricTools(
+    val refresh: suspend () -> Boolean,
+    val rescrape: suspend () -> Boolean,
+    val onOpenWorkbench: (() -> Unit)?,
+    val onComplete: (replaced: Boolean, offlineCopyUpdated: Boolean) -> Unit,
+)
+
 /** Pure UI: the owner performs mutations, supplies busy/errors, and closes on success. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SongActionsSheet(
+internal fun SongActionsSheet(
     song: Song,
     favorite: Boolean,
     busy: Boolean,
@@ -124,35 +149,91 @@ fun SongActionsSheet(
     online: Boolean = true,
     localPlayable: Boolean = song.canPlay,
     onAdjustTimeline: (() -> Unit)? = null,
-    onManageLyrics: (() -> Unit)? = null,
+    lyricTools: SongLyricTools? = null,
     onSpeakerOutput: (() -> Unit)? = null,
+    onCopyId: (() -> Unit)? = null,
+    onOpenSleepTimer: (() -> Unit)? = null,
 ) {
     var showFavoriteGuidance by remember(song.id) { mutableStateOf(false) }
     var pendingAction by remember(song.id) { mutableStateOf<String?>(null) }
+    var page by rememberSaveable(song.id, song.recordingVersion) { mutableStateOf<SongActionPage?>(null) }
+    var confirmingRescrape by remember(song.id, song.recordingVersion) { mutableStateOf(false) }
+    var lyricWorking by remember(song.id, song.recordingVersion) { mutableStateOf<LyricManagementOperation?>(null) }
+    var lyricError by remember(song.id, song.recordingVersion) { mutableStateOf<Int?>(null) }
+    val scope = rememberCoroutineScope()
+    val sheetBusy = busy || lyricWorking != null
     LaunchedEffect(busy) { if (!busy) pendingAction = null }
+    LaunchedEffect(page, lyricTools != null) {
+        if (page == SongActionPage.LYRICS && lyricTools == null) onDismiss()
+    }
+    fun navigateBack() {
+        if (sheetBusy) return
+        lyricError = null
+        if (confirmingRescrape) confirmingRescrape = false else page = null
+    }
+    fun executeLyricAction(operation: LyricManagementOperation) {
+        val tools = lyricTools ?: return
+        if (!online || busy || lyricWorking != null) return
+        lyricWorking = operation
+        lyricError = null
+        scope.launch {
+            val result = try {
+                if (operation == LyricManagementOperation.RESCRAPE) tools.rescrape() else tools.refresh()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                lyricError = when ((error as? ApiFailure)?.code) {
+                    "LYRIC_RESCRAPE_NOT_FOUND" -> R.string.ft_lyric_management_no_match
+                    "LYRIC_RESULT_CHANGED" -> R.string.ft_lyric_management_changed
+                    "LYRIC_ONLINE_DISABLED" -> R.string.ft_lyric_management_lookup_disabled
+                    else -> if (operation == LyricManagementOperation.RESCRAPE)
+                        R.string.ft_lyric_management_rescrape_failed else R.string.ft_timeline_load_failed
+                }
+                lyricWorking = null
+                return@launch
+            }
+            tools.onComplete(operation == LyricManagementOperation.RESCRAPE, result)
+        }
+    }
     val subtitle = remember(song.artist, song.durationSeconds) {
         listOfNotNull(
             song.artist.takeIf { it.isNotBlank() },
             song.durationSeconds.takeIf { it > 0 }?.let { formatTime((it * 1000).toLong()) },
         ).joinToString(" · ")
     }
-    LibrarySheet(busy, onDismiss, "song_actions_sheet", dismissHandle = dismissHandle) {
+    SongActionSheetFrame(
+        page = page,
+        busy = sheetBusy,
+        onDismiss = onDismiss,
+        dismissHandle = dismissHandle,
+        onNavigateBack = if (page != null) ::navigateBack else null,
+    ) { shownPage ->
         Row(
             Modifier.fillMaxWidth().padding(bottom = FlareTokens.SpaceXs),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceSm),
         ) {
+            if (shownPage != null) {
+                ActionIcon(
+                    icon = ClientIcons.ChevronLeft,
+                    description = stringResource(R.string.ft_back),
+                    onClick = ::navigateBack,
+                    enabled = !sheetBusy,
+                    modifier = Modifier.testTag("song_actions_back"),
+                )
+            }
             Column(Modifier.weight(1f)) {
                 Text(
-                    song.title,
+                    shownPage?.let { stringResource(it.title) } ?: song.title,
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (subtitle.isNotBlank()) {
+                val headingSubtitle = if (shownPage == null) subtitle else song.title
+                if (headingSubtitle.isNotBlank()) {
                     Text(
-                        subtitle,
+                        headingSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -165,12 +246,45 @@ fun SongActionsSheet(
                 icon = ClientIcons.Close,
                 description = stringResource(R.string.ft_close),
                 onClick = { sheetDismiss?.invoke(onDismiss) ?: onDismiss() },
-                enabled = !busy,
+                enabled = !sheetBusy,
                 modifier = Modifier.testTag("song_actions_close"),
             )
         }
         HorizontalDivider(color = FlareTokens.dividerColor())
         notice?.let { Notice(it) }
+        val context = LocalContext.current
+        when (shownPage) {
+            SongActionPage.INFORMATION -> {
+                if (artistAvailable) LibraryActionRow(R.string.ft_library_view_artist, ClientIcons.Artist, !busy && online, "song_action_artist", onArtist)
+                if (albumAvailable) LibraryActionRow(R.string.ft_library_view_album, ClientIcons.Disc, !busy && online, "song_action_album", onAlbum)
+                LibraryActionRow(R.string.ft_library_copy_song_info, ClientIcons.Copy, !busy, "song_action_copy_info", {
+                    if (onCopyInfo != null) onCopyInfo() else copySongInfoToClipboard(context, song)
+                })
+                if (SongIdSearch.reference(song.id) != null) {
+                    LibraryActionRow(R.string.ft_song_action_copy_id, ClientIcons.Copy, !busy, "song_action_copy_id", {
+                        if (onCopyId != null) onCopyId() else copySongIdToClipboard(context, song)
+                    })
+                }
+                return@SongActionSheetFrame
+            }
+            SongActionPage.LYRICS -> {
+                SongLyricToolRows(
+                    online = online,
+                    busy = sheetBusy,
+                    working = lyricWorking,
+                    confirmingRescrape = confirmingRescrape,
+                    errorMessage = lyricError,
+                    onRefresh = { executeLyricAction(LyricManagementOperation.REFRESH) },
+                    onRequestRescrape = { lyricError = null; confirmingRescrape = true },
+                    onConfirmRescrape = { executeLyricAction(LyricManagementOperation.RESCRAPE) },
+                    onCancelRescrape = ::navigateBack,
+                    onAdjustTimeline = onAdjustTimeline,
+                    onOpenWorkbench = lyricTools?.onOpenWorkbench,
+                )
+                return@SongActionSheetFrame
+            }
+            null -> Unit
+        }
         Row(
             Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceXs),
             horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
@@ -241,14 +355,27 @@ fun SongActionsSheet(
             }
         }
         LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && localPlayable, "song_action_enqueue", onEnqueue)
-        onManageLyrics?.let {
-            LibraryActionRow(R.string.ft_lyric_management_title, ClientIcons.Lyrics, !busy, "song_action_manage_lyrics", it)
+        LibraryActionRow(
+            R.string.ft_song_action_information, ClientIcons.Disc, !busy, "song_action_information",
+            { page = SongActionPage.INFORMATION }, opensPage = true,
+        )
+        when {
+            lyricTools != null -> LibraryActionRow(
+                R.string.ft_song_action_lyric_tools, ClientIcons.Lyrics, !busy, "song_action_lyric_tools",
+                { page = SongActionPage.LYRICS }, opensPage = true,
+            )
+            onAdjustTimeline != null -> LibraryActionRow(
+                R.string.ft_timeline_title, ClientIcons.Lyrics, !busy, "song_action_lyric_timeline", onAdjustTimeline,
+            )
         }
         onSpeakerOutput?.let {
             LibraryActionRow(R.string.ft_speaker_output_title, ClientIcons.VolumeHigh, !busy, "song_action_speaker_output", it)
         }
-        onAdjustTimeline?.let {
-            LibraryActionRow(R.string.ft_timeline_title, ClientIcons.Lyrics, !busy, "song_action_lyric_timeline", it)
+        onOpenSleepTimer?.let {
+            LibraryActionRow(
+                R.string.ft_sleep_timer_title, ClientIcons.SleepTimer, !busy, "song_action_sleep_timer", it,
+                detail = rememberLiveSleepTimerSubtitle(),
+            )
         }
         when {
             downloadUnsupported -> {
@@ -328,8 +455,6 @@ fun SongActionsSheet(
                 loading = busy && pendingAction == "delete_download",
             )
         }
-        if (artistAvailable) LibraryActionRow(R.string.ft_library_view_artist, ClientIcons.Artist, !busy && online, "song_action_artist", onArtist)
-        if (albumAvailable) LibraryActionRow(R.string.ft_library_view_album, ClientIcons.Disc, !busy && online, "song_action_album", onAlbum)
         if (removeLabel != null && onRemoveFromPlaylist != null) {
             LibraryActionRow(
                 removeLabel,
@@ -344,20 +469,40 @@ fun SongActionsSheet(
                 loading = busy && pendingAction == "remove",
             )
         }
-        val context = LocalContext.current
-        LibraryActionRow(
-            R.string.ft_library_copy_song_info,
-            ClientIcons.Copy,
-            !busy,
-            "song_action_copy_info",
-            onClick = {
-                if (onCopyInfo != null) {
-                    onCopyInfo()
-                } else {
-                    copySongInfoToClipboard(context, song)
-                }
-            },
-        )
+    }
+}
+
+@Composable
+private fun SongActionSheetFrame(
+    page: SongActionPage?,
+    busy: Boolean,
+    onDismiss: () -> Unit,
+    dismissHandle: FlareSheetDismissHandle?,
+    onNavigateBack: (() -> Unit)?,
+    content: @Composable ColumnScope.(SongActionPage?) -> Unit,
+) {
+    val rootScroll = rememberScrollState()
+    val offset = with(LocalDensity.current) { 24.dp.roundToPx() } *
+        if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    FlareModalSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetGesturesEnabled = !busy,
+        dismissHandle = dismissHandle,
+        blockDismiss = busy,
+        onNavigateBack = onNavigateBack,
+        modifier = Modifier.testTag("song_actions_sheet"),
+    ) {
+        AnimatedContent(
+            targetState = page,
+            modifier = Modifier.fillMaxWidth().clipToBounds(),
+            transitionSpec = { secondaryPageTransition(forward = targetState != null, offsetPx = offset) },
+            label = "song_actions_page",
+        ) { shownPage ->
+            LibrarySheetContent(
+                scrollState = if (shownPage == null) rootScroll else rememberScrollState(),
+                modifier = Modifier.blockInactivePage(shownPage == page),
+            ) { content(shownPage) }
+        }
     }
 }
 
@@ -487,10 +632,11 @@ fun PlaylistDraftDialog(
     onSubmit: (String, String) -> Unit,
     onDismiss: () -> Unit,
     dismissHandle: FlareSheetDismissHandle? = null,
+    initialName: String = "",
 ) {
     val id = playlist?.id
     val baseRevision by rememberSaveable(id) { mutableStateOf(playlist?.revision) }
-    var name by rememberSaveable(id) { mutableStateOf(playlist?.name.orEmpty()) }
+    var name by rememberSaveable(id, initialName) { mutableStateOf(playlist?.name ?: initialName) }
     var description by rememberSaveable(id) { mutableStateOf(playlist?.description.orEmpty()) }
     val stale = conflict || baseRevision != playlist?.revision
     val protected = playlist?.kind == "favorite"
@@ -1459,60 +1605,50 @@ internal fun PlaylistOrderSheet(
 
 private enum class LyricManagementOperation { REFRESH, RESCRAPE }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun LyricManagementSheet(
+private fun SongLyricToolRows(
     online: Boolean,
-    hasTiming: Boolean,
-    refresh: suspend () -> Boolean,
-    rescrape: suspend () -> Boolean,
-    onAdjustTiming: () -> Unit,
-    onSearch: () -> Unit,
-    onDismiss: () -> Unit,
-    onComplete: (replaced: Boolean, offlineCopyUpdated: Boolean) -> Unit,
+    busy: Boolean,
+    working: LyricManagementOperation?,
+    confirmingRescrape: Boolean,
+    errorMessage: Int?,
+    onRefresh: () -> Unit,
+    onRequestRescrape: () -> Unit,
+    onConfirmRescrape: () -> Unit,
+    onCancelRescrape: () -> Unit,
+    onAdjustTimeline: (() -> Unit)?,
+    onOpenWorkbench: (() -> Unit)?,
 ) {
-    val scope = rememberCoroutineScope()
-    var confirmingRescrape by remember { mutableStateOf(false) }
-    var working by remember { mutableStateOf<LyricManagementOperation?>(null) }
-    var errorMessage by remember { mutableStateOf<Int?>(null) }
-    val busy = working != null
-
-    LibrarySheet(busy, onDismiss, "lyric_management_sheet", blockDismissWhileBusy = true) {
-        val dismiss = LocalFlareSheetDismiss.current
-        fun execute(operation: LyricManagementOperation) {
-            if (working != null) return
-            working = operation
-            errorMessage = null
-            scope.launch {
-                val result = try {
-                    if (operation == LyricManagementOperation.RESCRAPE) rescrape() else refresh()
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    errorMessage = when ((error as? ApiFailure)?.code) {
-                        "LYRIC_RESCRAPE_NOT_FOUND" -> R.string.ft_lyric_management_no_match
-                        "LYRIC_RESULT_CHANGED" -> R.string.ft_lyric_management_changed
-                        "LYRIC_ONLINE_DISABLED" -> R.string.ft_lyric_management_lookup_disabled
-                        else -> if (operation == LyricManagementOperation.RESCRAPE)
-                            R.string.ft_lyric_management_rescrape_failed else R.string.ft_timeline_load_failed
-                    }
-                    working = null
-                    return@launch
-                }
-                val complete = { onComplete(operation == LyricManagementOperation.RESCRAPE, result) }
-                dismiss?.invoke(complete) ?: complete()
-            }
-        }
-
-        Text(
-            stringResource(if (confirmingRescrape) R.string.ft_lyric_management_rescrape else R.string.ft_lyric_management_title),
-            style = MaterialTheme.typography.titleLarge,
-        )
-        if (confirmingRescrape) {
-            Text(stringResource(R.string.ft_lyric_management_confirm), style = MaterialTheme.typography.bodyMedium)
+    val actionsEnabled = online && !busy && !confirmingRescrape
+    LibraryActionRow(
+        label = R.string.ft_lyric_management_refresh,
+        icon = ClientIcons.Refresh,
+        enabled = actionsEnabled,
+        tag = "lyric_management_refresh",
+        onClick = onRefresh,
+        loading = working == LyricManagementOperation.REFRESH,
+        loadingLabel = R.string.ft_timeline_loading,
+    )
+    LibraryActionRow(
+        R.string.ft_lyric_management_rescrape, ClientIcons.Sparkles, actionsEnabled,
+        "lyric_management_rescrape", onRequestRescrape,
+    )
+    if (confirmingRescrape) {
+        Text(stringResource(R.string.ft_lyric_management_confirm), style = MaterialTheme.typography.bodyMedium)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceSm, Alignment.End),
+        ) {
+            TextButton(
+                enabled = !busy,
+                onClick = onCancelRescrape,
+                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
+            ) { Text(stringResource(R.string.ft_cancel)) }
             Button(
                 enabled = online && !busy,
-                onClick = { execute(LyricManagementOperation.RESCRAPE) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin).testTag("lyric_management_confirm"),
+                onClick = onConfirmRescrape,
+                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("lyric_management_confirm"),
             ) {
                 InlineBusyButtonContent(
                     busy = working == LyricManagementOperation.RESCRAPE,
@@ -1520,32 +1656,10 @@ internal fun LyricManagementSheet(
                     busyLabel = stringResource(R.string.ft_lyric_management_rescraping),
                 )
             }
-        } else {
-            LibraryActionRow(
-                label = R.string.ft_lyric_management_refresh,
-                icon = ClientIcons.Refresh,
-                enabled = online && !busy,
-                tag = "lyric_management_refresh",
-                onClick = { execute(LyricManagementOperation.REFRESH) },
-                loading = working == LyricManagementOperation.REFRESH,
-                loadingLabel = R.string.ft_timeline_loading,
-            )
-            LibraryActionRow(R.string.ft_lyric_management_rescrape, ClientIcons.Sparkles, online && !busy, "lyric_management_rescrape", {
-                errorMessage = null
-                confirmingRescrape = true
-            })
-            LibraryActionRow(R.string.ft_timeline_title, ClientIcons.SleepTimer, online && hasTiming && !busy, "lyric_management_timeline", {
-                dismiss?.invoke(onAdjustTiming) ?: onAdjustTiming()
-            })
-            LibraryActionRow(R.string.ft_lyric_workbench_search, ClientIcons.Search, online && !busy, "lyric_management_search", {
-                dismiss?.invoke(onSearch) ?: onSearch()
-            })
         }
-        val status = if (working == null) {
-            errorMessage ?: R.string.ft_offline_needs_network.takeUnless { online }
-        } else {
-            null
-        }
+    }
+    if (working == null) {
+        val status = errorMessage ?: R.string.ft_offline_needs_network.takeUnless { online }
         status?.let {
             Text(
                 stringResource(it),
@@ -1554,15 +1668,16 @@ internal fun LyricManagementSheet(
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
-        if (confirmingRescrape) {
-            TextButton(
-                enabled = !busy,
-                onClick = { confirmingRescrape = false; errorMessage = null },
-                modifier = Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin),
-            ) { Text(stringResource(R.string.ft_cancel)) }
-        } else {
-            LibraryCloseButton(!busy, "lyric_management_close", onDismiss)
-        }
+    }
+    LibraryActionRow(
+        R.string.ft_timeline_title, ClientIcons.SleepTimer, actionsEnabled && onAdjustTimeline != null,
+        "lyric_management_timeline", { onAdjustTimeline?.invoke() },
+    )
+    onOpenWorkbench?.let {
+        LibraryActionRow(
+            R.string.ft_lyric_workbench_title, ClientIcons.Translate, actionsEnabled,
+            "lyric_management_workbench", it,
+        )
     }
 }
 
@@ -1572,24 +1687,32 @@ private fun LibrarySheet(
     onDismiss: () -> Unit,
     tag: String,
     dismissHandle: FlareSheetDismissHandle? = null,
-    blockDismissWhileBusy: Boolean = false,
+    scrollState: ScrollState = rememberScrollState(),
+    onNavigateBack: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     FlareModalSheet(
         onDismissRequest = { if (!busy) onDismiss() },
         sheetGesturesEnabled = !busy,
         dismissHandle = dismissHandle,
-        blockDismiss = busy && blockDismissWhileBusy,
+        onNavigateBack = onNavigateBack,
         modifier = Modifier.testTag(tag),
-    ) {
-        val absorbBottom = rememberAbsorbBottomOverscroll()
-        val maxSheetHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.86f).coerceIn(360.dp, 720.dp)
-        Column(
-            Modifier.fillMaxWidth().heightIn(max = maxSheetHeight).nestedScroll(absorbBottom).verticalScroll(rememberScrollState())
-                .navigationBarsPadding().padding(horizontal = FlareTokens.SpaceXl, vertical = FlareTokens.SpaceMd),
-            verticalArrangement = Arrangement.spacedBy(FlareTokens.SpaceSm), content = content,
-        )
-    }
+    ) { LibrarySheetContent(scrollState, content = content) }
+}
+
+@Composable
+private fun LibrarySheetContent(
+    scrollState: ScrollState,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val absorbBottom = rememberAbsorbBottomOverscroll()
+    val maxSheetHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.86f).coerceIn(360.dp, 720.dp)
+    Column(
+        modifier.fillMaxWidth().heightIn(max = maxSheetHeight).nestedScroll(absorbBottom).verticalScroll(scrollState)
+            .navigationBarsPadding().padding(horizontal = FlareTokens.SpaceXl, vertical = FlareTokens.SpaceMd),
+        verticalArrangement = Arrangement.spacedBy(FlareTokens.SpaceSm), content = content,
+    )
 }
 
 @Composable
@@ -1602,6 +1725,8 @@ private fun LibraryActionRow(
     destructive: Boolean = false,
     loading: Boolean = false,
     loadingLabel: Int? = null,
+    opensPage: Boolean = false,
+    detail: String? = null,
 ) {
     val rowInteraction = remember { MutableInteractionSource() }
     Row(
@@ -1632,14 +1757,18 @@ private fun LibraryActionRow(
         } else {
             Icon(icon, null, Modifier.size(24.dp), tint = color)
         }
-        Text(
-            text = stringResource(if (loading && loadingLabel != null) loadingLabel else label),
-            style = MaterialTheme.typography.bodyLarge,
-            color = color,
-            modifier = Modifier
-                .weight(1f)
-                .then(if (loading) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
-        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = stringResource(if (loading && loadingLabel != null) loadingLabel else label),
+                style = MaterialTheme.typography.bodyLarge,
+                color = color,
+                modifier = if (loading) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+            )
+            if (detail != null) {
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (opensPage) Icon(ClientIcons.ChevronRight, null, Modifier.size(18.dp), tint = color)
     }
 }
 

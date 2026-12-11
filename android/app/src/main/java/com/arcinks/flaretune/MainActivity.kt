@@ -1,14 +1,17 @@
 package com.arcinks.flaretune
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -16,6 +19,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.view.drawToBitmap
+import androidx.core.content.ContextCompat
+import androidx.core.content.edit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
@@ -23,7 +28,9 @@ import androidx.lifecycle.viewmodel.CreationExtras
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.arcinks.flaretune.data.AppLocale
 import com.arcinks.flaretune.data.GoogleAuthPkce
+import com.arcinks.flaretune.offline.OfflineDownloadService
 import com.arcinks.flaretune.playback.AndroidPlaybackGateway
+import com.arcinks.flaretune.ui.ClientActions
 import com.arcinks.flaretune.ui.ClientApp
 import com.arcinks.flaretune.ui.SplashHandoffMetrics
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
@@ -31,6 +38,12 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private lateinit var model: ClientViewModel
+    private val downloadNotificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            val app = application as ClientApplication
+            app.offlineMedia.downloadProgress.value?.let { OfflineDownloadService.start(app, it.token) }
+        }
+    }
     // Baseline of the last applied language change, so recreation does not loop on configuration change.
     private var appliedLanguageToken = -1L
     private var splashHandoff by mutableStateOf<SplashHandoffMetrics?>(null)
@@ -136,7 +149,9 @@ class MainActivity : ComponentActivity() {
                     savedStateHandle = extras.createSavedStateHandle(),
                     systemMediaFavorites = app.systemMediaFavorites,
                     historyExtras = app.historyExtras,
+                    checkpointStore = app.playbackCheckpointStore,
                     playlistPreferences = app.playlistPreferences,
+                    listeningPreferencesStore = app.listeningPreferences,
                     appUpdater = app.appUpdater,
                     appUpdateInstaller = app.appUpdateInstaller,
                     appVersionName = BuildConfig.VERSION_NAME,
@@ -148,6 +163,12 @@ class MainActivity : ComponentActivity() {
             }
         }
         model = ViewModelProvider(this, factory)[ClientViewModel::class.java]
+        val actions = object : ClientActions by model {
+            override fun confirmDownload(requestId: Long, allowMobileOnce: Boolean) {
+                model.confirmDownload(requestId, allowMobileOnce)
+                requestDownloadNotifications()
+            }
+        }
         handleIncomingIntent(intent)
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
@@ -167,10 +188,11 @@ class MainActivity : ComponentActivity() {
             FlareTuneTheme(themeMode = state.themeMode) {
                 ClientApp(
                     state = state,
-                    actions = model,
+                    actions = actions,
                     imageLoader = model.imageLoader,
                     positionMsFlow = model.playbackPositionMs,
                     sleepTimerFlow = model.sleepTimerFlow,
+                    lyricStateFlow = model.lyricStateFlow,
                     playColdOpenSplash = playColdOpenSplash,
                     splashHandoff = splashHandoff,
                     systemSplashRemoved = systemSplashRemoved,
@@ -178,6 +200,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    private fun requestDownloadNotifications() {
+        if (Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        ) return
+        val preferences = getPreferences(MODE_PRIVATE)
+        if (preferences.getBoolean("download_notification_requested", false)) return
+        preferences.edit { putBoolean("download_notification_requested", true) }
+        downloadNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -1,5 +1,9 @@
 package com.arcinks.flaretune.ui
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import androidx.browser.customtabs.CustomTabsIntent
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -181,47 +186,67 @@ internal fun SpeakerConnectionSettings(state: ClientUiState, actions: ClientActi
         current?.connected == true -> R.string.ft_settings_connected
         else -> R.string.ft_settings_disconnected
     }
-    SettingsInfoRow(
-        icon = ClientIcons.VolumeHigh,
+    SettingsSectionCard(
         title = stringResource(R.string.ft_settings_xiaomi_speaker),
-        subtitle = stringResource(connectionLabel),
-    )
-    if (current?.connected == true && !current.needsReconnect) {
-        if (current.devices.isEmpty()) {
-            Text(
-                stringResource(R.string.ft_settings_no_speakers),
-                modifier = Modifier.padding(horizontal = 16.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        tag = "ft_settings_section_connections",
+    ) {
+        if (current?.connected == true && !current.needsReconnect) {
+            if (current.devices.isEmpty()) {
+                SettingsInfoRow(
+                    icon = ClientIcons.VolumeHigh,
+                    title = stringResource(connectionLabel),
+                    subtitle = stringResource(R.string.ft_settings_no_speakers),
+                )
+            } else {
+                current.devices.forEachIndexed { index, device ->
+                    if (index > 0) SettingsDivider()
+                    val deviceTitle = device.name.ifBlank {
+                        device.hardware.ifBlank { stringResource(R.string.ft_settings_xiaomi_speaker) }
+                    }
+                    val deviceSubtitle = if (device.supported) {
+                        listOf(device.hardware.takeIf { it.isNotBlank() }, stringResource(R.string.ft_settings_connected))
+                            .filterNotNull()
+                            .joinToString(" · ")
+                    } else {
+                        stringResource(R.string.ft_settings_speaker_unsupported)
+                    }
+                    SettingsInfoRow(
+                        icon = ClientIcons.VolumeHigh,
+                        title = deviceTitle,
+                        subtitle = deviceSubtitle,
+                    )
+                }
+            }
+            SettingsDivider()
+            SettingsActionRow(
+                icon = ClientIcons.Refresh,
+                title = stringResource(R.string.ft_settings_refresh_speakers),
+                enabled = !loading && state.offline.connected,
+                tag = "settings_refresh_speakers",
+                onClick = { loading = true; refreshDevices = true; reload++ },
             )
-        }
-        current.devices.forEach { device ->
+        } else {
             SettingsInfoRow(
-                icon = ClientIcons.VolumeLow,
-                title = device.name.ifBlank { device.hardware.ifBlank { stringResource(R.string.ft_settings_xiaomi_speaker) } },
-                subtitle = if (device.supported) device.hardware else stringResource(R.string.ft_settings_speaker_unsupported),
+                icon = ClientIcons.VolumeHigh,
+                title = stringResource(connectionLabel),
             )
+            if (failed) {
+                SettingsDivider()
+                SettingsActionRow(
+                    icon = ClientIcons.Refresh,
+                    title = stringResource(R.string.ft_retry),
+                    enabled = !loading && state.offline.connected,
+                    tag = "settings_retry_speakers",
+                    onClick = { loading = true; reload++ },
+                )
+            }
         }
         SettingsDivider()
-        SettingsActionRow(
-            icon = ClientIcons.Refresh,
-            title = stringResource(R.string.ft_settings_refresh_speakers),
-            enabled = !loading && state.offline.connected,
-            tag = "settings_refresh_speakers",
-            onClick = { loading = true; refreshDevices = true; reload++ },
+        SettingsWebRow(
+            state, "/settings/connections", R.string.ft_settings_open_connections_web, "settings_open_connections_web",
         )
-    } else if (failed) {
-        SettingsActionRow(
-            icon = ClientIcons.Refresh,
-            title = stringResource(R.string.ft_retry),
-            enabled = !loading && state.offline.connected,
-            tag = "settings_retry_speakers",
-            onClick = { loading = true; reload++ },
-        )
+        SpeakerOutputRecoveryRow(state, actions)
     }
-    SettingsWebRow(
-        state, "/settings/connections", R.string.ft_settings_open_connections_web, "settings_open_connections_web",
-    )
-    SpeakerOutputRecoveryRow(state, actions)
 }
 
 @Composable
@@ -295,6 +320,7 @@ internal fun SiteOverviewSettings(state: ClientUiState, actions: ClientActions, 
 
 @Composable
 private fun SettingsWebRow(state: ClientUiState, path: String, label: Int, tag: String) {
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val url = remember(state.instanceUrl, path) {
         if (state.instanceUrl.isBlank()) null else runCatching {
@@ -307,7 +333,15 @@ private fun SettingsWebRow(state: ClientUiState, path: String, label: Int, tag: 
         title = stringResource(label),
         enabled = url != null && state.offline.connected,
         tag = tag,
-        onClick = { failed = url != null && runCatching { uriHandler.openUri(url) }.isFailure },
+        onClick = {
+            if (url != null) failed = runCatching {
+                try {
+                    CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(context, Uri.parse(url))
+                } catch (_: ActivityNotFoundException) {
+                    uriHandler.openUri(url)
+                }
+            }.isFailure
+        },
     )
     if (failed) Text(stringResource(R.string.ft_notice_request_failed), color = MaterialTheme.colorScheme.error)
 }

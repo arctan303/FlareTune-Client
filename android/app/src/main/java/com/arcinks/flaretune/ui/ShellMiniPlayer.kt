@@ -89,7 +89,18 @@ internal fun resolveMiniPlayerLyricTarget(
     buffering: Boolean,
     lyricState: LyricState,
     translationEnabled: Boolean,
+    syncedQueueSourceLabel: String? = null,
 ): MiniPlayerLyricTarget {
+    if (syncedQueueSourceLabel != null && !buffering) {
+        val source = syncedQueueSourceLabel.ifBlank { stringResource(R.string.ft_checkpoint_other_device) }
+        return MiniPlayerLyricTarget(
+            songId = song.id,
+            line = null,
+            primary = song.title,
+            secondary = stringResource(R.string.ft_queue_synced_from, source),
+            wordSynced = false,
+        )
+    }
     val unknownArtistLabel = stringResource(R.string.ft_unknown_artist)
     val fallbackArtist = song.artist.ifBlank { unknownArtistLabel }
     val activeLine = if (lyricState.status == LyricStatus.READY) {
@@ -201,7 +212,7 @@ private data class MiniPlayerTrackCardState(
 @Composable
 internal fun ShellMiniPlayer(
     playback: PlaybackSnapshot,
-    lyricState: LyricState,
+    lyricState: LyricState = LyricState(),
     translationEnabled: Boolean,
     actions: ClientActions,
     loader: ImageLoader?,
@@ -216,6 +227,7 @@ internal fun ShellMiniPlayer(
     onExpandDragStart: () -> Unit = {},
     onExpandDragDelta: (Float) -> Float = { 0f },
     onExpandDragEnd: (Float) -> Unit = {},
+    syncedQueueSourceLabel: String? = null,
 ) {
     val song = playback.current ?: return
     val playing = playback.playing || playback.buffering
@@ -225,11 +237,13 @@ internal fun ShellMiniPlayer(
     val maxOffsetPx = with(density) { 44.dp.toPx() }
     val flingVelocityPx = with(density) { 620.dp.toPx() }
     val unknownArtistLabel = stringResource(R.string.ft_unknown_artist)
+    val resolvedLyricState by rememberLyricState(lyricState)
     val lyricTarget = resolveMiniPlayerLyricTarget(
         song = song,
         buffering = playback.buffering,
-        lyricState = lyricState,
+        lyricState = resolvedLyricState,
         translationEnabled = translationEnabled,
+        syncedQueueSourceLabel = syncedQueueSourceLabel,
     )
     val currentCardSlot = MiniPlayerTrackCardState(song = song, lyricTarget = lyricTarget)
 

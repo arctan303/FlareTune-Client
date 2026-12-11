@@ -18,6 +18,7 @@ import com.arcinks.flaretune.data.SearchEntity
 import com.arcinks.flaretune.model.*
 import com.arcinks.flaretune.ui.*
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -61,11 +62,12 @@ class ListeningFeaturesUiTest {
 
     private fun render(
         initial: ClientUiState = fixture(),
+        initialLyrics: LyricState = LyricState(),
         largeText: Boolean = false,
         artistPhotos: Map<String, ArtistPhoto> = emptyMap(),
         observeArtwork: (String) -> Unit = {},
     ) {
-        controller = FeatureActions(mutableStateOf(initial), songs, regular).apply { availableArtistPhotos = artistPhotos }
+        controller = FeatureActions(mutableStateOf(initial), songs, regular, MutableStateFlow(initialLyrics)).apply { availableArtistPhotos = artistPhotos }
         // Resolve the activity before composition. Reading rule.activity from Coil's
         // main-thread interceptor drains Robolectric's looper inside an active layout.
         val resources = rule.activity.resources
@@ -87,7 +89,7 @@ class ListeningFeaturesUiTest {
         rule.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, if (largeText) 2f else density.fontScale)) {
-                FlareTuneTheme { ClientApp(controller.state.value, controller, loader) }
+                FlareTuneTheme { ClientApp(controller.state.value, controller, loader, lyricStateFlow = controller.lyricStateFlow) }
             }
         }
     }
@@ -352,36 +354,46 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("action_feedback_toast").assertExists()
     }
 
-    @Test fun fullscreenLyricManagementRefreshesConfirmsReplacementAndOpensExistingTiming() {
-        render(fixture(MainDestination.SEARCH).copy(query = "first", lyricState = LyricState(
-            songId = songs.first().id, status = LyricStatus.READY,
-            lines = listOf(LyricLine("Lyrics without timing")), syncMode = "none",
-        )))
+    @Test fun fullscreenLyricToolsUseOneSheetForRefreshReplacementAndExistingTiming() {
+        render(
+            initial = fixture(MainDestination.SEARCH).copy(query = "first"),
+            initialLyrics = LyricState(
+                songId = songs.first().id, status = LyricStatus.READY,
+                lines = listOf(LyricLine("Lyrics without timing")), syncMode = "none",
+            ),
+        )
         rule.onNodeWithTag("song_more_first").performClick()
-        rule.onNodeWithTag("song_action_manage_lyrics").assertDoesNotExist()
+        rule.onNodeWithTag("song_action_lyric_tools").assertDoesNotExist()
         rule.onNodeWithTag("song_action_enqueue").performClick()
         rule.onNodeWithTag("mini_player").performClick()
 
-        fun openManagement() {
+        fun openLyricTools() {
             rule.onNodeWithTag("player_more").performClick()
-            rule.onNodeWithTag("song_action_manage_lyrics").performScrollTo().performClick()
+            rule.onNodeWithTag("song_action_lyric_tools").performScrollTo().performClick()
+            rule.onNodeWithTag("song_actions_sheet").assertExists()
+            rule.onNodeWithTag("song_action_manage_lyrics").assertDoesNotExist()
         }
 
-        openManagement()
+        openLyricTools()
         rule.onNodeWithTag("lyric_management_timeline").assertIsNotEnabled()
+        rule.onNodeWithTag("song_actions_back").performClick()
+        rule.onNodeWithTag("song_action_lyric_tools").assertIsDisplayed().performClick()
         rule.onNodeWithTag("lyric_management_refresh").performClick()
         rule.runOnIdle { assertEquals(listOf("refresh:first"), controller.lyricActions) }
 
-        openManagement()
+        openLyricTools()
         rule.onNodeWithTag("lyric_management_rescrape").performClick()
+        rule.onNodeWithTag("song_actions_back").performClick()
+        rule.onNodeWithTag("lyric_management_confirm").assertDoesNotExist()
         rule.runOnIdle { assertEquals(listOf("refresh:first"), controller.lyricActions) }
-        rule.onNodeWithTag("lyric_management_confirm").performClick()
+        rule.onNodeWithTag("lyric_management_rescrape").performClick()
+        rule.onNodeWithTag("lyric_management_confirm").performScrollTo().performClick()
         rule.runOnIdle {
             assertEquals(listOf("refresh:first", "rescrape:first"), controller.lyricActions)
             assertTrue(controller.state.value.playback.playing)
         }
 
-        openManagement()
+        openLyricTools()
         rule.onNodeWithTag("lyric_management_timeline").assertIsEnabled().performClick()
         rule.onNodeWithTag("lyric_timeline_slider").assertExists()
         rule.runOnIdle { assertEquals("timing:first", controller.lyricActions.last()) }
@@ -391,8 +403,8 @@ class ListeningFeaturesUiTest {
         render(fixture())
         rule.onNodeWithTag("mini_player").performClick()
         rule.onNodeWithTag("player_more").performClick()
-        rule.onNodeWithTag("song_action_manage_lyrics").performScrollTo().performClick()
-        rule.onNodeWithTag("lyric_management_search").performScrollTo().performClick()
+        rule.onNodeWithTag("song_action_lyric_tools").performScrollTo().performClick()
+        rule.onNodeWithTag("lyric_management_workbench").performScrollTo().performClick()
         rule.onNodeWithTag("lyric_workbench_page").assertIsDisplayed()
         rule.onNodeWithTag("lyric_workbench_title").performTextReplacement("踊り子")
         rule.onNodeWithTag("lyric_workbench_artist").performTextReplacement("Vaundy")
@@ -947,7 +959,6 @@ class ListeningFeaturesUiTest {
             val original = source.value
             source.value = original.copy(
                 playback = original.playback.copy(positionMs = original.playback.positionMs + 1_000),
-                lyricState = LyricState(songId = "updated-lyric"),
                 selectedAlbum = album,
                 query = "unrelated search",
             )
@@ -1409,7 +1420,10 @@ class ListeningFeaturesUiTest {
 }
 
 private class FeatureActions(
-    val state: MutableState<ClientUiState>, private val songs: List<Song>, private val playlist: PlaylistSummary,
+    val state: MutableState<ClientUiState>,
+    private val songs: List<Song>,
+    private val playlist: PlaylistSummary,
+    val lyricStateFlow: MutableStateFlow<LyricState> = MutableStateFlow(LyricState()),
 ) : ClientActions {
     var created: Triple<String,String,List<String>>? = null
     var favoriteId: String? = null
@@ -1495,13 +1509,13 @@ private class FeatureActions(
     }
     override suspend fun rescrapeLyrics(song: Song): Boolean {
         lyricActions += "rescrape:${song.id}"
-        state.value = state.value.copy(lyricState = state.value.lyricState.copy(syncMode = "line",
-            lines = listOf(LyricLine("New lyrics", timeSeconds = 1.0))))
+        lyricStateFlow.value = lyricStateFlow.value.copy(syncMode = "line",
+            lines = listOf(LyricLine("New lyrics", timeSeconds = 1.0)))
         return true
     }
     override suspend fun loadLyricTimeline(song: Song): LyricTimeline {
         lyricActions += "timing:${song.id}"
-        return LyricTimeline("latest", LyricDocument(lines = state.value.lyricState.lines, syncMode = "line"))
+        return LyricTimeline("latest", LyricDocument(lines = lyricStateFlow.value.lines, syncMode = "line"))
     }
     override fun dismissLibraryMutationNotice() { state.value = state.value.copy(libraryMutationNotice = null) }
     override fun createPlaylist(name:String,description:String,songIds:List<String>) {
