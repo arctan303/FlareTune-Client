@@ -5807,8 +5807,8 @@ class ClientViewModel(
     private fun PlaybackSnapshot.isStartingOrPlaying() = playing || buffering
 
     private fun PlaybackSnapshot.hasSameQueueSelection(other: PlaybackSnapshot): Boolean =
-        current?.id == other.current?.id && currentIndex == other.currentIndex && queue.size == other.queue.size &&
-            queue.indices.all { queue[it].id == other.queue[it].id }
+        sameCheckpointTrack(current?.id, other.current?.id) && currentIndex == other.currentIndex &&
+            queue.size == other.queue.size && queue.indices.all { sameCheckpointTrack(queue[it].id, other.queue[it].id) }
 
     private fun observeLocalCheckpointPlayback(snapshot: PlaybackSnapshot): Boolean {
         val previous = lastCheckpointPlayback

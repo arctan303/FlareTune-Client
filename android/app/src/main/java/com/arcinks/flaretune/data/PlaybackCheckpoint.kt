@@ -51,7 +51,17 @@ data class CheckpointResumePlan(
     val targetTrackReplaced: Boolean,
 )
 
-internal fun isCheckpointTrackIdValid(id: String): Boolean = CHECKPOINT_TRACK_ID_REGEX.matches(id)
+internal fun normalizeCheckpointTrackId(id: String): String {
+    val trimmed = id.trim()
+    return migratedYouTubeSongId(trimmed) ?: trimmed
+}
+
+internal fun validCheckpointTrackId(id: String): String? =
+    normalizeCheckpointTrackId(id).takeIf(CHECKPOINT_TRACK_ID_REGEX::matches)
+
+internal fun sameCheckpointTrack(left: String?, right: String?): Boolean =
+    left == right || left != null && right != null &&
+        normalizeCheckpointTrackId(left) == normalizeCheckpointTrackId(right)
 
 internal fun sanitizeCheckpointDeviceText(value: String, maxLength: Int): String =
     value.filterNot { it.code < 32 || it.code == 127 }.trim().take(maxLength)
@@ -67,9 +77,7 @@ internal fun buildPlaybackCheckpointPayload(
     deviceId: String,
     deviceLabel: String,
 ): PlaybackCheckpointPayload? {
-    val current = snapshot.current ?: return null
-    val trackId = current.id.trim()
-    if (!isCheckpointTrackIdValid(trackId)) return null
+    val trackId = snapshot.current?.id?.let(::validCheckpointTrackId) ?: return null
 
     val positionSec = (snapshot.positionMs.coerceAtLeast(0L) / 1000.0)
         .let { if (it.isFinite()) floor(it).coerceIn(0.0, MAX_CHECKPOINT_POSITION_SEC) else 0.0 }
@@ -79,16 +87,14 @@ internal fun buildPlaybackCheckpointPayload(
     if (rawQueue.isNotEmpty()) {
         // Window around currentIndex so long queues still include the active track within the 50-item cap.
         val anchor = snapshot.currentIndex.takeIf { it in rawQueue.indices }
-            ?: rawQueue.indexOfFirst { it.id == trackId }.takeIf { it >= 0 }
+            ?: rawQueue.indexOfFirst { sameCheckpointTrack(it.id, trackId) }.takeIf { it >= 0 }
             ?: 0
         val start = if (rawQueue.size <= MAX_CHECKPOINT_QUEUE_TRACKS) 0
         else (anchor - MAX_CHECKPOINT_QUEUE_TRACKS / 2).coerceIn(0, rawQueue.size - MAX_CHECKPOINT_QUEUE_TRACKS)
         for (i in start until rawQueue.size) {
-            val id = rawQueue[i].id.trim()
-            if (isCheckpointTrackIdValid(id)) {
-                queueIds.add(id)
-                if (queueIds.size >= MAX_CHECKPOINT_QUEUE_TRACKS) break
-            }
+            val id = validCheckpointTrackId(rawQueue[i].id) ?: continue
+            queueIds.add(id)
+            if (queueIds.size >= MAX_CHECKPOINT_QUEUE_TRACKS) break
         }
     }
     if (trackId !in queueIds) {
@@ -116,7 +122,9 @@ internal fun checkpointSyncFingerprint(payload: PlaybackCheckpointPayload): Stri
     "${payload.trackId}|${payload.queueIndex}|${payload.queueTrackIds.joinToString(",")}"
 
 internal fun checkpointSelectionFingerprint(trackId: String, songs: List<Song>): String =
-    JSONArray().put(trackId).put(JSONArray(songs.map { it.id })).toString().checkpointDigest()
+    JSONArray().put(normalizeCheckpointTrackId(trackId))
+        .put(JSONArray(songs.map { normalizeCheckpointTrackId(it.id) }))
+        .toString().checkpointDigest()
 
 /**
  * Resolves a remote checkpoint into a playable local queue and target position.
@@ -129,23 +137,24 @@ internal fun resolveCheckpointResumePlan(
     localCurrentTrackId: String? = null,
     localPositionMs: Long = 0L,
 ): CheckpointResumePlan? {
-    val unavailableSet = detail.unavailableTrackIds.toSet()
+    val unavailableSet = detail.unavailableTrackIds.map(::normalizeCheckpointTrackId).toSet()
+    val requestedTrackId = normalizeCheckpointTrackId(detail.summary.trackId)
     val byId = LinkedHashMap<String, Song>()
-    detail.queueTracks.forEach { song -> if (song.id !in byId) byId[song.id] = song }
-    detail.track?.let { song -> if (song.id !in byId) byId[song.id] = song }
+    detail.queueTracks.forEach { song -> byId.getOrPut(normalizeCheckpointTrackId(song.id)) { song } }
+    detail.track?.let { song -> byId.getOrPut(normalizeCheckpointTrackId(song.id)) { song } }
 
-    val orderedIds = detail.queueTrackIds.ifEmpty { listOf(detail.summary.trackId) }
+    val orderedIds = detail.queueTrackIds.ifEmpty { listOf(requestedTrackId) }.map(::normalizeCheckpointTrackId)
     val playableIndexed = mutableListOf<Pair<Int, Song>>()
     val seenPlayable = HashSet<String>()
     orderedIds.forEachIndexed { index, id ->
         val song = byId[id]
-        if (song != null && song.canPlay && id !in unavailableSet && seenPlayable.add(song.id)) {
+        if (song != null && song.canPlay && id !in unavailableSet && seenPlayable.add(id)) {
             playableIndexed += index to song
         }
     }
     if (playableIndexed.isEmpty()) {
-        val fallback = detail.track?.takeIf { it.canPlay && it.id !in unavailableSet } ?: return null
-        val positionMs = if (localCurrentTrackId != null && localCurrentTrackId == fallback.id && localPositionMs > 0L) {
+        val fallback = detail.track?.takeIf { it.canPlay && normalizeCheckpointTrackId(it.id) !in unavailableSet } ?: return null
+        val positionMs = if (sameCheckpointTrack(localCurrentTrackId, fallback.id) && localPositionMs > 0L) {
             localPositionMs
         } else {
             0L
@@ -155,12 +164,12 @@ internal fun resolveCheckpointResumePlan(
             targetIndex = 0,
             positionMs = positionMs,
             skippedCount = unavailableSet.size.coerceAtLeast((orderedIds.size - 1).coerceAtLeast(0)),
-            targetTrackReplaced = fallback.id != detail.summary.trackId,
+            targetTrackReplaced = !sameCheckpointTrack(fallback.id, requestedTrackId),
         )
     }
 
     val songs = playableIndexed.map { it.second }
-    val exactTarget = songs.indexOfFirst { it.id == detail.summary.trackId }
+    val exactTarget = songs.indexOfFirst { sameCheckpointTrack(it.id, requestedTrackId) }
     val targetIndex = if (exactTarget >= 0) {
         exactTarget
     } else {
@@ -168,7 +177,7 @@ internal fun resolveCheckpointResumePlan(
     }
     val targetReplaced = exactTarget < 0
     val targetSong = songs[targetIndex]
-    val positionMs = if (localCurrentTrackId != null && localCurrentTrackId == targetSong.id && localPositionMs > 0L) {
+    val positionMs = if (sameCheckpointTrack(localCurrentTrackId, targetSong.id) && localPositionMs > 0L) {
         localPositionMs
     } else {
         0L

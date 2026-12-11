@@ -52,13 +52,14 @@ internal fun JSONObject.readLyricInterludes(): List<LyricInterlude> {
 
 internal data class SessionObservation(val auth: AuthSession?, val token: String?, val accountState: String?, val anonymous: Boolean = false)
 
+private val legacyYouTubeSongId = Regex("yt:([A-Za-z0-9_-]{11})")
+
+internal fun migratedYouTubeSongId(id: String): String? =
+    legacyYouTubeSongId.matchEntire(id)?.groupValues?.get(1)?.let { "trk_youtube_$it" }
+
 class FlareTuneApi(val network: SessionNetwork) : AccountApi {
-    private val legacyYouTubeSongId = Regex("yt:([A-Za-z0-9_-]{11})")
     private val canonicalTrackId = Regex("trk_[A-Za-z0-9_-]+")
     private val playEventTrackId = Regex("[A-Za-z0-9_-]{1,256}")
-
-    private fun migratedYouTubeSongId(id: String): String? =
-        legacyYouTubeSongId.matchEntire(id)?.groupValues?.get(1)?.let { "trk_youtube_$it" }
 
     override fun storedTrackIdForResolve(id: String): String? =
         migratedYouTubeSongId(id) ?: id.takeIf(canonicalTrackId::matches)
@@ -446,7 +447,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         val queueIdsArray = row.optJSONArray("queueTrackIds")
         val queueTrackIds = if (queueIdsArray != null) {
             (0 until queueIdsArray.length().coerceAtMost(MAX_CHECKPOINT_QUEUE_TRACKS)).mapNotNull { index ->
-                (queueIdsArray.opt(index) as? String)?.trim()?.takeIf(::isCheckpointTrackIdValid)
+                (queueIdsArray.opt(index) as? String)?.let(::validCheckpointTrackId)
             }.distinct()
         } else emptyList()
         val queueIndex = nonNegativeInt(row, "queueIndex", 0)
@@ -455,7 +456,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         val unavailableArray = row.optJSONArray("unavailableTrackIds")
         val unavailableTrackIds = if (unavailableArray != null) {
             (0 until unavailableArray.length().coerceAtMost(MAX_CHECKPOINT_QUEUE_TRACKS + 1)).mapNotNull { index ->
-                (unavailableArray.opt(index) as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                (unavailableArray.opt(index) as? String)?.let(::validCheckpointTrackId)
             }.distinct()
         } else emptyList()
         return PlaybackCheckpointDetail(
@@ -469,18 +470,17 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     }
 
     override fun savePlaybackCheckpoint(payload: PlaybackCheckpointPayload): PlaybackCheckpointSummary {
-        if (!isCheckpointTrackIdValid(payload.trackId)) throw ApiFailure(Failure.REQUEST)
+        val trackId = validCheckpointTrackId(payload.trackId) ?: throw ApiFailure(Failure.REQUEST)
         val clampedPosition = payload.positionSec.takeIf { it.isFinite() && it >= 0.0 }?.coerceAtMost(86_400.0) ?: 0.0
         val cleanQueue = payload.queueTrackIds.asSequence()
-            .map(String::trim)
-            .filter(::isCheckpointTrackIdValid)
+            .mapNotNull(::validCheckpointTrackId)
             .distinct()
             .take(MAX_CHECKPOINT_QUEUE_TRACKS)
             .toList()
-        val queueIds = if (cleanQueue.isEmpty()) listOf(payload.trackId) else cleanQueue
-        val queueIndex = payload.queueIndex.coerceIn(0, queueIds.lastIndex)
+        val queueIds = cleanQueue.ifEmpty { listOf(trackId) }
+        val queueIndex = queueIds.indexOf(trackId).takeIf { it >= 0 } ?: payload.queueIndex.coerceIn(0, queueIds.lastIndex)
         val body = JSONObject()
-            .put("trackId", payload.trackId)
+            .put("trackId", trackId)
             .put("positionSec", clampedPosition)
             .put("queueTrackIds", JSONArray(queueIds))
             .put("queueIndex", queueIndex)
@@ -496,7 +496,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     }
 
     private fun parsePlaybackCheckpointSummary(row: JSONObject): PlaybackCheckpointSummary? {
-        val trackId = (row.opt("trackId") as? String)?.trim()?.takeIf(::isCheckpointTrackIdValid) ?: return null
+        val trackId = (row.opt("trackId") as? String)?.let(::validCheckpointTrackId) ?: return null
         val revision = nonNegativeLong(row, "revision", 0L).takeIf { it > 0L } ?: return null
         val updatedAt = nonNegativeLong(row, "updatedAt", 0L)
         val positionSec = (row.opt("positionSec") as? Number)?.toDouble()

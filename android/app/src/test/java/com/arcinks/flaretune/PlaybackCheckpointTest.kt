@@ -97,6 +97,56 @@ class PlaybackCheckpointTest {
         assertNull(buildPlaybackCheckpointPayload(PlaybackSnapshot(current = song("bad/id")), "dev-1", "Android"))
     }
 
+    @Test fun legacyYouTubeCurrentAndQueueUseTheCanonicalCheckpointIds() {
+        val local = song("trk_local")
+        val legacyCurrent = song("yt:abcDEF123_4")
+        val legacyNext = song("yt:xyzDEF456-7")
+        val current = song("trk_youtube_abcDEF123_4")
+        val next = song("trk_youtube_xyzDEF456-7")
+        val snapshot = PlaybackSnapshot(
+            current = legacyCurrent,
+            queue = listOf(local, legacyCurrent, current, legacyNext, song("yt:invalid")),
+            currentIndex = 1,
+            positionMs = 45_125L,
+        )
+        val payload = buildPlaybackCheckpointPayload(snapshot, "android-1", "Android")!!
+
+        assertEquals(current.id, payload.trackId)
+        assertEquals(listOf(local.id, current.id, next.id), payload.queueTrackIds)
+        assertEquals(1, payload.queueIndex)
+        assertEquals(45.0, payload.positionSec, 0.001)
+        assertEquals(
+            checkpointSelectionFingerprint(legacyCurrent.id, listOf(local, legacyCurrent, legacyNext)),
+            checkpointSelectionFingerprint(current.id, listOf(local, current, next)),
+        )
+        assertNotEquals(
+            checkpointSelectionFingerprint(current.id, listOf(local, current, next)),
+            checkpointSelectionFingerprint(current.id, listOf(local, next, current)),
+        )
+
+        val detail = PlaybackCheckpointDetail(
+            summary = PlaybackCheckpointSummary(11L, 1000L, current.id, 60.0, "web-1", "Web"),
+            queueTrackIds = payload.queueTrackIds,
+            queueIndex = payload.queueIndex,
+            track = current,
+            queueTracks = listOf(local, current, next),
+            unavailableTrackIds = emptyList(),
+        )
+        val plan = resolveCheckpointResumePlan(detail, legacyCurrent.id, snapshot.positionMs)!!
+        assertEquals(listOf(local, current, next), plan.songs)
+        assertEquals(1, plan.targetIndex)
+        assertEquals(45_125L, plan.positionMs)
+        assertFalse(plan.targetTrackReplaced)
+
+        val masked = resolveCheckpointResumePlan(
+            detail.copy(unavailableTrackIds = listOf(legacyNext.id)),
+            legacyCurrent.id,
+            snapshot.positionMs,
+        )!!
+        assertEquals(listOf(local, current), masked.songs)
+        assertEquals(1, masked.skippedCount)
+    }
+
     @Test fun resumePlanSkipsUnavailableTracksAndPreservesLocalPositionOnlyForSameTrack() {
         val t1 = song("t1")
         val t2Unavail = song("t2", canPlay = false)
@@ -277,7 +327,7 @@ class PlaybackCheckpointTest {
                             JSONObject()
                                 .put("revision", 10)
                                 .put("updatedAt", 1_796_817_700_000L)
-                                .put("trackId", "trk_1")
+                                .put("trackId", "trk_youtube_abcDEF123_4")
                                 .put("positionSec", 60.0)
                                 .put("deviceId", "android-1")
                                 .put("deviceLabel", "Android"),
@@ -286,9 +336,14 @@ class PlaybackCheckpointTest {
                 ),
             )
             val saved = api.savePlaybackCheckpoint(
-                PlaybackCheckpointPayload("trk_1", 60.0, listOf("trk_1"), 0, "android-1", "Android"),
+                PlaybackCheckpointPayload(
+                    "yt:abcDEF123_4", 60.0,
+                    listOf("yt:xyzDEF456-7", "trk_youtube_xyzDEF456-7", "yt:abcDEF123_4"),
+                    2, "android-1", "Android",
+                ),
             )
             assertEquals(10L, saved.revision)
+            assertEquals("trk_youtube_abcDEF123_4", saved.trackId)
             server.takeRequest() // sync-state
             server.takeRequest() // GET checkpoint
             val putReq = server.takeRequest()
@@ -297,6 +352,12 @@ class PlaybackCheckpointTest {
             assertEquals("csrf-123", putReq.getHeader("X-CSRF-Token"))
             assertEquals("FlareTune", putReq.getHeader("X-Requested-With"))
             assertEquals("acct-1", putReq.getHeader("X-FlareTune-Expected-Account"))
+            val wireCheckpoint = JSONObject(putReq.body.readUtf8())
+            assertEquals("trk_youtube_abcDEF123_4", wireCheckpoint.getString("trackId"))
+            assertEquals("trk_youtube_xyzDEF456-7", wireCheckpoint.getJSONArray("queueTrackIds").getString(0))
+            assertEquals("trk_youtube_abcDEF123_4", wireCheckpoint.getJSONArray("queueTrackIds").getString(1))
+            assertEquals(2, wireCheckpoint.getJSONArray("queueTrackIds").length())
+            assertEquals(1, wireCheckpoint.getInt("queueIndex"))
 
             // 4. DELETE /api/account/playback-checkpoint
             server.enqueue(
@@ -713,7 +774,7 @@ class PlaybackCheckpointTest {
         Dispatchers.setMain(dispatcher)
         val storage = CheckpointMemoryStorage()
         val api = CheckpointTestApi()
-        val queue = listOf(song("current"), song("next"), song("last"))
+        val queue = listOf(song("trk_youtube_abcDEF123_4"), song("next"), song("last"))
         val summary = PlaybackCheckpointSummary(17L, 20_000L, queue.first().id, 0.0, "web", "Web")
         api.remoteSyncCheckpoint = summary
         api.remoteDetail = PlaybackCheckpointDetail(summary, queue.map { it.id }, 0, queue.first(), queue, emptyList())
@@ -747,7 +808,8 @@ class PlaybackCheckpointTest {
                 }
             }
             assertEquals(2, api.checkpointDetailReads)
-            restartWith(queue) { model, player ->
+            val matchingLegacyQueue = listOf(song("yt:abcDEF123_4"), queue[1], queue[2])
+            restartWith(matchingLegacyQueue) { model, player ->
                 assertTrue(player.restoredCalls.isEmpty())
                 assertEquals("Web", model.state.value.syncedQueueSourceLabel)
             }
