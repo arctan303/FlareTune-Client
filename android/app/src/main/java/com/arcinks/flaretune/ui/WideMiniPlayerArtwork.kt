@@ -1,16 +1,19 @@
 package com.arcinks.flaretune.ui
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.drawable.BitmapDrawable
 import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +23,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -35,45 +39,87 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.ColorUtils
 import coil.ImageLoader
-import com.arcinks.flaretune.playback.buildCoverImageRequest
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 
-internal val WideMiniPlayerFallbackTone = Color(0xFF333740)
-private val WideMiniPlayerInk = Color(0xFF13151B)
+@Immutable
+internal data class MiniPlayerColorPalette(
+    val primary: Color,
+    val secondary: Color,
+    val accent: Color,
+) {
+    companion object {
+        val Default = MiniPlayerColorPalette(
+            primary = Color(0xFF333740),
+            secondary = Color(0xFF282C35),
+            accent = Color(0xFF1F222A),
+        )
+    }
+}
+
+internal val WideMiniPlayerFallbackTone = MiniPlayerColorPalette.Default.primary
 
 @Composable
-internal fun rememberWideMiniPlayerBackdrop(tone: Color): Modifier {
+internal fun rememberWideMiniPlayerBackdrop(tone: Color): Modifier =
+    rememberMiniPlayerAuroraBackdrop(
+        MiniPlayerColorPalette(
+            primary = tone,
+            secondary = lerp(Color(0xFF1A1D24), tone, 0.78f),
+            accent = lerp(Color(0xFF14161C), tone, 0.62f),
+        ),
+    )
+
+@Composable
+internal fun rememberMiniPlayerAuroraBackdrop(palette: MiniPlayerColorPalette): Modifier {
     val progress = remember { Animatable(1f) }
-    val tones = remember { mutableStateOf(tone to tone) }
-    LaunchedEffect(tone) {
-        val (from, to) = tones.value
-        if (tone == to) return@LaunchedEffect
-        val displayedTone = lerp(from, to, progress.value)
+    val palettes = remember { mutableStateOf(palette to palette) }
+    LaunchedEffect(palette) {
+        val (from, to) = palettes.value
+        if (palette == to) return@LaunchedEffect
+        val frac = progress.value
+        val displayed = MiniPlayerColorPalette(
+            primary = lerp(from.primary, to.primary, frac),
+            secondary = lerp(from.secondary, to.secondary, frac),
+            accent = lerp(from.accent, to.accent, frac),
+        )
         progress.snapTo(0f)
-        tones.value = displayedTone to tone
-        progress.animateTo(1f, tween(360))
+        palettes.value = displayed to palette
+        progress.animateTo(1f, tween(420, easing = FlareMotion.StandardDecelerate))
     }
     return remember {
         Modifier.drawWithCache {
             val leftToRight = layoutDirection == LayoutDirection.Ltr
-            val start = Offset(if (leftToRight) 0f else size.width, 0f)
-            val end = Offset(if (leftToRight) size.width else 0f, size.height * 0.32f)
-            fun brush(edge: Color) = Brush.linearGradient(
-                colors = listOf(edge, lerp(WideMiniPlayerInk, edge, 0.7f)),
+            val start = Offset(if (leftToRight) 0f else size.width, size.height * 0.5f)
+            val end = Offset(if (leftToRight) size.width else 0f, size.height * 0.5f)
+            fun brush(p: MiniPlayerColorPalette) = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.0f to p.primary,
+                    0.52f to p.secondary,
+                    1.0f to p.accent,
+                ),
                 start = start,
                 end = end,
             )
-            // The two shaders stay cached while the tint animates. Each tick only redraws.
-            val (from, to) = tones.value
+            // Subtle top highlight & gentle bottom depth for glass-like cohesion without muddying hue
+            val legibility = Brush.verticalGradient(
+                0f to Color.White.copy(alpha = 0.05f),
+                0.35f to Color.Transparent,
+                1f to Color.Black.copy(alpha = 0.16f),
+            )
+            val (from, to) = palettes.value
             val toBrush = brush(to)
             val fromBrush = if (from == to) toBrush else brush(from)
             onDrawBehind {
                 val fraction = progress.value
                 if (fraction < 1f) drawRect(fromBrush)
                 if (fraction > 0f) drawRect(toBrush, alpha = fraction)
+                drawRect(legibility)
             }
         }
     }
@@ -84,27 +130,28 @@ internal fun WideMiniPlayerArtwork(
     coverUrl: String?,
     loader: ImageLoader?,
     artworkSize: Dp,
-    cachedTone: Color?,
-    onCoverTone: (String, Color?) -> Unit,
+    cachedPalette: MiniPlayerColorPalette?,
+    onCoverPalette: (String, MiniPlayerColorPalette?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val reportTone by rememberUpdatedState(onCoverTone)
-    val toneKnown by rememberUpdatedState(cachedTone != null)
+    val reportPalette by rememberUpdatedState(onCoverPalette)
+    val paletteKnown by rememberUpdatedState(cachedPalette != null)
     val targetPx = quantizeArtworkDecodePx(with(LocalDensity.current) { artworkSize.roundToPx() })
     Box(
         modifier
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
             .drawWithCache {
                 val leftToRight = layoutDirection == LayoutDirection.Ltr
+                // Smooth S-curve feather into the seam-matched primary backdrop so there is no hard cut or dirty band
                 val mask = Brush.horizontalGradient(
                     0f to Color.Black,
-                    0.58f to Color.Black,
-                    0.68f to Color.Black.copy(alpha = 0.93f),
-                    0.81f to Color.Black.copy(alpha = 0.6f),
-                    0.93f to Color.Black.copy(alpha = 0.2f),
+                    0.46f to Color.Black,
+                    0.62f to Color.Black.copy(alpha = 0.88f),
+                    0.76f to Color.Black.copy(alpha = 0.54f),
+                    0.89f to Color.Black.copy(alpha = 0.18f),
                     1f to Color.Transparent,
                     startX = if (leftToRight) 0f else size.width,
                     endX = if (leftToRight) size.width else 0f,
@@ -114,7 +161,7 @@ internal fun WideMiniPlayerArtwork(
                     drawRect(mask, blendMode = BlendMode.DstIn)
                 }
             }
-            .background(Color(0xFF343740)),
+            .background(cachedPalette?.primary ?: WideMiniPlayerFallbackTone),
         contentAlignment = Alignment.Center,
     ) {
         var loadFailed by remember(coverUrl, loader) { mutableStateOf(false) }
@@ -122,10 +169,13 @@ internal fun WideMiniPlayerArtwork(
             DefaultAlbumCover(Modifier.fillMaxSize())
         }
         if (loader != null && !coverUrl.isNullOrBlank()) {
-            val allowHardwareForLoad = remember(coverUrl) { cachedTone != null }
-            val request = remember(context, coverUrl, targetPx, loader, allowHardwareForLoad) {
-                // SessionArtwork already animates the first loaded frame.
-                buildCoverImageRequest(context, coverUrl, targetPx, loader, allowHardware = allowHardwareForLoad)
+            val allowHardwareForLoad = remember(coverUrl) { cachedPalette != null }
+            val request = remember(context, coverUrl, targetPx, allowHardwareForLoad) {
+                ImageRequest.Builder(context)
+                    .data(coverUrl)
+                    .size(targetPx)
+                    .allowHardware(allowHardwareForLoad)
+                    .build()
             }
             SessionArtwork(
                 model = request,
@@ -135,64 +185,189 @@ internal fun WideMiniPlayerArtwork(
                 modifier = Modifier.fillMaxSize(),
                 onSuccess = { result ->
                     loadFailed = false
-                    if (!toneKnown) {
+                    if (!paletteKnown) {
                         val bitmap = (result.result.drawable as? BitmapDrawable)?.bitmap
                         scope.launch {
-                            val tone = withContext(Dispatchers.Default) {
-                                bitmap?.let { sampleWideMiniPlayerTone(it, isRtl = isRtl) }
+                            val extracted = withContext(Dispatchers.Default) {
+                                bitmap?.let { sampleMiniPlayerPalette(it, isRtl = isRtl) }
                             }
-                            reportTone(coverUrl, tone)
+                            reportPalette(coverUrl, extracted)
                         }
                     }
                 },
                 onError = {
                     loadFailed = true
-                    if (!toneKnown) reportTone(coverUrl, null)
+                    if (!paletteKnown) reportPalette(coverUrl, null)
                 },
             )
         }
     }
 }
 
-internal fun sampleWideMiniPlayerTone(bitmap: Bitmap, isRtl: Boolean = false): Color? {
+internal suspend fun loadMiniPlayerPalette(
+    context: Context,
+    coverUrl: String,
+    loader: ImageLoader,
+): MiniPlayerColorPalette? {
+    val request = ImageRequest.Builder(context)
+        .data(coverUrl)
+        .size(64)
+        .allowHardware(false)
+        .build()
+    val result = runCatching { loader.execute(request) }.getOrNull()
+    val bmp = ((result as? SuccessResult)?.drawable as? BitmapDrawable)?.bitmap ?: return null
+    return withContext(Dispatchers.Default) { sampleMiniPlayerPalette(bmp) }
+}
+
+/**
+ * Extracts a cohesive, seam-matched 3-stop palette from the cover:
+ * - Primary is heavily anchored to the cover's fade seam edge (right edge in LTR, left edge in RTL)
+ *   so the artwork melts smoothly into the capsule with zero harsh seam.
+ * - Secondary & accent stay analogous (gentle hue drift + velvety depth) instead of picking
+ *   clashing hues 60°–120° apart that turn muddy in linear RGB interpolation.
+ * - Saturation is kept natural & refined (no forced neon S >= 0.50 on skin-tone / pastel covers).
+ */
+internal fun sampleMiniPlayerPalette(bitmap: Bitmap, isRtl: Boolean = false): MiniPlayerColorPalette? {
     if (bitmap.isRecycled || (Build.VERSION.SDK_INT >= 26 && bitmap.config == Bitmap.Config.HARDWARE)) return null
-    val side = minOf(bitmap.width, bitmap.height)
-    val left = (bitmap.width - side) / 2
-    val top = (bitmap.height - side) / 2
-    val columns = 16
-    val rows = 16
-    var redSum = 0f
-    var greenSum = 0f
-    var blueSum = 0f
-    var weightSum = 0f
-    for (row in 0 until rows) {
-        val y = top + (side * (row + 0.5f) / rows).toInt().coerceIn(0, side - 1)
-        for (column in 0 until columns) {
-            // Sample the visible square, focusing on the edge that meets the player background (right in LTR, left in RTL).
-            val xFraction = if (isRtl) {
-                0.76f * (column + 0.5f) / columns
-            } else {
-                0.24f + 0.76f * (column + 0.5f) / columns
+    val width = bitmap.width
+    val height = bitmap.height
+    if (width <= 0 || height <= 0) return null
+
+    val binCount = 18 // 20-degree buckets for finer hue fidelity
+    val binWeight = FloatArray(binCount)
+    val binHueSin = FloatArray(binCount)
+    val binHueCos = FloatArray(binCount)
+    val binSatSum = FloatArray(binCount)
+    val binLightSum = FloatArray(binCount)
+
+    // Separate seam-edge accumulator (rightmost 30% in LTR, leftmost 30% in RTL)
+    var seamWeight = 0f
+    var seamHueSin = 0f
+    var seamHueCos = 0f
+    var seamSatSum = 0f
+    var seamLightSum = 0f
+
+    val hsl = FloatArray(3)
+    var totalPixels = 0
+    var fallbackL = 0f
+
+    val cols = 24
+    val rows = 24
+    for (r in 0 until rows) {
+        val y = ((r + 0.5f) * height / rows).toInt().coerceIn(0, height - 1)
+        for (c in 0 until cols) {
+            val x = ((c + 0.5f) * width / cols).toInt().coerceIn(0, width - 1)
+            val px = bitmap.getPixel(x, y)
+            if ((px ushr 24) < 128) continue
+            totalPixels++
+            ColorUtils.colorToHSL(px, hsl)
+            val h = hsl[0]
+            val s = hsl[1]
+            val l = hsl[2]
+            fallbackL += l
+
+            if (s < 0.10f || l < 0.06f || l > 0.94f) continue
+            val xNorm = (c + 0.5f) / cols
+            val seamProximity = if (isRtl) (1f - xNorm) else xNorm
+            val edgeBias = 0.55f + 1.15f * seamProximity * seamProximity
+            val midLightness = (1f - abs(l - 0.48f) * 1.45f).coerceAtLeast(0.18f)
+            val weight = (0.30f + s * 1.10f) * midLightness * edgeBias
+            val bin = ((h / (360f / binCount)).toInt() % binCount + binCount) % binCount
+            val rad = Math.toRadians(h.toDouble())
+            val sinR = kotlin.math.sin(rad).toFloat()
+            val cosR = kotlin.math.cos(rad).toFloat()
+
+            binWeight[bin] += weight
+            binHueSin[bin] += sinR * weight
+            binHueCos[bin] += cosR * weight
+            binSatSum[bin] += s * weight
+            binLightSum[bin] += l * weight
+
+            if (seamProximity >= 0.68f) {
+                val sw = (0.35f + s * 0.85f) * midLightness
+                seamWeight += sw
+                seamHueSin += sinR * sw
+                seamHueCos += cosR * sw
+                seamSatSum += s * sw
+                seamLightSum += l * sw
             }
-            val x = left + (side * xFraction).toInt().coerceIn(0, side - 1)
-            val pixel = bitmap.getPixel(x, y)
-            if (pixel ushr 24 < 128) continue
-            val red = pixel ushr 16 and 255
-            val green = pixel ushr 8 and 255
-            val blue = pixel and 255
-            val highest = maxOf(red, green, blue)
-            val lowest = minOf(red, green, blue)
-            val weight = if (highest < 14 || lowest > 239) 0.2f else 0.8f + (highest - lowest) / 510f
-            redSum += red * weight
-            greenSum += green * weight
-            blueSum += blue * weight
-            weightSum += weight
         }
     }
-    if (weightSum == 0f) return null
-    val sampled = Color(redSum / weightSum / 255f, greenSum / weightSum / 255f, blueSum / weightSum / 255f)
-    val edge = lerp(WideMiniPlayerInk, sampled, 0.51f)
-    // Bound the brightness so the light lyric and metadata colors remain legible through the transition.
-    val scale = minOf(1f, 0.38f / maxOf(edge.red, edge.green, edge.blue))
-    return Color(edge.red * scale, edge.green * scale, edge.blue * scale)
+    if (totalPixels == 0) return null
+
+    val rankedBins = (0 until binCount)
+        .filter { binWeight[it] > 0.05f }
+        .sortedByDescending { binWeight[it] }
+
+    if (rankedBins.isEmpty()) {
+        // Truly monochrome cover: sleek dark neutral graphite gradient.
+        val baseL = (fallbackL / totalPixels).coerceIn(0.16f, 0.24f)
+        val c1 = Color(ColorUtils.HSLToColor(floatArrayOf(220f, 0.06f, baseL + 0.03f)))
+        val c2 = Color(ColorUtils.HSLToColor(floatArrayOf(220f, 0.06f, baseL)))
+        val c3 = Color(ColorUtils.HSLToColor(floatArrayOf(220f, 0.06f, (baseL - 0.04f).coerceAtLeast(0.10f))))
+        return MiniPlayerColorPalette(c1, c2, c3)
+    }
+
+    fun normalizeHue(deg: Float): Float = ((deg % 360f) + 360f) % 360f
+
+    fun shortestHueDelta(from: Float, to: Float): Float {
+        var d = (to - from) % 360f
+        if (d > 180f) d -= 360f
+        if (d < -180f) d += 360f
+        return d
+    }
+
+    // Dominant hue from the strongest weighted bucket
+    val topBin = rankedBins[0]
+    val domW = binWeight[topBin]
+    val domHue = normalizeHue(Math.toDegrees(kotlin.math.atan2(binHueSin[topBin].toDouble(), binHueCos[topBin].toDouble())).toFloat())
+    val domRawSat = binSatSum[topBin] / domW
+    val domRawLight = binLightSum[topBin] / domW
+
+    // Blend primary hue gently toward the actual seam edge so the cover fade has no color jump
+    val primaryHue = if (seamWeight > 0.15f) {
+        val seamHue = normalizeHue(Math.toDegrees(kotlin.math.atan2(seamHueSin.toDouble(), seamHueCos.toDouble())).toFloat())
+        val delta = shortestHueDelta(domHue, seamHue).coerceIn(-36f, 36f)
+        normalizeHue(domHue + delta * 0.45f)
+    } else {
+        domHue
+    }
+
+    // Refined natural saturation: preserve muted/warm covers instead of forcing neon S >= 0.50
+    val blendedRawSat = if (seamWeight > 0.15f) {
+        domRawSat * 0.65f + (seamSatSum / seamWeight) * 0.35f
+    } else {
+        domRawSat
+    }
+    val primarySat = (blendedRawSat * 0.72f + 0.08f).coerceIn(0.22f, 0.54f)
+    val primaryLight = (domRawLight * 0.25f + 0.18f).coerceIn(0.21f, 0.29f)
+
+    // Look for a harmonious analogous second hue (within 15°..48° of primary) rather than a clashing opposite hue
+    val harmoniousBin = rankedBins.drop(1).firstOrNull { bin ->
+        val h = normalizeHue(Math.toDegrees(kotlin.math.atan2(binHueSin[bin].toDouble(), binHueCos[bin].toDouble())).toFloat())
+        val d = abs(shortestHueDelta(primaryHue, h))
+        d in 14f..52f
+    }
+    val secondaryHue = if (harmoniousBin != null) {
+        val h2 = normalizeHue(Math.toDegrees(kotlin.math.atan2(binHueSin[harmoniousBin].toDouble(), binHueCos[harmoniousBin].toDouble())).toFloat())
+        normalizeHue(primaryHue + shortestHueDelta(primaryHue, h2) * 0.65f)
+    } else {
+        // Gentle analogous shift toward cooler/deeper tone
+        normalizeHue(primaryHue + 14f)
+    }
+    val secondarySat = (primarySat * 0.92f).coerceIn(0.20f, 0.48f)
+    val secondaryLight = (primaryLight - 0.045f).coerceIn(0.16f, 0.24f)
+
+    val accentHue = normalizeHue(secondaryHue + shortestHueDelta(primaryHue, secondaryHue).coerceIn(-18f, 18f) * 0.55f)
+    val accentSat = (primarySat * 0.82f).coerceIn(0.16f, 0.42f)
+    val accentLight = (secondaryLight - 0.04f).coerceIn(0.12f, 0.20f)
+
+    return MiniPlayerColorPalette(
+        primary = Color(ColorUtils.HSLToColor(floatArrayOf(primaryHue, primarySat, primaryLight))),
+        secondary = Color(ColorUtils.HSLToColor(floatArrayOf(secondaryHue, secondarySat, secondaryLight))),
+        accent = Color(ColorUtils.HSLToColor(floatArrayOf(accentHue, accentSat, accentLight))),
+    )
 }
+
+internal fun sampleWideMiniPlayerTone(bitmap: Bitmap, isRtl: Boolean = false): Color? =
+    sampleMiniPlayerPalette(bitmap, isRtl = isRtl)?.primary

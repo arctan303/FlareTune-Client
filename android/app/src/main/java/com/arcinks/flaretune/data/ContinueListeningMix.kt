@@ -1,61 +1,63 @@
 package com.arcinks.flaretune.data
 
-import com.arcinks.flaretune.model.RankedSong
+import com.arcinks.flaretune.model.AccountHistory
+import com.arcinks.flaretune.model.Artist
+import com.arcinks.flaretune.model.ListeningRecord
+import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
-import kotlin.math.ln
-import kotlin.random.Random
+import kotlin.math.log2
 
-/** Opaque server track IDs uniquely identify each source recording. */
-private fun Song.mixIdentity() = id
+internal data class ContinueListeningMix(
+    val songs: List<Song>,
+    val playlists: List<PlaylistSummary>,
+    val artists: List<Artist>,
+)
 
-/** Weighted sampling without replacement; count growth is dampened so older hits cannot monopolize. */
-private fun <T> weightedOrder(values: List<T>, random: Random, weight: (T, Int) -> Double): List<T> =
-    values.mapIndexed { index, value ->
-        value to -ln(1.0 - random.nextDouble()) / weight(value, index).coerceAtLeast(0.001)
-    }.sortedBy { it.second }.map { it.first }
+private const val MONTH_MS = 30L * 24 * 60 * 60 * 1000
 
+/** Same scoring as Web. A play-count bonus is capped at three hours. */
 internal fun buildContinueListeningMix(
-    recentStats: List<RankedSong>,
-    allTimeStats: List<RankedSong>,
-    favorites: List<Song>,
-    limit: Int = 12,
-    random: Random = Random.Default,
-    recentSearchSongs: List<Song> = emptyList(),
-    recentDayStats: List<RankedSong> = emptyList(),
-): List<Song> {
-    if (limit <= 0) return emptyList()
-    fun rankedPool(rows: List<RankedSong>, minimum: Long): List<Song> {
-        val valid = rows.filter { it.playCount >= minimum && it.song.canPlay && it.song.id.isNotBlank() }
-            .sortedByDescending { it.playCount }.distinctBy { it.song.mixIdentity() }
-        return weightedOrder(valid, random) { row, _ -> 1.0 + ln(1.0 + row.playCount.toDouble()) }.map { it.song }
+    history: AccountHistory,
+    playlists: List<PlaylistSummary>,
+    now: Long,
+    metadataOnly: Boolean = false,
+): ContinueListeningMix {
+    val cutoff = now - MONTH_MS
+    fun ListeningRecord<*>.manualTime() = lastManualAt?.takeIf { it >= cutoff }
+    fun ListeningRecord<*>.score(): Double =
+        (manualTime() ?: playedAt) + 3_600_000 * log2(playCount.coerceAtLeast(1).toDouble()).coerceAtMost(3.0)
+    fun ListeningRecord<*>.revisited() = manualCount >= 2 && manualTime() != null
+
+    data class Entry(val key: String, val record: ListeningRecord<*>, val artist: Artist? = null, val playlist: PlaylistSummary? = null)
+    val byId = playlists.associateBy { it.id }
+    val candidates = history.artists.filter { it.revisited() && it.item.id != null }.map {
+        Entry("artist:" + it.item.id, it, artist = it.item)
+    } + history.collections.mapNotNull {
+        if (it.item.kind != "playlist" || !it.revisited()) return@mapNotNull null
+        val playlist = byId[it.item.id] ?: return@mapNotNull null
+        if (playlist.songCount <= 0) return@mapNotNull null
+        Entry("playlist:" + playlist.id, it, playlist = playlist)
     }
-    val recent = (rankedPool(recentDayStats, 2) + rankedPool(recentStats, 2)).distinctBy { it.mixIdentity() }
-    val liked = favorites.filter { it.canPlay && it.id.isNotBlank() }.distinctBy { it.mixIdentity() }.shuffled(random)
-    val frequent = rankedPool(allTimeStats, 1)
-    val searches = recentSearchSongs.filter { it.canPlay && it.id.isNotBlank() }.distinctBy { it.mixIdentity() }
-    val search = weightedOrder(searches, random) { _, index -> (searches.size - index).toDouble() }
-    val pools = listOf(recent, liked, frequent, search)
-    val weights = listOf(4, 3, 3, 2)
-    val quotas = weights.map { (limit.toLong() * it / 12).toInt() }.toMutableList()
-    val remainders = weights.indices.sortedWith(compareByDescending<Int> { limit.toLong() * weights[it] % 12 }.thenBy { it })
-    repeat(limit - quotas.sum()) { quotas[remainders[it]]++ }
-    val positions = IntArray(pools.size)
-    val picked = mutableListOf<Song>()
-    val seen = mutableSetOf<String>()
-    fun takeNext(bucket: Int): Boolean {
-        while (positions[bucket] < pools[bucket].size) {
-            val song = pools[bucket][positions[bucket]++]
-            if (seen.add(song.mixIdentity())) { picked += song; return true }
-        }
-        return false
+    val accepted = mutableSetOf<String>()
+    val usedEvents = mutableSetOf<String>()
+    val artistCards = mutableListOf<Artist>()
+    val playlistCards = mutableListOf<PlaylistSummary>()
+    for (candidate in candidates.sortedWith(compareByDescending<Entry> { it.record.score() }.thenBy { it.key })) {
+        if (candidate.artist != null && artistCards.size >= 4 || candidate.playlist != null && playlistCards.size >= 5) continue
+        if (candidate.key in accepted || candidate.record.lastEventId in usedEvents) continue
+        accepted += candidate.key
+        usedEvents += candidate.record.lastEventId
+        candidate.artist?.let(artistCards::add)
+        candidate.playlist?.let(playlistCards::add)
     }
-    // Duplicates never consume a bucket's quota: advance through its remaining candidates.
-    pools.indices.forEach { bucket -> repeat(quotas[bucket]) { if (picked.size < limit) takeNext(bucket) } }
-    // Exhausted buckets release their places. Stop when every unique candidate is exhausted.
-    while (picked.size < limit) {
-        var added = false
-        for (bucket in pools.indices) if (picked.size < limit && takeNext(bucket)) added = true
-        if (!added) break
-    }
-    return picked.shuffled(random)
+    val songs = history.tracks.asSequence()
+        .filter { it.playedAt >= cutoff && it.lastEventId !in usedEvents && it.item.id.isNotBlank() }
+        .filter { it.item.canPlay || (metadataOnly && it.item.capabilities.stream && it.item.availability.isAvailable) }
+        .sortedWith(compareByDescending<ListeningRecord<Song>> { it.manualTime() != null }
+            .thenByDescending { it.score() }.thenBy { it.item.id })
+        .distinctBy { it.item.id }
+        .map { it.item }
+        .take(27 - artistCards.size - playlistCards.size)
+        .toList()
+    return ContinueListeningMix(songs, playlistCards, artistCards)
 }

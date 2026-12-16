@@ -66,6 +66,15 @@ class TrackSwitchMotionTest {
         val lastRepeatAll = middle.copy(current = queue[2], currentIndex = 2, repeatMode = 2)
         assertEquals(queue[0], resolveAdjacentQueueSong(lastRepeatAll, 1))
 
+        val lastSequential = middle.copy(current = queue[2], currentIndex = 2, repeatMode = 0)
+        assertEquals(queue[0], resolveAdjacentQueueSong(lastSequential, 1))
+
+        val lastSequentialExplicitUnset = lastSequential.copy(nextQueueIndex = -1)
+        assertEquals(queue[0], resolveAdjacentQueueSong(lastSequentialExplicitUnset, 1))
+
+        val lastSingleExplicitUnset = middle.copy(current = queue[2], currentIndex = 2, repeatMode = 1, nextQueueIndex = -1)
+        assertEquals(queue[0], resolveAdjacentQueueSong(lastSingleExplicitUnset, 1))
+
         val shuffledFallback = middle.copy(shuffle = true)
         assertEquals(queue[0], resolveAdjacentQueueSong(shuffledFallback, -1))
         assertEquals(queue[2], resolveAdjacentQueueSong(shuffledFallback, 1))

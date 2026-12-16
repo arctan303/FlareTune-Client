@@ -30,15 +30,8 @@
     <string name="ft_library_invalid_song_count">Choose between 1 and 100 songs to add.</string>
     <string name="ft_library_no_playlists">No playlists are available. Create one to get started.</string>
     <string name="ft_library_add_selected">Add to selected playlists</string>
-    <string name="ft_library_order_title">Reorder %1$s</string>
-    <string name="ft_library_position">%1$d of %2$d</string>
-    <string name="ft_library_move_up">Move %1$s up</string>
-    <string name="ft_library_move_down">Move %1$s down</string>
-    <string name="ft_library_empty_playlist">This playlist has no songs.</string>
-    <string name="ft_library_unavailable_member">Unavailable · kept in this playlist</string>
     <string name="ft_library_conflict">This playlist changed. Close this editor, refresh the playlist, and reopen it before saving your changes.</string>
     <string name="ft_library_favorite_protected">The name and description of Favorites cannot be edited.</string>
-    <string name="ft_library_invalid_membership">The song list could not be verified. Close this editor and refresh the playlist.</string>
     <string name="ft_library_unknown_playlist">Playlist</string>
     <string name="ft_library_target_applied">%1$s: added successfully</string>
     <string name="ft_library_target_noop">%1$s: songs are already included</string>
@@ -46,6 +39,5 @@
     <string name="ft_library_target_full">%1$s: the 500-song limit would be exceeded</string>
     <string name="ft_library_target_missing">%1$s: no longer available</string>
     <string name="ft_library_target_failed">%1$s: could not add songs; please try again</string>
-    <string name="ft_library_drag_song">Hold and drag to reorder %1$s</string>
     <string name="ft_queue_remove_song">Remove from queue</string>
 </resources>

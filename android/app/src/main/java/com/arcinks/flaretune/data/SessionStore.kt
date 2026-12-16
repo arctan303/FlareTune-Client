@@ -13,6 +13,20 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+enum class AccountRestriction(val wire: String) {
+    NONE("none"),
+    DISABLED("disabled"),
+    DELETED("deleted");
+
+    companion object {
+        fun fromWire(value: String?): AccountRestriction = when (value) {
+            "disabled" -> DISABLED
+            "deleted" -> DELETED
+            else -> NONE
+        }
+    }
+}
+
 /** No password or CSRF token is ever part of the persisted account record. */
 data class SavedAccount(
     val accountKey: String,
@@ -26,7 +40,14 @@ data class SavedAccount(
     val avatarUrl: String? = null,
     val offlineDeviceToken: String? = null,
     val mustChangePassword: Boolean = false,
+    val role: String = "member",
+    val restriction: AccountRestriction = AccountRestriction.NONE,
 ) {
+    val isDisabled: Boolean get() = restriction == AccountRestriction.DISABLED
+    val isDeleted: Boolean get() = restriction == AccountRestriction.DELETED
+    val isRestricted: Boolean get() = restriction != AccountRestriction.NONE
+    val canEnterLocally: Boolean get() = !needsReauth && !mustChangePassword && !isRestricted && cookie != null
+
     companion object {
         fun key(origin: String, accountId: String): String = InstanceAddress.parse(origin).origin + "|" + accountId
     }
@@ -41,7 +62,16 @@ data class SavedAccountSummary(
     val active: Boolean = false,
     val needsReauth: Boolean = false,
     val avatarUrl: String? = null,
-)
+    val restriction: AccountRestriction = AccountRestriction.NONE,
+    val mustChangePassword: Boolean = false,
+    val hasLocalSession: Boolean = false,
+    val role: String = "member",
+) {
+    val isDisabled: Boolean get() = restriction == AccountRestriction.DISABLED
+    val isDeleted: Boolean get() = restriction == AccountRestriction.DELETED
+    val isRestricted: Boolean get() = restriction != AccountRestriction.NONE
+    val isAdmin: Boolean get() = role == "admin"
+}
 
 data class SavedAccountsSnapshot(
     val accounts: List<SavedAccount> = emptyList(),
@@ -112,7 +142,9 @@ class AndroidSessionStore private constructor(
                     row.optString("cookie").takeIf { it.isNotBlank() }, row.getLong("lastUsedAt"), row.getBoolean("needsReauth"),
                     row.optString("avatarUrl").takeIf { it.isNotBlank() },
                     row.optString("offlineDeviceToken").takeIf { it.isOfflineDeviceToken() },
-                    row.optBoolean("mustChangePassword"))
+                    row.optBoolean("mustChangePassword"),
+                    row.optString("role").takeIf { it.isNotBlank() } ?: "member",
+                    AccountRestriction.fromWire(row.optString("restriction").takeIf { it.isNotBlank() }))
             }
             require(stored.map { it.accountKey }.distinct().size == stored.size)
             val active = json.optString("activeAccountKey").takeIf { it.isNotEmpty() }
@@ -143,7 +175,9 @@ class AndroidSessionStore private constructor(
                     .put("cookie", account.cookie ?: "").put("lastUsedAt", account.lastUsedAt).put("needsReauth", account.needsReauth)
                     .put("avatarUrl", account.avatarUrl ?: "")
                     .put("offlineDeviceToken", account.offlineDeviceToken ?: "")
-                    .put("mustChangePassword", account.mustChangePassword))
+                    .put("mustChangePassword", account.mustChangePassword)
+                    .put("role", account.role)
+                    .put("restriction", account.restriction.wire))
             }
             val plain = JSONObject().put("version", 2).put("accounts", rows)
                 .put("activeAccountKey", snapshot.activeAccountKey ?: "").toString().toByteArray(Charsets.UTF_8)

@@ -106,40 +106,6 @@ class ClientApiContractsTest {
         }
     }
 
-    @Test fun speakerListAndRefreshReuseAccountScopedWebEndpoints() {
-        val api = api()
-        val data = """{"ok":true,"data":{"connected":true,"needsReconnect":false,"devices":[{"id":"speaker-one","name":"Desk","hardware":"L05B","supported":true}]}}"""
-        server.enqueue(response(JSONObject(data)))
-        val status = api.readSpeakerSettings()
-        assertEquals(SpeakerSettingsStatus(true, false, listOf(SpeakerSettingsDevice("speaker-one", "Desk", "L05B", true))), status)
-        assertEquals("/api/speakers", take().path)
-        server.enqueue(response(JSONObject(data)))
-        assertEquals(status, api.refreshSpeakerDevices())
-        val request = take()
-        assertEquals("/api/speakers/devices", request.path)
-        assertEquals("POST", request.method)
-        assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
-        assertEquals("client-api-csrf", request.getHeader("X-CSRF-Token"))
-    }
-
-    @Test fun speakerCommandsUseWebReceiptsAndStartWithoutAnOffset() {
-        val api = api()
-        server.enqueue(response(JSONObject("""{"ok":true,"data":{"outcome":"sent","playback":{"audioId":"audio-one"}}}""")))
-        assertEquals(SpeakerCommandReceipt(SpeakerCommandOutcome.SENT, "audio-one"),
-            api.playOnSpeaker("desk", "track-one", 0.0))
-        val play = take()
-        assertEquals("/api/speakers/play", play.path)
-        assertEquals("client-account", play.getHeader("X-FlareTune-Expected-Account"))
-        assertEquals("client-api-csrf", play.getHeader("X-CSRF-Token"))
-        val body = JSONObject(play.body.readUtf8())
-        assertEquals("desk", body.getString("speakerId"))
-        assertEquals("track-one", body.getString("songId"))
-        assertFalse(body.has("positionSeconds"))
-
-        server.enqueue(response(JSONObject("""{"ok":true,"data":{"playback":{"matched":true,"audioId":"audio-one","status":"paused"}}}""")))
-        assertEquals(SpeakerStatusReceipt(true, "audio-one", SpeakerTransportStatus.PAUSED), api.readSpeakerPlayback("desk"))
-        assertEquals("/api/speakers/state", take().path)
-    }
     @Test fun lyricConflictMessageCannotInvalidateTheAccountButExactAccountCodeDoes() {
         var invalidations = 0
         network.retire()

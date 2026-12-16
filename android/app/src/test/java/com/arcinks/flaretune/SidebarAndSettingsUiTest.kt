@@ -35,8 +35,6 @@ import com.arcinks.flaretune.model.PlayStats
 import com.arcinks.flaretune.model.RankedSong
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SiteSettingsStatus
-import com.arcinks.flaretune.model.SpeakerSettingsDevice
-import com.arcinks.flaretune.model.SpeakerSettingsStatus
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performScrollToNode
@@ -63,6 +61,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -129,11 +128,6 @@ class SidebarAndSettingsUiTest {
         override suspend fun loadSiteSettings() = SiteSettingsStatus(
             name = "Listening Room", youtubeEnabled = true, youtubeConnected = true,
             youtubeNeedsReconnect = false, onlineLyricsEnabled = true, automaticTranslationEnabled = false,
-        )
-
-        override suspend fun loadSpeakerSettings() = SpeakerSettingsStatus(
-            connected = true, needsReconnect = false,
-            devices = listOf(SpeakerSettingsDevice("desk", "Desk speaker", "L05B", true)),
         )
 
         override fun switchAccount(accountKey: String) {
@@ -419,7 +413,7 @@ class SidebarAndSettingsUiTest {
             rule.onNodeWithTag(tag).performClick()
             rule.waitForIdle()
         }
-        scrollAboveDockAndClick("settings_category_general")
+        scrollAboveDockAndClick("settings_category_playback")
         scrollAboveDockAndClick("settings_theme_trigger")
         rule.onNodeWithTag("settings_theme_dark").performClick()
         rule.waitForIdle()
@@ -446,11 +440,6 @@ class SidebarAndSettingsUiTest {
         rule.waitForIdle()
         assertEquals(AppLanguage.SYSTEM, actions.appLanguageSet)
 
-        rule.onNodeWithTag("settings_back").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("settings_screen").assertIsDisplayed()
-
-        scrollAboveDockAndClick("settings_category_playback")
         scrollAboveDockAndClick("settings_keep_screen_on_switch")
         assertEquals(false, actions.keepScreenOnSet)
 
@@ -760,17 +749,14 @@ class SidebarAndSettingsUiTest {
         rule.onNodeWithTag("settings_category_profile_accounts").assertIsSelected()
         rule.onNodeWithTag("settings_edit_nickname").assertIsDisplayed()
 
-        rule.onNodeWithTag("settings_category_general").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("settings_category_general").assertIsSelected()
-        rule.onNodeWithTag("settings_language").assertIsDisplayed()
-        rule.onNodeWithTag("settings_theme").assertIsDisplayed()
-        rule.onNodeWithTag("settings_category_appearance").assertDoesNotExist()
-
         rule.onNodeWithTag("settings_category_playback").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("settings_category_playback").assertIsSelected()
-        rule.onNodeWithTag("settings_bluetooth_lyrics").assertIsDisplayed()
+        rule.onNodeWithTag("settings_language").assertIsDisplayed()
+        rule.onNodeWithTag("settings_theme").assertIsDisplayed()
+        rule.onNodeWithTag("settings_category_general").assertDoesNotExist()
+        rule.onNodeWithTag("settings_category_appearance").assertDoesNotExist()
+        rule.onNodeWithTag("settings_bluetooth_lyrics").performScrollTo().assertIsDisplayed()
 
         rule.onNodeWithTag("settings_category_about").performClick()
         rule.waitForIdle()
@@ -794,7 +780,10 @@ class SidebarAndSettingsUiTest {
         }
         rule.onNodeWithTag("settings_category_site").performScrollTo().performClick()
         rule.onNodeWithText("Listening Room").assertIsDisplayed()
-        rule.onNodeWithTag("settings_open_sources_web").assertIsDisplayed()
+        rule.onNodeWithTag("settings_open_sources_web").assertIsDisplayed().performClick()
+        rule.runOnIdle {
+            assertEquals("https://music.example.com/settings/admin/catalog", shadowOf(rule.activity).nextStartedActivity?.dataString)
+        }
 
         rule.runOnIdle {
             actions.siteAdmin = false
@@ -802,12 +791,11 @@ class SidebarAndSettingsUiTest {
         }
         rule.onNodeWithTag("settings_category_site").assertDoesNotExist()
         rule.onNodeWithText("Listening Room").assertDoesNotExist()
-        rule.onNodeWithTag("settings_category_connections").performScrollTo().performClick()
-        rule.onNodeWithText("Desk speaker").assertIsDisplayed()
-        rule.onNodeWithTag("settings_open_connections_web").assertIsDisplayed()
+        rule.onNodeWithTag("settings_category_connections").assertDoesNotExist()
 
         rule.runOnIdle { state = state.copy(navigationIdentity = "third") }
         rule.onNodeWithTag("settings_category_profile_accounts").performScrollTo().performClick()
+        rule.onNodeWithTag("settings_personal_sources").assertDoesNotExist()
         rule.onNodeWithTag("settings_change_password").performScrollTo().performClick()
         rule.onNodeWithTag("change_own_password_dialog").assertIsDisplayed()
         rule.onNodeWithTag("settings_submit_password").assertIsNotEnabled()
@@ -909,7 +897,7 @@ class SidebarAndSettingsUiTest {
         rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.waitForIdle()
         rule.onNodeWithTag("settings_screen").assertIsDisplayed()
-        rule.onNodeWithTag("settings_category_general").performScrollTo().performClick()
+        rule.onNodeWithTag("settings_category_playback").performScrollTo().performClick()
         rule.waitForIdle()
         val langTitleBounds = rule.onNodeWithTag("settings_language_title").getBoundsInRoot()
         assertTrue("Language title must not be squeezed at 200% fontScale (width=${langTitleBounds.width})", langTitleBounds.width >= 220.dp)
@@ -951,7 +939,7 @@ class SidebarAndSettingsUiTest {
         rule.onNodeWithTag("settings_screen").assertIsDisplayed()
         assertTrue(rule.onAllNodesWithTag("dock_compact").fetchSemanticsNodes().isEmpty())
 
-        rule.onNodeWithTag("settings_category_general").performScrollTo().performClick()
+        rule.onNodeWithTag("settings_category_playback").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("settings_language").assertIsDisplayed()
 
@@ -964,7 +952,7 @@ class SidebarAndSettingsUiTest {
         // Exit subpage -> directory -> exit Settings -> dock_compact restores.
         rule.onNodeWithTag("settings_back").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("settings_category_general").assertIsDisplayed()
+        rule.onNodeWithTag("settings_category_playback").assertIsDisplayed()
         rule.onNodeWithTag("settings_back").performClick()
         rule.waitForIdle()
         assertTrue(rule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isEmpty())

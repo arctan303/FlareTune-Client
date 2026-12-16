@@ -500,7 +500,7 @@ internal fun NowPlayingScreen(
                 alpha = if (!unifiedMode || isWideTransition) 1f else (expandProgress() / 0.22f).coerceIn(0f, 1f)
             },
         ) {
-            ClassicPlayerBackdrop(song, imageLoader, atmospheric)
+            ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isMotionActive)
         }
         if (unifiedMode && !isWideTransition) {
             val peekVisible by remember(unifiedMode, sheetVisible, expandProgress) {
@@ -528,9 +528,6 @@ internal fun NowPlayingScreen(
                 if (lyricTimelineActive && !twoColumns) {
                     setMobilePane(ClassicMobilePane.LYRICS)
                 }
-            }
-            BackHandler(enabled = sheetVisible && !lyricTimelineActive && !twoColumns && mobilePane == ClassicMobilePane.LYRICS) {
-                setMobilePane(ClassicMobilePane.SONG)
             }
             val bodyHeight = (screenMaxHeight - ClassicDragHeaderHeight).coerceAtLeast(0.dp)
             val metrics = resolveClassicPlayerMetrics(
@@ -699,11 +696,19 @@ internal fun NowPlayingScreen(
                         contents = listOf(
                             {
                                 SharedTransitionLayout(Modifier.fillMaxWidth()) {
+                                    val paneContext = LocalContext.current
+                                    val paneAnimatorsEnabled = remember(paneContext) { systemAnimatorsEnabled(paneContext) }
                                     AnimatedContent(
                                         targetState = mobilePane,
                                         transitionSpec = {
-                                            (fadeIn(tween(240)) togetherWith fadeOut(tween(180)))
-                                                .using(SizeTransform(clip = false))
+                                            if (!paneAnimatorsEnabled) {
+                                                (fadeIn(snap()) togetherWith fadeOut(snap()))
+                                                    .using(SizeTransform(clip = false))
+                                            } else {
+                                                (fadeIn(tween(240, easing = FlareMotion.StandardDecelerate)) togetherWith
+                                                    fadeOut(tween(180, easing = FlareMotion.StandardDecelerate)))
+                                                    .using(SizeTransform(clip = false))
+                                            }
                                         },
                                         label = "classic_mobile_pane",
                                     ) { pane ->
@@ -762,11 +767,19 @@ internal fun NowPlayingScreen(
                                 }
                             },
                             {
+                                val bottomContext = LocalContext.current
+                                val bottomAnimatorsEnabled = remember(bottomContext) { systemAnimatorsEnabled(bottomContext) }
                                 AnimatedContent(
                                     targetState = bottomMode,
                                     transitionSpec = {
-                                        (fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 3 }) togetherWith
-                                            (fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 3 })
+                                        if (!bottomAnimatorsEnabled) {
+                                            fadeIn(snap()) togetherWith fadeOut(snap())
+                                        } else {
+                                            (fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
+                                                slideInVertically(tween(220, easing = FlareMotion.StandardDecelerate)) { it / 3 }) togetherWith
+                                                (fadeOut(tween(140)) +
+                                                    slideOutVertically(tween(160, easing = FlareMotion.StandardDecelerate)) { it / 3 })
+                                        }
                                     },
                                     label = "classic_mobile_bottom_slot",
                                     modifier = Modifier
@@ -861,9 +874,11 @@ internal fun NowPlayingScreen(
                 enter = slideInVertically(tween(240, easing = FlareMotion.StandardDecelerate)) { it } + fadeIn(tween(180)),
                 exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { it } + fadeOut(tween(140)),
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(Alignment.BottomEnd)
+                    .fillMaxWidth(0.56f)
+                    .widthIn(max = 680.dp)
                     .imePadding()
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 label = "wide_lyric_workbench_bar",
             ) {
                 LyricWorkbenchBar(
@@ -1126,13 +1141,7 @@ private fun ClassicArtworkCarousel(
     }
     val hasPreviousTrack = prevPreview != null
     fun canGoPreviousNow(): Boolean = hasPreviousTrack || livePositionMsState.value > 3000L
-    val canGoNext = nextPreview != null || (
-        state.nextQueueIndex == null && (
-            state.currentIndex < state.queue.lastIndex ||
-                state.repeatMode == 2 ||
-                (state.shuffle && state.queue.size > 1)
-            )
-        )
+    val canGoNext = nextPreview != null || state.queue.size > 1
     val activePlayback = state.playing || state.buffering
     val carouselController = rememberTrackCarouselController(
         songId = song.id,
@@ -1462,9 +1471,9 @@ private fun ClassicLyricsTopRow(
                         if (!animatorsEnabled) {
                             fadeIn(snap()) togetherWith fadeOut(snap())
                         } else {
-                            (slideInHorizontally(tween(280, easing = FlareMotion.StandardDecelerate)) { dir * it } +
-                                fadeIn(tween(220, easing = FlareMotion.StandardDecelerate))) togetherWith
-                                (slideOutHorizontally(tween(240, easing = FlareMotion.StandardDecelerate)) { -dir * it } +
+                            (slideInHorizontally(tween(300, easing = FlareMotion.StandardDecelerate)) { (dir * it * 0.35f).roundToInt() } +
+                                fadeIn(tween(240, easing = FlareMotion.StandardDecelerate))) togetherWith
+                                (slideOutHorizontally(tween(220, easing = FlareMotion.StandardDecelerate)) { (-dir * it * 0.35f).roundToInt() } +
                                     fadeOut(tween(180)))
                         }
                     },

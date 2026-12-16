@@ -20,6 +20,30 @@ class PlayEventRepositoryTest {
     private val b = HistoryIdentity("https://music.example", "account-B")
     private fun song(id: String = "song") = Song(id, "Song", audioUrl = "https://private.invalid/audio?token=SECRET_URL", coverUrl = "https://private.invalid/cover?csrf=SECRET_CSRF")
 
+    @Test fun retryPersistsTheActualOriginAndReceiptRevisionStaysBoundToItsOwner() = runTest {
+        val store = JsonPlayEventStore(Memory())
+        val api = Api().apply { reply = { events -> PlayEventReceipt(1, events.map { it.eventId }, historyRevision = 12) } }
+        val first = connection("account-A", api)
+        val second = connection("account-B", api)
+        val repo = PlayEventRepository(store, backgroundScope, StandardTestDispatcher(testScheduler), { 1000 })
+        val origin = ListeningOrigin("playlist", "p_one")
+        try {
+            repo.bind(a, first) { true }; runCurrent()
+            repo.record(song(), ListeningMode.REPEAT, origin); runCurrent()
+            val saved = store.read(a).single()
+            assertEquals(origin, saved.origin)
+            assertEquals(ListeningMode.REPEAT, saved.mode)
+            repo.clear()
+            repo.bind(a, first) { true }; runCurrent()
+            repo.flush(); runCurrent()
+            assertEquals(saved, api.calls.single().single())
+            assertEquals(a to 12L, repo.historyRevision.value)
+            repo.bind(b, second) { true }; runCurrent()
+            assertNull(repo.historyRevision.value)
+            assertTrue(repo.pending.value.isEmpty())
+        } finally { repo.clear(); first.network.retire(); second.network.retire() }
+    }
+
     @Test fun failuresRetryTheSameDurableEventIdAndOnlyServerAcknowledgementRemovesIt() = runTest {
         val backend = Memory(); val store = JsonPlayEventStore(backend)
         val api = Api()

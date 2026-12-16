@@ -39,139 +39,6 @@ class SessionContractsTest {
     }
     private fun manager(store: MemorySessions = MemorySessions()) = ConnectionManager(store, base)
 
-    @Test fun offlineRestoreAllowsOnlyLocalUseUntilVerifiedAndOrdinary401PreservesIdentity() = runBlocking<Unit> {
-        val store = MemorySessions()
-        val origin = InstanceAddress.parse(server.url("/").toString()).origin
-        loginResponses()
-        manager(store).login(origin, "listener", "secret")
-        server.takeRequest(1, TimeUnit.SECONDS)
-        server.takeRequest(1, TimeUnit.SECONDS)
-
-        val restored = manager(store)
-        val connection = requireNotNull(restored.restoreLocal())
-        assertEquals("account-one", connection.auth.account.id)
-        assertFalse(connection.network.onlineVerified.value)
-        assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
-        val blocked = runCatching { connection.api.playlists() }.exceptionOrNull() as ApiFailure
-        assertEquals(Failure.NETWORK, blocked.failure)
-        assertNull(server.takeRequest(100, TimeUnit.MILLISECONDS))
-
-        server.enqueue(response("""{"ok":true,"data":{"authenticated":false}}""").setResponseCode(401))
-        assertEquals(OfflineSessionVerification.UNREACHABLE, restored.verifyRestored(connection))
-        assertSame(connection, restored.current)
-        assertFalse(store.readAccounts().accounts.single().needsReauth)
-        val probe = requireNotNull(server.takeRequest(1, TimeUnit.SECONDS))
-        assertEquals("/api/auth/session", probe.path)
-        assertEquals("account-one", probe.getHeader("X-FlareTune-Expected-Account"))
-        assertEquals("1", probe.getHeader("X-FlareTune-Offline-Device"))
-
-        val proof = "a".repeat(64)
-        server.enqueue(response(JSONObject(sessionBody).apply { getJSONObject("data").put("offlineDeviceToken", proof) }.toString()))
-        assertEquals(OfflineSessionVerification.VERIFIED, restored.verifyRestored(connection))
-        assertTrue(connection.network.onlineVerified.value)
-        assertEquals(proof, store.readAccounts().accounts.single().offlineDeviceToken)
-        server.takeRequest(1, TimeUnit.SECONDS)
-        server.enqueue(response("""{"error":"unauthorized"}""").setResponseCode(401))
-        assertEquals(Failure.SESSION_EXPIRED, (runCatching { connection.api.playlists() }.exceptionOrNull() as ApiFailure).failure)
-        assertFalse(connection.network.onlineVerified.value)
-        assertSame(connection, restored.verificationRequests.value)
-        assertSame(connection, restored.current)
-    }
-
-    @Test fun connectivityRecheckPreservesOnlineStateUntilProbeFailsAndAdvancesEpochOnRepeat() = runBlocking<Unit> {
-        val store = MemorySessions()
-        val origin = InstanceAddress.parse(server.url("/").toString()).origin
-        loginResponses()
-        manager(store).login(origin, "listener", "secret")
-        server.takeRequest(1, TimeUnit.SECONDS)
-        server.takeRequest(1, TimeUnit.SECONDS)
-
-        val restored = manager(store)
-        val connection = requireNotNull(restored.restoreLocal())
-        server.enqueue(response(sessionBody))
-        assertEquals(OfflineSessionVerification.VERIFIED, restored.verifyRestored(connection))
-        assertTrue(connection.network.onlineVerified.value)
-        server.takeRequest(1, TimeUnit.SECONDS)
-
-        val epochBefore = restored.verificationEpochs.value
-        restored.requestConnectivityRecheck(connection)
-        assertTrue(connection.network.onlineVerified.value)
-        assertSame(connection, restored.verificationRequests.value)
-        assertEquals(epochBefore + 1L, restored.verificationEpochs.value)
-
-        // Repeated recheck for the same connection still advances the epoch to wake any backoff sleep.
-        restored.requestConnectivityRecheck(connection)
-        assertTrue(connection.network.onlineVerified.value)
-        assertEquals(epochBefore + 2L, restored.verificationEpochs.value)
-
-        // A genuine session verification request (auth failure) still suspends online authority immediately.
-        restored.requestVerification(connection)
-        assertFalse(connection.network.onlineVerified.value)
-        assertEquals(epochBefore + 3L, restored.verificationEpochs.value)
-    }
-
-    @Test fun onlyMatchingAccountProofSignalsCanRevokeLocalMedia() = runBlocking<Unit> {
-        val store = MemorySessions()
-        val origin = InstanceAddress.parse(server.url("/").toString()).origin
-        val first = SavedAccount(SavedAccount.key(origin, "account-one"), origin, "account-one", "listener", "Listener",
-            "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure", offlineDeviceToken = "a".repeat(64))
-        val second = first.copy(accountKey = SavedAccount.key(origin, "account-two"), accountId = "account-two", username = "other",
-            offlineDeviceToken = "b".repeat(64))
-        val revocations = mutableListOf<HistoryIdentity>()
-        store.writeAccounts(SavedAccountsSnapshot(listOf(first, second), first.accountKey))
-        val restored = ConnectionManager(store, base, onOfflineAccountRevoked = { revocations += it })
-        val connection = requireNotNull(restored.restoreLocal())
-        server.enqueue(response("""{"ok":true,"data":{"authenticated":false,"offlineAccountState":{"accountId":"account-two","state":"disabled"}}}"""))
-        assertEquals(OfflineSessionVerification.UNREACHABLE, restored.verifyRestored(connection))
-        assertTrue(revocations.isEmpty())
-        server.enqueue(response("""{"ok":true,"data":{"authenticated":false,"offlineAccountState":{"accountId":"account-one","state":"deleted"}}}"""))
-        assertEquals(OfflineSessionVerification.REVOKED, restored.verifyRestored(connection))
-        assertEquals(listOf(HistoryIdentity(origin, "account-one")), revocations)
-        assertFalse(connection.network.isActive)
-        assertNull(restored.current)
-        assertTrue(store.readAccounts().accounts.first { it.accountId == "account-one" }.needsReauth)
-        assertFalse(store.readAccounts().accounts.first { it.accountId == "account-two" }.needsReauth)
-    }
-
-    @Test fun confirmedReauthenticationRetiresLocalSessionAndRetainsMedia() = runBlocking<Unit> {
-        val store = MemorySessions()
-        val origin = InstanceAddress.parse(server.url("/").toString()).origin
-        val saved = SavedAccount(SavedAccount.key(origin, "account-one"), origin, "account-one", "x", "x",
-            "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure", offlineDeviceToken = "a".repeat(64))
-        store.writeAccounts(SavedAccountsSnapshot(listOf(saved), saved.accountKey))
-        val restored = ConnectionManager(store, base, onOfflineAccountRevoked = { error("Unexpected media revocation") })
-        val connection = requireNotNull(restored.restoreLocal())
-        server.enqueue(response("""{"ok":true,"data":{"authenticated":false,"offlineAccountState":{"accountId":"account-one","state":"reauthenticate"}}}"""))
-        assertEquals(OfflineSessionVerification.REAUTHENTICATE, restored.verifyRestored(connection))
-        assertNull(restored.restoreLocal())
-        assertTrue(store.readAccounts().accounts.single().needsReauth)
-    }
-
-    @Test fun legacyAnonymousNeedsBothExpiredCredentialAndReadyInstanceToRequestLogin() = runBlocking<Unit> {
-        val store = MemorySessions()
-        val origin = InstanceAddress.parse(server.url("/").toString()).origin
-        val key = SavedAccount.key(origin, "account-one")
-        val usable = SavedAccount(key, origin, "account-one", "x", "x", "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure")
-        fun start(record: SavedAccount) = manager(store.also { it.writeAccounts(SavedAccountsSnapshot(listOf(record), key)) })
-        val stillUsable = start(usable)
-        val active = requireNotNull(stillUsable.restoreLocal())
-        server.enqueue(response("""{"ok":true,"data":{"authenticated":false}}"""))
-        assertEquals(OfflineSessionVerification.UNREACHABLE, stillUsable.verifyRestored(active))
-        assertSame(active, stillUsable.current)
-
-        val expired = start(usable.copy(cookie = "$SESSION_COOKIE_NAME=$token; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/; HttpOnly; Secure"))
-        val local = requireNotNull(expired.restoreLocal())
-        server.enqueue(response("""{"ok":true,"data":{"authenticated":false}}"""))
-        server.enqueue(response("""{"ok":false,"error":"maintenance","details":{"state":"maintenance"}}""").setResponseCode(503))
-        assertEquals(OfflineSessionVerification.UNREACHABLE, expired.verifyRestored(local))
-        assertSame(local, expired.current)
-        server.enqueue(response("""{"ok":true,"data":{"authenticated":false}}"""))
-        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
-        assertEquals(OfflineSessionVerification.REAUTHENTICATE, expired.verifyRestored(local))
-        assertNull(expired.current)
-        assertTrue(store.readAccounts().accounts.single().needsReauth)
-    }
-
     @Test fun markedSameOriginMediaConflictRetiresButOrdinaryConflictAndSpoofedMarkerDoNot() {
         val address = InstanceAddress.parse(server.url("/").toString())
         var invalidations = 0
@@ -486,6 +353,54 @@ class SessionContractsTest {
         assertEquals(firstKey, store.readAccounts().activeAccountKey)
     }
 
+    @Test fun temporary401DuringSwitchOrCancelKeepsCredentialsForRetry() = runBlocking<Unit> {
+        for (cancel in listOf(false, true)) {
+            val store = MemorySessions()
+            val key = seedSavedAccount(store)
+            val manager = ConnectionManager(store, base)
+            val saved = store.readAccounts()
+            if (cancel) manager.beginAddAccount()
+            else server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+            server.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
+            val failure = runCatching {
+                if (cancel) manager.cancelAddAccount() else manager.switchAccount(key)
+            }.exceptionOrNull()
+            assertEquals(Failure.NETWORK, (failure as? ApiFailure)?.failure)
+            assertNull(manager.current)
+            assertEquals(saved, store.readAccounts())
+            restoreResponses()
+            assertEquals("account-one", manager.switchAccount(key)!!.auth.account.id)
+        }
+    }
+
+    @Test fun malformedSwitchAndCancelResponsesKeepCredentialsWithAndWithoutDeviceProof() = runBlocking<Unit> {
+        for (proof in listOf(null, "a".repeat(64))) {
+            val store = MemorySessions()
+            val key = seedSavedAccount(store)
+            val saved = store.activeAccount()!!.copy(offlineDeviceToken = proof)
+            store.writeAccounts(SavedAccountsSnapshot(listOf(saved), key))
+            val manager = ConnectionManager(store, base)
+            for (data in listOf("{}", """{"authenticated":"false"}""", """{"authenticated":null}""")) {
+                for (cancel in listOf(false, true)) {
+                    if (cancel) manager.beginAddAccount()
+                    restoreResponses("""{"ok":true,"data":$data}""")
+                    val failure = runCatching {
+                        if (cancel) manager.cancelAddAccount() else manager.switchAccount(key)
+                    }.exceptionOrNull()
+                    assertEquals(Failure.INVALID_RESPONSE, (failure as? ApiFailure)?.failure)
+                    assertNull(manager.current)
+                    assertEquals(saved, store.activeAccount())
+                }
+            }
+            restoreResponses()
+            assertEquals("account-one", manager.switchAccount(key)!!.auth.account.id)
+            restoreResponses("""{"ok":true,"data":{"authenticated":false}}""")
+            assertNull(manager.switchAccount(key))
+            assertTrue(store.readAccounts().accounts.single().needsReauth)
+            assertNull(store.readAccounts().accounts.single().cookie)
+        }
+    }
+
     @Test fun expiredTargetLosesOnlyItsCookieAndRetainsReauthSummary() = runBlocking<Unit> {
         val store = MemorySessions()
         val manager = manager(store)
@@ -494,7 +409,7 @@ class SessionContractsTest {
         secondLoginResponses(); manager.login(server.url("/").toString(), "second", "another-password")
         val secondKey = manager.activeAccountKey!!
         server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
-        server.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
+        server.enqueue(response("""{"ok":true,"data":{"authenticated":false}}"""))
         assertNull(manager.switchAccount(firstKey))
         assertNull(manager.current)
         assertTrue(manager.savedAccounts.single { it.accountKey == firstKey }.needsReauth)

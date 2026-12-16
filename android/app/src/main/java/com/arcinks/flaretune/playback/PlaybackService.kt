@@ -30,7 +30,6 @@ import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.offline.OfflineMediaRepository
 import com.arcinks.flaretune.ui.PlaybackSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,7 +55,6 @@ class PlaybackService : MediaSessionService() {
     private var activeConnection: ActiveConnection? = null
     private var network: com.arcinks.flaretune.data.SessionNetwork? = null
     private var playerListener: Player.Listener? = null
-    private var offlineSources: OfflineMediaRepository.PlaybackSources? = null
     private var qualifiedListening: QualifiedListeningTracker? = null
     private var systemControls: SystemMediaControls? = null
     private var sleepTimer: PlaybackSleepTimer? = null
@@ -98,9 +96,7 @@ class PlaybackService : MediaSessionService() {
             runtime.connection?.network === connection.network && connection.network.isActive &&
                 connection.auth.account.id == capturedId && !connection.auth.mustChangePassword
         }
-        val localSources = runtime.offlineMedia?.playbackDataSource(connection, dataSource, isCurrent)
-        offlineSources = localSources
-        val playbackSources = PlaybackSourceOverrides(localSources ?: dataSource)
+        val playbackSources = PlaybackSourceOverrides(dataSource)
         val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         fun createLane(): PlaybackLane {
@@ -123,10 +119,13 @@ class PlaybackService : MediaSessionService() {
             return lane
         }
         val firstLane = createLane()
-        val engine = firstLane.player.apply { preloadConfiguration = ExoPlayer.PreloadConfiguration(3_000_000L) }
+        val engine = firstLane.player.apply {
+            preloadConfiguration = ExoPlayer.PreloadConfiguration(3_000_000L)
+            repeatMode = Player.REPEAT_MODE_ALL
+        }
         val player = PersistentTransportPlayer(engine)
         val recovery = PlaybackRecovery(connection, persistenceScope,
-            networkAvailable = { connection.network.onlineVerified.value && (connectivity?.isAvailable ?: true) },
+            networkAvailable = { connectivity?.isAvailable ?: true },
             isCurrent = isCurrent,
             onWaitingChanged = player::invalidateSystemMetadata,
             onTrackFailed = {
@@ -162,20 +161,7 @@ class PlaybackService : MediaSessionService() {
             this.focus = it
             player.focus = it
         }
-        runtime.attachSpeakerTransport(this, object : SpeakerLocalTransport {
-            override fun currentSong() = player.currentMediaItem?.song()?.takeIf { isCurrent() }
-
-            override fun lockLocalOutput(locked: Boolean) {
-                if (!isCurrent()) return
-                if (locked) crossfade.localOutputLocked = true
-                if (locked || player.localOutputLocked) player.pause()
-                player.localOutputLocked = locked
-                if (!locked) crossfade.localOutputLocked = false
-            }
-        })
         runtime.registerAuthorityRevocation(this) {
-            runtime.detachSpeakerTransport(this)
-            localSources?.close()
             recovery.close()
             crossfade.close()
             focus.stopped()
@@ -217,14 +203,13 @@ class PlaybackService : MediaSessionService() {
         systemControls = SystemMediaControls(this, connection, persistenceScope, app.systemMediaFavorites) {
             runtime.connection?.network === connection.network
         }
-        val historyTracker = PlayedTrackTracker { song ->
-            if (isCurrent()) {
-                runtime.history?.record(song)
-                localSources?.rememberSong(song)
-            }
-        }
+        val attribution = ListeningAttribution()
         qualifiedListening = QualifiedListeningTracker { song ->
-            if (runtime.connection?.network === connection.network && connection.network.isActive) runtime.playEvents?.record(song)
+            if (isCurrent() && player.currentMediaItem?.mediaId == song.id) {
+                val request = player.currentMediaItem?.listeningRequest()
+                runtime.history?.record(song)
+                runtime.playEvents?.record(song, attribution.qualified(request), request?.origin)
+            }
         }
         val prewarmer = CoverArtworkPrewarmer(this, { runtime.imageLoader }, bitmapScope).also {
             coverPrewarmer = it
@@ -245,8 +230,12 @@ class PlaybackService : MediaSessionService() {
                     reason in setOf(Player.MEDIA_ITEM_TRANSITION_REASON_SEEK, Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED)) {
                     sleepTimer?.cancel()
                 }
-                historyTracker.onMediaItemTransition()
                 qualifiedListening?.onMediaItemTransition()
+                attribution.transition(reason) {
+                    (0 until player.mediaItemCount).mapNotNullTo(mutableSetOf()) {
+                        player.getMediaItemAt(it).listeningRequest()?.token
+                    }
+                }
                 audibleHandoff?.takeIf { it.song.id == mediaItem?.mediaId }?.let { qualifiedListening?.seedAudibleHandoff(it) }
                 audibleHandoff = null
                 syncBluetoothLyricsActivation(player)
@@ -270,7 +259,6 @@ class PlaybackService : MediaSessionService() {
             override fun onEvents(player: Player, events: Player.Events) {
                 if (events.size() == 1 && events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) return
                 playbackActive.value = player.isPlaying
-                historyTracker.observe(player.currentMediaItem?.song(), player.isPlaying)
                 val shouldSaveQueue = events.containsAny(
                     Player.EVENT_TIMELINE_CHANGED,
                     Player.EVENT_MEDIA_ITEM_TRANSITION,
@@ -330,7 +318,6 @@ class PlaybackService : MediaSessionService() {
             }
         }
         persistenceScope.launch { runtime.audioSettings.collect(crossfade::adopt) }
-        persistenceScope.launch { connection.network.onlineVerified.collect { recovery.onConnectivityChanged() } }
         persistenceScope.launch {
             runtime.uiBackgroundEvents.collect {
                 mediaSession?.player?.let { current -> saveQueue(current, immediate = true) }
@@ -448,12 +435,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        (application as ClientApplication).playbackRuntime.let {
-            it.detachSpeakerTransport(this)
-            it.unregisterAuthorityRevocation(this)
-        }
-        offlineSources?.close()
-        offlineSources = null
+        (application as ClientApplication).playbackRuntime.unregisterAuthorityRevocation(this)
         connectivity?.close()
         connectivity = null
         recovery?.close()

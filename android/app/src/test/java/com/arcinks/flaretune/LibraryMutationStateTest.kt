@@ -15,7 +15,7 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryMutationStateTest {
-    @Test fun fullMembershipKeepsUnplayableEntriesWhenReorderedAndRemovedButPlaybackFiltersThem() = runTest {
+    @Test fun fullMembershipKeepsUnplayableEntriesWhenBatchRemovedButPlaybackFiltersThem() = runTest {
         val f = LibraryFixture(this)
         try {
             advanceUntilIdle()
@@ -24,13 +24,16 @@ class LibraryMutationStateTest {
             assertEquals(listOf("a", "missing", "b"), f.model.state.value.selectedPlaylistEntries.map { it.song.id })
             assertEquals(listOf("a", "b"), f.model.state.value.playlistSongs.map { it.id })
             assertFalse(f.model.state.value.selectedPlaylistEntries[1].canPlay)
-            f.model.replacePlaylistOrder(listOf("b", "missing", "a"))
+            f.model.removePlaylistSongs(emptyList())
+            f.model.removePlaylistSongs(listOf("b", "b"))
+            f.model.removePlaylistSongs(listOf("b", "not-in-playlist"))
             advanceUntilIdle()
-            assertEquals(listOf("b", "missing", "a"), f.api.replacements.last())
-            assertEquals(1L, f.model.state.value.libraryMutationVersion)
+            assertTrue(f.api.batchRemovals.isEmpty())
             f.model.removePlaylistSongs(listOf("b"))
             advanceUntilIdle()
-            assertEquals(listOf("missing", "a"), f.api.replacements.last())
+            assertEquals(listOf(listOf("b")), f.api.batchRemovals)
+            assertEquals(1L, f.model.state.value.libraryMutationVersion)
+            assertEquals(listOf("a", "missing"), f.model.state.value.selectedPlaylistEntries.map { it.song.id })
             f.model.playPlaylist(f.api.regular)
             advanceUntilIdle()
             assertEquals(listOf("a"), f.player.state.value.queue.map { it.id })
@@ -58,6 +61,15 @@ class LibraryMutationStateTest {
             assertEquals(expectedQueue.map { it.id }, f.player.state.value.queue.map { it.id })
             assertEquals(PlaybackFeedbackKind.TRACK_SKIPPED, f.model.state.value.playbackFeedback?.kind)
 
+            val filtered = listOf(remote[1], remote[0])
+            f.model.playPlaylistView(f.api.regular, filtered)
+            advanceUntilIdle()
+            assertEquals(filtered.map { it.id }, f.player.state.value.queue.map { it.id })
+            f.model.playPlaylistView(f.api.regular, filtered, shuffle = true)
+            advanceUntilIdle()
+            assertEquals(filtered.map { it.id }.toSet(), f.player.state.value.queue.map { it.id }.toSet())
+            assertEquals(members.map { it.id }, f.model.state.value.selectedPlaylistEntries.map { it.song.id })
+
             f.model.playPlaylistSong(f.api.regular.id, remote.last())
             advanceUntilIdle()
             assertEquals(remote.last().id, f.player.state.value.current?.id)
@@ -72,24 +84,24 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
-    @Test fun conflictRefreshesCompleteMembersWithoutAutomaticallyReplayingOldDraft() = runTest {
+    @Test fun conflictRefreshesCompleteMembersWithoutAutomaticallyReplayingRemoval() = runTest {
         val f = LibraryFixture(this)
         try {
             advanceUntilIdle(); f.model.openPlaylist(f.api.regular); advanceUntilIdle()
             f.api.conflict = true
-            f.model.replacePlaylistOrder(listOf("b", "a", "missing"))
+            f.model.removePlaylistSongs(listOf("b"))
             advanceUntilIdle()
             assertTrue(f.model.state.value.libraryMutationConflict)
             assertEquals(0L, f.model.state.value.libraryMutationVersion)
-            assertEquals(1, f.api.replacements.size)
-            f.model.replacePlaylistOrder(listOf("a", "b", "missing"))
+            assertEquals(1, f.api.batchRemovals.size)
+            f.model.removePlaylistSongs(listOf("b"))
             advanceUntilIdle()
-            assertEquals(1, f.api.replacements.size)
+            assertEquals(1, f.api.batchRemovals.size)
             f.model.dismissLibraryMutationNotice()
             f.api.conflict = false
-            f.model.replacePlaylistOrder(f.model.state.value.selectedPlaylistEntries.map { it.song.id })
+            f.model.removePlaylistSongs(listOf("b"))
             advanceUntilIdle()
-            assertEquals(2, f.api.replacements.size)
+            assertEquals(2, f.api.batchRemovals.size)
         } finally { f.close() }
     }
 
@@ -114,7 +126,7 @@ class LibraryMutationStateTest {
             f.model.removePlaylistSong(f.api.regular.id, "b")
             advanceUntilIdle()
             assertEquals(listOf("a", "missing", "remote"), f.api.entries.map { it.song.id })
-            assertTrue(f.api.replacements.isEmpty())
+            assertTrue(f.api.batchRemovals.isEmpty())
         } finally { f.close() }
     }
 
@@ -217,6 +229,25 @@ class LibraryMutationStateTest {
             f.model.closePlaylistSongPicker()
             assertTrue(f.model.state.value.pickerSongs.isEmpty())
             assertEquals("regular", f.model.state.value.selectedPlaylist?.id)
+        } finally { f.close() }
+    }
+
+    @Test fun oldArtistEntryResolvesInPlaceAndContinuesWithTheCanonicalId() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            advanceUntilIdle()
+            f.model.openArtist(Artist("Jay Chou", id = "old-channel", source = "youtube"))
+            advanceUntilIdle()
+            val selected = f.model.state.value.selectedArtist!!
+            assertEquals("main-artist", selected.id)
+            assertEquals("周杰伦", selected.name)
+            assertEquals("local", selected.source)
+            assertEquals("main-artist", selected.libraryRef().id)
+            assertEquals(listOf("old-channel"), f.api.artistRequests)
+            f.model.loadMoreArtistSongs()
+            advanceUntilIdle()
+            assertEquals(listOf("old-channel", "main-artist"), f.api.artistRequests)
+            assertEquals(listOf("artist-0", "artist-50"), f.model.state.value.artistSongs.map { it.id })
         } finally { f.close() }
     }
 
@@ -411,7 +442,7 @@ class LibraryMutationStateTest {
             f.model.selectSongSort("asc"); advanceUntilIdle()
             assertEquals("asc", f.api.songSorts.last())
             assertEquals(songs, f.player.state.value.queue)
-            assertTrue(f.api.replacements.isEmpty())
+            assertTrue(f.api.batchRemovals.isEmpty())
         } finally { f.close() }
     }
 
@@ -422,7 +453,7 @@ class LibraryMutationStateTest {
             advanceUntilIdle()
             f.api.onDetail = { f.model.removePlaylistSongs(listOf("a")) }
             f.model.openPlaylist(f.api.regular); advanceUntilIdle()
-            assertTrue(f.api.replacements.isEmpty())
+            assertTrue(f.api.batchRemovals.isEmpty())
             assertEquals(3, f.model.state.value.selectedPlaylistEntries.size)
         } finally { f.close() }
     }
@@ -586,7 +617,7 @@ private class LibraryApi : AccountApi {
     var metadataWrites = 0
     var deletes = 0
     val createKeys = mutableListOf<String?>()
-    val replacements = mutableListOf<List<String>>()
+    val batchRemovals = mutableListOf<List<String>>()
     var savedShelf: List<ShelfItem>? = null
     var shelfExpectedRevision: Long? = null
     val songReads = mutableListOf<Triple<String, Int, String>>()
@@ -637,12 +668,12 @@ private class LibraryApi : AccountApi {
         deletes++
         return PlaylistDeleteResult("applied", id, playlistShelf())
     }
-    override fun replacePlaylistSongs(id: String, songIds: List<String>, expectedRevision: Long, name: String?, description: String?): PlaylistMutationResult {
-        replacements += songIds.toList()
+    override fun removePlaylistSongs(id: String, songIds: List<String>, expectedRevision: Long): PlaylistMutationResult {
+        batchRemovals += songIds.toList()
+        assertEquals(regular.id, id)
         if (conflict) throw ApiFailure(Failure.REQUEST, 409, "REVISION_CONFLICT", details = MusicFailureDetails(playlist = regular))
         assertEquals(regular.revision, expectedRevision)
-        val all = entries.associateBy { it.song.id }
-        entries = songIds.map { all.getValue(it) }
+        entries = entries.filterNot { it.song.id in songIds }
         regular = regular.copy(revision = regular.revision + 1)
         return PlaylistMutationResult(regular, PlaylistDetail(regular, entries))
     }
@@ -679,7 +710,18 @@ private class LibraryApi : AccountApi {
     }
     override fun album(id: String) = AlbumDetail(Album(id, "Album", "Singer"), listOf(librarySong("album-song")))
     override fun artists(query: String, offset: Int, language: String) = ArtistPage(listOf(Artist("Singer")), 50, false)
-    override fun artist(name: String, offset: Int) = ArtistDetail(Artist(name), listOf(librarySong("artist-$offset")), offset + 50, offset == 0)
+    val artistRequests = mutableListOf<String>()
+    override fun artist(name: String, offset: Int): ArtistDetail {
+        artistRequests += name
+        val canonical = Artist("周杰伦", id = "main-artist", source = "local")
+        val artist = when (name) {
+            "old-channel" -> canonical.copy(id = name, source = "youtube", canonicalArtistId = canonical.id)
+            canonical.id -> canonical
+            else -> Artist(name)
+        }
+        return ArtistDetail(artist, listOf(librarySong("artist-$offset")), offset + 50, offset == 0,
+            artistAliases = if (name == "old-channel") listOf(canonical) else emptyList())
+    }
     override fun song(id: String) = librarySong(id)
     override fun resolveSongs(ids: List<String>) = ids.filterNot(unavailableResolutionIds::contains).map(::librarySong)
     override fun imageSlot(purpose: String, targetId: String): ImageSlot {

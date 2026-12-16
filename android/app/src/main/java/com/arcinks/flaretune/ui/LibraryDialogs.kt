@@ -3,31 +3,30 @@ package com.arcinks.flaretune.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.ScrollState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.scrollBy
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import coil.ImageLoader
-import com.arcinks.flaretune.data.sortPlaylistEntries
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,27 +34,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
@@ -66,11 +57,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
-import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ApiFailure
@@ -82,7 +69,6 @@ import com.arcinks.flaretune.model.PlaylistSong
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.PlaylistTargetResult
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.offline.OfflineDownloadStatus
 import com.arcinks.flaretune.ui.theme.FlareTokens
 
 /** Formats "Title - Artist" (or just title if artist is blank) for one-click song sharing/copying. */
@@ -140,19 +126,13 @@ internal fun SongActionsSheet(
     onCopyInfo: (() -> Unit)? = null,
     dismissHandle: FlareSheetDismissHandle? = null,
     removeLabel: Int? = R.string.ft_library_remove_song,
-    onDownload: (() -> Unit)? = null,
-    downloadUnsupported: Boolean = false,
-    downloadStatus: OfflineDownloadStatus? = null,
-    onRetryDownload: (() -> Unit)? = null,
-    isDownloaded: Boolean = false,
-    onDeleteDownload: (() -> Unit)? = null,
     online: Boolean = true,
     localPlayable: Boolean = song.canPlay,
     onAdjustTimeline: (() -> Unit)? = null,
     lyricTools: SongLyricTools? = null,
-    onSpeakerOutput: (() -> Unit)? = null,
     onCopyId: (() -> Unit)? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
+    onEditSongInfo: (() -> Unit)? = null,
 ) {
     var showFavoriteGuidance by remember(song.id) { mutableStateOf(false) }
     var pendingAction by remember(song.id) { mutableStateOf<String?>(null) }
@@ -265,6 +245,16 @@ internal fun SongActionsSheet(
                         if (onCopyId != null) onCopyId() else copySongIdToClipboard(context, song)
                     })
                 }
+                onEditSongInfo?.let {
+                    HorizontalDivider(color = FlareTokens.dividerColor())
+                    LibraryActionRow(
+                        R.string.ft_catalog_edit_song_info,
+                        ClientIcons.Edit,
+                        !busy && online,
+                        "song_action_edit_info",
+                        it,
+                    )
+                }
                 return@SongActionSheetFrame
             }
             SongActionPage.LYRICS -> {
@@ -296,14 +286,6 @@ internal fun SongActionsSheet(
                 enabled = !busy && localPlayable,
                 tag = "song_action_next",
                 onClick = onPlayNext,
-                modifier = Modifier.weight(1f),
-            )
-            SongQuickActionTile(
-                label = stringResource(R.string.ft_library_quick_playlist),
-                icon = ClientIcons.PlaylistAdd,
-                enabled = !busy && online,
-                tag = "song_action_playlist",
-                onClick = onAddToPlaylist,
                 modifier = Modifier.weight(1f),
             )
             SongQuickActionTile(
@@ -355,6 +337,7 @@ internal fun SongActionsSheet(
             }
         }
         LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && localPlayable, "song_action_enqueue", onEnqueue)
+        LibraryActionRow(R.string.ft_library_quick_playlist, ClientIcons.PlaylistAdd, !busy && online, "song_action_playlist", onAddToPlaylist)
         LibraryActionRow(
             R.string.ft_song_action_information, ClientIcons.Disc, !busy, "song_action_information",
             { page = SongActionPage.INFORMATION }, opensPage = true,
@@ -368,91 +351,10 @@ internal fun SongActionsSheet(
                 R.string.ft_timeline_title, ClientIcons.Lyrics, !busy, "song_action_lyric_timeline", onAdjustTimeline,
             )
         }
-        onSpeakerOutput?.let {
-            LibraryActionRow(R.string.ft_speaker_output_title, ClientIcons.VolumeHigh, !busy, "song_action_speaker_output", it)
-        }
         onOpenSleepTimer?.let {
             LibraryActionRow(
                 R.string.ft_sleep_timer_title, ClientIcons.SleepTimer, !busy, "song_action_sleep_timer", it,
                 detail = rememberLiveSleepTimerSubtitle(),
-            )
-        }
-        when {
-            downloadUnsupported -> {
-                LibraryActionRow(
-                    R.string.ft_offline_download_unsupported,
-                    ClientIcons.Download,
-                    false,
-                    "song_action_download",
-                    {},
-                )
-            }
-            downloadStatus != null -> {
-                val statusLabel = stringResource(
-                    R.string.ft_offline_status_in_queue,
-                    stringResource(downloadStatusLabel(downloadStatus)),
-                )
-                val rowInteraction = remember { MutableInteractionSource() }
-                val rowEnabled = !busy && onRetryDownload != null
-                Row(
-                    Modifier.fillMaxWidth()
-                        .heightIn(min = FlareTokens.TouchTargetMin)
-                        .flarePressScale(enabled = rowEnabled, pressedScale = 0.98f, interactionSource = rowInteraction)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(
-                            interactionSource = rowInteraction,
-                            indication = LocalIndication.current,
-                            enabled = rowEnabled,
-                            role = Role.Button,
-                        ) {
-                            onRetryDownload?.invoke()
-                        }
-                        .padding(vertical = FlareTokens.SpaceMd)
-                        .testTag("song_action_download"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceBase),
-                ) {
-                    val rowAlpha = if (rowEnabled) 1f else 0.55f
-                    Icon(
-                        ClientIcons.Download,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
-                    )
-                    Text(
-                        statusLabel,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            onDownload != null -> {
-                LibraryActionRow(
-                    R.string.ft_offline_download,
-                    ClientIcons.Download,
-                    !busy,
-                    "song_action_download",
-                    {
-                        pendingAction = "download"
-                        onDownload()
-                    },
-                    loading = busy && pendingAction == "download",
-                )
-            }
-        }
-        if (isDownloaded && onDeleteDownload != null) {
-            LibraryActionRow(
-                R.string.ft_offline_delete_download,
-                ClientIcons.Trash,
-                !busy,
-                "song_action_delete_download",
-                {
-                    pendingAction = "delete_download"
-                    onDeleteDownload()
-                },
-                destructive = true,
-                loading = busy && pendingAction == "delete_download",
             )
         }
         if (removeLabel != null && onRemoveFromPlaylist != null) {
@@ -802,232 +704,10 @@ fun PlaylistTargetSheet(
     }
 }
 
-private class PlaylistOrderController(
-    val draft: androidx.compose.runtime.snapshots.SnapshotStateList<PlaylistSong>,
-    val stale: Boolean,
-    val valid: Boolean,
-    val canEdit: Boolean,
-    val modified: Boolean,
-    val draggedIdState: MutableState<String?>,
-) {
-    var draggedId: String?
-        get() = draggedIdState.value
-        set(value) { draggedIdState.value = value }
-}
-
-@Composable
-private fun rememberPlaylistOrderController(
-    playlist: PlaylistSummary,
-    entries: List<PlaylistSong>,
-    busy: Boolean,
-    conflict: Boolean,
-): PlaylistOrderController {
-    // Keep complete membership, including unavailable tracks. Playback projections are unsuitable here.
-    val initial = remember(playlist.id) { entries.toList() }
-    val initialIds = remember(initial) { initial.map { it.song.id } }
-    val baseRevision by rememberSaveable(playlist.id) { mutableStateOf(playlist.revision) }
-    val draft = remember(playlist.id) { mutableStateListOf<PlaylistSong>().apply { addAll(initial) } }
-    val stale = conflict || baseRevision != playlist.revision || initial != entries
-    val valid = draft.map { it.song.id }.distinct().size == draft.size
-    val canEdit = !busy && !stale
-    val modified by remember(initialIds) { derivedStateOf { draft.map { it.song.id } != initialIds } }
-    val draggedIdState = remember(playlist.id) { mutableStateOf<String?>(null) }
-    LaunchedEffect(canEdit) { if (!canEdit) draggedIdState.value = null }
-    return PlaylistOrderController(
-        draft = draft,
-        stale = stale,
-        valid = valid,
-        canEdit = canEdit,
-        modified = modified,
-        draggedIdState = draggedIdState,
-    )
-}
-
-@Composable
-private fun PlaylistOrderListContent(
-    controller: PlaylistOrderController,
-    busy: Boolean,
-    notice: ClientNotice?,
-    modifier: Modifier = Modifier,
-) {
-    val draft = controller.draft
-    val canEdit = controller.canEdit
-    val haptic = LocalHapticFeedback.current
-    val listState = rememberLazyListState()
-    val reorder = rememberListReorderState(
-        listState = listState,
-        keys = { draft.map { it.song.id } },
-        onMove = { from, to -> draft.add(to, draft.removeAt(from)) },
-        onStart = { controller.draggedId = it },
-        onFinish = { _, original, commit ->
-            if (!commit) original.forEachIndexed { target, id ->
-                val from = draft.indexOfFirst { it.song.id == id }
-                if (from >= 0 && from != target) draft.add(target, draft.removeAt(from))
-            }
-            controller.draggedId = null
-        },
-    )
-    LaunchedEffect(canEdit) {
-        if (!canEdit) reorder.finish(commit = false)
-    }
-    LazyColumn(
-        modifier = modifier.reorderListInput(reorder, canEdit).testTag("playlist_order_list"),
-        state = listState,
-        userScrollEnabled = controller.draggedId == null,
-        verticalArrangement = Arrangement.spacedBy(FlareTokens.SpaceSm),
-    ) {
-        if (controller.stale) item(key = "order-stale") { LibraryConflict() }
-        if (notice != null) item(key = "order-notice") { Notice(notice) }
-        if (!controller.valid) item(key = "order-invalid") {
-            Text(stringResource(R.string.ft_library_invalid_membership), color = MaterialTheme.colorScheme.error)
-        }
-        if (draft.isEmpty()) item(key = "order-empty") {
-            EmptyContent(
-                message = stringResource(R.string.ft_library_empty_playlist),
-                retry = null,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
-            )
-        }
-        itemsIndexed(draft, key = { _, entry -> entry.song.id }) { index, entry ->
-            val id = entry.song.id
-            val dragging = controller.draggedId == id
-            val dragScale by animateFloatAsState(
-                targetValue = if (dragging) 1.015f else 1f,
-                animationSpec = FlareMotion.SnappyFloatSpring,
-                label = "order_drag_scale",
-            )
-            val dragElevation by animateDpAsState(
-                targetValue = if (dragging) 8.dp else 0.dp,
-                animationSpec = FlareMotion.fastTween(),
-                label = "order_drag_elevation",
-            )
-            val dragCorner by animateDpAsState(
-                targetValue = if (dragging) 12.dp else 0.dp,
-                animationSpec = FlareMotion.fastTween(),
-                label = "order_drag_corner",
-            )
-            val rowBg by animateColorAsState(
-                targetValue = if (dragging) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
-                animationSpec = FlareMotion.fastTween(),
-                label = "order_drag_bg",
-            )
-            val handleTint by animateColorAsState(
-                targetValue = if (dragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                animationSpec = FlareMotion.fastTween(),
-                label = "order_drag_handle_tint",
-            )
-            val dragShape = RoundedCornerShape(dragCorner)
-            Box(
-                Modifier.fillMaxWidth()
-                    .animateItem(
-                        fadeInSpec = FlareMotion.fastTween(),
-                        fadeOutSpec = FlareMotion.fastTween(),
-                        placementSpec = if (dragging || !canEdit) null else FlareMotion.snappySpring(),
-                    )
-                    .reorderItem(reorder, id)
-                    .graphicsLayer {
-                        scaleX = dragScale
-                        scaleY = dragScale
-                    }
-                    .testTag("playlist_order_entry_" + id),
-            ) {
-                Column(
-                    Modifier.fillMaxWidth()
-                        .then(if (dragElevation > 0.dp) Modifier.shadow(dragElevation, dragShape) else Modifier)
-                        .clip(dragShape)
-                        .background(rowBg),
-                ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            entry.song.title,
-                            style = MaterialTheme.typography.bodyLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        val dragLabel = stringResource(R.string.ft_library_drag_song, entry.song.title)
-                        Box(
-                            Modifier.size(FlareTokens.TouchTargetMin).testTag("playlist_order_drag_" + id)
-                                .semantics { contentDescription = dragLabel; if (!canEdit) disabled() }
-                                .reorderHandle(reorder, id, canEdit),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(ClientIcons.DragHandle, null, tint = handleTint)
-                        }
-                    }
-                    if (entry.song.artist.isNotBlank()) Text(entry.song.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (!entry.canPlay) Text(stringResource(entry.song.availabilityStatusRes(R.string.ft_library_unavailable_member)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.ft_library_position, index + 1, draft.size), style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                draft.add(index - 1, draft.removeAt(index))
-                            },
-                            enabled = canEdit && controller.draggedId == null && index > 0,
-                            modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("playlist_order_up_" + id),
-                        ) { Icon(ClientIcons.ChevronDown, stringResource(R.string.ft_library_move_up, entry.song.title), Modifier.rotate(180f)) }
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                draft.add(index + 1, draft.removeAt(index))
-                            },
-                            enabled = canEdit && controller.draggedId == null && index < draft.lastIndex,
-                            modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("playlist_order_down_" + id),
-                        ) { Icon(ClientIcons.ChevronDown, stringResource(R.string.ft_library_move_down, entry.song.title)) }
-                    }
-                    HorizontalDivider()
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun PlaylistOrderDialog(
-    playlist: PlaylistSummary,
-    entries: List<PlaylistSong>,
-    busy: Boolean,
-    notice: ClientNotice?,
-    conflict: Boolean,
-    onSubmit: (List<String>) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val controller = rememberPlaylistOrderController(playlist, entries, busy, conflict)
-    val orderDialogDismiss = remember { FlareSheetDismissHandle() }
-    FlareAlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        dismissOnBackPress = !busy,
-        dismissOnClickOutside = !busy,
-        dismissHandle = orderDialogDismiss,
-        modifier = Modifier.testTag("playlist_order_dialog"),
-        title = { Text(stringResource(R.string.ft_library_order_title, playlist.displayName())) },
-        text = {
-            PlaylistOrderListContent(
-                controller = controller,
-                busy = busy,
-                notice = notice,
-                modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp),
-            )
-        },
-        confirmButton = {
-            TextButton(
-                enabled = controller.canEdit && controller.valid && controller.modified && controller.draggedId == null,
-                onClick = { onSubmit(controller.draft.map { it.song.id }) },
-                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_save"),
-            ) {
-                InlineBusyButtonContent(
-                    busy = busy,
-                    label = stringResource(R.string.ft_library_save),
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { orderDialogDismiss.dismiss(onDismiss) }, enabled = !busy, modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_cancel")) {
-                Text(stringResource(R.string.ft_library_cancel))
-            }
-        },
-    )
+private enum class PlaylistActionsSubpage {
+    MAIN,
+    SORT,
+    FILTER,
 }
 
 @Composable
@@ -1042,15 +722,18 @@ internal fun PlaylistActionsSheet(
     onEnqueue: () -> Unit,
     onAddSongs: () -> Unit,
     onMultiSelect: () -> Unit,
-    onEditOrder: () -> Unit,
     onEditInfo: (() -> Unit)? = null,
     onChangeCover: (() -> Unit)? = null,
     onResetCover: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onDismiss: () -> Unit,
     dismissHandle: FlareSheetDismissHandle? = null,
-    onDownload: (() -> Unit)? = null,
     resolveTracksOnPlayback: Boolean = false,
+    sortSelected: PlaylistSongSortMode? = null,
+    onSelectSort: ((PlaylistSongSortMode) -> Unit)? = null,
+    sources: List<String> = emptyList(),
+    selectedSource: String = "",
+    onSelectSource: ((String) -> Unit)? = null,
 ) {
     val isFav = playlist.kind == "favorite"
     val name = playlist.displayName()
@@ -1059,147 +742,319 @@ internal fun PlaylistActionsSheet(
         playlist.description.takeIf { it.isNotBlank() }
     }
     var pendingAction by remember(playlist.id) { mutableStateOf<String?>(null) }
+    var subpage by remember(playlist.id) { mutableStateOf(PlaylistActionsSubpage.MAIN) }
     LaunchedEffect(busy) { if (!busy) pendingAction = null }
+    BackHandler(enabled = subpage != PlaylistActionsSubpage.MAIN) {
+        subpage = PlaylistActionsSubpage.MAIN
+    }
     LibrarySheet(busy, onDismiss, "playlist_actions_sheet", dismissHandle = dismissHandle) {
-        Row(
-            Modifier.fillMaxWidth().padding(bottom = FlareTokens.SpaceXs),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
-        ) {
-            PlaylistCoverArt(
-                name = name,
-                customCoverUrl = playlist.customCoverUrl,
-                previewCovers = previewCovers,
-                isFavorite = isFav,
-                loader = loader,
-                fallbackIcon = if (isFav) ClientIcons.Heart else ClientIcons.Music,
-                modifier = Modifier.size(56.dp),
-                radius = 10.dp,
-            )
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    name,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    listOfNotNull(
-                        pluralStringResource(R.plurals.ft_library_song_count, playlist.songCount, playlist.songCount),
-                        subtitle,
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            val sheetDismiss = LocalFlareSheetDismiss.current
-            ActionIcon(
-                icon = ClientIcons.Close,
-                description = stringResource(R.string.ft_close),
-                onClick = { sheetDismiss?.invoke(onDismiss) ?: onDismiss() },
-                enabled = !busy,
-                modifier = Modifier.testTag("playlist_actions_close"),
-            )
-        }
-        HorizontalDivider(color = FlareTokens.dividerColor())
+        val sheetDismiss = LocalFlareSheetDismiss.current
+        val closeSheet: () -> Unit = { sheetDismiss?.invoke(onDismiss) ?: onDismiss() }
         val trackCount = detailTracks?.size ?: playlist.songCount
         val canManageTracks = !busy && !detailLoading
-        if (detailTracks != null) {
-            LibraryActionRow(
-                R.string.ft_listening_enqueue,
-                ClientIcons.PlaylistAdd,
-                canManageTracks && detailTracks.any { resolveTracksOnPlayback || it.canPlay },
-                "playlist_menu_enqueue",
-                onEnqueue,
-            )
+        val canPlay = if (detailTracks != null) {
+            canManageTracks && detailTracks.any { resolveTracksOnPlayback || it.canPlay }
         } else {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceXs),
-                horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
-                verticalAlignment = Alignment.Top,
+            !busy && trackCount > 0
+        }
+        val showSortEntry = detailTracks != null && sortSelected != null && onSelectSort != null && trackCount > 1
+        val showFilterEntry = detailTracks != null && onSelectSource != null && (sources.size > 1 || selectedSource.isNotEmpty())
+
+        AnimatedContent(
+            targetState = subpage,
+            transitionSpec = {
+                if (targetState != PlaylistActionsSubpage.MAIN) {
+                    (slideInHorizontally(tween(200)) { it / 5 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(160)) { -it / 6 } + fadeOut(tween(140)))
+                } else {
+                    (slideInHorizontally(tween(200)) { -it / 5 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(160)) { it / 6 } + fadeOut(tween(140)))
+                }
+            },
+            label = "playlist_actions_subpage",
+        ) { page ->
+            Column(
+                Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(FlareTokens.SpaceSm),
             ) {
-                SongQuickActionTile(
-                    label = stringResource(R.string.ft_quick_play_all),
-                    icon = ClientIcons.Play,
-                    enabled = !busy && trackCount > 0,
-                    tag = "playlist_menu_play",
-                    onClick = onPlayAll,
-                    modifier = Modifier.weight(1f),
-                )
-                SongQuickActionTile(
-                    label = stringResource(R.string.ft_quick_shuffle),
-                    icon = ClientIcons.Shuffle,
-                    enabled = !busy && trackCount > 0,
-                    tag = "playlist_menu_shuffle",
-                    onClick = onShuffle,
-                    modifier = Modifier.weight(1f),
-                )
-                SongQuickActionTile(
-                    label = stringResource(R.string.ft_quick_enqueue),
-                    icon = ClientIcons.Queue,
-                    enabled = !busy && trackCount > 0,
-                    tag = "playlist_menu_enqueue",
-                    onClick = onEnqueue,
-                    modifier = Modifier.weight(1f),
-                )
+                when (page) {
+                    PlaylistActionsSubpage.MAIN -> {
+                        Row(
+                            Modifier.fillMaxWidth().padding(bottom = FlareTokens.SpaceXs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
+                        ) {
+                            PlaylistCoverArt(
+                                name = name,
+                                customCoverUrl = playlist.customCoverUrl,
+                                previewCovers = previewCovers,
+                                isFavorite = isFav,
+                                loader = loader,
+                                fallbackIcon = if (isFav) ClientIcons.Heart else ClientIcons.Music,
+                                modifier = Modifier.size(56.dp),
+                                radius = 10.dp,
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    name,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    listOfNotNull(
+                                        pluralStringResource(R.plurals.ft_library_song_count, playlist.songCount, playlist.songCount),
+                                        subtitle,
+                                    ).joinToString(" · "),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            ActionIcon(
+                                icon = ClientIcons.Close,
+                                description = stringResource(R.string.ft_close),
+                                onClick = closeSheet,
+                                enabled = !busy,
+                                modifier = Modifier.testTag("playlist_actions_close"),
+                            )
+                        }
+                        HorizontalDivider(color = FlareTokens.dividerColor())
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceXs),
+                            horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
+                            verticalAlignment = Alignment.Top,
+                        ) {
+                            SongQuickActionTile(
+                                label = stringResource(R.string.ft_quick_play_all),
+                                icon = ClientIcons.Play,
+                                enabled = canPlay,
+                                tag = "playlist_menu_play",
+                                onClick = onPlayAll,
+                                modifier = Modifier.weight(1f),
+                            )
+                            SongQuickActionTile(
+                                label = stringResource(R.string.ft_quick_shuffle),
+                                icon = ClientIcons.Shuffle,
+                                enabled = canPlay,
+                                tag = "playlist_menu_shuffle",
+                                onClick = onShuffle,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (showSortEntry && sortSelected != null) {
+                            val currentSortLabel = stringResource(playlistTrackSortLabels.getValue(sortSelected))
+                            LibraryActionRow(
+                                label = R.string.ft_sort_label,
+                                icon = ClientIcons.Sort,
+                                enabled = canManageTracks,
+                                tag = "playlist_sort_button",
+                                onClick = { subpage = PlaylistActionsSubpage.SORT },
+                                opensPage = true,
+                                trailingText = currentSortLabel,
+                            )
+                        }
+                        if (showFilterEntry) {
+                            val currentSourceLabel = if (selectedSource.isEmpty()) {
+                                stringResource(R.string.ft_all)
+                            } else {
+                                musicSourceName(selectedSource)
+                            }
+                            LibraryActionRow(
+                                label = R.string.ft_filter_label,
+                                icon = ClientIcons.Filter,
+                                enabled = canManageTracks,
+                                tag = "playlist_filter_button",
+                                onClick = { subpage = PlaylistActionsSubpage.FILTER },
+                                opensPage = true,
+                                trailingText = currentSourceLabel,
+                            )
+                        }
+                        LibraryActionRow(
+                            R.string.ft_listening_enqueue,
+                            ClientIcons.PlaylistAdd,
+                            canPlay,
+                            "playlist_menu_enqueue",
+                            onEnqueue,
+                        )
+                        LibraryActionRow(
+                            R.string.ft_listening_add_songs,
+                            ClientIcons.Plus,
+                            !busy,
+                            "playlist_menu_add",
+                            onAddSongs,
+                        )
+                        LibraryActionRow(
+                            R.string.ft_multiselect_manage,
+                            ClientIcons.Check,
+                            canManageTracks && trackCount > 0,
+                            "playlist_menu_multiselect",
+                            onMultiSelect,
+                        )
+                        if (!isFav) {
+                            onEditInfo?.let {
+                                LibraryActionRow(R.string.ft_listening_edit_playlist, ClientIcons.Edit, !busy, "playlist_menu_edit", it)
+                            }
+                            onChangeCover?.let {
+                                LibraryActionRow(R.string.ft_listening_change_cover, ClientIcons.Background, !busy, "playlist_menu_cover", it)
+                            }
+                            onResetCover?.let {
+                                LibraryActionRow(
+                                    R.string.ft_listening_reset_cover,
+                                    ClientIcons.Refresh,
+                                    !busy,
+                                    "playlist_menu_reset_cover",
+                                    {
+                                        pendingAction = "reset_cover"
+                                        it()
+                                    },
+                                    loading = busy && pendingAction == "reset_cover",
+                                )
+                            }
+                            onDelete?.let {
+                                HorizontalDivider(color = FlareTokens.dividerColor())
+                                LibraryActionRow(
+                                    R.string.ft_listening_delete_playlist,
+                                    ClientIcons.Trash,
+                                    !busy,
+                                    "playlist_menu_delete",
+                                    {
+                                        pendingAction = "delete"
+                                        it()
+                                    },
+                                    destructive = true,
+                                    loading = busy && pendingAction == "delete",
+                                )
+                            }
+                        }
+                    }
+
+                    PlaylistActionsSubpage.SORT -> {
+                        PlaylistSubmenuHeader(
+                            title = stringResource(R.string.ft_sort_label),
+                            onBack = { subpage = PlaylistActionsSubpage.MAIN },
+                            onClose = closeSheet,
+                            enabled = !busy,
+                        )
+                        HorizontalDivider(color = FlareTokens.dividerColor())
+                        if (sortSelected != null && onSelectSort != null) {
+                            playlistTrackSortLabels.forEach { (mode, labelRes) ->
+                                PlaylistSubmenuOptionRow(
+                                    label = stringResource(labelRes),
+                                    selected = sortSelected == mode,
+                                    enabled = canManageTracks,
+                                    tag = "playlist_sort_option_${mode.name}",
+                                    onClick = { onSelectSort(mode) },
+                                )
+                            }
+                        }
+                    }
+
+                    PlaylistActionsSubpage.FILTER -> {
+                        PlaylistSubmenuHeader(
+                            title = stringResource(R.string.ft_filter_label),
+                            onBack = { subpage = PlaylistActionsSubpage.MAIN },
+                            onClose = closeSheet,
+                            enabled = !busy,
+                        )
+                        HorizontalDivider(color = FlareTokens.dividerColor())
+                        if (onSelectSource != null) {
+                            (listOf("") + sources).forEach { key ->
+                                PlaylistSubmenuOptionRow(
+                                    label = if (key.isEmpty()) stringResource(R.string.ft_all) else musicSourceName(key),
+                                    selected = selectedSource == key,
+                                    enabled = canManageTracks,
+                                    tag = "playlist_source_" + key.ifEmpty { "all" },
+                                    onClick = { onSelectSource(key) },
+                                )
+                            }
+                        }
+                    }
+                }
             }
-            HorizontalDivider(color = FlareTokens.dividerColor())
-            LibraryActionRow(R.string.ft_listening_add_songs, ClientIcons.Plus, !busy, "playlist_menu_add", onAddSongs)
         }
-        onDownload?.let {
-            LibraryActionRow(
-                R.string.ft_offline_download,
-                ClientIcons.Download,
-                canManageTracks && trackCount > 0,
-                "playlist_menu_download",
-                {
-                    pendingAction = "download"
-                    it()
-                },
-                loading = busy && pendingAction == "download",
+    }
+}
+
+@Composable
+private fun PlaylistSubmenuHeader(
+    title: String,
+    onBack: () -> Unit,
+    onClose: () -> Unit,
+    enabled: Boolean,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = FlareTokens.SpaceXs),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        ActionIcon(
+            icon = ClientIcons.ChevronLeft,
+            description = stringResource(R.string.ft_back),
+            onClick = onBack,
+            enabled = enabled,
+            modifier = Modifier.testTag("playlist_submenu_back"),
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        ActionIcon(
+            icon = ClientIcons.Close,
+            description = stringResource(R.string.ft_close),
+            onClick = onClose,
+            enabled = enabled,
+            modifier = Modifier.testTag("playlist_actions_close"),
+        )
+    }
+}
+
+@Composable
+private fun PlaylistSubmenuOptionRow(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    Row(
+        Modifier.fillMaxWidth()
+            .heightIn(min = FlareTokens.TouchTargetMin)
+            .flarePressScale(enabled = enabled, pressedScale = 0.98f, interactionSource = rowInteraction)
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
             )
-        }
-        LibraryActionRow(R.string.ft_multiselect_manage, ClientIcons.Check, canManageTracks && trackCount > 0, "playlist_menu_multiselect", onMultiSelect)
-        LibraryActionRow(R.string.ft_listening_edit_order, ClientIcons.DragHandle, canManageTracks && trackCount > 1, "playlist_menu_order", onEditOrder)
-        if (!isFav) {
-            HorizontalDivider(color = FlareTokens.dividerColor())
-            onEditInfo?.let {
-                LibraryActionRow(R.string.ft_listening_edit_playlist, ClientIcons.Edit, !busy, "playlist_menu_edit", it)
-            }
-            onChangeCover?.let {
-                LibraryActionRow(R.string.ft_listening_change_cover, ClientIcons.Background, !busy, "playlist_menu_cover", it)
-            }
-            onResetCover?.let {
-                LibraryActionRow(
-                    R.string.ft_listening_reset_cover,
-                    ClientIcons.Refresh,
-                    !busy,
-                    "playlist_menu_reset_cover",
-                    {
-                        pendingAction = "reset_cover"
-                        it()
-                    },
-                    loading = busy && pendingAction == "reset_cover",
-                )
-            }
-            onDelete?.let {
-                HorizontalDivider(color = FlareTokens.dividerColor())
-                LibraryActionRow(
-                    R.string.ft_listening_delete_playlist,
-                    ClientIcons.Trash,
-                    !busy,
-                    "playlist_menu_delete",
-                    {
-                        pendingAction = "delete"
-                        it()
-                    },
-                    destructive = true,
-                    loading = busy && pendingAction == "delete",
-                )
-            }
+            .padding(vertical = FlareTokens.SpaceMd)
+            .testTag(tag)
+            .semantics { this.selected = selected },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceBase),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                ClientIcons.Check,
+                null,
+                Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }
@@ -1213,8 +1068,6 @@ internal fun AlbumActionsSheet(
     online: Boolean,
     loader: ImageLoader?,
     onEnqueue: () -> Unit,
-    onDownload: (() -> Unit)?,
-    downloadUnsupported: Boolean,
     onMultiSelect: () -> Unit,
     onAddToPlaylist: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -1223,6 +1076,8 @@ internal fun AlbumActionsSheet(
     saveToLibraryEnabled: Boolean = false,
     onToggleLibrary: () -> Unit = {},
     saveLibraryNotice: ClientNotice? = null,
+    onPlay: (() -> Unit)? = null,
+    onShuffle: (() -> Unit)? = null,
 ) {
     val hasTracks = trackCount > 0 && !loading
     val metaParts = listOfNotNull(
@@ -1283,6 +1138,30 @@ internal fun AlbumActionsSheet(
             )
         }
         HorizontalDivider(color = FlareTokens.dividerColor())
+        if (onPlay != null && onShuffle != null) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceXs),
+                horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
+                verticalAlignment = Alignment.Top,
+            ) {
+                SongQuickActionTile(
+                    label = stringResource(R.string.ft_play),
+                    icon = ClientIcons.Play,
+                    enabled = hasTracks,
+                    tag = "album_menu_play",
+                    onClick = onPlay,
+                    modifier = Modifier.weight(1f),
+                )
+                SongQuickActionTile(
+                    label = stringResource(R.string.ft_quick_shuffle),
+                    icon = ClientIcons.Shuffle,
+                    enabled = hasTracks,
+                    tag = "album_menu_shuffle",
+                    onClick = onShuffle,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
         if (savedToLibrary != null) {
             val label = if (savedToLibrary) R.string.ft_personal_library_remove else R.string.ft_personal_library_add
             LibraryActionRow(
@@ -1290,23 +1169,6 @@ internal fun AlbumActionsSheet(
                 saveToLibraryEnabled, "album_toggle_library", onToggleLibrary,
             )
             saveLibraryNotice?.let { Notice(it) }
-        }
-        if (downloadUnsupported) {
-            LibraryActionRow(
-                R.string.ft_offline_download_unsupported,
-                ClientIcons.Download,
-                false,
-                "album_download",
-                {},
-            )
-        } else if (onDownload != null) {
-            LibraryActionRow(
-                R.string.ft_offline_download,
-                ClientIcons.Download,
-                online && hasTracks,
-                "album_download",
-                onDownload,
-            )
         }
         LibraryActionRow(R.string.ft_listening_enqueue, ClientIcons.Queue, hasTracks, "album_enqueue", onEnqueue)
         LibraryActionRow(R.string.ft_multiselect_manage, ClientIcons.Check, hasTracks, "album_multiselect", onMultiSelect)
@@ -1341,6 +1203,7 @@ internal fun ArtistActionsSheet(
     onToggleLibrary: () -> Unit = {},
     saveLibraryNotice: ClientNotice? = null,
     onMergeArtist: (() -> Unit)? = null,
+    onEditDisplayName: (() -> Unit)? = null,
 ) {
     val canPlaySongs = hasSongs && !loading
     LibrarySheet(false, onDismiss, "artist_actions_sheet", dismissHandle = dismissHandle) {
@@ -1400,8 +1263,28 @@ internal fun ArtistActionsSheet(
             )
         }
         HorizontalDivider(color = FlareTokens.dividerColor())
-        LibraryActionRow(R.string.ft_play, ClientIcons.Play, canPlaySongs, "artist_menu_play", onPlay)
-        LibraryActionRow(R.string.ft_quick_shuffle, ClientIcons.Shuffle, canPlaySongs, "artist_menu_shuffle", onShuffle)
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceXs),
+            horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
+            verticalAlignment = Alignment.Top,
+        ) {
+            SongQuickActionTile(
+                label = stringResource(R.string.ft_play),
+                icon = ClientIcons.Play,
+                enabled = canPlaySongs,
+                tag = "artist_menu_play",
+                onClick = onPlay,
+                modifier = Modifier.weight(1f),
+            )
+            SongQuickActionTile(
+                label = stringResource(R.string.ft_quick_shuffle),
+                icon = ClientIcons.Shuffle,
+                enabled = canPlaySongs,
+                tag = "artist_menu_shuffle",
+                onClick = onShuffle,
+                modifier = Modifier.weight(1f),
+            )
+        }
         LibraryActionRow(R.string.ft_listening_enqueue, ClientIcons.Queue, canPlaySongs, "artist_enqueue", onEnqueue)
         if (onAddToPlaylist != null) {
             LibraryActionRow(
@@ -1423,15 +1306,26 @@ internal fun ArtistActionsSheet(
             )
             saveLibraryNotice?.let { Notice(it) }
         }
-        if (onMergeArtist != null) {
+        if (onMergeArtist != null || onEditDisplayName != null) {
             HorizontalDivider(color = FlareTokens.dividerColor())
-            LibraryActionRow(
-                R.string.ft_artist_merge,
-                ClientIcons.Merge,
-                online,
-                "artist_merge_action",
-                onMergeArtist,
-            )
+            if (onMergeArtist != null) {
+                LibraryActionRow(
+                    R.string.ft_artist_merge,
+                    ClientIcons.Merge,
+                    online,
+                    "artist_merge_action",
+                    onMergeArtist,
+                )
+            }
+            if (onEditDisplayName != null) {
+                LibraryActionRow(
+                    R.string.ft_catalog_edit_artist_name,
+                    ClientIcons.Edit,
+                    online,
+                    "artist_edit_display_name_action",
+                    onEditDisplayName,
+                )
+            }
         }
     }
 }
@@ -1444,10 +1338,11 @@ internal fun FavoritesActionsSheet(
     loading: Boolean,
     online: Boolean,
     loader: ImageLoader?,
-    onDownload: () -> Unit,
     onEnqueue: () -> Unit,
     onDismiss: () -> Unit,
     dismissHandle: FlareSheetDismissHandle? = null,
+    onPlay: (() -> Unit)? = null,
+    onShuffle: (() -> Unit)? = null,
 ) {
     val hasTracks = trackCount > 0 && !loading
     LibrarySheet(false, onDismiss, "favorites_actions_sheet", dismissHandle = dismissHandle) {
@@ -1490,116 +1385,31 @@ internal fun FavoritesActionsSheet(
             )
         }
         HorizontalDivider(color = FlareTokens.dividerColor())
-        LibraryActionRow(R.string.ft_offline_download, ClientIcons.Download, online && hasTracks, "favorites_download", onDownload)
-        LibraryActionRow(R.string.ft_listening_enqueue, ClientIcons.Queue, hasTracks, "favorites_enqueue", onEnqueue)
-    }
-}
-
-@Composable
-private fun PlaylistOrderQuickSortRow(
-    controller: PlaylistOrderController,
-    modifier: Modifier = Modifier,
-) {
-    val enabled = controller.canEdit && controller.draggedId == null && controller.draft.size > 1
-    fun applyDraftSort(next: List<PlaylistSong>) {
-        if (next.map { it.song.id } == controller.draft.map { it.song.id }) return
-        controller.draft.clear()
-        controller.draft.addAll(next)
-    }
-    Row(
-        modifier = modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceSm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        OutlinedButton(
-            onClick = { applyDraftSort(sortPlaylistEntries(controller.draft.toList(), PlaylistSongSortMode.TITLE)) },
-            enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_quick_title"),
-        ) { Text(stringResource(R.string.ft_quick_sort_by_title), maxLines = 1) }
-        OutlinedButton(
-            onClick = { applyDraftSort(sortPlaylistEntries(controller.draft.toList(), PlaylistSongSortMode.ARTIST)) },
-            enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_quick_artist"),
-        ) { Text(stringResource(R.string.ft_quick_sort_by_artist), maxLines = 1) }
-        OutlinedButton(
-            onClick = { applyDraftSort(sortPlaylistEntries(controller.draft.toList(), PlaylistSongSortMode.DURATION)) },
-            enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_quick_duration"),
-        ) { Text(stringResource(R.string.ft_quick_sort_by_duration), maxLines = 1) }
-        OutlinedButton(
-            onClick = { applyDraftSort(controller.draft.toList().asReversed()) },
-            enabled = enabled,
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_quick_reverse"),
-        ) { Text(stringResource(R.string.ft_quick_sort_reverse), maxLines = 1) }
-    }
-}
-
-@Composable
-internal fun PlaylistOrderSheet(
-    playlist: PlaylistSummary,
-    entries: List<PlaylistSong>,
-    busy: Boolean,
-    notice: ClientNotice?,
-    conflict: Boolean,
-    onSubmit: (List<String>) -> Unit,
-    onDismiss: () -> Unit,
-    dismissHandle: FlareSheetDismissHandle? = null,
-) {
-    val controller = rememberPlaylistOrderController(playlist, entries, busy, conflict)
-    FlareModalSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
-        sheetGesturesEnabled = !busy && controller.draggedId == null,
-        dismissHandle = dismissHandle,
-        modifier = Modifier.testTag("playlist_order_dialog"),
-    ) {
-        val sheetDismiss = LocalFlareSheetDismiss.current
-        val absorbBottom = rememberAbsorbBottomOverscroll()
-        val maxSheetHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.84f).coerceIn(360.dp, 680.dp)
-        Column(
-            Modifier.fillMaxWidth().heightIn(max = maxSheetHeight).navigationBarsPadding().nestedScroll(absorbBottom),
-        ) {
-            FlareSheetHeader(
-                title = stringResource(R.string.ft_library_order_title, playlist.displayName()),
-                subtitle = pluralStringResource(R.plurals.ft_library_song_count, controller.draft.size, controller.draft.size),
-                onClose = onDismiss,
-                closeEnabled = !busy,
-            )
-            PlaylistOrderQuickSortRow(
-                controller = controller,
-                modifier = Modifier.padding(horizontal = FlareTokens.SpaceXl, vertical = FlareTokens.SpaceXs),
-            )
-            PlaylistOrderListContent(
-                controller = controller,
-                busy = busy,
-                notice = notice,
-                modifier = Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = FlareTokens.SpaceXl),
-            )
+        if (onPlay != null && onShuffle != null) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = FlareTokens.SpaceXl, vertical = FlareTokens.SpaceMd),
-                horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceSm, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
+                Modifier.fillMaxWidth().padding(vertical = FlareTokens.SpaceXs),
+                horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
+                verticalAlignment = Alignment.Top,
             ) {
-                TextButton(
-                    onClick = { sheetDismiss?.invoke(onDismiss) ?: onDismiss() },
-                    enabled = !busy,
-                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_cancel"),
-                ) { Text(stringResource(R.string.ft_library_cancel)) }
-                Button(
-                    enabled = controller.canEdit && controller.valid && controller.modified && controller.draggedId == null,
-                    onClick = { onSubmit(controller.draft.map { it.song.id }) },
-                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("playlist_order_save"),
-                ) {
-                    InlineBusyButtonContent(
-                        busy = busy,
-                        label = stringResource(R.string.ft_library_save),
-                    )
-                }
+                SongQuickActionTile(
+                    label = stringResource(R.string.ft_play),
+                    icon = ClientIcons.Play,
+                    enabled = hasTracks,
+                    tag = "favorites_menu_play",
+                    onClick = onPlay,
+                    modifier = Modifier.weight(1f),
+                )
+                SongQuickActionTile(
+                    label = stringResource(R.string.ft_quick_shuffle),
+                    icon = ClientIcons.Shuffle,
+                    enabled = hasTracks,
+                    tag = "favorites_menu_shuffle",
+                    onClick = onShuffle,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
+        LibraryActionRow(R.string.ft_listening_enqueue, ClientIcons.Queue, hasTracks, "favorites_enqueue", onEnqueue)
     }
 }
 
@@ -1727,6 +1537,7 @@ private fun LibraryActionRow(
     loadingLabel: Int? = null,
     opensPage: Boolean = false,
     detail: String? = null,
+    trailingText: String? = null,
 ) {
     val rowInteraction = remember { MutableInteractionSource() }
     Row(
@@ -1740,6 +1551,9 @@ private fun LibraryActionRow(
                 onClick = onClick,
             )
             .testTag(tag)
+            .then(
+                if (trailingText != null) Modifier.semantics { stateDescription = trailingText } else Modifier,
+            )
             .padding(vertical = FlareTokens.SpaceMd),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceBase),
@@ -1768,7 +1582,16 @@ private fun LibraryActionRow(
                 Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        if (opensPage) Icon(ClientIcons.ChevronRight, null, Modifier.size(18.dp), tint = color)
+        if (trailingText != null) {
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (opensPage) Icon(ClientIcons.ChevronRight, null, Modifier.size(18.dp), tint = if (trailingText != null) MaterialTheme.colorScheme.onSurfaceVariant else color)
     }
 }
 

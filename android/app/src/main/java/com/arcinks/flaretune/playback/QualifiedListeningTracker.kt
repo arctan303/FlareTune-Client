@@ -3,7 +3,7 @@ package com.arcinks.flaretune.playback
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.PlaybackSnapshot
 
-/** Qualified listening is separate from the first-playing history marker. Sample at most one second apart. */
+/** History and statistics use the same audible time. Sample at most one second apart. */
 internal class QualifiedListeningTracker(private val onQualified: (Song) -> Unit) {
     private var songId: String? = null
     private var lastPosition: Long? = null

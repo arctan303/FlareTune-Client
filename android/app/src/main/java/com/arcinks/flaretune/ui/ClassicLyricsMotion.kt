@@ -94,7 +94,7 @@ internal object LyricMotionSpecs {
         easing = ResizeEasing,
     )
     val UserScrollFloatTween = FloatTweenSpec(
-        duration = 180,
+        duration = 240,
         delay = 0,
         easing = FlareMotion.StandardDecelerate,
     )
@@ -106,13 +106,48 @@ internal object LyricMotionSpecs {
 
     fun returnScrollTween(distancePx: Float, containerHeight: Float): FloatTweenSpec {
         val pages = if (containerHeight > 1f) (abs(distancePx) / containerHeight).coerceIn(0f, 3.5f) else 0f
-        val durationMs = (260f + pages * 75f).roundToInt().coerceIn(260, 520)
+        val durationMs = (280f + pages * 85f).roundToInt().coerceIn(280, 580)
         return FloatTweenSpec(
             duration = durationMs,
             delay = 0,
             easing = FlareMotion.StandardDecelerate,
         )
     }
+}
+
+/**
+ * Classifies how the spring lyrics layout should transition between layout passes:
+ * - Small sequential steps (1..4 lines, or intro into first lines) use rippled [LyricsMotionScene.LINE_ADVANCE].
+ * - Large jumps (repeat-one wrap back to start, progress-bar seeks, distant line taps) smoothly scroll
+ *   via [LyricsMotionScene.RETURN_SCROLL] instead of snapping instantaneously.
+ */
+internal fun resolveLyricsMotionScene(
+    userScrolling: Boolean,
+    exitingUserScroll: Boolean,
+    containerChanged: Boolean,
+    previousActiveIdx: Int,
+    effectiveActiveIdx: Int,
+    hadIntro: Boolean,
+): LyricsMotionScene = when {
+    userScrolling -> LyricsMotionScene.USER_SCROLL
+    containerChanged -> LyricsMotionScene.CONTAINER_RESIZE
+    exitingUserScroll -> LyricsMotionScene.RETURN_SCROLL
+    previousActiveIdx == Int.MIN_VALUE -> LyricsMotionScene.INSTANT
+    previousActiveIdx != effectiveActiveIdx -> {
+        val jump = if (
+            previousActiveIdx < 0 &&
+            effectiveActiveIdx in 0..2 &&
+            (hadIntro || effectiveActiveIdx <= 1)
+        ) {
+            effectiveActiveIdx - previousActiveIdx
+        } else if (previousActiveIdx < 0 || effectiveActiveIdx < 0) {
+            Int.MAX_VALUE
+        } else {
+            abs(effectiveActiveIdx - previousActiveIdx)
+        }
+        if (jump in 1..4) LyricsMotionScene.LINE_ADVANCE else LyricsMotionScene.RETURN_SCROLL
+    }
+    else -> LyricsMotionScene.SPRING
 }
 
 /**
@@ -478,6 +513,8 @@ internal class LyricsSpringLayoutController {
     }
 
     fun visualStateFor(key: Any): RowVisualState? = rowStates[key]
+
+    fun lastSolvedYFor(key: Any): Float? = lastSolvedY[key]
 
     fun estimateRenderBoundsY(key: Any, targetY: Float, height: Float): ClosedFloatingPointRange<Float> {
         val state = rowStates[key]

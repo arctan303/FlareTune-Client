@@ -12,13 +12,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import java.text.SimpleDateFormat
 import java.util.Locale
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 const val SESSION_COOKIE_NAME = "__Host-ft_session"
 internal const val PLAYBACK_VERIFICATION_HEADER = "X-FlareTune-Android-Verify-Playback"
 internal const val D1_READ_QUOTA_EXCEEDED = "D1_READ_QUOTA_EXCEEDED"
-internal object OfflineReadyProbe
 
 class SessionCookieJar(private val address: InstanceAddress, saved: String? = null) : CookieJar {
     @Volatile var active: Boolean = true
@@ -48,23 +45,32 @@ class SessionNetwork(
     savedCookie: String? = null,
     baseClient: OkHttpClient = OkHttpClient(),
     private val onInvalidated: (SessionNetwork) -> Unit = {},
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
     val jar = SessionCookieJar(address, savedCookie)
     val isActive get() = jar.active
-    private val verified = MutableStateFlow(true)
-    val onlineVerified = verified.asStateFlow()
     @Volatile private var expectedAccount: String? = null
 
-    internal fun setOnlineVerified(value: Boolean) { verified.value = value }
     internal fun bindAccount(accountId: String) { expectedAccount = accountId }
 
-    internal fun quotaRetryAfterMs(now: Long = System.currentTimeMillis()): Long? {
+    internal fun quotaRetryAfterMs(now: Long = nowMs()): Long? {
         val until = quotaDeadlines[address.origin] ?: return null
         return (until - now).takeIf { it > 0 } ?: run {
             quotaDeadlines.remove(address.origin, until)
             null
         }
     }
+
+    internal fun rateLimitRetryAfterMs(now: Long = nowMs()): Long? {
+        val until = rateLimitDeadlines[address.origin] ?: return null
+        return (until - now).takeIf { it > 0 } ?: run {
+            rateLimitDeadlines.remove(address.origin, until)
+            null
+        }
+    }
+
+    internal fun activeBackoffMs(now: Long = nowMs()): Long? =
+        listOfNotNull(quotaRetryAfterMs(now), rateLimitRetryAfterMs(now)).maxOrNull()
 
     private val common = baseClient.newBuilder()
         .dispatcher(Dispatcher()).connectionPool(ConnectionPool())
@@ -73,21 +79,30 @@ class SessionNetwork(
             if (!isActive) throw ApiFailure(Failure.RETIRED)
             val request = chain.request()
             if (!request.url.isHttps) throw IOException("HTTPS required")
-            if (address.sameOrigin(request.url)) quotaRetryAfterMs()?.let {
-                throw ApiFailure(Failure.RATE_LIMITED, 503, D1_READ_QUOTA_EXCEEDED, retryAfterMs = it)
+            if (address.sameOrigin(request.url)) {
+                quotaRetryAfterMs()?.let {
+                    throw ApiFailure(Failure.RATE_LIMITED, 503, D1_READ_QUOTA_EXCEEDED, retryAfterMs = it)
+                }
+                rateLimitRetryAfterMs()?.let {
+                    throw ApiFailure(Failure.RATE_LIMITED, 429, "RATE_LIMITED", retryAfterMs = it)
+                }
             }
-            val verification = address.sameOrigin(request.url) && (
-                (request.url.encodedPath == "/api/auth/session" && request.header("X-FlareTune-Offline-Device") != null) ||
-                    (request.url.encodedPath == "/api/instance/status" && request.tag(OfflineReadyProbe::class.java) != null)
-                )
-            if (!onlineVerified.value && !verification) throw ApiFailure(Failure.NETWORK)
             val response = chain.proceed(request)
             val sameOrigin = address.sameOrigin(response.request.url)
             if (sameOrigin && response.code == 503 && responseErrorCode(response) == D1_READ_QUOTA_EXCEEDED) {
-                val now = System.currentTimeMillis()
+                val now = nowMs()
                 val until = now + quotaRetryDelayMs(response.header("Retry-After"), now)
                 synchronized(quotaDeadlines) {
                     quotaDeadlines[address.origin] = maxOf(quotaDeadlines[address.origin] ?: 0, until)
+                }
+            } else if (sameOrigin && response.code == 429) {
+                val retryAfter = response.header("Retry-After")
+                if (!retryAfter.isNullOrBlank()) {
+                    val now = nowMs()
+                    val until = now + quotaRetryDelayMs(retryAfter, now)
+                    synchronized(rateLimitDeadlines) {
+                        rateLimitDeadlines[address.origin] = maxOf(rateLimitDeadlines[address.origin] ?: 0, until)
+                    }
                 }
             }
             val markedMediaConflict = response.request.url.encodedPath.startsWith("/media/") &&
@@ -99,7 +114,9 @@ class SessionNetwork(
             val rejectedPassword = sameOrigin && response.code == 401 &&
                 response.request.url.encodedPath == "/api/auth/change-password" &&
                 responseErrorCode(response) == "CURRENT_PASSWORD_INCORRECT"
-            val invalidSession = !verification && sameOrigin && !rejectedPassword &&
+            val untrustedApiChallenge = sameOrigin && response.code == 401 &&
+                request.tag(JsonApiRequest::class.java) != null && !hasJsonObjectBody(response)
+            val invalidSession = sameOrigin && !rejectedPassword && !untrustedApiChallenge &&
                 response.request.url.encodedPath !in setOf("/api/auth/login", "/api/auth/google/exchange", "/api/auth/google/status") &&
                 (response.code == 401 || identityChanged)
             if (invalidSession) {
@@ -135,7 +152,6 @@ class SessionNetwork(
     }.followRedirects(true).followSslRedirects(false).build()
     fun retire() {
         jar.retire()
-        setOnlineVerified(false)
         // Closing pooled TLS sockets writes close_notify; run off the caller thread so UI actions never trigger NetworkOnMainThreadException.
         try {
             common.dispatcher.executorService.execute {
@@ -147,13 +163,26 @@ class SessionNetwork(
         }
     }
 
-    private companion object {
-        val quotaDeadlines = ConcurrentHashMap<String, Long>()
+    companion object {
+        private val quotaDeadlines = ConcurrentHashMap<String, Long>()
+        private val rateLimitDeadlines = ConcurrentHashMap<String, Long>()
+
+        internal fun clearBackoffForOrigin(origin: String) {
+            quotaDeadlines.remove(origin)
+            rateLimitDeadlines.remove(origin)
+        }
     }
 }
 
 private object PlaybackRequest
 internal object JsonApiRequest
+
+private fun hasJsonObjectBody(response: okhttp3.Response): Boolean = try {
+    val raw = response.peekBody(4096).string().trim()
+    raw.startsWith("{") && run { JSONObject(raw); true }
+} catch (_: Exception) {
+    false
+}
 
 private fun responseErrorCode(response: okhttp3.Response): String? = try {
     val json = JSONObject(response.peekBody(4096).string())

@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.*
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -329,84 +328,6 @@ class LibraryDialogsTest {
         rule.onNodeWithTag("playlist_target_submit").assertIsNotEnabled()
     }
 
-    @Test fun reorderPreservesUnavailableMembersAndCancelHasNoMutation() {
-        val unavailable = track.copy(id = "missing", title = "Unavailable song", audioUrl = "")
-        val entries = listOf(PlaylistSong(track), PlaylistSong(unavailable), PlaylistSong(track.copy(id = "b", title = "Blue hour")))
-        val submissions = mutableListOf<List<String>>()
-        var dismisses = 0
-        rule.setContent { FlareTuneTheme { PlaylistOrderDialog(playlist(), entries, false, null, false, { submissions += it }, { dismisses++ }) } }
-        rule.onNodeWithTag("playlist_order_up_a").assertIsNotEnabled()
-        rule.onNodeWithTag("playlist_order_down_b").performScrollTo().assertIsNotEnabled()
-        rule.onNodeWithTag("playlist_order_up_missing").performScrollTo().performClick()
-        rule.onNodeWithTag("playlist_order_save").performClick()
-        rule.runOnIdle { assertEquals(listOf(listOf("missing", "a", "b")), submissions) }
-        rule.onNodeWithTag("playlist_order_dialog").assertExists()
-        rule.onNodeWithTag("playlist_order_cancel").performClick()
-        rule.runOnIdle { assertEquals(1, submissions.size); assertEquals(1, dismisses) }
-    }
-
-    @Test fun longPressDragReordersCompleteMembershipBeforeExplicitSave() {
-        val unavailable = track.copy(id = "missing", title = "Unavailable song", audioUrl = "")
-        val entries = listOf(PlaylistSong(track), PlaylistSong(unavailable), PlaylistSong(track.copy(id = "b", title = "Blue hour")))
-        val submissions = mutableListOf<List<String>>()
-        rule.setContent { FlareTuneTheme { PlaylistOrderDialog(playlist(), entries, false, null, false, { submissions += it }, {}) } }
-        dragMember("missing", "a")
-        rule.runOnIdle { assertTrue(submissions.isEmpty()) }
-        rule.onNodeWithTag("playlist_order_up_missing").assertIsNotEnabled()
-        rule.onNodeWithTag("playlist_order_save").performClick()
-        rule.runOnIdle { assertEquals(listOf(listOf("missing", "a", "b")), submissions) }
-    }
-
-    @Test fun cancellingAfterATouchDragDoesNotSubmitAnyMembership() {
-        val entries = listOf(PlaylistSong(track), PlaylistSong(track.copy(id = "b", title = "Blue hour")))
-        val submissions = mutableListOf<List<String>>()
-        var dismisses = 0
-        rule.setContent { FlareTuneTheme { PlaylistOrderDialog(playlist(), entries, false, null, false, { submissions += it }, { dismisses++ }) } }
-        dragMember("a", "b")
-        rule.onNodeWithTag("playlist_order_up_b").assertIsNotEnabled()
-        rule.onNodeWithTag("playlist_order_cancel").performClick()
-        rule.runOnIdle { assertEquals(1, dismisses); assertTrue(submissions.isEmpty()) }
-    }
-
-    @Test fun revisionChangeDuringALongPressDisablesDraggingAndSaving() {
-        var current by mutableStateOf(playlist())
-        val entries = listOf(PlaylistSong(track), PlaylistSong(track.copy(id = "b", title = "Blue hour")))
-        val submissions = mutableListOf<List<String>>()
-        rule.setContent { FlareTuneTheme { PlaylistOrderDialog(current, entries, false, null, false, { submissions += it }, {}) } }
-        val handle = rule.onNodeWithTag("playlist_order_drag_a")
-        val distance = rule.onNodeWithTag("playlist_order_entry_b").fetchSemanticsNode().boundsInRoot.center.y -
-            rule.onNodeWithTag("playlist_order_entry_a").fetchSemanticsNode().boundsInRoot.center.y + 12f
-        handle.performTouchInput { down(center) }
-        rule.mainClock.advanceTimeBy(1_000)
-        rule.runOnIdle { current = current.copy(revision = 2) }
-        handle.assertIsNotEnabled()
-        handle.performTouchInput { moveBy(Offset(0f, distance)); up() }
-        rule.onNodeWithTag("library_conflict").assertExists()
-        rule.onNodeWithTag("playlist_order_save").assertIsNotEnabled()
-        val a = rule.onNodeWithTag("playlist_order_entry_a").fetchSemanticsNode().boundsInRoot.center.y
-        val b = rule.onNodeWithTag("playlist_order_entry_b").fetchSemanticsNode().boundsInRoot.center.y
-        rule.runOnIdle { assertTrue(a < b); assertTrue(submissions.isEmpty()) }
-    }
-    @Test fun changedFullMembershipBlocksSavingEvenIfRevisionDidNotChange() {
-        var entries by mutableStateOf(listOf(PlaylistSong(track), PlaylistSong(track.copy(id = "b"))))
-        rule.setContent { FlareTuneTheme { PlaylistOrderDialog(playlist(), entries, false, null, false, {}, {}) } }
-        rule.onNodeWithTag("playlist_order_down_a").performScrollTo().performClick()
-        rule.runOnIdle { entries = entries + PlaylistSong(track.copy(id = "new")) }
-        rule.onNodeWithTag("library_conflict").assertExists()
-        rule.onNodeWithTag("playlist_order_save").assertIsNotEnabled()
-        rule.onNodeWithTag("playlist_order_up_b").assertIsNotEnabled()
-    }
-
-    @Test fun playlistOrderSaveRemainsDisabledUntilOrderChanges() {
-        val entries = listOf(PlaylistSong(track), PlaylistSong(track.copy(id = "b", title = "Blue hour")))
-        rule.setContent { FlareTuneTheme { PlaylistOrderDialog(playlist(), entries, false, null, false, {}, {}) } }
-        rule.onNodeWithTag("playlist_order_save").assertIsNotEnabled()
-        rule.onNodeWithTag("playlist_order_down_a").performScrollTo().performClick()
-        rule.onNodeWithTag("playlist_order_save").assertIsEnabled()
-        rule.onNodeWithTag("playlist_order_up_a").performScrollTo().performClick()
-        rule.onNodeWithTag("playlist_order_save").assertIsNotEnabled()
-    }
-
     @Test
     @Config(qualifiers = "zh-rCN-w320dp-h640dp-night-mdpi")
     fun narrowChineseFormSupportsLargeTextAndAccessibleSaveCancel() {
@@ -430,29 +351,6 @@ class LibraryDialogsTest {
         rule.onNodeWithTag("playlist_draft_cancel").assertIsDisplayed()
         rule.onNodeWithTag("playlist_draft_save").assertIsDisplayed().assertIsEnabled()
         screenshot("library-form-large-zh")
-    }
-
-    @Test fun scrolledLongPlaylistDragReordersAndSubmitsWithoutCrash() {
-        val entries = (0 until 16).map { idx ->
-            PlaylistSong(track.copy(id = "s$idx", title = "Track $idx"))
-        }
-        val submissions = mutableListOf<List<String>>()
-        rule.setContent { FlareTuneTheme { PlaylistOrderDialog(playlist(), entries, false, null, false, { submissions += it }, {}) } }
-        rule.onNodeWithTag("playlist_order_list").performScrollToNode(hasTestTag("playlist_order_entry_s13"))
-        rule.onNodeWithTag("playlist_order_entry_s0").assertDoesNotExist()
-        rule.onNodeWithTag("playlist_order_list").performScrollToNode(hasTestTag("playlist_order_entry_s11"))
-        rule.onNodeWithTag("playlist_order_entry_s11").assertIsDisplayed()
-        rule.onNodeWithTag("playlist_order_list").performScrollToNode(hasTestTag("playlist_order_entry_s12"))
-        rule.onNodeWithTag("playlist_order_entry_s12").assertIsDisplayed()
-        dragMember("s12", "s11")
-        rule.onNodeWithTag("playlist_order_save").assertIsEnabled().performClick()
-        rule.runOnIdle {
-            val expected = (0 until 16).map { "s$it" }.toMutableList().apply {
-                removeAt(12)
-                add(11, "s12")
-            }
-            assertEquals(listOf(expected), submissions)
-        }
     }
 
     @Test fun songActionsCopiesFormattedSongInfoToClipboard() {
@@ -490,19 +388,6 @@ class LibraryDialogsTest {
         rule.runOnIdle { assertEquals("id:a", clipboard?.primaryClip?.getItemAt(0)?.text?.toString()) }
     }
 
-    private fun dragMember(from: String, to: String) {
-        val source = rule.onNodeWithTag("playlist_order_entry_$from").fetchSemanticsNode().boundsInRoot
-        val target = rule.onNodeWithTag("playlist_order_entry_$to").fetchSemanticsNode().boundsInRoot
-        val delta = target.center.y - source.center.y
-        val handle = rule.onNodeWithTag("playlist_order_drag_$from")
-        handle.performTouchInput { down(center) }
-        rule.mainClock.advanceTimeBy(1_000)
-        handle.performTouchInput {
-            moveBy(Offset(0f, delta + if (delta > 0f) 12f else -12f), delayMillis = 48)
-            up()
-        }
-        rule.waitForIdle()
-    }
     private fun screenshot(name: String) {
         rule.mainClock.advanceTimeBy(500)
         rule.waitForIdle()

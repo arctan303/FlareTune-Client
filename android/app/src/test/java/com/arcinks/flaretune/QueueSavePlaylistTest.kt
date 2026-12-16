@@ -7,7 +7,6 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import com.arcinks.flaretune.model.*
-import com.arcinks.flaretune.offline.OfflineLibraryState
 import com.arcinks.flaretune.ui.*
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 import org.junit.Assert.*
@@ -100,7 +99,6 @@ class QueueSavePlaylistTest {
         var uiState by mutableStateOf(
             ClientUiState(
                 screen = ClientScreen.LIBRARY,
-                offline = OfflineLibraryState(connected = true),
                 playback = PlaybackSnapshot(queue = queueSongs, currentIndex = 0, current = queueSongs.first()),
             ),
         )
@@ -126,7 +124,7 @@ class QueueSavePlaylistTest {
                         state = uiState.playback,
                         loader = null,
                         close = {},
-                        online = uiState.offline.connected,
+                        online = true,
                         select = {},
                     )
                 }
@@ -147,13 +145,12 @@ class QueueSavePlaylistTest {
         rule.onNodeWithTag("playlist_draft_dialog").assertDoesNotExist()
     }
 
-    @Test fun queuePanelSaveAsPlaylistDisablesWhenOfflineAndKeepsDialogOpenOnError() {
+    @Test fun queuePanelSaveAsPlaylistKeepsDialogOpenOnError() {
         var createAttempts = 0
         val queueSongs = listOf(song("t1"), song("t2"))
         var uiState by mutableStateOf(
             ClientUiState(
                 screen = ClientScreen.LIBRARY,
-                offline = OfflineLibraryState(connected = false),
                 playback = PlaybackSnapshot(queue = queueSongs, currentIndex = 0, current = queueSongs.first()),
             ),
         )
@@ -170,16 +167,13 @@ class QueueSavePlaylistTest {
                         state = uiState.playback,
                         loader = null,
                         close = {},
-                        online = uiState.offline.connected,
+                        online = true,
                         select = {},
                     )
                 }
             }
         }
 
-        rule.onNodeWithTag("queue_save_as_playlist").assertIsNotEnabled()
-
-        rule.runOnIdle { uiState = uiState.copy(offline = OfflineLibraryState(connected = true)) }
         rule.onNodeWithTag("queue_save_as_playlist").assertIsEnabled().performClick()
         rule.onNodeWithTag("playlist_draft_dialog").assertExists()
         rule.onNodeWithTag("playlist_draft_save").performClick()
@@ -188,7 +182,7 @@ class QueueSavePlaylistTest {
         rule.onNodeWithTag("playlist_draft_dialog").assertExists()
     }
 
-    @Test fun historyQueueSnapshotSaveAsPlaylistHonorsOnlineStateAndPreservesOrder() {
+    @Test fun historyQueueSnapshotSaveAsPlaylistPreservesOrder() {
         val created = mutableListOf<Triple<String, String, List<String>>>()
         val snapshotSongs = listOf(song("h3"), song("h1"), song("h3"), song("h2"))
         val snapshot = QueueSnapshot(
@@ -202,7 +196,6 @@ class QueueSavePlaylistTest {
         var uiState by mutableStateOf(
             ClientUiState(
                 screen = ClientScreen.LIBRARY,
-                offline = OfflineLibraryState(connected = false),
                 queueSnapshots = listOf(snapshot),
             ),
         )
@@ -228,9 +221,6 @@ class QueueSavePlaylistTest {
             }
         }
 
-        rule.onNodeWithTag("history_save_queue_snap-1").assertIsNotEnabled()
-
-        rule.runOnIdle { uiState = uiState.copy(offline = OfflineLibraryState(connected = true)) }
         rule.onNodeWithTag("history_save_queue_snap-1").assertIsEnabled().performClick()
         rule.onNodeWithTag("playlist_draft_dialog").assertExists()
         rule.onNodeWithTag("playlist_draft_save").performClick()

@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.arcinks.flaretune.data.MAX_PERSISTED_QUEUE_ENTRIES
 import com.arcinks.flaretune.playback.enqueuePlayerSongs
 import org.junit.Assert.*
 import org.junit.Test
@@ -19,36 +20,43 @@ import java.lang.reflect.Proxy
 @Config(sdk = [35], application = Application::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class QueueEnqueueTest {
-    @Test fun insertAndAppendRelocateTargetsWhileNativePlayerKeepsCurrentPositionModesAndPause() {
+    @Test fun insertAndAppendAllowDuplicatesWhileNativePlayerKeepsCurrentPositionModesAndPause() {
         val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).setLooper(Looper.getMainLooper()).build()
         try {
             player.setMediaItems(listOf(item("a"), item("b"), item("c")), 1, 12_345)
             player.shuffleModeEnabled = true
             player.repeatMode = Player.REPEAT_MODE_ALL
             enqueuePlayerSongs(player, listOf(item("a"), item("a")), true)
-            assertEquals(listOf("b", "a", "c"), ids(player))
+            assertEquals(listOf("a", "b", "a", "a", "c"), ids(player))
             assertEquals("b", player.currentMediaItem?.mediaId)
             assertEquals(12_345L, player.currentPosition)
             assertFalse(player.playWhenReady)
             assertTrue(player.shuffleModeEnabled)
             assertEquals(Player.REPEAT_MODE_ALL, player.repeatMode)
             enqueuePlayerSongs(player, listOf(item("a"), item("d")), false)
-            assertEquals(listOf("b", "c", "a", "d"), ids(player))
+            assertEquals(listOf("a", "b", "a", "a", "c", "a", "d"), ids(player))
             assertEquals(12_345L, player.currentPosition)
             assertFalse(player.playWhenReady)
             assertEquals(Player.STATE_IDLE, player.playbackState)
         } finally { player.release() }
     }
 
-    @Test fun currentSongRequestIsANoopAndUnrelatedDuplicateEntriesRemainOwnedByQueue() {
+    @Test fun currentSongCanBeEnqueuedNextOrAppendedAndQueueRespectsMaxCap() {
         val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).setLooper(Looper.getMainLooper()).build()
         try {
             player.setMediaItems(listOf(item("a"), item("a"), item("b")), 2, 9876)
             enqueuePlayerSongs(player, listOf(item("b")), true)
-            assertEquals(listOf("a", "a", "b"), ids(player))
+            assertEquals(listOf("a", "a", "b", "b"), ids(player))
+            assertEquals(2, player.currentMediaItemIndex)
             assertEquals(9876L, player.currentPosition)
-            enqueuePlayerSongs(player, listOf(item("new")), true)
-            assertEquals(listOf("a", "a", "b", "new"), ids(player))
+            enqueuePlayerSongs(player, listOf(item("b")), false)
+            assertEquals(listOf("a", "a", "b", "b", "b"), ids(player))
+
+            val filler = (1..MAX_PERSISTED_QUEUE_ENTRIES).map { item("f-$it") }
+            enqueuePlayerSongs(player, filler, false)
+            assertEquals(MAX_PERSISTED_QUEUE_ENTRIES, player.mediaItemCount)
+            enqueuePlayerSongs(player, listOf(item("overflow")), true)
+            assertEquals(MAX_PERSISTED_QUEUE_ENTRIES, player.mediaItemCount)
         } finally { player.release() }
     }
 

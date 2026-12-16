@@ -97,12 +97,7 @@ class MultiAccountSessionStoreTest {
         val third = account("https://other.example:8443", "one")
         val encrypted = seedV100Accounts(second.accountKey, first, legacyAccount(first.origin), second, third)
         val store = AndroidSessionStore(context, cipher)
-        val manager = ConnectionManager(store, OkHttpClient.Builder().addInterceptor { error("Unexpected network request") }.build())
 
-        val restored = requireNotNull(manager.restoreLocal())
-        assertEquals(second.accountId, restored.auth.account.id)
-        assertEquals(second.cookie?.substringBefore(';'), restored.network.jar.serialized()?.substringBefore(';'))
-        assertFalse(restored.network.onlineVerified.value)
         assertEquals(SavedAccountsSnapshot(listOf(first, second, third), second.accountKey), store.readAccounts())
         assertEquals(encrypted, prefs.getString("encrypted_accounts_v2", null))
     }
@@ -129,7 +124,6 @@ class MultiAccountSessionStoreTest {
         }.build()
         val manager = ConnectionManager(store, base)
 
-        assertNull(manager.restoreLocal())
         assertNull(manager.restore())
         assertNull(manager.current)
         assertNull(manager.activeAccountKey)

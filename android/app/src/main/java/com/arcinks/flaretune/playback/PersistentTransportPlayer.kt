@@ -25,7 +25,6 @@ internal class PersistentTransportPlayer(player: Player) : ForwardingSimpleBaseP
     var recovery: PlaybackRecovery? = null
     var crossfade: PlaybackCrossfade? = null
     var focus: PlaybackAudioFocus? = null
-    var localOutputLocked = false
     private var systemMetadataTransform: ((MediaItem?, MediaMetadata, Boolean) -> MediaMetadata)? = null
 
     fun setSystemMetadataTransform(transform: ((MediaItem?, MediaMetadata, Boolean) -> MediaMetadata)?) {
@@ -96,9 +95,9 @@ internal class PersistentTransportPlayer(player: Player) : ForwardingSimpleBaseP
                 }
             }
             Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> {
-                // Native navigation already applies shuffle and repeat-all. At the end, keep the
-                // item/position/mode intact instead of silently wrapping or enabling repeat.
-                if (!delegate.isPlayingAd && delegate.hasNextMediaItem()) delegate.seekToNextMediaItem()
+                // Native navigation applies shuffle/repeat-all; at queue end, wrap manually to the
+                // first track without changing repeatMode (natural end-of-queue still follows mode).
+                if (!delegate.isPlayingAd) nextTrack(delegate)
             }
             else -> super.handleSeek(mediaItemIndex, positionMs, seekCommand)
         }
@@ -109,7 +108,6 @@ internal class PersistentTransportPlayer(player: Player) : ForwardingSimpleBaseP
     }
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
-        if (playWhenReady && localOutputLocked) return Futures.immediateVoidFuture()
         if (!playWhenReady) {
             recovery?.cancel()
             crossfade?.invalidate()
