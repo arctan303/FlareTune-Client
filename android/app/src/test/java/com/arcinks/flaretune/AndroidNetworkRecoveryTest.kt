@@ -158,7 +158,20 @@ class AndroidNetworkRecoveryTest {
         snapshots.save(HistoryIdentity(origin, "acc-a"), BrowsingSnapshot(updatedAtMs = 100L, homeLibrarySongs = listOf(cachedSong)))
 
         val freshSong = Song("trk_loc_new", "Fresh Song", "Artist A", "Album A", 200.0, "https://music.example/media/new.mp3")
-        val api = NetTestAccountApi(listOf(freshSong))
+        val playlist = PlaylistSummary("pl_a", "A Playlist", "playlist", songCount = 1)
+        val api = object : NetTestAccountApi(listOf(freshSong)) {
+            var deleted = false
+            var reads = 0
+            override fun playlists() = if (deleted) emptyList() else listOf(playlist)
+            override fun playlist(id: String): PlaylistDetail {
+                reads++
+                return PlaylistDetail(playlist, listOf(PlaylistSong(freshSong)))
+            }
+            override fun deletePlaylist(id: String, expectedRevision: Long): PlaylistDeleteResult {
+                deleted = true
+                return PlaylistDeleteResult("applied", id, PlaylistShelf(1L, 1L, emptyList()))
+            }
+        }
         val verifyAttempts = AtomicInteger(0)
         var failVerify = true
         val activeConn = ActiveConnection(
@@ -208,6 +221,32 @@ class AndroidNetworkRecoveryTest {
             assertSame(activeConn, connections.current)
             assertFalse(model.state.value.libraryRefreshing)
             assertTrue(model.state.value.homeLibrarySongs.any { it.id == "trk_loc_new" })
+            val owner = HistoryIdentity(origin, "acc-a")
+            model.openPlaylist(playlist)
+            advanceUntilIdle()
+            assertEquals(freshSong.id, snapshots.load(owner)?.playlistDetails?.single()?.entries?.single()?.song?.id)
+            model.closePlaylist()
+            val readsBeforeLoss = api.reads
+            model.onConnectivityChanged(false)
+            model.refresh()
+            advanceUntilIdle()
+            assertEquals(true, model.state.value.libraryRefreshFeedback?.offline)
+            assertSame(activeConn, connections.current)
+            model.openPlaylist(playlist)
+            advanceUntilIdle()
+            assertEquals(readsBeforeLoss, api.reads)
+            assertEquals(freshSong.id, model.state.value.playlistSongs.single().id)
+            model.onConnectivityChanged(true)
+            advanceUntilIdle()
+            model.deletePlaylist(playlist)
+            runCurrent()
+            assertTrue(api.deleted)
+            assertFalse(model.state.value.libraryMutationBusy)
+            // Switching away cancels all pending debounced writes.
+            model.beginAddAccount()
+            val afterDelete = requireNotNull(snapshots.load(owner))
+            assertTrue(afterDelete.playlistDetails.isEmpty())
+            assertTrue(afterDelete.playlists.isEmpty())
         } finally {
             model.viewModelScope.cancel()
             Dispatchers.resetMain()
@@ -264,7 +303,8 @@ class AndroidNetworkRecoveryTest {
 
             // Fire foreground + network + manual refresh concurrently
             model.onForegroundResume()
-            model.onNetworkAvailable()
+            model.onConnectivityChanged(false)
+            model.onConnectivityChanged(true)
             model.refresh()
             runCurrent()
             // Coalesced into ONE in-flight recovery attempt
@@ -724,7 +764,7 @@ class AndroidNetworkRecoveryTest {
         assertNull(store.load(idA))
     }
 
-    private class NetTestAccountApi(private val songs: List<Song>) : AccountApi {
+    private open class NetTestAccountApi(private val songs: List<Song>) : AccountApi {
         override fun songs(query: String, offset: Int): SongPage = SongPage(songs, offset + 50, false)
         override fun songs(query: String, offset: Int, language: String, sort: String): SongPage = SongPage(songs, offset + 50, false)
         override fun song(id: String): Song = songs.firstOrNull { it.id == id } ?: throw ApiFailure(Failure.REQUEST)

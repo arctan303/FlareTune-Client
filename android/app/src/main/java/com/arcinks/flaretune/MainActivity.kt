@@ -33,7 +33,6 @@ import kotlin.math.roundToInt
 class MainActivity : ComponentActivity() {
     private lateinit var model: ClientViewModel
     private var connectivity: PlaybackConnectivity? = null
-    private var lastNetworkAvailable = false
     // Baseline of the last applied language change, so recreation does not loop on configuration change.
     private var appliedLanguageToken = -1L
     private var splashHandoff by mutableStateOf<SplashHandoffMetrics?>(null)
@@ -157,13 +156,8 @@ class MainActivity : ComponentActivity() {
         }
         model = ViewModelProvider(this, factory)[ClientViewModel::class.java]
         connectivity = PlaybackConnectivity(this) {
-            val available = connectivity?.isAvailable == true
-            val wasAvailable = lastNetworkAvailable
-            lastNetworkAvailable = available
-            if (available && !wasAvailable && ::model.isInitialized) {
-                model.onNetworkAvailable()
-            }
-        }.also { lastNetworkAvailable = it.isAvailable }
+            connectivity?.let { model.onConnectivityChanged(it.isAvailable) }
+        }.also { model.onConnectivityChanged(it.isAvailable) }
         handleIncomingIntent(intent)
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
@@ -206,6 +200,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (::model.isInitialized) {
+            connectivity?.let { model.onConnectivityChanged(it.isAvailable) }
             model.onForegroundResume()
         }
     }

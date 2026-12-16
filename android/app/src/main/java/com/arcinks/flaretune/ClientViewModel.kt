@@ -332,7 +332,8 @@ class ClientViewModel(
         ticket == identity && connections.current === connection && connection.network.isActive &&
             mutable.value.screen == ClientScreen.LIBRARY
 
-    private fun online(connection: ActiveConnection): Boolean = connection.network.isActive
+    @Volatile private var networkAvailable = true
+    private fun online(connection: ActiveConnection): Boolean = networkAvailable && connection.network.isActive
 
     private fun cancelRequests() {
         listeningPreferencesJob?.cancel()
@@ -769,8 +770,9 @@ class ClientViewModel(
             if (!valid(ticket, connection)) return@launch
             withContext(ioDispatcher) {
                 ensureActive()
+                val job = coroutineContext[Job]
                 store.save(accountIdentity, snapshot) {
-                    ticket == identity && connections.current === connection && connection.network.isActive
+                    job?.isActive == true && ticket == identity && connections.current === connection && connection.network.isActive
                 }
             }
         }
@@ -946,8 +948,10 @@ class ClientViewModel(
         }
     }
 
-    fun onNetworkAvailable() {
-        recoverActiveAccount(RecoveryTrigger.NETWORK)
+    fun onConnectivityChanged(available: Boolean) {
+        val restored = available && !networkAvailable
+        networkAvailable = available
+        if (restored) recoverActiveAccount(RecoveryTrigger.NETWORK)
     }
 
     private fun recoverActiveAccount(trigger: RecoveryTrigger, explicitTicket: Long = identity): Job? {
@@ -3247,6 +3251,7 @@ class ClientViewModel(
                 playlistsLoadedOnce = true
                 mutable.value = mutable.value.copy(playlists = retainedItems, playlistShelf = shelf ?: mutable.value.playlistShelf,
                     playlistsLoading = false, selectedPlaylist = updated, playlistsNotice = null)
+                cacheBrowsing(connection) { it.copy(playlists = retainedItems) }
                 updateHistoryPlaylists()
                 favoritesLoadedOnce = true
                 refreshFavorites()
@@ -3303,8 +3308,8 @@ class ClientViewModel(
         val canonical = mutable.value.playlists.find { it.id == playlist.id }
             ?: mutable.value.selectedPlaylist?.takeIf { it.id == playlist.id } ?: return
         val samePlaylist = mutable.value.selectedPlaylist?.id == canonical.id
-        if (connection == null) {
-            if (activeLocalAccount == null) return
+        if (connection == null || !online(connection)) {
+            if (connection == null && activeLocalAccount == null) return
             val cached = cachedPlaylist(canonical.id)
             if (!samePlaylist) {
                 closeAlbum()
@@ -4862,6 +4867,23 @@ class ClientViewModel(
     private suspend fun removeDeletedPlaylist(connection: ActiveConnection, id: String, shelf: PlaylistShelf?) {
         evictDeletedPlaylists(setOf(id))
         browsing = browsing.copy(playlistShelf = shelf ?: browsing.playlistShelf)
+        val store = browsingSnapshots ?: return
+        val owner = HistoryIdentity(connection.network.address.origin, connection.auth.account.id)
+        snapshotSaveJob?.cancel()
+        scheduleSnapshotPersist(connection, identity)
+        // A switch cancels debounced saves. Remove the deleted playlist from disk before reporting success.
+        withContext(kotlinx.coroutines.NonCancellable + ioDispatcher) {
+            synchronized(store) {
+                val saved = store.load(owner) ?: return@synchronized
+                val remaining = saved.copy(
+                    playlists = saved.playlists.filterNot { it.id == id },
+                    playlistDetails = saved.playlistDetails.filterNot { it.playlist.id == id },
+                    continueListeningPlaylists = saved.continueListeningPlaylists.filterNot { it.id == id },
+                    personalLibrary = saved.personalLibrary?.withoutPlaylists(setOf(id)),
+                )
+                if (remaining.isEmpty) store.clear(owner) else store.save(owner, remaining)
+            }
+        }
     }
 
     private fun evictDeletedPlaylists(deleted: Set<String>) {
@@ -4886,6 +4908,7 @@ class ClientViewModel(
             playlists = browsing.playlists?.filterNot { it.id in newlyDeleted },
             playlistShelf = browsing.playlistShelf?.let { it.copy(items = it.items.filterNot { row -> row.id in newlyDeleted }) },
             personalLibrary = browsing.personalLibrary?.withoutPlaylists(newlyDeleted),
+            continueListeningPlaylists = browsing.continueListeningPlaylists.filterNot { it.id in newlyDeleted },
             playlistDetails = browsing.playlistDetails.filterNot { it.playlist.id in newlyDeleted },
         )
     }
@@ -4931,7 +4954,8 @@ class ClientViewModel(
     private fun rememberOfflinePlaylist(detail: PlaylistDetail, audioReadVersion: Long?) {
         val previous = browsing.playlistDetails.firstOrNull { it.playlist.id == detail.playlist.id }
         val merged = previous?.mergeDetail(detail) ?: detail
-        browsing = browsing.copy(playlistDetails = browsing.playlistDetails.filterNot { it.playlist.id == detail.playlist.id } + merged)
+        browsing = browsing.copy(playlistDetails = listOf(merged) + browsing.playlistDetails.filterNot { it.playlist.id == detail.playlist.id })
+        current()?.let { scheduleSnapshotPersist(it, identity) }
     }
 
 
