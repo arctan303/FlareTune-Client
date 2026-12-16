@@ -7,12 +7,12 @@ import coil.disk.DiskCache
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.HistoryIdentity
+import com.arcinks.flaretune.data.LyricRequestLane
 import com.arcinks.flaretune.data.LyricsCoordinator
 import com.arcinks.flaretune.data.PlaybackHistoryRepository
 import com.arcinks.flaretune.data.PlaybackQueueRepository
 import com.arcinks.flaretune.data.TranslationPreferences
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.offline.OfflineMediaRepository
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,13 +31,10 @@ class PlaybackRuntime(
     val playEvents: com.arcinks.flaretune.data.PlayEventRepository? = null,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    val offlineMedia: OfflineMediaRepository? = null,
+    lyricRequests: LyricRequestLane? = null,
 ) {
     val sleepTimer = PlaybackSleepTimer()
-    val lyricsCoordinator = LyricsCoordinator(scope, ioDispatcher,
-        savedLyrics = { connection, song -> offlineMedia?.savedLyrics(connection, song) },
-        requests = offlineMedia?.lyricRequests,
-    )
+    val lyricsCoordinator = LyricsCoordinator(scope, ioDispatcher, requests = lyricRequests)
     private val mutableBluetoothLyricsMode = MutableStateFlow(BluetoothLyricsMode.OFF)
     val bluetoothLyricsMode: StateFlow<BluetoothLyricsMode> = mutableBluetoothLyricsMode.asStateFlow()
     @Volatile private var bluetoothLyricsModeSet = false
@@ -53,6 +50,11 @@ class PlaybackRuntime(
 
     init {
         scope.launch(ioDispatcher) {
+            // Retire the old output lock without changing queue or playback intent. Restores stay paused.
+            runCatching {
+                val legacy = context.getSharedPreferences("speaker_output_v1", Context.MODE_PRIVATE)
+                if (legacy.contains("pending")) legacy.edit().remove("pending").apply()
+            }
             val loaded = runCatching { audioPreferences.read() }.getOrDefault(AudioPlaybackSettings())
             synchronized(audioSettingsLock) {
                 if (audioSettingsRevision == 0L) {
@@ -81,29 +83,11 @@ class PlaybackRuntime(
         private set
     var imageLoader: ImageLoader? = null
         private set
-    @Volatile private var speakerLocalTransport: Pair<Any, SpeakerLocalTransport>? = null
-    private val speakerController = lazy {
-        SpeakerPlaybackController(
-            scope, ioDispatcher, { connection }, { speakerLocalTransport?.second },
-            PrivateSpeakerOutputCheckpoint(context),
-        )
-    }
-    val speakerPlayback: SpeakerPlaybackController get() = speakerController.value
-
-    internal fun attachSpeakerTransport(owner: Any, transport: SpeakerLocalTransport) {
-        speakerLocalTransport = owner to transport
-        speakerPlayback.lockReplacement(transport)
-    }
-
-    internal fun detachSpeakerTransport(owner: Any) {
-        if (speakerLocalTransport?.first === owner) speakerLocalTransport = null
-    }
 
     fun install(next: ActiveConnection) {
         if (connection?.network === next.network) return
         clear()
         connection = next
-        offlineMedia?.attach(next)
         val identity = HistoryIdentity(next.network.address.origin, next.auth.account.id)
         history?.bind(identity)
         queueRepository?.bind(identity)
@@ -167,14 +151,11 @@ class PlaybackRuntime(
         sleepTimer.cancel()
         lyricsCoordinator.clear()
         // Remove authority before either repository changes or the old Service tears down.
-        val retired = connection
         connection = null
-        if (retired != null && speakerController.isInitialized()) speakerPlayback.authorityEnded(retired)
         val revoke = revokeAuthority
         authorityOwner = null
         revokeAuthority = null
         revoke?.invoke()
-        offlineMedia?.detach()
         playEvents?.clear()
         detachLocalData()
         imageLoader?.memoryCache?.clear()

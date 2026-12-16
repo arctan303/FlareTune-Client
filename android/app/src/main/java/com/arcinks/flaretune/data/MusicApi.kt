@@ -6,6 +6,7 @@ data class AccountSyncState(
     val catalogRevision: Long,
     val libraryRevision: Long,
     val playbackCheckpoint: PlaybackCheckpointSummary? = null,
+    val historyRevision: Long? = null,
 )
 
 interface MusicApi {
@@ -50,6 +51,7 @@ interface MusicApi {
     fun deletePlaylist(id: String, expectedRevision: Long): PlaylistDeleteResult = throw ApiFailure(Failure.REQUEST)
     fun replacePlaylistSongs(id: String, songIds: List<String>, expectedRevision: Long, name: String? = null, description: String? = null): PlaylistMutationResult = throw ApiFailure(Failure.REQUEST)
     fun removePlaylistSong(id: String, songId: String, expectedRevision: Long): PlaylistMutationResult = throw ApiFailure(Failure.REQUEST)
+    fun removePlaylistSongs(id: String, songIds: List<String>, expectedRevision: Long): PlaylistMutationResult = throw ApiFailure(Failure.REQUEST)
     fun addPlaylistSongs(targets: List<PlaylistTarget>, songIds: List<String>): PlaylistAddResult = throw ApiFailure(Failure.REQUEST)
     fun playlistShelf(): PlaylistShelf = throw ApiFailure(Failure.REQUEST)
     fun updatePlaylistShelf(items: List<ShelfItem>, expectedRevision: Long): ShelfMutationResult = throw ApiFailure(Failure.REQUEST)
@@ -68,6 +70,16 @@ interface MusicApi {
     fun artistLinkMap(): ArtistLinkIndex = artistLinks()
     fun updateArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex =
         throw ApiFailure(Failure.REQUEST)
+    fun getCatalogArtist(artistId: String): CatalogArtistDetail = throw ApiFailure(Failure.REQUEST)
+    fun updateCatalogArtistDisplayName(artistId: String, displayName: String, expectedUpdatedAt: String): CatalogArtistDetail =
+        throw ApiFailure(Failure.REQUEST)
+    fun getCatalogTrack(trackId: String): CatalogTrackDetail = throw ApiFailure(Failure.REQUEST)
+    fun updateCatalogTrack(trackId: String, patch: CatalogTrackPatch): Song = throw ApiFailure(Failure.REQUEST)
+    fun searchLocalCatalogArtists(query: String = ""): List<CatalogEntityCandidate> = throw ApiFailure(Failure.REQUEST)
+    fun searchLocalCatalogAlbums(query: String = ""): List<CatalogEntityCandidate> = throw ApiFailure(Failure.REQUEST)
+    fun createLocalCatalogArtist(name: String): CatalogEntityCandidate = throw ApiFailure(Failure.REQUEST)
+    fun createLocalCatalogAlbum(title: String, artistId: String? = null): CatalogEntityCandidate = throw ApiFailure(Failure.REQUEST)
+    fun uploadCatalogCover(bytes: ByteArray, mimeType: String): String = throw ApiFailure(Failure.REQUEST)
     fun browseAlbums(query: String = "", offset: Int = 0, language: String = "all", artist: String? = null): AlbumPage = throw ApiFailure(Failure.REQUEST)
     fun browseAlbums(query: String, offset: Int, language: String, artist: String?, cursor: String?): AlbumPage =
         browseAlbums(query, offset, language, artist)
@@ -82,6 +94,9 @@ interface MusicApi {
     fun playStats(limit: Int = 20, summaryOnly: Boolean = false, days: Int?): PlayStats =
         if (days == null) playStats(limit, summaryOnly) else throw ApiFailure(Failure.REQUEST)
     fun submitPlayEvents(events: List<PlayEvent>): PlayEventReceipt = throw ApiFailure(Failure.REQUEST)
+    fun accountHistory(): AccountHistory = throw ApiFailure(Failure.REQUEST)
+    fun removeAccountHistory(kind: HistoryKind, ids: List<String>?, expectedRevision: Long): AccountHistory =
+        throw ApiFailure(Failure.REQUEST)
 
     fun imageSlot(purpose: String, targetId: String): ImageSlot = throw ApiFailure(Failure.REQUEST)
     fun uploadPlaylistCover(bytes: ByteArray): UserImage = throw ApiFailure(Failure.REQUEST)
@@ -103,11 +118,4 @@ interface AccountApi : MusicApi {
     fun logout()
     fun canManageSiteSettings(): Boolean = false
     fun readSiteSettings(): SiteSettingsStatus = throw ApiFailure(Failure.REQUEST)
-    fun readSpeakerSettings(): SpeakerSettingsStatus = throw ApiFailure(Failure.REQUEST)
-    fun refreshSpeakerDevices(): SpeakerSettingsStatus = throw ApiFailure(Failure.REQUEST)
-    fun playOnSpeaker(speakerId: String, songId: String, positionSeconds: Double): SpeakerCommandReceipt =
-        throw ApiFailure(Failure.REQUEST)
-    fun readSpeakerPlayback(speakerId: String): SpeakerStatusReceipt = throw ApiFailure(Failure.REQUEST)
-    fun pauseSpeaker(speakerId: String): SpeakerCommandReceipt = throw ApiFailure(Failure.REQUEST)
-    fun stopSpeaker(speakerId: String): SpeakerCommandReceipt = throw ApiFailure(Failure.REQUEST)
 }

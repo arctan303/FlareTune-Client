@@ -61,6 +61,54 @@ internal fun computeKaraokeFocusCharOffset(words: List<LyricWord>, currentSec: D
     return cursor.toFloat()
 }
 
+internal fun computeKaraokeLineProgress(line: LyricLine, currentSec: Double): Float {
+    if (line.words.isEmpty()) return 0f
+    val totalChars = line.words.sumOf { it.text.length }
+    if (totalChars <= 0) return 0f
+    return (computeKaraokeFocusCharOffset(line.words, currentSec) / totalChars.toFloat()).coerceIn(0f, 1f)
+}
+
+@Composable
+internal fun rememberSmoothPlaybackPositionMsState(
+    key: Any?,
+    basePositionMs: Long,
+    playing: Boolean,
+    endMs: Long,
+    positionMsState: State<Long>? = null,
+    enabled: Boolean = true,
+): State<Long> {
+    val latestBasePositionMs by rememberUpdatedState(basePositionMs)
+    val displayPosMsState = remember(key) { mutableLongStateOf(positionMsState?.value ?: basePositionMs) }
+    LaunchedEffect(key, playing, positionMsState, enabled, endMs) {
+        var anchorPos = positionMsState?.value ?: latestBasePositionMs
+        displayPosMsState.longValue = anchorPos
+        if (!playing || !enabled) {
+            snapshotFlow { positionMsState?.value ?: latestBasePositionMs }.collect { latest ->
+                displayPosMsState.longValue = latest
+            }
+            return@LaunchedEffect
+        }
+        while (isActive) {
+            var startWall = SystemClock.uptimeMillis()
+            while (isActive && displayPosMsState.longValue < endMs) {
+                withFrameNanos {
+                    val external = positionMsState?.value ?: latestBasePositionMs
+                    if (abs(external - displayPosMsState.longValue) > 350L) {
+                        anchorPos = external
+                        startWall = SystemClock.uptimeMillis()
+                    }
+                    displayPosMsState.longValue = anchorPos + (SystemClock.uptimeMillis() - startWall)
+                }
+            }
+            if (!isActive) break
+            val rewound = snapshotFlow { positionMsState?.value ?: latestBasePositionMs }.first { it < endMs }
+            anchorPos = rewound
+            displayPosMsState.longValue = rewound
+        }
+    }
+    return displayPosMsState
+}
+
 internal class LyricsRowEdgeFadeCache {
     private var lastViewTop = Float.NaN
     private var lastScaledHeight = Float.NaN
@@ -130,42 +178,25 @@ internal fun KaraokeLyricText(
     textAlign: TextAlign? = null,
     trackHorizontalFocus: Boolean = false,
     positionMsState: State<Long>? = null,
+    externalClockDriven: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val fullText = remember(line) {
         if (line.words.isNotEmpty()) line.words.joinToString(separator = "") { it.text } else line.text
     }
-    val latestBasePositionMs by rememberUpdatedState(basePositionMs)
-    val displayPosMsState = remember(line) { mutableLongStateOf(positionMsState?.value ?: basePositionMs) }
     val endMs = remember(line) {
         ((line.endTimeSeconds ?: line.words.lastOrNull()?.endTimeSeconds ?: 0.0) * 1000.0).toLong() + 300L
     }
-    LaunchedEffect(line, playing, positionMsState) {
-        var anchorPos = positionMsState?.value ?: latestBasePositionMs
-        displayPosMsState.longValue = anchorPos
-        if (!playing) {
-            snapshotFlow { positionMsState?.value ?: latestBasePositionMs }.collect { latest ->
-                displayPosMsState.longValue = latest
-            }
-            return@LaunchedEffect
-        }
-        while (isActive) {
-            var startWall = SystemClock.uptimeMillis()
-            while (isActive && displayPosMsState.longValue < endMs) {
-                withFrameNanos {
-                    val external = positionMsState?.value ?: latestBasePositionMs
-                    if (kotlin.math.abs(external - displayPosMsState.longValue) > 350L) {
-                        anchorPos = external
-                        startWall = SystemClock.uptimeMillis()
-                    }
-                    displayPosMsState.longValue = anchorPos + (SystemClock.uptimeMillis() - startWall)
-                }
-            }
-            if (!isActive) break
-            val rewound = snapshotFlow { positionMsState?.value ?: latestBasePositionMs }.first { it < endMs }
-            anchorPos = rewound
-            displayPosMsState.longValue = rewound
-        }
+    val displayPosMsState: State<Long> = if (externalClockDriven && positionMsState != null) {
+        positionMsState
+    } else {
+        rememberSmoothPlaybackPositionMsState(
+            key = line,
+            basePositionMs = basePositionMs,
+            playing = playing,
+            endMs = endMs,
+            positionMsState = positionMsState,
+        )
     }
 
     val baseTextStyle = MaterialTheme.typography.headlineSmall.copy(
@@ -187,7 +218,7 @@ internal fun KaraokeLyricText(
             drawContent()
             return@drawWithContent
         }
-        val focusChar = computeKaraokeFocusCharOffset(line.words, displayPosMsState.longValue / 1000.0)
+        val focusChar = computeKaraokeFocusCharOffset(line.words, displayPosMsState.value / 1000.0)
             .coerceIn(0f, totalChars.toFloat())
         if (focusChar <= 0.001f) return@drawWithContent
         if (focusChar >= totalChars - 0.001f) {
@@ -272,7 +303,7 @@ internal fun KaraokeLyricText(
         if (layout == null || maxScrollPx <= 0) return 0f
         val totalChars = fullText.length
         if (totalChars <= 0) return 0f
-        val focusChar = computeKaraokeFocusCharOffset(line.words, displayPosMsState.longValue / 1000.0)
+        val focusChar = computeKaraokeFocusCharOffset(line.words, displayPosMsState.value / 1000.0)
             .coerceIn(0f, totalChars.toFloat())
         val lowIdx = floor(focusChar).toInt().coerceIn(0, totalChars)
         val highIdx = ceil(focusChar).toInt().coerceIn(0, totalChars)

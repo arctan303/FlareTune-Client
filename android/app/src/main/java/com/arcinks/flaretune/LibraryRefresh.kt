@@ -43,12 +43,26 @@ internal class LibraryRefresh {
         if (jobs.none { it.second === job }) jobs += section to job
     }
 
-    suspend fun awaitLoads() {
+    suspend fun awaitLoads(timeoutMs: Long = DEFAULT_AWAIT_TIMEOUT_MS) {
         // Refreshing the playlist summaries can launch a dependent favorites load.
-        while (joined < jobs.size) {
-            val (section, job) = jobs[joined++]
-            job.join()
-            if (job.isCancelled) failed += section
+        // Bound the total wait so a stalled child coroutine can never pin the refresh indicator forever.
+        val completed = kotlinx.coroutines.withTimeoutOrNull(timeoutMs) {
+            while (joined < jobs.size) {
+                val (section, job) = jobs[joined++]
+                job.join()
+                if (job.isCancelled) failed += section
+            }
+            true
+        }
+        if (completed == null) {
+            for (index in (joined - 1).coerceAtLeast(0) until jobs.size) {
+                val (section, job) = jobs[index]
+                if (job.isActive) {
+                    failed += section
+                    job.cancel()
+                }
+            }
+            joined = jobs.size
         }
     }
 
@@ -65,13 +79,12 @@ internal class LibraryRefresh {
         LibraryRefreshSection.CATALOG -> DiagnosticOperation.CATALOG
         LibraryRefreshSection.DETAIL -> DiagnosticOperation.DETAIL
         LibraryRefreshSection.LISTENING -> DiagnosticOperation.LISTENING
-        LibraryRefreshSection.OFFLINE_PLAYLISTS -> DiagnosticOperation.OFFLINE_PLAYLISTS
-        LibraryRefreshSection.OFFLINE_AUDIO -> DiagnosticOperation.OFFLINE_AUDIO
     }
 
     private class Work(val result: AtomicReference<DiagnosticResult> = AtomicReference(DiagnosticResult.OK))
 
     companion object {
+        internal const val DEFAULT_AWAIT_TIMEOUT_MS = 35_000L
         val run = ThreadLocal<LibraryRefresh?>()
         private val currentWork = ThreadLocal<Work?>()
 

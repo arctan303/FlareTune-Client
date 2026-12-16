@@ -69,7 +69,7 @@ class LanguageLayoutTest {
         rule.waitForIdle()
         rule.onNodeWithTag("drawer_settings").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("settings_category_general").performScrollTo().performClick()
+        rule.onNodeWithTag("settings_category_playback").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("settings_language").performScrollTo()
         rule.waitForIdle()

@@ -4,6 +4,7 @@ import coil.ImageLoader
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.LyricsCoordinator
+import com.arcinks.flaretune.model.ListeningOrigin
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.PlaybackSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,7 +16,6 @@ import kotlinx.coroutines.flow.map
 
 interface PlaybackGateway {
     val state: StateFlow<PlaybackSnapshot>
-    val speakerPlayback: SpeakerPlaybackController? get() = null
     val positionMsFlow: Flow<Long> get() = state.map { it.positionMs }.distinctUntilChanged()
     val sleepTimerFlow: StateFlow<SleepTimerState> get() = inactiveSleepTimer
     val sharedLyricsCoordinator: LyricsCoordinator? get() = null
@@ -37,6 +37,8 @@ interface PlaybackGateway {
         play(songs, index)
         if (state.value.shuffle != shuffle) toggleShuffle()
     }
+    fun playFromOrigin(songs: List<Song>, index: Int, shuffle: Boolean, origin: ListeningOrigin) =
+        play(songs, index, shuffle)
     fun playSingleAsNext(song: Song): Boolean {
         play(listOf(song), 0)
         return true

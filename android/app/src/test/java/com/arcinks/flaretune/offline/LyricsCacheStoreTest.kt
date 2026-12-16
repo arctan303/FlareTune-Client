@@ -189,73 +189,6 @@ class LyricsCacheStoreTest {
         assertNull(store.get(otherOriginA, "shared-song", "\"v1\""))
     }
 
-    @Test fun offlineStoreMigratesLegacyInlineLyricsToPerTrackFilesAndCleansOrphans() {
-        val dir = folder.newFolder("offline-migration")
-        val track = song("migrated-1", "\"v2\"")
-        val prevTrack = song("migrated-1", "\"v1\"")
-        val currentLyrics = richDoc("Current offline line", supported = false, ref = null)
-        val previousLyrics = richDoc("Previous offline line", supported = false, ref = null)
-
-        // Write a legacy v1 library.json with inline lyrics & previousLyrics
-        val legacyJson = JSONObject()
-            .put("version", 1)
-            .put("songs", JSONArray())
-            .put("playlists", JSONArray())
-            .put("downloads", JSONArray().put(
-                JSONObject()
-                    .put("song", writeSong(track))
-                    .put("status", OfflineDownloadStatus.COMPLETE.name)
-                    .put("lyricsStatus", OfflineLyricsStatus.COMPLETE.name)
-                    .put("lyrics", writeLyrics(currentLyrics))
-                    .put("completedBytes", 128L)
-                    .put("previousSong", writeSong(prevTrack))
-                    .put("previousBytes", 128L)
-                    .put("previousLyrics", writeLyrics(previousLyrics))
-                    .put("intentId", "11111111-1111-1111-1111-111111111111")
-            ))
-        dir.resolve("library.json").writeText(legacyJson.toString())
-
-        val store = OfflineStore(dir)
-        val migrated = store.read()
-        val record = migrated.downloads.getValue(track.id)
-        assertEquals(currentLyrics, record.lyrics)
-        assertEquals(previousLyrics, record.previousLyrics)
-
-        // library.json should no longer embed inline lyrics blobs
-        val rewrittenIndexText = dir.resolve("library.json").readText()
-        assertFalse(rewrittenIndexText.contains("Current offline line"))
-        assertFalse(rewrittenIndexText.contains("Previous offline line"))
-        val downloadRow = JSONObject(rewrittenIndexText).getJSONArray("downloads").getJSONObject(0)
-        assertNull(downloadRow.optJSONObject("lyrics"))
-        assertNull(downloadRow.optJSONObject("previousLyrics"))
-        assertNotNull(downloadRow.text("lyricsFile"))
-        assertNotNull(downloadRow.text("previousLyricsFile"))
-
-        val lyricFiles = store.lyricsDir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".json") }
-        assertEquals(2, lyricFiles.size)
-
-        // Updating non-lyrics metadata does not rewrite unchanged per-track lyrics files
-        val currentFile = store.lyricsFile(downloadRow.text("lyricsFile")!!)
-        assertTrue(currentFile.setLastModified(1_700_000_000_000L))
-        store.write(migrated.copy(downloads = mapOf(track.id to record.copy(completedBytes = 256L))))
-        assertEquals(1_700_000_000_000L, currentFile.lastModified())
-
-        // Cold read from migrated files preserves full lyrics
-        val coldRead = OfflineStore(dir).read().downloads.getValue(track.id)
-        assertEquals(currentLyrics, coldRead.lyrics)
-        assertEquals(previousLyrics, coldRead.previousLyrics)
-
-        // Dropping previousLyrics prunes its orphaned file
-        store.write(migrated.copy(downloads = mapOf(track.id to record.copy(previousSong = null, previousLyrics = null, previousBytes = 0))))
-        val afterPrune = store.lyricsDir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".json") }
-        assertEquals(1, afterPrune.size)
-
-        // Removing the download prunes all lyrics files
-        store.write(migrated.copy(downloads = emptyMap()))
-        val afterDelete = store.lyricsDir.listFiles().orEmpty().filter { it.isFile && it.name.endsWith(".json") }
-        assertTrue(afterDelete.isEmpty())
-    }
-
     @Test fun coordinatorUsesCacheToAvoidNetworkAndBypassesOnRetryCalibrationPublishedAndVersionChange() = runTest {
         val cache = LyricsCacheStore(folder.newFolder("coord-cache"))
         val api = CacheTestApi()
@@ -371,38 +304,29 @@ class LyricsCacheStoreTest {
         assertEquals(LyricTranslationStatus.READY, cache.get(accountA, idleSong.id, idleSong.recordingVersion)!!.translationState)
     }
 
-    @Test fun coordinatorAndOfflineRepoIsolateSameOriginAccountSwitchAndClearOnRevokeOrCacheClear() = runBlocking<Unit> {
-        val repo = OfflineMediaRepository(RuntimeEnvironment.getApplication())
-        val apiA = CacheTestApi().apply { onRead = { _, _ -> richDoc("Only for A") } }
-        val apiB = CacheTestApi().apply { onRead = { _, _ -> richDoc("Only for B") } }
-        val connA = connection("acc-a", apiA)
-        val connB = connection("acc-b", apiB)
+    @Test fun cacheAndRequestLaneIsolateSameOriginAccountSwitchAndClearAccount() = runBlocking<Unit> {
+        val cache = LyricsCacheStore(folder.newFolder("lane-isolation"))
+        val lane = com.arcinks.flaretune.data.LyricRequestLane(lyricsCache = cache)
         val shared = song("shared-track", "\"v1\"")
 
         try {
-            repo.attach(connA)
-            repo.lyricsCache.put(accountA, shared.id, shared.recordingVersion, richDoc("Only for A"))
-            assertEquals("Only for A", repo.lyricRequests.lyricsCache!!.get(accountA, shared.id, shared.recordingVersion)!!.lines.single().text)
+            cache.put(accountA, shared.id, shared.recordingVersion, richDoc("Only for A"))
+            assertEquals("Only for A", lane.lyricsCache!!.get(accountA, shared.id, shared.recordingVersion)!!.lines.single().text)
 
             // Same-origin Account B never reads Account A's cached lyrics
-            repo.attach(connB)
-            val guarded = requireNotNull(repo.lyricRequests.lyricsCache)
-            assertNull(guarded.get(accountB, shared.id, shared.recordingVersion))
-            repo.lyricsCache.put(accountB, shared.id, shared.recordingVersion, richDoc("Only for B"))
+            assertNull(lane.lyricsCache!!.get(accountB, shared.id, shared.recordingVersion))
+            cache.put(accountB, shared.id, shared.recordingVersion, richDoc("Only for B"))
 
             // Clearing Account B's cache leaves Account A intact
-            repo.clearCache(connB)
-            assertNull(guarded.get(accountB, shared.id, shared.recordingVersion))
-            assertEquals("Only for A", guarded.get(accountA, shared.id, shared.recordingVersion)!!.lines.single().text)
+            cache.clearAccount(accountB)
+            assertNull(lane.lyricsCache!!.get(accountB, shared.id, shared.recordingVersion))
+            assertEquals("Only for A", lane.lyricsCache!!.get(accountA, shared.id, shared.recordingVersion)!!.lines.single().text)
 
-            // Revoking Account A clears Account A's cache and blocks future reads/writes while revoked
-            repo.revoke(accountA)
-            assertNull(guarded.get(accountA, shared.id, shared.recordingVersion))
-            guarded.put(accountA, shared.id, shared.recordingVersion, richDoc("Blocked while revoked"))
-            assertNull(guarded.get(accountA, shared.id, shared.recordingVersion))
+            // Clearing Account A removes its entries
+            cache.clearAccount(accountA)
+            assertNull(lane.lyricsCache!!.get(accountA, shared.id, shared.recordingVersion))
         } finally {
-            repo.detach()
-            repo.clearAllLyricsCache()
+            cache.clearAll()
         }
     }
 

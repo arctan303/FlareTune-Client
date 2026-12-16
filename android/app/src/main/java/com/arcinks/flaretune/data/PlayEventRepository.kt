@@ -1,6 +1,8 @@
 package com.arcinks.flaretune.data
 
 import com.arcinks.flaretune.model.ClientNotice
+import com.arcinks.flaretune.model.ListeningMode
+import com.arcinks.flaretune.model.ListeningOrigin
 import com.arcinks.flaretune.model.PlayEvent
 import com.arcinks.flaretune.model.PlayEventReceipt
 import com.arcinks.flaretune.model.Song
@@ -12,7 +14,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -56,8 +60,18 @@ class JsonPlayEventStore(private val storage: HistoryStorage) : PlayEventStore {
         if (rows.length() > 10_000) localStateFailure()
         val events = (0 until rows.length()).map { index ->
             val row = rows.optJSONObject(index) ?: localStateFailure()
-            exactKeys(row, setOf("event_id", "song_id", "played_at"))
-            validPlayEvent(PlayEvent(localString(row, "event_id"), localString(row, "song_id"), localLong(row, "played_at")))
+            val fields = mutableSetOf("event_id", "song_id", "played_at")
+            val mode = if (row.has("mode")) {
+                fields += "mode"
+                ListeningMode.entries.firstOrNull { it.wire == localString(row, "mode") } ?: localStateFailure()
+            } else null
+            val origin = if (row.has("origin_kind") || row.has("origin_id")) {
+                fields += setOf("origin_kind", "origin_id")
+                ListeningOrigin(localString(row, "origin_kind"), localString(row, "origin_id"))
+            } else null
+            exactKeys(row, fields)
+            validPlayEvent(PlayEvent(localString(row, "event_id"), localString(row, "song_id"),
+                localLong(row, "played_at"), mode, origin))
         }
         validatePlayState(StoredPlayEvents(events.sortedWith(playEventOrder), stream, lastSequence))
     }
@@ -65,7 +79,11 @@ class JsonPlayEventStore(private val storage: HistoryStorage) : PlayEventStore {
         val (events, stream, lastSequence) = validatePlayState(state)
         val key = listeningStorageKey("play_events_v1", identity)
         if (events.isEmpty() && stream == null) { storage.remove(key); return@localStateOperation }
-        val rows = JSONArray(events.map { validPlayEvent(it); JSONObject().put("event_id", it.eventId).put("song_id", it.songId).put("played_at", it.playedAt) })
+        val rows = JSONArray(events.map { event ->
+            validPlayEvent(event)
+            JSONObject().put("event_id", event.eventId).put("song_id", event.songId).put("played_at", event.playedAt)
+                .put("mode", event.mode?.wire).put("origin_kind", event.origin?.kind).put("origin_id", event.origin?.id)
+        })
         val data = JSONObject().put("version", if (stream == null) 1 else 2).put("events", rows)
         if (stream != null) data.put("stream", stream).put("last_sequence", lastSequence)
         val raw = data.toString()
@@ -87,7 +105,7 @@ private fun validatePlayState(state: StoredPlayEvents): StoredPlayEvents = state
 
 private fun validPlayEvent(event: PlayEvent): PlayEvent = event.also {
     if (!it.eventId.matches(Regex("[A-Za-z0-9_-]{1,128}")) || it.songId.isBlank() || it.songId.length > 256 ||
-        it.songId.any { c -> c.code < 32 || c.code == 127 } || it.playedAt !in 1..MAX_SEQUENCE) localStateFailure()
+        it.origin != null && it.mode == null || it.songId.any { c -> c.code < 32 || c.code == 127 } || it.playedAt !in 1..MAX_SEQUENCE) localStateFailure()
 }
 
 /** Serial disk actor plus separate network jobs: a slow upload never delays recording the next play. */
@@ -112,6 +130,11 @@ class PlayEventRepository(
     private val mutableNotice = MutableStateFlow<ClientNotice?>(null)
     private val mutableUploading = MutableStateFlow(false)
     private val mutableAcknowledgedAt = MutableStateFlow(0L)
+    private val mutableHistoryRevision = MutableStateFlow<Pair<HistoryIdentity, Long>?>(null)
+    val historyRevision = mutableHistoryRevision.asStateFlow()
+    // Live-only previews are never replayed from disk or inferred from an upload receipt.
+    private val mutableQualified = MutableSharedFlow<QualifiedPlay>(extraBufferCapacity = 16)
+    internal val qualified = mutableQualified.asSharedFlow()
     val pending: StateFlow<List<PlayEvent>> = mutablePending.asStateFlow()
     val notice: StateFlow<ClientNotice?> = mutableNotice.asStateFlow()
     val uploading: StateFlow<Boolean> = mutableUploading.asStateFlow()
@@ -149,19 +172,21 @@ class PlayEventRepository(
             timer?.cancel(); uploadJob?.cancel()
             val next = Binding(generation, owner, connection, isCurrent)
             binding = next
+            mutableHistoryRevision.value = null
             mutablePending.value = emptyList(); mutableNotice.value = null; mutableUploading.value = false; mutableAcknowledgedAt.value = 0
             send(Command.Load(next))
         }
     }
 
-    fun record(song: Song) {
+    fun record(song: Song, mode: ListeningMode? = null, origin: ListeningOrigin? = null) {
         synchronized(lock) {
             val owner = binding?.takeIf(::current) ?: return
             val pendingDrafts = drafts.getOrPut(owner.identity) { linkedMapOf() }
             if (pendingDrafts.size + (queues[owner.identity]?.size ?: 0) >= 10_000) { mutableNotice.value = ClientNotice.RATE_LIMITED; return }
-            val event = try { validPlayEvent(PlayEvent(createId?.invoke() ?: UUID.randomUUID().toString(), song.id, now())) }
+            val event = try { validPlayEvent(PlayEvent(createId?.invoke() ?: UUID.randomUUID().toString(), song.id, now(), mode, origin)) }
                 catch (_: ApiFailure) { mutableNotice.value = ClientNotice.STORAGE_FAILED; return }
             pendingDrafts[event.eventId] = event
+            mutableQualified.tryEmit(QualifiedPlay(owner.identity, event, song))
             mutablePending.value = sorted(owner.identity)
             send(Command.Persist(owner.identity))
         }
@@ -177,6 +202,7 @@ class PlayEventRepository(
             timer?.cancel(); timer = null
             uploadJob?.cancel(); uploadJob = null
             mutablePending.value = emptyList(); mutableNotice.value = null; mutableUploading.value = false; mutableAcknowledgedAt.value = 0
+            mutableHistoryRevision.value = null
         }
     }
 
@@ -260,10 +286,6 @@ class PlayEventRepository(
 
     private fun startUpload(value: Binding, attempted: Set<String>) {
         if (!current(value) || value.flushing || !ensureLoaded(value.identity)) return
-        if (!value.connection.network.onlineVerified.value) {
-            schedule(value, maxOf(30_000, value.connection.network.quotaRetryAfterMs() ?: 0L))
-            return
-        }
         // A request may reach the server even if its response or this process
         // is lost. Only send IDs whose queue and sequence are already durable.
         if (!persist(value.identity)) { schedule(value, 30_000); return }
@@ -302,6 +324,9 @@ class PlayEventRepository(
             value.flushing = false; value.failures = 0
             mutableUploading.value = false
             if (accepted.isNotEmpty()) mutableAcknowledgedAt.value = now()
+            command.receipt.historyRevision?.let { revision ->
+                mutableHistoryRevision.value = value.identity to revision
+            }
         }
         persist(value.identity)
         val more = synchronized(lock) {

@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -87,6 +88,7 @@ import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -199,7 +201,9 @@ internal fun ClassicLyricsViewport(
     val lineSpacingPx = with(density) { (22.dp * lyricScale).toPx() }
     val fallbackHeightPx = with(density) { (46.dp * lyricScale).toPx() }
 
-    val currentTrackKey = lyricState.songId?.takeIf { it.isNotBlank() } ?: song.id
+    val currentTrackKey = lyricState.songId
+        ?.takeIf { it.isNotBlank() && (it == song.id || it.startsWith("${song.id}#")) }
+        ?: song.id
     val currentScene = LyricsViewportScene(trackKey = currentTrackKey, song = song, lyricState = lyricState)
     val dir = if (trackDirection < 0) -1 else 1
     val translationMode = resolveUnifiedTranslationButtonMode(lyricState)
@@ -219,12 +223,22 @@ internal fun ClassicLyricsViewport(
                         fadeIn(snap()) togetherWith fadeOut(snap())
                     } else {
                         val enter = slideInHorizontally(
-                            animationSpec = tween(durationMillis = 280, easing = FlareMotion.StandardDecelerate),
-                        ) { width -> dir * (width * 0.22f).roundToInt() } +
-                            fadeIn(tween(durationMillis = 220, easing = FlareMotion.StandardDecelerate))
+                            animationSpec = tween(
+                                durationMillis = 340,
+                                delayMillis = 30,
+                                easing = FlareMotion.StandardDecelerate,
+                            ),
+                        ) { width -> dir * (width * 0.14f).roundToInt() } +
+                            fadeIn(
+                                tween(
+                                    durationMillis = 260,
+                                    delayMillis = 30,
+                                    easing = FlareMotion.StandardDecelerate,
+                                ),
+                            )
                         val exit = slideOutHorizontally(
-                            animationSpec = tween(durationMillis = 240, easing = FlareMotion.StandardDecelerate),
-                        ) { width -> -dir * (width * 0.22f).roundToInt() } +
+                            animationSpec = tween(durationMillis = 220, easing = FlareMotion.StandardDecelerate),
+                        ) { width -> -dir * (width * 0.14f).roundToInt() } +
                             fadeOut(tween(durationMillis = 180))
                         enter togetherWith exit
                     }
@@ -394,6 +408,7 @@ private fun ClassicLyricsSceneContent(
     val lyricState = scene.lyricState
     val controller = remember(scene.trackKey) { LyricsSpringLayoutController() }
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val horizontalPivotX = if (isRtl) 1f else 0f
     var userScrolling by remember(scene.trackKey) { mutableStateOf(false) }
@@ -401,15 +416,24 @@ private fun ClassicLyricsSceneContent(
     var lastBrowseScrollOffsetPx by remember(scene.trackKey) { mutableFloatStateOf(0f) }
     val interactionSource = remember(scene.trackKey) { MutableInteractionSource() }
     var scrollGeneration by remember(scene.trackKey) { mutableIntStateOf(0) }
+    // Freeze the outgoing track's playback position while it slides out so new-track 0ms resets don't flicker it.
+    var frozenPositionMs by remember(scene.trackKey) { mutableLongStateOf(playbackPositionMs) }
     val rawLivePositionMsState = rememberPlaybackPositionMsState(playbackPositionMs)
-    val livePositionMsState = remember(rawLivePositionMsState, previewOffsetMs) {
-        if (previewOffsetMs == 0) {
+    if (isPrimaryScene) {
+        frozenPositionMs = rawLivePositionMsState.value
+    }
+    val effectivePlaying = playing && isPrimaryScene
+    val effectivePlaybackPositionMs = if (isPrimaryScene) playbackPositionMs else frozenPositionMs
+    val livePositionMsState = remember(scene.trackKey, isPrimaryScene, rawLivePositionMsState, previewOffsetMs) {
+        if (!isPrimaryScene) {
+            mutableLongStateOf((frozenPositionMs - previewOffsetMs).coerceAtLeast(0L))
+        } else if (previewOffsetMs == 0) {
             rawLivePositionMsState
         } else {
             derivedStateOf { (rawLivePositionMsState.value - previewOffsetMs).coerceAtLeast(0L) }
         }
     }
-    val shiftedBasePositionMs = (playbackPositionMs - previewOffsetMs).coerceAtLeast(0L)
+    val shiftedBasePositionMs = (effectivePlaybackPositionMs - previewOffsetMs).coerceAtLeast(0L)
 
     class AnchorSnapshot(var key: Any? = null, var baselineY: Float? = null, var slotIdx: Int = 0)
     class SceneTracker(
@@ -552,8 +576,20 @@ private fun ClassicLyricsSceneContent(
         ) { bucket ->
             when (bucket) {
                 LyricsContentBucket.LOADING -> {
+                    var showSpinner by remember(scene.trackKey) { mutableStateOf(false) }
+                    LaunchedEffect(scene.trackKey) {
+                        delay(180L)
+                        showSpinner = true
+                    }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp, color = FlareTokens.ClassicVibrantPrimary)
+                        AnimatedVisibility(
+                            visible = showSpinner,
+                            enter = fadeIn(if (animatorsEnabled) tween(160, easing = FlareMotion.StandardDecelerate) else snap()),
+                            exit = fadeOut(snap()),
+                            label = "lyrics_loading_spinner",
+                        ) {
+                            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp, color = FlareTokens.ClassicVibrantPrimary)
+                        }
                     }
                 }
                 LyricsContentBucket.INSTRUMENTAL -> {
@@ -753,15 +789,21 @@ private fun ClassicLyricsSceneContent(
                                         }
                                     }
                                 }
-                                var lastActiveWindow by remember(key) { mutableStateOf<InterludeWindow?>(null) }
-                                val lastInWindowSecRef = remember(key) { DoubleArray(1) }
-                                var exitMode by remember(key) { mutableStateOf(InterludeExitMode.NATURAL) }
+                                val interludeTracker = remember(key) {
+                                    object {
+                                        var lastActiveWindow: InterludeWindow? = null
+                                        var lastInWindowSec: Double = 0.0
+                                        var exitMode: InterludeExitMode = InterludeExitMode.NATURAL
+                                    }
+                                }
                                 if (interludeWindow != null) {
-                                    lastActiveWindow = interludeWindow
-                                    lastInWindowSecRef[0] = livePositionMsState.value / 1000.0
-                                } else if (lastActiveWindow != null) {
-                                    val endSec = lastActiveWindow?.endSeconds
-                                    val nowSec = livePositionMsState.value / 1000.0
+                                    interludeTracker.lastActiveWindow = interludeWindow
+                                } else if (interludeTracker.lastActiveWindow != null) {
+                                    val endSec = interludeTracker.lastActiveWindow?.endSeconds
+                                    val nowSec = androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                                        livePositionMsState.value / 1000.0
+                                    }
+                                    interludeTracker.lastInWindowSec = nowSec
                                     val natural = !userScrolling &&
                                         playing &&
                                         !buffering &&
@@ -770,9 +812,10 @@ private fun ClassicLyricsSceneContent(
                                         endSec != null &&
                                         nowSec >= endSec - 0.02 &&
                                         nowSec <= endSec + 1.0
-                                    exitMode = if (natural) InterludeExitMode.NATURAL else InterludeExitMode.INTERRUPTED
-                                    lastActiveWindow = null
+                                    interludeTracker.exitMode = if (natural) InterludeExitMode.NATURAL else InterludeExitMode.INTERRUPTED
+                                    interludeTracker.lastActiveWindow = null
                                 }
+                                val exitMode = interludeTracker.exitMode
                                 val isInterlude = interludeWindow != null
                                 val interludeTransition = updateTransition(
                                     targetState = isInterlude,
@@ -782,15 +825,10 @@ private fun ClassicLyricsSceneContent(
                                     transitionSpec = {
                                         when {
                                             !animatorsEnabled -> snap()
-                                            targetState -> tween(durationMillis = 450, easing = InterludeHostEasing)
+                                            targetState -> tween(durationMillis = 420, easing = InterludeHostEasing)
                                             exitMode == InterludeExitMode.INTERRUPTED ->
                                                 tween(durationMillis = 140, easing = FlareMotion.StandardDecelerate)
-                                            else -> keyframes {
-                                                durationMillis = 850
-                                                1f at 0
-                                                1f at 580
-                                                0f at 850 using InterludeExitCollapseEasing
-                                            }
+                                            else -> tween(durationMillis = 420, easing = InterludeHostEasing)
                                         }
                                     },
                                     label = "interlude_dots_alpha",
@@ -799,50 +837,40 @@ private fun ClassicLyricsSceneContent(
                                     transitionSpec = {
                                         when {
                                             !animatorsEnabled -> snap()
-                                            targetState -> keyframes {
-                                                durationMillis = 450
-                                                0.94f at 0
-                                                1f at 450 using InterludeHostEasing
-                                            }
+                                            targetState -> tween(durationMillis = 420, easing = InterludeHostEasing)
                                             exitMode == InterludeExitMode.INTERRUPTED ->
                                                 tween(durationMillis = 140, easing = FlareMotion.StandardDecelerate)
-                                            else -> keyframes {
-                                                durationMillis = 850
-                                                1f at 0
-                                                1.20f at 580 using InterludeExitSwellEasing
-                                                0.50f at 850 using InterludeExitCollapseEasing
-                                            }
+                                            else -> tween(durationMillis = 420, easing = InterludeHostEasing)
                                         }
                                     },
                                     label = "interlude_dots_scale",
-                                ) { active -> if (active) 1f else 0.50f }
+                                ) { active -> if (active) 1f else 0.94f }
                                 val lyricRevealProgress by interludeTransition.animateFloat(
                                     transitionSpec = {
                                         when {
                                             !animatorsEnabled -> snap()
-                                            targetState -> tween(durationMillis = 450, easing = InterludeHostEasing)
+                                            targetState -> tween(durationMillis = 420, easing = InterludeHostEasing)
                                             exitMode == InterludeExitMode.INTERRUPTED ->
                                                 tween(durationMillis = 140, easing = FlareMotion.StandardDecelerate)
-                                            else -> keyframes {
-                                                durationMillis = 850
-                                                0f at 0
-                                                0f at 500
-                                                1f at 850 using InterludeHostEasing
-                                            }
+                                            else -> tween(durationMillis = 420, easing = InterludeHostEasing)
                                         }
                                     },
                                     label = "interlude_lyric_reveal",
                                 ) { active -> if (active) 0f else 1f }
                                 var retainedWindow by remember(key) { mutableStateOf<InterludeWindow?>(null) }
-                                if (interludeWindow != null) {
-                                    retainedWindow = interludeWindow
-                                } else if (dotsAlpha <= 0.01f) {
-                                    retainedWindow = null
+                                androidx.compose.runtime.SideEffect {
+                                    if (interludeWindow != null) {
+                                        if (retainedWindow != interludeWindow) retainedWindow = interludeWindow
+                                    } else if (dotsAlpha <= 0.01f && retainedWindow != null) {
+                                        retainedWindow = null
+                                    }
                                 }
+                                val activeOverlayWindow = interludeWindow ?: retainedWindow
 
                                 val clickableModifier = if (!isInterlude) {
                                     line.timeSeconds?.let { sec ->
                                         Modifier.clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             scrollGeneration++
                                             lastBrowseScrollOffsetPx = controller.currentScrollOffset()
                                             sceneTracker.dragAnchorIdx = -1
@@ -942,10 +970,11 @@ private fun ClassicLyricsSceneContent(
                                             KaraokeLyricText(
                                                 line = line,
                                                 basePositionMs = shiftedBasePositionMs,
-                                                playing = playing && !buffering,
+                                                playing = effectivePlaying && !buffering,
                                                 fontSize = primarySize,
                                                 lineHeight = primaryLineHeight,
                                                 shadow = primaryShadow,
+                                                unsungColor = Color(0xB3FFFFFF),
                                                 positionMsState = livePositionMsState,
                                             )
                                         } else {
@@ -991,13 +1020,13 @@ private fun ClassicLyricsSceneContent(
                                         }
                                     }
 
-                                    retainedWindow?.let { activeWindow ->
+                                    activeOverlayWindow?.let { activeWindow ->
                                         if (isInterlude || dotsAlpha > 0.01f) {
                                             val displayInterlude = remember(activeWindow, isInterlude, exitMode) {
                                                 if (isInterlude) {
                                                     InterludeUiState(isInterlude = true, window = activeWindow)
                                                 } else if (exitMode == InterludeExitMode.INTERRUPTED) {
-                                                    val snapshot = interludeUiFromWindow(lastInWindowSecRef[0], activeWindow)
+                                                    val snapshot = interludeUiFromWindow(interludeTracker.lastInWindowSec, activeWindow)
                                                     snapshot.copy(isInterlude = true, window = activeWindow)
                                                 } else {
                                                     InterludeUiState(
@@ -1021,7 +1050,7 @@ private fun ClassicLyricsSceneContent(
                                                 InterludeDotsRow(
                                                     interludeState = displayInterlude,
                                                     playbackPositionMs = shiftedBasePositionMs,
-                                                    active = isInterlude && playing && !buffering,
+                                                    active = isInterlude && effectivePlaying && !buffering,
                                                     lyricScale = lyricScale,
                                                     interactive = isInterlude,
                                                     onSeekTo = onSeekTo,
@@ -1092,31 +1121,19 @@ private fun ClassicLyricsSceneContent(
                             controller.updateScrollLimits(limits)
 
                             val exitingUserScroll = sceneTracker.userScrolling && !userScrolling
-                            val scene = when {
-                                userScrolling -> LyricsMotionScene.USER_SCROLL
-                                sceneTracker.widthPx != 0 && (
-                                    sceneTracker.widthPx != viewportWidth ||
-                                        sceneTracker.heightPx != viewportHeight ||
-                                        sceneTracker.translation != translationEnabled
-                                    ) -> LyricsMotionScene.CONTAINER_RESIZE
-                                exitingUserScroll -> LyricsMotionScene.RETURN_SCROLL
-                                sceneTracker.activeIdx == Int.MIN_VALUE -> LyricsMotionScene.INSTANT
-                                sceneTracker.activeIdx != effectiveActiveIdx -> {
-                                    val jump = if (
-                                        sceneTracker.activeIdx < 0 &&
-                                        effectiveActiveIdx in 0..2 &&
-                                        (sceneTracker.hadIntro || effectiveActiveIdx <= 1)
-                                    ) {
-                                        effectiveActiveIdx - sceneTracker.activeIdx
-                                    } else if (sceneTracker.activeIdx < 0 || effectiveActiveIdx < 0) {
-                                        Int.MAX_VALUE
-                                    } else {
-                                        kotlin.math.abs(effectiveActiveIdx - sceneTracker.activeIdx)
-                                    }
-                                    if (jump in 1..4) LyricsMotionScene.LINE_ADVANCE else LyricsMotionScene.INSTANT
-                                }
-                                else -> LyricsMotionScene.SPRING
-                            }
+                            val containerChanged = sceneTracker.widthPx != 0 && (
+                                sceneTracker.widthPx != viewportWidth ||
+                                    sceneTracker.heightPx != viewportHeight ||
+                                    sceneTracker.translation != translationEnabled
+                                )
+                            val scene = resolveLyricsMotionScene(
+                                userScrolling = userScrolling,
+                                exitingUserScroll = exitingUserScroll,
+                                containerChanged = containerChanged,
+                                previousActiveIdx = sceneTracker.activeIdx,
+                                effectiveActiveIdx = effectiveActiveIdx,
+                                hadIntro = sceneTracker.hadIntro,
+                            )
 
                             val staggerEnabled = scene == LyricsMotionScene.LINE_ADVANCE && animatorsEnabled
                             val finalTargets = solveLyricsSpringLayout(
@@ -1131,9 +1148,14 @@ private fun ClassicLyricsSceneContent(
                                 val anchorKey = slotKeys[anchorIdx]
                                 val anchorTargetY = finalTargets[anchorIdx].y
                                 val liveAnchorY = controller.visualStateFor(anchorKey)?.displayY
+                                    ?: controller.lastSolvedYFor(anchorKey)
                                 val returnDistance = if (liveAnchorY != null) {
                                     val rowDelta = abs(liveAnchorY - anchorTargetY)
-                                    if (pendingSeekTargetIdx == null) maxOf(rowDelta, abs(lastBrowseScrollOffsetPx)) else rowDelta
+                                    if (exitingUserScroll && pendingSeekTargetIdx == null) {
+                                        maxOf(rowDelta, abs(lastBrowseScrollOffsetPx))
+                                    } else {
+                                        rowDelta
+                                    }
                                 } else {
                                     abs(lastBrowseScrollOffsetPx)
                                 }
@@ -1205,8 +1227,7 @@ private fun ClassicLyricsSceneContent(
 
 private val InterludeHostEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 private val InterludeDotFillEasing = CubicBezierEasing(0f, 0.5f, 1f, 0.6f)
-private val InterludeExitSwellEasing = CubicBezierEasing(0.5f, 0.1f, 0.5f, 1.0f)
-private val InterludeExitCollapseEasing = CubicBezierEasing(0.5f, 0f, 1f, 0.2f)
+private const val INTERLUDE_BREATH_CYCLE_MS = 4000f
 
 @Composable
 private fun InterludeDotsRow(
@@ -1221,66 +1242,68 @@ private fun InterludeDotsRow(
     val context = LocalContext.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
     val window = interludeState.window
-    val startMs = remember(window) { ((window.startSeconds ?: 0.0) * 1000.0).toLong() }
     val endMs = remember(window) { ((window.endSeconds ?: 0.0) * 1000.0).toLong() }
     val latestPlaybackPositionMs by rememberUpdatedState(playbackPositionMs)
-    val displayPosMsState = remember(window) { mutableLongStateOf(positionMsState?.value ?: playbackPositionMs) }
+    val fallbackPosMsState = remember(window) { mutableLongStateOf(playbackPositionMs) }
+    val breathPhaseState = remember(window) { mutableFloatStateOf(0f) }
 
     LaunchedEffect(window, active, animatorsEnabled, positionMsState) {
-        var anchorPos = positionMsState?.value ?: latestPlaybackPositionMs
-        displayPosMsState.longValue = anchorPos.coerceAtMost(endMs)
-        if (!active || !animatorsEnabled || !window.active) {
-            if (window.active) {
-                snapshotFlow { positionMsState?.value ?: latestPlaybackPositionMs }.collect { latest ->
-                    displayPosMsState.longValue = latest.coerceAtMost(endMs)
+        if (positionMsState == null) {
+            var anchorPos = latestPlaybackPositionMs
+            fallbackPosMsState.longValue = anchorPos.coerceAtMost(endMs)
+            if (!active || !animatorsEnabled || !window.active) {
+                if (window.active) {
+                    snapshotFlow { latestPlaybackPositionMs }.collect { latest ->
+                        fallbackPosMsState.longValue = latest.coerceAtMost(endMs)
+                    }
                 }
+                return@LaunchedEffect
             }
-            return@LaunchedEffect
-        }
-        while (isActive) {
             var startWall = SystemClock.uptimeMillis()
-            while (isActive && displayPosMsState.longValue < endMs) {
+            while (isActive) {
                 withFrameNanos {
-                    val external = positionMsState?.value ?: latestPlaybackPositionMs
-                    if (kotlin.math.abs(external - displayPosMsState.longValue) > 350L) {
+                    val external = latestPlaybackPositionMs
+                    if (kotlin.math.abs(external - fallbackPosMsState.longValue) > 350L) {
                         anchorPos = external
                         startWall = SystemClock.uptimeMillis()
                     }
-                    displayPosMsState.longValue = (anchorPos + (SystemClock.uptimeMillis() - startWall)).coerceAtMost(endMs)
+                    fallbackPosMsState.longValue = (anchorPos + (SystemClock.uptimeMillis() - startWall)).coerceAtMost(endMs)
                 }
             }
-            if (!isActive) break
-            val rewound = snapshotFlow { positionMsState?.value ?: latestPlaybackPositionMs }.first { it < endMs }
-            anchorPos = rewound
-            displayPosMsState.longValue = rewound.coerceAtMost(endMs)
         }
     }
 
+    // Monotonic frame-delta breathing phase decoupled from audio clock resyncs to prevent scale twitches.
+    LaunchedEffect(window, active, animatorsEnabled) {
+        if (!active || !animatorsEnabled || !window.active) return@LaunchedEffect
+        var lastFrameNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos != 0L) {
+                    val dtMs = ((frameNanos - lastFrameNanos) / 1_000_000f).coerceIn(0f, 50f)
+                    breathPhaseState.floatValue = (breathPhaseState.floatValue + dtMs / INTERLUDE_BREATH_CYCLE_MS) % 1f
+                }
+                lastFrameNanos = frameNanos
+            }
+        }
+    }
+
+    val livePosState: State<Long> = positionMsState ?: fallbackPosMsState
     val holdSnapshot = !interactive || (!active && interludeState.dotStates.all { it == InterludeDotFillState.COMPLETE })
     val dotTargetsSec = remember(window, interludeState) {
         interludeUiFromWindow((window.startSeconds ?: 0.0), window).dotTimesSeconds
             ?: interludeState.dotTimesSeconds
     }
     // Only recomposes semantics at the 3 discrete stage boundaries, never per frame.
-    val semanticStage by remember(window, holdSnapshot, interludeState) {
+    val semanticStage by remember(window, holdSnapshot, interludeState, livePosState) {
         derivedStateOf {
             if (holdSnapshot) {
                 interludeState.stage
             } else {
-                val computed = interludeUiFromWindow(displayPosMsState.longValue / 1000.0, window)
+                val computed = interludeUiFromWindow(livePosState.value.coerceAtMost(endMs) / 1000.0, window)
                 if (computed.isInterlude) computed.stage else interludeState.stage
             }
         }
-    }
-
-    // Apple-inspired whole-row ~4s breath aligned cleanly before the final stage-3 completion tail.
-    val totalWindowMs = remember(window, startMs, endMs) { (endMs - startMs).coerceAtLeast(1L) }
-    val breatheSpanMs = remember(totalWindowMs) {
-        val tailLeadMs = (InterludeConfig.STAGE_3_LEAD_SECONDS * 1000.0).toLong()
-        (totalWindowMs - tailLeadMs).coerceAtLeast(totalWindowMs / 2L).coerceAtLeast(1L)
-    }
-    val breatheCycles = remember(breatheSpanMs) {
-        max(1, (breatheSpanMs / 4000.0).roundToInt())
     }
 
     val dotSize = 14.dp * lyricScale
@@ -1288,7 +1311,7 @@ private fun InterludeDotsRow(
     val rowPivotX = if (isRtl) 1f else 0f
     val breathAmplitude by animateFloatAsState(
         targetValue = if (active && animatorsEnabled && window.active) 1f else 0f,
-        animationSpec = if (animatorsEnabled) tween(220, easing = FlareMotion.StandardDecelerate) else snap(),
+        animationSpec = if (animatorsEnabled) tween(260, easing = FlareMotion.StandardDecelerate) else snap(),
         label = "interlude_breath_amplitude",
     )
     val containerLabel = stringResource(R.string.ft_interlude_progress, semanticStage)
@@ -1302,15 +1325,9 @@ private fun InterludeDotsRow(
             .graphicsLayer {
                 val amp = breathAmplitude
                 val rowBreathScale = if (amp > 0.001f && window.active) {
-                    val elapsedMs = (displayPosMsState.longValue - startMs).coerceAtLeast(0L)
-                    if (elapsedMs < breatheSpanMs) {
-                        val cycleMs = breatheSpanMs.toFloat() / breatheCycles
-                        val u = ((elapsedMs % cycleMs) / cycleMs).coerceIn(0f, 1f)
-                        val swell = sin(PI * u).toFloat().coerceIn(0f, 1f).pow(1.6f)
-                        1f + 0.16f * swell * amp
-                    } else {
-                        1f
-                    }
+                    val phase = breathPhaseState.floatValue
+                    val swell = (0.5f * (1f - kotlin.math.cos(2.0 * PI * phase).toFloat())).coerceIn(0f, 1f)
+                    1f + 0.05f * swell * amp
                 } else {
                     1f
                 }
@@ -1352,33 +1369,21 @@ private fun InterludeDotsRow(
                                 val live = if (holdSnapshot) {
                                     interludeState
                                 } else {
-                                    val computed = interludeUiFromWindow(displayPosMsState.longValue / 1000.0, window)
+                                    val computed = interludeUiFromWindow(livePosState.value.coerceAtMost(endMs) / 1000.0, window)
                                     if (computed.isInterlude) computed else interludeState
                                 }
                                 val dotState = live.dotStates.getOrElse(index) { InterludeDotFillState.PENDING }
-                                val dotFill = live.dotFills.getOrElse(index) { 0f }.coerceIn(0f, 1f)
-                                val easedFill = InterludeDotFillEasing.transform(dotFill)
-                                val fillAlpha = when (dotState) {
-                                    InterludeDotFillState.PENDING -> 0.06f
-                                    InterludeDotFillState.FILLING -> 0.24f + 0.76f * easedFill
-                                    InterludeDotFillState.COMPLETE -> 1.0f
-                                }
-                                val borderAlpha = when (dotState) {
-                                    InterludeDotFillState.PENDING -> 0.30f
-                                    InterludeDotFillState.FILLING -> 0.50f + 0.46f * easedFill
-                                    InterludeDotFillState.COMPLETE -> 0.96f
-                                }
-                                val glowAlpha = when (dotState) {
+                                val dotFill = when (dotState) {
                                     InterludeDotFillState.PENDING -> 0f
-                                    InterludeDotFillState.FILLING -> 0.26f * easedFill
-                                    InterludeDotFillState.COMPLETE -> 0.32f
+                                    InterludeDotFillState.FILLING -> live.dotFills.getOrElse(index) { 0f }.coerceIn(0f, 1f)
+                                    InterludeDotFillState.COMPLETE -> 1f
                                 }
+                                val easedFill = InterludeDotFillEasing.transform(dotFill)
+                                val fillAlpha = 0.08f + 0.92f * easedFill
+                                val borderAlpha = 0.30f + 0.66f * easedFill
+                                val glowAlpha = 0.32f * easedFill
                                 if (glowAlpha > 0.01f) {
-                                    val haloRadius = dotRadiusPx * if (dotState == InterludeDotFillState.COMPLETE) {
-                                        1.58f
-                                    } else {
-                                        1.36f + 0.22f * easedFill
-                                    }
+                                    val haloRadius = dotRadiusPx * (1.36f + 0.22f * easedFill)
                                     drawCircle(
                                         brush = haloBrush,
                                         radius = haloRadius,

@@ -1039,7 +1039,7 @@ class PlaybackCheckpointTest {
         )
         try {
             advanceUntilIdle()
-            model.removeSavedAccount(inactiveAccount.accountKey, deleteDownloads = false)
+            model.removeSavedAccount(inactiveAccount.accountKey)
             advanceUntilIdle()
             assertNull(store.readAppliedCheckpoint(inactiveIdentity))
             assertEquals(3L, store.readAppliedCheckpoint(activeIdentity)?.revision)

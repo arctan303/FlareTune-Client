@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.arcinks.flaretune.R
+import com.arcinks.flaretune.model.ListeningOrigin
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
 import com.arcinks.flaretune.ui.theme.floatingDockSurface
@@ -197,38 +198,38 @@ internal fun BindBatchSongActions(
     removeMode: BatchRemoveMode = BatchRemoveMode.NONE,
     allowMetadataOnlyPlayback: Boolean = false,
     playlistId: String? = null,
+    playOrigin: ListeningOrigin? = null,
     onExitMultiSelect: () -> Unit,
 ) {
     val host = LocalDockMultiSelectHost.current
     val active = visible && LocalSecondaryPageActive.current
     val interaction = LocalListeningInteractions.current
-    var pendingHistoryMutationVersion by remember { mutableStateOf<Long?>(null) }
+    var pendingHistoryMutationVersion by remember(ownerKey, state.navigationIdentity, active) {
+        mutableStateOf<Long?>(null)
+    }
     val unavailableText = stringResource(R.string.ft_feedback_track_unavailable)
     val enqueueText = stringResource(R.string.ft_feedback_enqueued_batch)
     val historyRemovedText = stringResource(R.string.ft_feedback_history_removed)
     val noticeErrorText = state.libraryMutationNotice?.let { stringResource(clientNoticeMessageRes(it)) }
 
-    LaunchedEffect(state.libraryMutationVersion) {
-        val pending = pendingHistoryMutationVersion
-        if (pending != null && state.libraryMutationVersion > pending) {
+    LaunchedEffect(state.libraryMutationVersion, state.libraryMutationBusy, state.libraryMutationNotice,
+        state.libraryMutationConflict, pendingHistoryMutationVersion, active) {
+        val pending = pendingHistoryMutationVersion ?: return@LaunchedEffect
+        if (!active || state.libraryMutationConflict || state.libraryMutationNotice != null) {
+            pendingHistoryMutationVersion = null
+            if (active && !state.libraryMutationBusy && noticeErrorText != null) {
+                interaction?.feedback?.invoke(noticeErrorText)
+                actions.dismissLibraryMutationNotice()
+            }
+        } else if (!state.libraryMutationBusy && state.libraryMutationVersion > pending) {
             pendingHistoryMutationVersion = null
             interaction?.feedback?.invoke(historyRemovedText)
             onExitMultiSelect()
         }
     }
-    LaunchedEffect(state.libraryMutationBusy, state.libraryMutationNotice, pendingHistoryMutationVersion) {
-        val pending = pendingHistoryMutationVersion
-        if (pending != null && !state.libraryMutationBusy && state.libraryMutationNotice != null) {
-            noticeErrorText?.let { interaction?.feedback?.invoke(it) }
-            actions.dismissLibraryMutationNotice()
-            pendingHistoryMutationVersion = null
-        }
-    }
-    LaunchedEffect(active) {
-        if (!active) pendingHistoryMutationVersion = null
-    }
 
     val enabled = selectedSongs.isNotEmpty() && !state.libraryMutationBusy
+    val removeEnabled = enabled && (removeMode != BatchRemoveMode.HISTORY || pendingHistoryMutationVersion == null)
     val playLabel = stringResource(R.string.ft_play)
     val enqueueLabel = stringResource(R.string.ft_batch_dock_enqueue)
     val playlistLabel = stringResource(R.string.ft_batch_dock_add_to_playlist)
@@ -239,13 +240,13 @@ internal fun BindBatchSongActions(
         BatchRemoveMode.HISTORY -> stringResource(R.string.ft_batch_dock_remove_history)
     }
 
-    val config = remember(ownerKey, enabled, playLabel, enqueueLabel, playlistLabel, removeLabel) {
+    val config = remember(ownerKey, enabled, removeEnabled, playLabel, enqueueLabel, playlistLabel, removeLabel) {
         val items = buildList {
             add(DockMultiSelectAction("batch_action_play", playLabel, ClientIcons.Play, enabled))
             add(DockMultiSelectAction("batch_action_enqueue", enqueueLabel, ClientIcons.Queue, enabled))
             add(DockMultiSelectAction("batch_action_playlist", playlistLabel, ClientIcons.PlaylistAdd, enabled))
             if (removeLabel != null) {
-                add(DockMultiSelectAction("batch_action_remove", removeLabel, ClientIcons.Trash, enabled, destructive = true))
+                add(DockMultiSelectAction("batch_action_remove", removeLabel, ClientIcons.Trash, removeEnabled, destructive = true))
             }
         }
         DockMultiSelectConfig(ownerKey = ownerKey, actions = items)
@@ -258,8 +259,11 @@ internal fun BindBatchSongActions(
                 if (playable.isEmpty()) {
                     interaction?.feedback?.invoke(unavailableText)
                 } else {
-                    if (playlistId == null) actions.playSongs(playable, 0)
-                    else actions.playPlaylistSongs(playlistId, playable)
+                    when {
+                        playlistId != null -> actions.playPlaylistSongs(playlistId, playable)
+                        playOrigin != null -> actions.playCollectionSongs(playOrigin, playable)
+                        else -> actions.playSongs(playable, 0)
+                    }
                     onExitMultiSelect()
                 }
             }
@@ -283,10 +287,10 @@ internal fun BindBatchSongActions(
                     BatchRemoveMode.PLAYLIST -> interaction?.removeSongsFromPlaylist?.invoke(selectedSongs, onExitMultiSelect)
                     BatchRemoveMode.FAVORITE -> interaction?.removeSongsFromFavorites?.invoke(selectedSongs, onExitMultiSelect)
                     BatchRemoveMode.HISTORY -> {
-                        val ids = selectedSongs.map { it.id }.distinct()
-                        if (ids.isNotEmpty()) {
+                        val ids = selectedSongs.map { it.id }.filter(String::isNotBlank).distinct()
+                        if (removeEnabled && pendingHistoryMutationVersion == null && ids.isNotEmpty() &&
+                            actions.removeHistorySongs(ids)) {
                             pendingHistoryMutationVersion = state.libraryMutationVersion
-                            actions.removeHistorySongs(ids)
                         }
                     }
                     BatchRemoveMode.NONE -> Unit

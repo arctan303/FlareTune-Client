@@ -48,6 +48,46 @@ class SongRelationsTest {
         assertEquals("yt:album:MPREb_one", external.copy(album = "").relatedAlbum()!!.id)
     }
 
+    @Test fun localAlbumKeepsItsSourceWhenOpenedFromAYouTubeTrack() {
+        val song = Song("trk_youtube_abcdefghijk", "Track", album = "Edition", audioUrl = "",
+            source = "youtube", albumId = "alb_loc_11455ea840b94b559da20bf7a7fc3398")
+        val album = requireNotNull(song.relatedAlbum())
+        assertEquals("local", album.source)
+        assertEquals(song.albumId, album.id)
+        assertEquals("youtube", song.source)
+    }
+
+    @Test fun youTubeAlbumKeepsItsSourceWhenOpenedFromALocalTrack() {
+        val song = Song("trk_loc_one", "Track", album = "Edition", audioUrl = "", source = "local")
+        for (id in listOf("alb_youtube_MPREb_release", "yt:album:MPREb_release")) {
+            val album = requireNotNull(song.copy(albumId = id).relatedAlbum())
+            assertEquals("youtube", album.source)
+            assertEquals(id, album.id)
+        }
+    }
+
+    @Test fun unknownAlbumReferencesKeepTheOriginalSourceFallback() {
+        val song = Song("legacy", "Track", audioUrl = "", source = "archive", albumId = "alb_opaque")
+        for (id in listOf("alb_opaque", "alb_youtube_", "edition_alb_loc_other")) {
+            val album = requireNotNull(song.copy(albumId = id).relatedAlbum())
+            assertEquals("archive", album.source)
+            assertEquals(id, album.id)
+        }
+        assertNull(song.copy(source = null).relatedAlbum()!!.source)
+        assertNull(song.copy(albumId = null).relatedAlbum())
+        assertNull(song.copy(albumId = "../invalid").relatedAlbum())
+    }
+
+    @Test fun orderedCreditsKeepEachSourceEvenIfTheRecordingComesFromAnotherSource() {
+        val references = listOf(SongArtist("main", "周杰伦", "local"), SongArtist("guest", "Guest", "youtube"))
+        val song = external.copy(artists = references, artistId = "main")
+        assertEquals(listOf("main", "guest"), song.relatedArtists().map { it.id })
+        assertEquals(listOf("local", "youtube"), song.relatedArtists().map { it.source })
+        val stored = JSONObject().putSongRelations(song.id, song.relations)
+        assertEquals(song.relations, stored.readSongRelations(song.id))
+        assertFalse(validSongRelations(song.id, song.relations.copy(artists = listOf(SongArtist("a", "A", "../invalid")))))
+    }
+
     @Test fun splitNamesServeAsFallbackWhenNoOpaqueArtistIdIsProvided() {
         val local = Song("local", "Song", "Singer A / Singer B", "Album", audioUrl = "")
         assertEquals(listOf("Singer A", "Singer B"), local.relatedArtists().map { it.name })

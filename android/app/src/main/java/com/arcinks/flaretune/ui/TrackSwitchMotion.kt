@@ -178,9 +178,14 @@ internal fun resolveAdjacentQueueSong(playback: PlaybackSnapshot, delta: Int): S
     if (delta == 0 || playback.queue.isEmpty()) return null
     val explicitIndex = if (delta < 0) playback.previousQueueIndex else playback.nextQueueIndex
     if (explicitIndex != null) {
-        if (explicitIndex !in playback.queue.indices) return null
-        if (playback.queue.size <= 1 && explicitIndex == playback.currentIndex) return null
-        return playback.queue[explicitIndex]
+        if (explicitIndex in playback.queue.indices) {
+            if (playback.queue.size <= 1 && explicitIndex == playback.currentIndex) return null
+            return playback.queue[explicitIndex]
+        }
+        if (delta > 0 && playback.queue.size > 1) {
+            return playback.queue.first()
+        }
+        return null
     }
     val idx = playback.currentIndex
     if (idx !in playback.queue.indices) return null
@@ -192,8 +197,8 @@ internal fun resolveAdjacentQueueSong(playback: PlaybackSnapshot, delta: Int): S
     val target = idx + delta
     return when {
         target in playback.queue.indices -> playback.queue[target]
-        playback.repeatMode == 2 && playback.queue.size > 1 ->
-            if (delta > 0) playback.queue.first() else playback.queue.last()
+        delta > 0 && playback.queue.size > 1 -> playback.queue.first()
+        delta < 0 && playback.repeatMode == 2 && playback.queue.size > 1 -> playback.queue.last()
         else -> null
     }
 }

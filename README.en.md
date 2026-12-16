@@ -20,9 +20,9 @@ FlareTune Client connects to your self-hosted HTTPS [FlareTune](https://github.c
 
 ## Built for listening
 
-- **Search and organize.** Browse and search your library alongside enabled external sources. Manage favorites, personal playlists, and pinned albums or artists, with account-isolated play history and queues.
-- **Offline and background playback.** Listen in the background with lock screen controls, a sleep timer, playback caching, and manual offline downloads for your own library tracks, while browsing synced content offline.
-- **Follow synchronized lyrics.** View line- and word-timed lyrics, toggle translations, request on-demand translation, and search or adjust lyric timing when supported by your server.
+- **Search and organize.** Browse and search your library alongside enabled external sources. Mix tracks from multiple sources in a playlist, then search within it or filter by source. Favorites, playlists, pinned albums and artists, play history and queues stay private to each account.
+- **Background playback and handoff.** Listen in the background with notification and lock-screen controls, a sleep timer, loudness normalization and sound effects, and automatic resume after buffering runs out on a lost connection. The same account can pick up a recent queue on another device while paused. Manual downloads and offline browsing are not included: browsing, search, and playback require a connection to your instance.
+- **Follow synchronized lyrics.** View line- and word-timed lyrics, toggle translations, request on-demand translation, and search or adjust lyric timing when supported by your server. Fetched lyrics are cached locally per account.
 - **Multi-account and system integration.** Save and switch between accounts on the same or different instances, sign in with a password or Google (when enabled on the server), and optionally show lyrics over Bluetooth.
 
 The app supports five interface languages and light, dark, and system themes. Available external sources and lyric capabilities depend on your server version and configuration.
@@ -31,7 +31,7 @@ The app supports five interface languages and light, dark, and system themes. Av
 
 1. Download and install the latest signed APK from [Releases](https://github.com/arctan303/FlareTune-Client/releases).
 2. Open the app, enter your FlareTune instance HTTPS root URL, and sign in with your account.
-3. Start listening, or download tracks, albums, and playlists from your library for offline playback.
+3. Start listening. Browsing, search, and playback require a connection to your instance.
 
 This app ships no built-in music catalog and requires your own [FlareTune instance](https://github.com/arctan303/FlareTune/blob/main/README.en.md#quick-start). Instance setup, administration, uploads, and external source configuration remain on the web.
 

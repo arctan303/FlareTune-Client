@@ -545,10 +545,15 @@ private fun DrawerSavedAccountRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (account.needsReauth) {
+        if (account.isDeleted || account.isDisabled || account.needsReauth) {
             Spacer(Modifier.width(8.dp))
+            val statusRes = when {
+                account.isDeleted -> R.string.ft_account_deleted
+                account.isDisabled -> R.string.ft_account_disabled
+                else -> R.string.ft_account_reauth_required
+            }
             Text(
-                stringResource(R.string.ft_account_reauth_required),
+                stringResource(statusRes),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.error.copy(alpha = rowAlpha),
                 maxLines = 1,
@@ -887,9 +892,7 @@ private fun rememberDockSafeBringIntoViewSpec(bottomInset: Dp): BringIntoViewSpe
 
 private enum class SettingsCategory {
     PROFILE_ACCOUNTS,
-    GENERAL,
     PLAYBACK,
-    CONNECTIONS,
     STORAGE,
     ABOUT,
     SITE,
@@ -907,7 +910,6 @@ internal fun SettingsScreen(
     bottomInset: Dp,
     onBack: () -> Unit,
     onOpenSleepTimer: () -> Unit,
-    onOpenDownloads: () -> Unit = {},
     startInStorage: Boolean = false,
 ) {
     val context = LocalContext.current
@@ -922,9 +924,9 @@ internal fun SettingsScreen(
     var siteAccess by remember(state.navigationIdentity) { mutableStateOf(false) }
     val settingsActive = LocalSecondaryPageActive.current
     val browserReturns = rememberSettingsResumeCount()
-    LaunchedEffect(actions, settingsActive, state.navigationIdentity, state.offline.connected, browserReturns) {
+    LaunchedEffect(actions, settingsActive, state.navigationIdentity, browserReturns) {
         if (!settingsActive) return@LaunchedEffect
-        siteAccess = state.offline.connected && connectedSettingResult { actions.canManageSiteSettings() }.getOrDefault(false)
+        siteAccess = connectedSettingResult { actions.canManageSiteSettings() }.getOrDefault(false)
         if (!siteAccess && activeCategory == SettingsCategory.SITE) activeCategory = null
     }
     val hideSite = {
@@ -970,9 +972,7 @@ internal fun SettingsScreen(
             when (activeCategory) {
                 null -> stringResource(R.string.ft_settings_title)
                 SettingsCategory.PROFILE_ACCOUNTS -> stringResource(R.string.ft_settings_section_accounts)
-                SettingsCategory.GENERAL -> stringResource(R.string.ft_settings_section_general)
                 SettingsCategory.PLAYBACK -> stringResource(R.string.ft_settings_section_playback)
-                SettingsCategory.CONNECTIONS -> stringResource(R.string.ft_settings_section_connections)
                 SettingsCategory.STORAGE -> stringResource(R.string.ft_settings_section_storage)
                 SettingsCategory.ABOUT -> stringResource(R.string.ft_settings_section_about)
                 SettingsCategory.SITE -> stringResource(R.string.ft_settings_section_site)
@@ -1088,7 +1088,6 @@ internal fun SettingsScreen(
                                                 listeningInteractions = listeningInteractions,
                                                 versionName = versionName,
                                                 onOpenSleepTimer = onOpenSleepTimer,
-                                                onOpenDownloads = onOpenDownloads,
                                                 onShowAvatarViewer = { showAvatarViewer = true },
                                                 onEditNickname = {
                                                     actions.dismissProfileNotice()
@@ -1149,7 +1148,6 @@ internal fun SettingsScreen(
                                         listeningInteractions = listeningInteractions,
                                         versionName = versionName,
                                         onOpenSleepTimer = onOpenSleepTimer,
-                                        onOpenDownloads = onOpenDownloads,
                                         onShowAvatarViewer = { showAvatarViewer = true },
                                         onEditNickname = {
                                             actions.dismissProfileNotice()
@@ -1606,11 +1604,12 @@ private fun AvatarViewerDialog(
 
     Dialog(
         onDismissRequest = dismissAnimated,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val dialogView = androidx.compose.ui.platform.LocalView.current
         SideEffect {
             (dialogView.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window?.apply {
+                configureEdgeToEdgeOverlayWindow(this)
                 clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 setDimAmount(0f)
                 setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
@@ -1843,28 +1842,12 @@ private fun SettingsDirectoryPane(
             onClick = { onSelectCategory(SettingsCategory.PROFILE_ACCOUNTS) },
         )
         SettingsCategoryRow(
-            icon = ClientIcons.Globe,
-            title = stringResource(R.string.ft_settings_section_general),
-            selected = selectedCategory == SettingsCategory.GENERAL,
-            showChevron = showChevrons,
-            tag = "settings_category_general",
-            onClick = { onSelectCategory(SettingsCategory.GENERAL) },
-        )
-        SettingsCategoryRow(
             icon = ClientIcons.Lyrics,
             title = stringResource(R.string.ft_settings_section_playback),
             selected = selectedCategory == SettingsCategory.PLAYBACK,
             showChevron = showChevrons,
             tag = "settings_category_playback",
             onClick = { onSelectCategory(SettingsCategory.PLAYBACK) },
-        )
-        SettingsCategoryRow(
-            icon = ClientIcons.VolumeHigh,
-            title = stringResource(R.string.ft_settings_section_connections),
-            selected = selectedCategory == SettingsCategory.CONNECTIONS,
-            showChevron = showChevrons,
-            tag = "settings_category_connections",
-            onClick = { onSelectCategory(SettingsCategory.CONNECTIONS) },
         )
         SettingsCategoryRow(
             icon = ClientIcons.Trash,
@@ -1923,7 +1906,6 @@ private fun SettingsDetailPane(
     listeningInteractions: ListeningInteractions?,
     versionName: String,
     onOpenSleepTimer: () -> Unit,
-    onOpenDownloads: () -> Unit,
     onShowAvatarViewer: () -> Unit,
     onEditNickname: () -> Unit,
     onPendingRemove: (SavedAccountSummary) -> Unit,
@@ -2011,7 +1993,7 @@ private fun SettingsDetailPane(
                 SettingsActionRow(
                     icon = ClientIcons.Settings,
                     title = stringResource(R.string.ft_settings_change_password),
-                    enabled = !state.busy && state.offline.connected,
+                    enabled = !state.busy,
                     tag = "settings_change_password",
                     onClick = onChangePassword,
                 )
@@ -2084,13 +2066,18 @@ private fun SettingsDetailPane(
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                             )
                                         }
-                                    } else if (account.needsReauth) {
+                                    } else if (account.isDeleted || account.isDisabled || account.needsReauth) {
+                                        val statusRes = when {
+                                            account.isDeleted -> R.string.ft_account_deleted
+                                            account.isDisabled -> R.string.ft_account_disabled
+                                            else -> R.string.ft_account_reauth_required
+                                        }
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
                                         ) {
                                             Text(
-                                                stringResource(R.string.ft_account_reauth_required),
+                                                stringResource(statusRes),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.error,
@@ -2146,8 +2133,8 @@ private fun SettingsDetailPane(
             }
         }
 
-        SettingsCategory.GENERAL -> {
-            SettingsSectionCard(tag = "ft_settings_section_general") {
+        SettingsCategory.PLAYBACK -> {
+            SettingsSectionCard(tag = "ft_settings_section_playback") {
                 SettingsLanguageSelectorRow(
                     selected = state.appLanguage,
                     onSelect = actions::setAppLanguage,
@@ -2157,11 +2144,7 @@ private fun SettingsDetailPane(
                     selected = state.themeMode,
                     onSelect = actions::setThemeMode,
                 )
-            }
-        }
-
-        SettingsCategory.PLAYBACK -> {
-            SettingsSectionCard(tag = "ft_settings_section_playback") {
+                SettingsDivider()
                 ListeningPreferenceRows(state, actions)
                 SettingsDivider()
                 AudioPlaybackSettingsRows(state.audioSettings, actions)
@@ -2194,15 +2177,12 @@ private fun SettingsDetailPane(
             }
         }
 
-        SettingsCategory.CONNECTIONS -> SpeakerConnectionSettings(state, actions)
         SettingsCategory.SITE -> if (siteAccess) {
             SiteOverviewSettings(state, actions, onSiteAccessDenied)
         }
 
         SettingsCategory.STORAGE -> {
             SettingsSectionCard(tag = "ft_settings_section_storage") {
-                OfflineStorageSettings(state, actions, onOpenDownloads)
-                SettingsDivider()
                 val cacheSubtitle = when (state.imageCacheClearResult) {
                     ImageCacheClearResult.CLEARING -> stringResource(R.string.ft_settings_clear_cover_cache_clearing)
                     ImageCacheClearResult.CLEARED -> stringResource(R.string.ft_settings_clear_cover_cache_done)
@@ -2227,7 +2207,7 @@ private fun SettingsDetailPane(
                     SettingsDivider()
                     SettingsActionRow(
                         icon = ClientIcons.History,
-                        title = stringResource(R.string.ft_settings_clear_history),
+                        title = stringResource(if (state.accountHistorySynced) R.string.ft_settings_clear_account_history else R.string.ft_settings_clear_history),
                         subtitle = pluralStringOrEmptyHistory(state.playHistory.size),
                         enabled = state.playHistory.isNotEmpty(),
                         tag = "settings_clear_history",
@@ -2688,7 +2668,7 @@ private fun ListeningPreferenceRows(state: ClientUiState, actions: ClientActions
         tag = "settings_lyric_interludes_switch",
         enabled = enabled,
     )
-    if (state.listeningPreferencesLocal || !state.offline.connected) {
+    if (state.listeningPreferencesLocal) {
         Text(
             stringResource(R.string.ft_settings_listening_preferences_local),
             style = MaterialTheme.typography.bodySmall,

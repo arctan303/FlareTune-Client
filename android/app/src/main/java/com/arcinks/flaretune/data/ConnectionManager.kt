@@ -9,10 +9,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.CookieJar
 import okhttp3.OkHttpClient
@@ -21,8 +17,6 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
 data class ActiveConnection(val network: SessionNetwork, val api: AccountApi, @Volatile var auth: AuthSession)
-
-enum class OfflineSessionVerification { VERIFIED, UNREACHABLE, REAUTHENTICATE, REVOKED, RETIRED }
 
 data class InstanceProbeResult(
     val origin: String,
@@ -38,8 +32,6 @@ interface Connections {
     val activeAccountKey: String? get() = current?.let { SavedAccount.key(it.network.address.origin, it.auth.account.id) }
     val selectedAccountKey: String? get() = activeAccountKey
     suspend fun restore(): ActiveConnection?
-    suspend fun restoreLocal(): ActiveConnection? = restore()
-    suspend fun verifyRestored(connection: ActiveConnection): OfflineSessionVerification = OfflineSessionVerification.VERIFIED
     suspend fun checkInstance(address: String): InstanceProbeResult =
         InstanceProbeResult(InstanceAddress.parse(address).origin)
     /** Optional sign-in capability; never a prerequisite for entering password credentials. */
@@ -53,6 +45,10 @@ interface Connections {
     suspend fun cancelAddAccount(): ActiveConnection? = current
     suspend fun switchAccount(accountKey: String): ActiveConnection? = null
     suspend fun removeSavedAccount(accountKey: String) {}
+    fun selectLocalAccount(accountKey: String): SavedAccountSummary? = null
+    suspend fun verifySelectedAccount(): ActiveConnection? = restore()
+    suspend fun ensureOfflineDeviceProof(connection: ActiveConnection) {}
+    suspend fun probeRestrictedAccount(accountKey: String): SavedAccountSummary? = null
     fun updateActiveAccountProfile(
         displayName: String? = null,
         avatarUrl: String? = null,
@@ -65,8 +61,7 @@ class ConnectionManager(
     private val store: SessionStore,
     baseClient: OkHttpClient? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val onOfflineAccountRevoked: (HistoryIdentity) -> Unit = {},
-    private val enableOfflineRecovery: Boolean = false,
+    private val onAccountRevoked: (HistoryIdentity) -> Unit = {},
 ) : Connections {
     private val httpClient by lazy { baseClient ?: OkHttpClient() }
     private val lock = Any()
@@ -77,20 +72,8 @@ class ConnectionManager(
     private var legacyReauthOrigin: String? = null
     // Storage failures must not make an explicitly removed/expired credential usable again in this process.
     private val quarantined = mutableSetOf<String>()
-    private val localRecovery = mutableSetOf<SessionNetwork>()
-    private val localRestoreLock = Mutex()
-    private val verificationLock = Mutex()
-    private val mutableVerificationRequests = MutableStateFlow<ActiveConnection?>(null)
-    val verificationRequests = mutableVerificationRequests.asStateFlow()
-    private val mutableVerificationEpochs = MutableStateFlow(0L)
-    val verificationEpochs = mutableVerificationEpochs.asStateFlow()
-    private val mutableActiveConnections = MutableStateFlow<ActiveConnection?>(null)
-    val activeConnections = mutableActiveConnections.asStateFlow()
     @Volatile override var current: ActiveConnection? = null
-        private set(value) {
-            field = value
-            mutableActiveConnections.value = value
-        }
+        private set
     override val lastOrigin get() = synchronized(lock) { legacyReauthOrigin ?: store.lastOrigin }
     override val activeAccountKey: String? get() = synchronized(lock) {
         current?.takeIf { it.network.isActive }?.let { SavedAccount.key(it.network.address.origin, it.auth.account.id) }
@@ -99,8 +82,23 @@ class ConnectionManager(
     override val savedAccounts: List<SavedAccountSummary> get() = synchronized(lock) {
         val active = activeAccountKey
         store.readAccounts().accounts.sortedByDescending { it.lastUsedAt }.map {
-            SavedAccountSummary(it.accountKey, it.origin, it.accountId, it.username, it.displayName,
-                active == it.accountKey, it.needsReauth || it.accountKey in quarantined, it.avatarUrl)
+            val isQuarantined = it.accountKey in quarantined
+            val needsReauth = it.needsReauth || isQuarantined
+            val hasLocalSession = !needsReauth && !it.mustChangePassword && !it.isRestricted && it.cookie != null
+            SavedAccountSummary(
+                accountKey = it.accountKey,
+                origin = it.origin,
+                accountId = it.accountId,
+                username = it.username,
+                displayName = it.displayName,
+                active = active == it.accountKey,
+                needsReauth = needsReauth,
+                avatarUrl = it.avatarUrl,
+                restriction = it.restriction,
+                mustChangePassword = it.mustChangePassword,
+                hasLocalSession = hasLocalSession,
+                role = it.role,
+            )
         }
     }
     private val events = MutableSharedFlow<ClientNotice>(extraBufferCapacity = 8)
@@ -129,22 +127,21 @@ class ConnectionManager(
         }))
     }
 
+    private fun markRestricted(key: String, restriction: AccountRestriction) {
+        quarantined += key
+        val old = store.readAccounts()
+        store.writeAccounts(old.copy(accounts = old.accounts.map {
+            if (it.accountKey == key) it.copy(cookie = null, needsReauth = true, restriction = restriction) else it
+        }))
+    }
+
     private fun invalidate(network: SessionNetwork) {
         synchronized(lock) {
             val old = current?.takeIf { it.network === network } ?: return
-            // A generic 401 cannot distinguish a temporary auth failure from a disabled
-            // account. Suspend upstream work while the account-bound probe resolves it.
-            if (network.isActive && network in localRecovery) {
-                network.setOnlineVerified(false)
-                mutableVerificationRequests.value = old
-                mutableVerificationEpochs.value++
-                return
-            }
             val key = SavedAccount.key(old.network.address.origin, old.auth.account.id)
             generation++
             current = null
             select(key)
-            localRecovery.remove(network)
             network.retire()
             try { markReauth(key) } catch (_: Exception) { /* Retired in memory; startup always verifies with server. */ }
         }
@@ -155,14 +152,12 @@ class ConnectionManager(
         generation++
         current?.network?.retire()
         current = null
-        localRecovery.clear()
-        mutableVerificationRequests.value = null
         select(key)
         return generation
     }
 
     private fun commit(ticket: Long, network: SessionNetwork, api: FlareTuneApi, auth: AuthSession,
-        restored: SavedAccount? = null): ActiveConnection = synchronized(lock) {
+        restored: SavedAccount? = null, observedToken: String? = null): ActiveConnection = synchronized(lock) {
         if (ticket != generation || !network.isActive) { network.retire(); throw ApiFailure(Failure.RETIRED) }
         // A valid cookie for a different server account is still an identity failure.
         if (restored != null && restored.accountId != auth.account.id)
@@ -174,9 +169,10 @@ class ConnectionManager(
         val existing = old.accounts.find { it.accountKey == key }
         val existingAvatar = existing?.avatarUrl
         val resolvedAvatar = if (restored != null) account.avatarUrl else (account.avatarUrl ?: existingAvatar)
+        val resolvedProof = observedToken ?: existing?.offlineDeviceToken
         val saved = SavedAccount(key, network.address.origin, account.id, account.username, account.displayName,
             cookie, maxOf(System.currentTimeMillis(), (old.accounts.maxOfOrNull { it.lastUsedAt } ?: 0L) + 1L), false, resolvedAvatar,
-            existing?.offlineDeviceToken, auth.mustChangePassword)
+            resolvedProof, auth.mustChangePassword, account.role, AccountRestriction.NONE)
         store.writeAccounts(SavedAccountsSnapshot(old.accounts.filterNot {
             it.accountKey == key || (restored != null && it.accountKey == restored.accountKey)
         } + saved, key))
@@ -185,7 +181,6 @@ class ConnectionManager(
         addReturnKey = null
         val updatedAuth = auth.copy(account = account.copy(avatarUrl = resolvedAvatar))
         network.bindAccount(account.id)
-        if (enableOfflineRecovery) localRecovery += network
         ActiveConnection(network, api, updatedAuth).also { current = it }
     }
 
@@ -326,145 +321,140 @@ class ConnectionManager(
         return restoreCaptured(captured)
     }
 
-    override suspend fun restoreLocal(): ActiveConnection? {
-        val requestedGeneration = synchronized(lock) { generation }
-        return withContext(ioDispatcher) {
-            localRestoreLock.withLock {
-                val captured = synchronized(lock) {
-                    // The Activity and download job may share an already restored connection.
-                    current?.takeIf { it.network.isActive }?.let { return@withContext it }
-                    if (requestedGeneration != generation) return@withContext null
-                    val accounts = store.readAccounts()
-                    val key = restoreKey(accounts) ?: return@withContext null
-                    val pending = prepareRestore(key, accounts)
-                    val (saved, _) = pending
-                    if (saved.mustChangePassword) return@synchronized pending
-                    if (saved.needsReauth || saved.cookie == null) return@withContext null
-                    val network = newNetwork(InstanceAddress.parse(saved.origin), saved.cookie)
-                    network.setOnlineVerified(false)
-                    network.bindAccount(saved.accountId)
-                    val auth = AuthSession(Account(saved.accountId, saved.username, saved.displayName, saved.avatarUrl), "", false)
-                    localRecovery += network
-                    return@withContext ActiveConnection(network, FlareTuneApi(network), auth).also { current = it }
-                }
-                // A restricted account must go online to complete verification.
-                restoreCaptured(captured)
-            }
-        }
-    }
-
-    override suspend fun verifyRestored(connection: ActiveConnection): OfflineSessionVerification = withContext(ioDispatcher) {
-        verificationLock.withLock { verifyCurrent(connection) }
-    }
-
-    /** An auth or session failure on the current account suspends online work and wakes the verification loop. */
-    internal fun requestVerification(connection: ActiveConnection) {
-        synchronized(lock) {
-            if (current !== connection || !connection.network.isActive || connection.network !in localRecovery) return
-            connection.network.setOnlineVerified(false)
-            mutableVerificationRequests.value = connection
-            mutableVerificationEpochs.value++
-        }
-    }
-
-    /** A single browse/upstream failure asks the verification loop to probe without pre-emptively flipping the app offline. */
-    internal fun requestConnectivityRecheck(connection: ActiveConnection) {
-        synchronized(lock) {
-            if (current !== connection || !connection.network.isActive || connection.network !in localRecovery) return
-            mutableVerificationRequests.value = connection
-            mutableVerificationEpochs.value++
-        }
-    }
-
-    private suspend fun verifyCurrent(connection: ActiveConnection): OfflineSessionVerification {
-        val api = connection.api as? FlareTuneApi ?: return OfflineSessionVerification.VERIFIED
-        val origin = connection.network.address.origin
-        val account = connection.auth.account.id
-        val key = SavedAccount.key(origin, account)
-        val proof = synchronized(lock) {
-            if (current !== connection || !connection.network.isActive) return OfflineSessionVerification.RETIRED
-            localRecovery += connection.network
-            store.readAccounts().accounts.firstOrNull { it.accountKey == key }?.offlineDeviceToken
-        }
-        val observed = try {
-            val result = api.observeSession(account, proof)
-            if (result.anonymous && result.auth == null && result.accountState == null &&
-                connection.network.jar.savedCredentialExpired()) {
-                api.checkOfflineReady()
-                result.copy(accountState = "reauthenticate")
-            } else result
-        } catch (error: ApiFailure) {
-            if (error.httpStatus == 409 && error.code in setOf("ACCOUNT_MISMATCH", "account_changed"))
-                SessionObservation(null, null, "reauthenticate") else null
-        }
-        currentCoroutineContext().ensureActive()
-        if (observed == null) return temporarilyUnavailable(connection)
-        return synchronized(lock) {
-            if (current !== connection || !connection.network.isActive) return@synchronized OfflineSessionVerification.RETIRED
-            val auth = observed.auth
-            val revoked = observed.accountState in setOf("disabled", "deleted")
-            val mismatch = auth != null && auth.account.id != account
-            if (revoked || mismatch || observed.accountState == "reauthenticate" || auth?.mustChangePassword == true) {
-                begin(key)
-                if (revoked) onOfflineAccountRevoked(HistoryIdentity(origin, account))
-                try { markReauth(key) } finally { events.tryEmit(ClientNotice.SESSION_EXPIRED) }
-                return@synchronized if (revoked) OfflineSessionVerification.REVOKED else OfflineSessionVerification.REAUTHENTICATE
-            }
-            if (auth == null) return@synchronized temporarilyUnavailable(connection)
-            val cookie = connection.network.jar.serialized() ?: return@synchronized temporarilyUnavailable(connection)
-            val old = store.readAccounts()
-            store.writeAccounts(old.copy(accounts = old.accounts.map { saved ->
-                if (saved.accountKey != key) saved else saved.copy(
-                    username = auth.account.username, displayName = auth.account.displayName, avatarUrl = auth.account.avatarUrl,
-                    cookie = cookie, offlineDeviceToken = observed.token ?: saved.offlineDeviceToken,
-                )
-            }))
-            // Do not publish authority until both the expected-account request header and CSRF
-            // state correspond to the verified account in this generation.
-            api.installObservedSession(auth)
-            connection.auth = auth
-            connection.network.setOnlineVerified(true)
-            mutableVerificationRequests.value = null
-            OfflineSessionVerification.VERIFIED
-        }
-    }
-
-    private fun temporarilyUnavailable(connection: ActiveConnection): OfflineSessionVerification = synchronized(lock) {
-        if (current !== connection || !connection.network.isActive) return@synchronized OfflineSessionVerification.RETIRED
-        connection.network.setOnlineVerified(false)
-        OfflineSessionVerification.UNREACHABLE
-    }
-
     override suspend fun switchAccount(accountKey: String): ActiveConnection? {
         val captured = synchronized(lock) { prepareRestore(accountKey) }
         return restoreCaptured(captured)
+    }
+
+    override fun selectLocalAccount(accountKey: String): SavedAccountSummary? = synchronized(lock) {
+        val old = store.readAccounts()
+        val record = old.accounts.find { it.accountKey == accountKey } ?: return@synchronized null
+        begin(accountKey)
+        if (old.activeAccountKey != accountKey) {
+            store.writeAccounts(old.copy(activeAccountKey = accountKey))
+        }
+        if (store.lastOrigin != record.origin) store.lastOrigin = record.origin
+        val isQuarantined = record.accountKey in quarantined
+        val needsReauth = record.needsReauth || isQuarantined
+        val hasLocalSession = !needsReauth && !record.mustChangePassword && !record.isRestricted && record.cookie != null
+        SavedAccountSummary(
+            accountKey = record.accountKey,
+            origin = record.origin,
+            accountId = record.accountId,
+            username = record.username,
+            displayName = record.displayName,
+            active = false,
+            needsReauth = needsReauth,
+            avatarUrl = record.avatarUrl,
+            restriction = record.restriction,
+            mustChangePassword = record.mustChangePassword,
+            hasLocalSession = hasLocalSession,
+            role = record.role,
+        )
+    }
+
+    override suspend fun verifySelectedAccount(): ActiveConnection? = restore()
+
+    override suspend fun ensureOfflineDeviceProof(connection: ActiveConnection) {
+        val saved = synchronized(lock) {
+            if (current !== connection || !connection.network.isActive || connection.auth.mustChangePassword) return
+            val key = SavedAccount.key(connection.network.address.origin, connection.auth.account.id)
+            store.readAccounts().accounts.find { it.accountKey == key }
+        } ?: return
+        if (saved.offlineDeviceToken != null) return
+        val api = connection.api as? FlareTuneApi ?: return
+        withContext(ioDispatcher) {
+            val observation = runCatching { api.observeSession(saved.accountId, null) }.getOrNull() ?: return@withContext
+            val issued = observation.token ?: return@withContext
+            if (observation.auth?.account?.id != saved.accountId) return@withContext
+            synchronized(lock) {
+                if (current !== connection || !connection.network.isActive) return@synchronized
+                runCatching {
+                    val old = store.readAccounts()
+                    if (old.accounts.any { it.accountKey == saved.accountKey && it.offlineDeviceToken == null }) {
+                        store.writeAccounts(old.copy(accounts = old.accounts.map {
+                            if (it.accountKey == saved.accountKey) it.copy(offlineDeviceToken = issued) else it
+                        }))
+                    }
+                }
+            }
+        }
+    }
+
+    override suspend fun probeRestrictedAccount(accountKey: String): SavedAccountSummary? {
+        val (saved, ticket) = synchronized(lock) {
+            store.readAccounts().accounts.find { it.accountKey == accountKey } to generation
+        }
+        if (saved == null) return null
+        val proof = saved.offlineDeviceToken ?: return savedAccounts.firstOrNull { it.accountKey == accountKey }
+        if (saved.isRestricted) return savedAccounts.firstOrNull { it.accountKey == accountKey }
+        return withContext(ioDispatcher) {
+            val network = SessionNetwork(InstanceAddress.parse(saved.origin), null, httpClient)
+            var revoked = false
+            try {
+                val observation = runCatching { FlareTuneApi(network).observeSession(saved.accountId, proof) }.getOrNull()
+                if (observation?.accountState in setOf("disabled", "deleted")) {
+                    val restriction = if (observation?.accountState == "deleted") {
+                        AccountRestriction.DELETED
+                    } else {
+                        AccountRestriction.DISABLED
+                    }
+                    synchronized(lock) {
+                        if (ticket == generation && activeAccountKey != accountKey) {
+                            val old = store.readAccounts()
+                            val existing = old.accounts.find { it.accountKey == accountKey }
+                            if (existing != null && existing.needsReauth && existing.offlineDeviceToken == proof) {
+                                markRestricted(accountKey, restriction)
+                                revoked = true
+                            }
+                        }
+                    }
+                    if (revoked) {
+                        onAccountRevoked(HistoryIdentity(saved.origin, saved.accountId))
+                    }
+                }
+            } finally {
+                network.retire()
+            }
+            savedAccounts.firstOrNull { it.accountKey == accountKey }
+        }
     }
 
     private suspend fun restoreCaptured(captured: Pair<SavedAccount, Long>): ActiveConnection? = withContext(ioDispatcher) {
         val (saved, ticket) = captured
         synchronized(lock) { checkTicket(ticket) }
         val cookie = saved.cookie
-        if (saved.needsReauth || cookie == null) return@withContext null
+        if (saved.needsReauth || saved.isRestricted || cookie == null) return@withContext null
         val network = newNetwork(InstanceAddress.parse(saved.origin), cookie)
         try {
             val api = FlareTuneApi(network)
             api.checkReady()
-            val proof = saved.offlineDeviceToken
-            val auth = if (proof == null) api.restore() else {
-                val observation = api.observeSession(saved.accountId, proof)
-                if (observation.accountState in setOf("disabled", "deleted")) synchronized(lock) {
-                    checkTicket(ticket)
-                    onOfflineAccountRevoked(HistoryIdentity(saved.origin, saved.accountId))
-                    throw ApiFailure(Failure.SESSION_EXPIRED)
+            val observation = api.observeSession(saved.accountId, saved.offlineDeviceToken)
+            if (observation.accountState in setOf("disabled", "deleted")) {
+                val restriction = if (observation.accountState == "deleted") {
+                    AccountRestriction.DELETED
+                } else {
+                    AccountRestriction.DISABLED
                 }
-                (observation.auth ?: throw ApiFailure(Failure.SESSION_EXPIRED)).also(api::installObservedSession)
+                synchronized(lock) {
+                    checkTicket(ticket)
+                    current = null
+                    markRestricted(saved.accountKey, restriction)
+                }
+                network.retire()
+                onAccountRevoked(HistoryIdentity(saved.origin, saved.accountId))
+                return@withContext null
             }
-            commit(ticket, network, api, auth, saved)
+            val auth = (observation.auth ?: throw ApiFailure(Failure.SESSION_EXPIRED)).also(api::installObservedSession)
+            commit(ticket, network, api, auth, saved, observedToken = observation.token)
         } catch (error: Exception) {
             network.retire()
             synchronized(lock) {
                 checkTicket(ticket)
                 current = null
+                // A temporary HTTP challenge from status or session is not a confirmed logout.
+                // Keep the saved credential for retry, without granting online authority.
+                if (error is ApiFailure && error.httpStatus == 401) throw ApiFailure(Failure.NETWORK, 401)
                 if (error is ApiFailure && error.failure == Failure.SESSION_EXPIRED) markReauth(saved.accountKey)
             }
             if (error is ApiFailure && error.failure == Failure.SESSION_EXPIRED) null else throw error

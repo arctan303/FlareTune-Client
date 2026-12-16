@@ -324,7 +324,7 @@ class LyricsCoordinator(
                     if (!currentLocked(ticket, active, songId)) return
                     showDocumentLocked(songId, local, false, fromDisk = true, allowRefRefresh = true)
                 }
-                if (local.isCacheableTerminalLyrics() || !active.network.onlineVerified.value) return
+                if (local.isCacheableTerminalLyrics()) return
             } else if (currentSong != null && lyricsCache != null) {
                 val cached = try {
                     withContext(ioDispatcher) {

@@ -34,7 +34,7 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [35], application = ClientApplication::class)
 @LooperMode(LooperMode.Mode.PAUSED)
 class PersistentTransportPlayerTest {
-    @Test fun singleSongPublishesBothStandardSkipFlagsAndKeepsNextAsABoundaryNoOp() {
+    @Test fun singleSongPublishesBothStandardSkipFlagsAndWrapsNextToStartWithoutChangingMode() {
         val f = fixture()
         try {
             f.sources("single"); flush()
@@ -43,9 +43,10 @@ class PersistentTransportPlayerTest {
             f.exo.seekTo(17_000); flush()
             f.player.seekToNext(); flush()
             assertEquals("single", f.exo.currentMediaItem!!.mediaId)
-            assertEquals(17_000L, f.exo.currentPosition)
+            assertEquals(0L, f.exo.currentPosition)
             assertEquals(Player.REPEAT_MODE_OFF, f.exo.repeatMode)
             assertFalse(f.exo.shuffleModeEnabled)
+            f.exo.seekTo(17_000); flush()
             f.player.seekToPrevious(); flush()
             assertEquals("single", f.exo.currentMediaItem!!.mediaId)
             assertEquals(0L, f.exo.currentPosition)
@@ -70,7 +71,7 @@ class PersistentTransportPlayerTest {
         } finally { f.close() }
     }
 
-    @Test fun multiSongFirstAndLastKeepBothFlagsWithoutChangingTheNativeTimelineOrModes() {
+    @Test fun multiSongFirstAndLastKeepBothFlagsAndWrapAtEndWithoutChangingModes() {
         val f = fixture()
         try {
             f.sources("first", "second"); flush()
@@ -80,16 +81,16 @@ class PersistentTransportPlayerTest {
             assertTransport(f, present = true)
             f.exo.seekTo(18_000); flush()
             f.player.seekToNext(); flush()
-            assertEquals(1, f.exo.currentMediaItemIndex)
-            assertEquals("second", f.exo.currentMediaItem!!.mediaId)
-            assertEquals(18_000L, f.exo.currentPosition)
+            assertEquals(0, f.exo.currentMediaItemIndex)
+            assertEquals("first", f.exo.currentMediaItem!!.mediaId)
+            assertEquals(0L, f.exo.currentPosition)
             assertEquals(listOf("first", "second"), (0 until f.exo.mediaItemCount).map { f.exo.getMediaItemAt(it).mediaId })
             assertEquals(Player.REPEAT_MODE_OFF, f.exo.repeatMode)
             assertFalse(f.exo.shuffleModeEnabled)
         } finally { f.close() }
     }
 
-    @Test fun manualNavigationUsesActualRepeatAndShuffleSuccessorsWithoutChangingModes() {
+    @Test fun manualNavigationUsesActualRepeatAndShuffleSuccessorsAndWrapsAtEndWithoutChangingModes() {
         val f = fixture()
         try {
             f.sources("one", "two", "three"); flush()
@@ -98,8 +99,9 @@ class PersistentTransportPlayerTest {
                 f.exo.shuffleModeEnabled = shuffle; f.exo.repeatMode = repeat
                 f.exo.seekTo(start, 12_000); flush()
                 val expectedNext = f.exo.nextMediaItemIndex
+                val wrappedFirst = if (shuffle) f.exo.currentTimeline.getFirstWindowIndex(true) else 0
                 f.player.seekToNext(); flush()
-                assertEquals(if (expectedNext == C.INDEX_UNSET) start else expectedNext, f.exo.currentMediaItemIndex)
+                assertEquals(if (expectedNext == C.INDEX_UNSET) wrappedFirst else expectedNext, f.exo.currentMediaItemIndex)
                 assertEquals(shuffle, f.exo.shuffleModeEnabled); assertEquals(repeat, f.exo.repeatMode)
                 f.exo.seekTo(start, f.exo.maxSeekToPreviousPosition + 12_000); flush()
                 val expectedPrevious = f.exo.previousMediaItemIndex

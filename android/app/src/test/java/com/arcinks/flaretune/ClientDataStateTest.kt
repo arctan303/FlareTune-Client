@@ -531,7 +531,7 @@ class ClientDataStateTest {
         } finally { fixture.close() }
     }
 
-    @Test fun historyExtrasTracksVisitedArtistsPlayedCollectionsAndRestoresQueueSnapshots() = runTest {
+    @Test fun openingArtistAndStartingPlaylistDoNotCountAsListensWhileQueueSnapshotsRemainLocal() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val extrasScope = CoroutineScope(SupervisorJob() + dispatcher)
         val store = JsonListeningHistoryExtrasStore(TestExtrasStorage())
@@ -540,17 +540,13 @@ class ClientDataStateTest {
         try {
             advanceUntilIdle()
 
-            // 1. Opening an artist loads detail and records a visited artist.
             fixture.model.openArtist(Artist(name = "Artist One", id = "artist-1"))
             advanceUntilIdle()
-            assertEquals(listOf("Artist One"), fixture.model.state.value.visitedArtists.map { it.name })
-            assertEquals(listOf("artist-1"), fixture.model.state.value.visitedArtists.map { it.id })
+            assertTrue(fixture.model.state.value.visitedArtists.isEmpty())
 
-            // 2. Playing a playlist records PlayedCollectionType.PLAYLIST and loads >= 2 songs.
             fixture.model.playPlaylist(PlaylistSummary("regular", "Regular", "regular", songCount = 80))
             advanceUntilIdle()
-            assertEquals(listOf("regular"), fixture.model.state.value.playedCollections.map { it.id })
-            assertEquals(listOf(PlayedCollectionType.PLAYLIST), fixture.model.state.value.playedCollections.map { it.type })
+            assertTrue(fixture.model.state.value.playedCollections.isEmpty())
             assertTrue(fixture.player.state.value.queue.size >= 2)
 
             // 3. Replacing the multi-song queue with a new queue auto-captures the old queue snapshot.
@@ -582,17 +578,7 @@ class ClientDataStateTest {
             assertEquals(0, fixture.player.state.value.currentIndex)
             assertEquals(4, fixture.model.state.value.queueSnapshots.size)
 
-            // Single-item remove & clear actions work across all three extra categories.
-            val artistKey = fixture.model.state.value.visitedArtists.single().key
-            fixture.model.removeVisitedArtist(artistKey)
-            advanceUntilIdle()
-            assertTrue(fixture.model.state.value.visitedArtists.isEmpty())
-
-            val colKey = fixture.model.state.value.playedCollections.single().key
-            fixture.model.removePlayedCollection(colKey)
-            advanceUntilIdle()
-            assertTrue(fixture.model.state.value.playedCollections.isEmpty())
-
+            // Local queue history still supports single-item removal and clear.
             val headSnapId = fixture.model.state.value.queueSnapshots.first().id
             fixture.model.removeQueueSnapshot(headSnapId)
             advanceUntilIdle()
@@ -865,7 +851,7 @@ private class DataApi : AccountApi {
         ArtistDetail(
             Artist(
                 name = if (name == "artist-1") "Artist One" else name,
-                id = if (name == "artist-1") "artist-1" else null,
+                id = if (name.startsWith("artist-")) name else null,
                 photoUrl = "https://music.example/media/artist.jpg",
             ),
             listOf(dataSong("artist-track-1")),

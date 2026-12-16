@@ -118,7 +118,9 @@ internal class SystemMediaControls(
         // MediaController implementations can omit LocalConfiguration across the session boundary.
         val songs = mediaItems.map { it.song() }
         if (songs.any { !it.canPlay }) return Futures.immediateFailedFuture(IllegalArgumentException("Missing media source"))
-        return Futures.immediateFuture(songs.map { it.item() })
+        return Futures.immediateFuture(songs.mapIndexed { index, song ->
+            song.item().withListeningRequest(mediaItems[index].listeningRequest())
+        })
     }
 
     override fun onConnectAsync(session: MediaSession, controller: MediaSession.ControllerInfo): ListenableFuture<MediaSession.ConnectionResult> {
@@ -150,7 +152,7 @@ internal class SystemMediaControls(
             if (!song.canPlay) {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
             }
-            val played = playSingleAsNext(session.player, song.item())
+            val played = playSingleAsNext(session.player, song.item().withListeningRequest(ListeningRequest()))
             return Futures.immediateFuture(
                 SessionResult(if (played) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE),
             )

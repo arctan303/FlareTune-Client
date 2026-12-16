@@ -17,19 +17,15 @@ import com.arcinks.flaretune.data.DiagnosticJournal
 import com.arcinks.flaretune.data.DiagnosticOperation
 import com.arcinks.flaretune.data.DiagnosticResult
 import com.arcinks.flaretune.data.GitHubAppUpdateRepository
+import com.arcinks.flaretune.data.LyricRequestLane
 import com.arcinks.flaretune.data.LyricsDiagnostics
 import com.arcinks.flaretune.data.PlaybackHistoryRepository
 import com.arcinks.flaretune.data.PlaybackQueueRepository
+import com.arcinks.flaretune.offline.LyricsCacheStore
 import com.arcinks.flaretune.playback.PlaybackRuntime
-import com.arcinks.flaretune.data.OfflineSessionVerification
-import com.arcinks.flaretune.offline.OfflineMediaRepository
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -53,7 +49,8 @@ class ClientApplication : Application() {
         }
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    val offlineMedia by lazy { OfflineMediaRepository(this) }
+    val lyricsCache by lazy { LyricsCacheStore(cacheDir.resolve("lyrics_cache_v1")) }
+    val lyricRequestLane by lazy { LyricRequestLane(lyricsCache = lyricsCache) }
     internal val crashJournal by lazy { com.arcinks.flaretune.data.CrashJournal(noBackupFilesDir.resolve("crash_journal"), cacheDir.resolve("crash_export")) }
     private val diagnosticJournal by lazy {
         DiagnosticJournal(noBackupFilesDir.resolve("diagnostics"), cacheDir.resolve("crash_export"), scope)
@@ -70,34 +67,12 @@ class ClientApplication : Application() {
         return true
     }
     val connections by lazy {
-        ConnectionManager(AndroidSessionStore(this), onOfflineAccountRevoked = offlineMedia::revoke, enableOfflineRecovery = true).also { manager ->
+        ConnectionManager(AndroidSessionStore(this), onAccountRevoked = { identity ->
+            lyricsCache.clearAccount(identity)
+            browsingSnapshotStore.clear(identity)
+        }).also { manager ->
             // Register when the real application first needs a session, independently of any Activity.
             scope.launch { manager.invalidations.collect { if (manager.current == null) playbackRuntime.clear() } }
-            scope.launch {
-                combine(
-                    manager.activeConnections,
-                    manager.verificationRequests,
-                    manager.verificationEpochs,
-                    offlineMedia.networkAvailable,
-                ) { active, _, _, connected ->
-                    active to connected
-                }.collectLatest { (active, connected) ->
-                    if (active == null || !connected || active.auth.mustChangePassword) return@collectLatest
-                    var wait = 5_000L
-                    while (manager.current === active && active.network.isActive) {
-                        val verdict = try { manager.verifyRestored(active) }
-                        catch (cancelled: CancellationException) { throw cancelled }
-                        catch (_: Exception) { OfflineSessionVerification.UNREACHABLE }
-                        if (verdict == OfflineSessionVerification.VERIFIED) {
-                            playEvents.flush()
-                            break
-                        }
-                        if (verdict != OfflineSessionVerification.UNREACHABLE) break
-                        delay(maxOf(wait, active.network.quotaRetryAfterMs() ?: 0L))
-                        wait = (wait * 2).coerceAtMost(120_000L)
-                    }
-                }
-            }
         }
     }
     val systemMediaFavorites by lazy { com.arcinks.flaretune.data.SystemMediaFavoriteChanges() }
@@ -113,6 +88,7 @@ class ClientApplication : Application() {
     val listeningPreferences by lazy { com.arcinks.flaretune.data.JsonListeningPreferencesStore(listeningLocalStorage) }
     val historyExtras by lazy { com.arcinks.flaretune.data.ListeningHistoryExtrasRepository(com.arcinks.flaretune.data.JsonListeningHistoryExtrasStore(listeningLocalStorage), scope) }
     val playbackCheckpointStore by lazy { com.arcinks.flaretune.data.JsonPlaybackCheckpointStore(listeningLocalStorage) }
+    val browsingSnapshotStore by lazy { com.arcinks.flaretune.data.BrowsingSnapshotStore(listeningLocalStorage) }
     val appUpdater by lazy {
         GitHubAppUpdateRepository(
             cacheDir = cacheDir,
@@ -128,5 +104,5 @@ class ClientApplication : Application() {
     }
     val appUpdateInstaller by lazy { AndroidAppUpdateInstaller(this) }
     val appLanguagePreferences by lazy { com.arcinks.flaretune.data.AndroidAppLanguagePreferences(this) }
-    val playbackRuntime by lazy { PlaybackRuntime(this, history, queueRepository, playEvents, offlineMedia = offlineMedia) }
+    val playbackRuntime by lazy { PlaybackRuntime(this, history, queueRepository, playEvents, lyricRequests = lyricRequestLane) }
 }

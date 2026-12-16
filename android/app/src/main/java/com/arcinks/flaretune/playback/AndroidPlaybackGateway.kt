@@ -18,12 +18,12 @@ import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.LyricsCoordinator
 import com.arcinks.flaretune.model.AvailabilityStatus
+import com.arcinks.flaretune.model.ListeningOrigin
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SongRelations
 import com.arcinks.flaretune.model.TrackAvailability
 import com.arcinks.flaretune.model.TrackCapabilities
 import com.arcinks.flaretune.model.relations
-import com.arcinks.flaretune.offline.OfflineMediaRepository
 import com.arcinks.flaretune.data.readSongRelations
 import com.arcinks.flaretune.data.putSongRelations
 import org.json.JSONObject
@@ -48,7 +48,6 @@ import kotlin.coroutines.resumeWithException
 
 class AndroidPlaybackGateway(private val context: Context, private val runtime: PlaybackRuntime) : PlaybackGateway {
     override val state = MutableStateFlow(PlaybackSnapshot())
-    override val speakerPlayback: SpeakerPlaybackController get() = runtime.speakerPlayback
     private val livePositionMs = MutableStateFlow(0L)
     override val positionMsFlow: StateFlow<Long> = livePositionMs
     override val sleepTimerFlow: StateFlow<SleepTimerState> get() = runtime.sleepTimer.state
@@ -148,48 +147,58 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
         livePositionMs.value = snapshot.positionMs
         playing.value = snapshot.playing
     }
-    override fun play(songs: List<Song>, index: Int) {
-        if (songs.isEmpty() || index !in songs.indices || speakerPlayback.state.value.locked) return
-        controller?.run { setMediaItems(songs.map { it.item() }, index, 0); prepare(); play() }
-    }
-    override fun play(songs: List<Song>, index: Int, shuffle: Boolean) {
-        if (songs.isEmpty() || index !in songs.indices || speakerPlayback.state.value.locked) return
-        controller?.run { shuffleModeEnabled = shuffle; setMediaItems(songs.map { it.item() }, index, 0); prepare(); play() }
+    override fun play(songs: List<Song>, index: Int) = startQueue(songs, index, null, null)
+    override fun play(songs: List<Song>, index: Int, shuffle: Boolean) = startQueue(songs, index, shuffle, null)
+    override fun playFromOrigin(songs: List<Song>, index: Int, shuffle: Boolean, origin: ListeningOrigin) =
+        startQueue(songs, index, shuffle, origin)
+
+    private fun startQueue(songs: List<Song>, index: Int, shuffle: Boolean?, origin: ListeningOrigin?) {
+        if (index !in songs.indices) return
+        val request = ListeningRequest(origin)
+        controller?.run {
+            if (shuffle != null) shuffleModeEnabled = shuffle
+            setMediaItems(songs.map { it.item().withListeningRequest(request) }, index, 0)
+            prepare()
+            play()
+        }
     }
     override fun playSingleAsNext(song: Song): Boolean {
-        if (!song.canPlay || speakerPlayback.state.value.locked) return false
+        if (!song.canPlay) return false
         val currentController = controller ?: return false
         val command = SessionCommand(PLAYBACK_PLAY_SINGLE_NEXT, Bundle.EMPTY)
         if (currentController.availableSessionCommands.contains(command)) {
             currentController.sendCustomCommand(command, song.toSingleNextBundle())
             return true
         }
-        return playSingleAsNext(currentController, song.item())
+        return playSingleAsNext(currentController, song.item().withListeningRequest(ListeningRequest()))
     }
     override fun enqueue(songs: List<Song>, next: Boolean) {
         controller?.let { enqueuePlayerSongs(it, songs.filter { song -> song.canPlay }.map { song -> song.item() }, next) }
     }
     override fun clearQueue() {
         runtime.sleepTimer.cancel()
+        val preservedShuffle = controller?.shuffleModeEnabled ?: state.value.shuffle
+        val preservedRepeatMode = controller?.repeatMode ?: state.value.repeatMode
         controller?.run { stop(); clearMediaItems() }
-        runtime.queueRepository?.save(PlaybackSnapshot())
+        runtime.queueRepository?.save(PlaybackSnapshot(shuffle = preservedShuffle, repeatMode = preservedRepeatMode))
         playing.value = false
         livePositionMs.value = 0L
         state.value = state.value.copy(current = null, queue = emptyList(), currentIndex = -1,
             previousQueueIndex = null, nextQueueIndex = null,
+            shuffle = preservedShuffle, repeatMode = preservedRepeatMode,
             playing = false, buffering = false, positionMs = 0, durationMs = 0, failed = false)
     }
     override fun togglePlay() {
         controller?.run {
             if (isPlaying || (playWhenReady && playbackState == Player.STATE_BUFFERING)) {
                 pause()
-            } else if (!speakerPlayback.state.value.locked) {
+            } else {
                 if (playbackState == Player.STATE_ENDED) seekToDefaultPosition()
                 play()
             }
         }
     }
-    override fun next() { controller?.run { if (hasNextMediaItem()) seekToNextMediaItem() } }
+    override fun next() { controller?.let(::nextTrack) }
     override fun previous() { controller?.let(::previousTrack) }
     override fun seekTo(positionMs: Long) {
         controller?.run {
@@ -209,7 +218,6 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
         }
     }
     override fun select(index: Int) {
-        if (speakerPlayback.state.value.locked) return
         controller?.run { if (index in 0 until mediaItemCount) { seekToDefaultPosition(index); play() } }
     }
     override fun removeQueueItem(index: Int) { controller?.let { removePlayerQueueItem(it, index) } }
@@ -240,7 +248,6 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
         }
     }
     override fun retry() {
-        if (speakerPlayback.state.value.locked) return
         controller?.run { prepare(); play() }
     }
     override fun stopAndClear() {
@@ -272,7 +279,6 @@ internal const val EXTRA_ORIGINAL_ARTIST = "original_artist"
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 internal fun Song.item(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(audioUrl)
-    .setCustomCacheKey(OfflineMediaRepository.playbackMediaKey(this))
     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
         .setArtworkUri(Uri.parse(coverUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_ALBUM_ARTWORK_URI))
         .setExtras(Bundle().apply {
@@ -280,6 +286,7 @@ internal fun Song.item(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(
             putString(EXTRA_ORIGINAL_ARTIST, artist)
             putString("audio_url", audioUrl); putDouble("duration_seconds", durationSeconds); putString("language", language)
             putString("song_relations_v1", JSONObject().putSongRelations(id, relations).toString())
+            cataloged?.let { putBoolean("cataloged", it) }
             putAudioFields(this@item)
         })
         .build()).build()
@@ -323,6 +330,7 @@ internal fun MediaItem.song(): Song {
         trackPeak = extras?.finiteDouble("track_peak"),
         trackNumber = extras?.getInt("track_number", -1)?.takeIf { it >= 0 },
         discNumber = extras?.getInt("disc_number", -1)?.takeIf { it >= 0 },
+        cataloged = if (extras?.containsKey("cataloged") == true) extras.getBoolean("cataloged") else null,
     )
 }
 

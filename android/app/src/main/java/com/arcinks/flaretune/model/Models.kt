@@ -56,9 +56,15 @@ data class Song(
     val trackPeak: Double? = null,
     val trackNumber: Int? = null,
     val discNumber: Int? = null,
+    val cataloged: Boolean? = null,
 ) {
     /** Membership metadata can exist even when a source is temporarily unavailable or disabled. */
     val canPlay: Boolean get() = availability.isAvailable && capabilities.stream && audioUrl.isNotBlank()
+
+    val isLocalCatalogTrack: Boolean get() = id.startsWith("trk_loc_")
+
+    /** Matches Web `canEditCatalogSong`: local tracks or cataloged YouTube tracks. */
+    val canAdminEditCatalog: Boolean get() = id.startsWith("trk_loc_") || (id.startsWith("trk_youtube_") && cataloged == true)
 }
 
 data class SongPage(
@@ -76,10 +82,61 @@ data class Account(
     val displayName: String,
     val avatarUrl: String? = null,
     val avatarRevision: Long = 0L,
+    val role: String = "member",
+) {
+    val isAdmin: Boolean get() = role == "admin"
+}
+
+data class CatalogArtistDetail(
+    val id: String,
+    val originalName: String,
+    val displayName: String,
+    val updatedAt: String,
+    val source: String? = null,
+)
+
+data class CatalogTrackDetail(
+    val id: String,
+    val title: String,
+    val artist: String = "",
+    val album: String = "",
+    val language: String? = null,
+    val updatedAt: String,
+    val source: String? = null,
+    val cataloged: Boolean = false,
+    val coverUrl: String? = null,
+    val customCover: Boolean = false,
+    val artists: List<SongArtist> = emptyList(),
+    val artistId: String? = null,
+    val albumId: String? = null,
+) {
+    val isLocal: Boolean get() = id.startsWith("trk_loc_")
+}
+
+data class CatalogTrackPatch(
+    val title: String? = null,
+    val artist: String? = null,
+    val artistIds: List<String>? = null,
+    val album: String? = null,
+    val albumId: String? = null,
+    val updateAlbumId: Boolean = false,
+    val language: String? = null,
+    val updateLanguage: Boolean = false,
+    val coverRef: String? = null,
+    val updateCoverRef: Boolean = false,
+    val expectedUpdatedAt: String,
+)
+
+data class CatalogEntityCandidate(
+    val id: String,
+    val name: String,
+    val subtitle: String? = null,
+    val source: String = "local",
 )
 data class AuthSession(val account: Account, val csrfToken: String, val mustChangePassword: Boolean)
 enum class ClientNotice {
-    INVALID_URL, NOT_READY, NETWORK, INVALID_LOGIN, SESSION_EXPIRED, PASSWORD_CHANGED, CURRENT_PASSWORD_INCORRECT,
+    INVALID_URL, NOT_READY, NETWORK, INVALID_LOGIN, SESSION_EXPIRED, ACCOUNT_DISABLED, ACCOUNT_DELETED,
+    PASSWORD_CHANGED, CURRENT_PASSWORD_INCORRECT,
     REQUEST_FAILED, RATE_LIMITED, INVALID_RESPONSE, STORAGE_FAILED, PAGE_LIMIT,
     PLAYBACK_FAILED, SOME_SOURCES_UNAVAILABLE, FORBIDDEN,
     PLAYLIST_LIMIT, PLAYLIST_SONG_LIMIT, EXTERNAL_TRACK_BATCH_LIMIT, IMAGE_UPLOAD_LIMIT, IMAGE_TOO_LARGE,

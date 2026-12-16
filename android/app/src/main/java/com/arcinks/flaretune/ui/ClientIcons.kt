@@ -243,9 +243,17 @@ object ClientIcons {
         curveTo(21.5f, 13f, 14.8f, 17.8f, 12f, 20.5f); close()
     }
     val Sort = lines("Sort") {
-        moveTo(4f, 6f); lineTo(20f, 6f)
-        moveTo(4f, 12f); lineTo(15f, 12f)
-        moveTo(4f, 18f); lineTo(10f, 18f)
+        // Matches Lucide ArrowUpDown (left arrow up, right arrow down) for Web/App parity.
+        moveTo(3f, 8f); lineTo(7f, 4f); lineTo(11f, 8f)
+        moveTo(7f, 4f); lineTo(7f, 20f)
+        moveTo(13f, 16f); lineTo(17f, 20f); lineTo(21f, 16f)
+        moveTo(17f, 20f); lineTo(17f, 4f)
+    }
+    val Filter = lines("Filter") {
+        // Matches Lucide ListFilter (3 centered tapering horizontal bars)
+        moveTo(3f, 6f); lineTo(21f, 6f)
+        moveTo(7f, 12f); lineTo(17f, 12f)
+        moveTo(10f, 18f); lineTo(14f, 18f)
     }
     val PlaylistAdd = lines("PlaylistAdd") {
         moveTo(3f, 6f); lineTo(16f, 6f)

@@ -615,6 +615,63 @@ class PlayerLyricsMotionTest {
         assertTrue("Downstream stagger must stay capped at 360ms", solved.last().delaySeconds <= 0.3601f)
         val limits = computeLyricsScrollLimits(solverItems, containerHeight = 600f, alignOffset = 3, lineSpacing = 20f)
         assertTrue("Can scroll up to first line (min <= 0) and down to last line (max >= 0)", limits.min < 0f && limits.max > 0f)
+
+        // Repeat-one wrap from end back to intro/start and large seek jumps must smoothly scroll (RETURN_SCROLL), never snap.
+        assertEquals(
+            LyricsMotionScene.INSTANT,
+            resolveLyricsMotionScene(
+                userScrolling = false,
+                exitingUserScroll = false,
+                containerChanged = false,
+                previousActiveIdx = Int.MIN_VALUE,
+                effectiveActiveIdx = 0,
+                hadIntro = false,
+            ),
+        )
+        assertEquals(
+            LyricsMotionScene.LINE_ADVANCE,
+            resolveLyricsMotionScene(
+                userScrolling = false,
+                exitingUserScroll = false,
+                containerChanged = false,
+                previousActiveIdx = 3,
+                effectiveActiveIdx = 4,
+                hadIntro = false,
+            ),
+        )
+        assertEquals(
+            LyricsMotionScene.RETURN_SCROLL,
+            resolveLyricsMotionScene(
+                userScrolling = false,
+                exitingUserScroll = false,
+                containerChanged = false,
+                previousActiveIdx = 30,
+                effectiveActiveIdx = -1,
+                hadIntro = false,
+            ),
+        )
+        assertEquals(
+            LyricsMotionScene.RETURN_SCROLL,
+            resolveLyricsMotionScene(
+                userScrolling = false,
+                exitingUserScroll = false,
+                containerChanged = false,
+                previousActiveIdx = 30,
+                effectiveActiveIdx = 0,
+                hadIntro = false,
+            ),
+        )
+        assertEquals(
+            LyricsMotionScene.RETURN_SCROLL,
+            resolveLyricsMotionScene(
+                userScrolling = false,
+                exitingUserScroll = false,
+                containerChanged = false,
+                previousActiveIdx = 2,
+                effectiveActiveIdx = 18,
+                hadIntro = false,
+            ),
+        )
     }
     @Test fun lineAdvanceStaysUncutAndSmoothMidFlightWithoutWindowClipping() {
         render()

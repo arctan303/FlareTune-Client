@@ -22,8 +22,7 @@ import com.arcinks.flaretune.data.DiagnosticResult
 import com.arcinks.flaretune.data.PLAYBACK_VERIFICATION_HEADER
 import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.offline.PendingPlaybackSourceException
-import com.arcinks.flaretune.offline.pendingPlaybackSongId
+import java.io.IOException
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -178,7 +177,7 @@ internal class PlaybackRecovery(
                         val index = player.currentMediaItemIndex
                         val position = player.currentPosition.coerceAtLeast(0L)
                         // An unresolved queue entry has never played. Adopt the resolved item's immutable version.
-                        player.replaceMediaItem(index, refreshed.item())
+                        player.replaceMediaItem(index, refreshed.item().withListeningRequest(failure.item.listeningRequest()))
                         player.seekTo(index, position)
                         attemptUid = player.windowUid()
                     } else {
@@ -316,6 +315,13 @@ internal class PlaybackRecovery(
         )
     }
 }
+
+internal fun Uri.pendingPlaybackSongId(): String? {
+    if (scheme != "flaretune" || encodedAuthority != "pending" || encodedQuery != null || encodedFragment != null) return null
+    return pathSegments.singleOrNull()?.takeIf { encodedPath == "/${Uri.encode(it)}" }
+}
+
+internal class PendingPlaybackSourceException : IOException("Playback source has not been resolved")
 
 internal fun Song.isPendingMedia(): Boolean = audioUrl.toUri().pendingPlaybackSongId() == id
 

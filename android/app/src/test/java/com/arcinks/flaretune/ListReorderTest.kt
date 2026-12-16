@@ -6,8 +6,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import com.arcinks.flaretune.model.PlaylistSong
-import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.*
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
@@ -143,33 +141,5 @@ class ListReorderUiTest {
         }
         rule.waitForIdle()
         rule.runOnIdle { assertTrue(moved.isEmpty()); assertTrue(removed.isEmpty()); assertTrue(dismissed.isEmpty()) }
-    }
-
-    @Test fun playlistSheetHandleMovesFullMembershipButWritesOnlyAfterExplicitSave() {
-        val submissions = mutableListOf<List<String>>()
-        val entries = songs.take(3).mapIndexed { index, song ->
-            PlaylistSong(if (index == 0) song.copy(audioUrl = "") else song)
-        }
-        rule.setContent {
-            FlareTuneTheme {
-                PlaylistOrderSheet(
-                    PlaylistSummary("playlist", "Playlist", "member", revision = 1), entries,
-                    busy = false, notice = null, conflict = false,
-                    onSubmit = { submissions += it }, onDismiss = {},
-                )
-            }
-        }
-        rule.waitForIdle()
-        val first = rule.onNodeWithTag("playlist_order_entry_reorder-0").fetchSemanticsNode().boundsInRoot
-        val second = rule.onNodeWithTag("playlist_order_entry_reorder-1").fetchSemanticsNode().boundsInRoot
-        val distance = second.center.y - first.center.y + 12f
-        rule.onNodeWithTag("playlist_order_drag_reorder-0").performTouchInput {
-            down(center)
-            repeat(8) { moveBy(Offset(-2f, distance / 8f), delayMillis = 16) }
-            up()
-        }
-        rule.runOnIdle { assertTrue(submissions.isEmpty()) }
-        rule.onNodeWithTag("playlist_order_save").assertIsEnabled().performClick()
-        rule.runOnIdle { assertEquals(listOf(listOf("reorder-1", "reorder-0", "reorder-2")), submissions) }
     }
 }

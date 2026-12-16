@@ -183,7 +183,6 @@ class ArtistBrowsePaginationTest {
         shadowOf(capabilities).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
         shadowOf(capabilities).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         radio.setNetworkCapabilities(requireNotNull(connectivity.activeNetwork), capabilities)
-        val repo = OfflineMediaRepository(context)
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
@@ -197,13 +196,12 @@ class ArtistBrowsePaginationTest {
             override suspend fun changePassword(current: String, replacement: String) = Unit
             override suspend fun logout() = Unit
         }
-        val model = ClientViewModel(connections, IdlePlayer, offlineMedia = repo)
+        val model = ClientViewModel(connections, IdlePlayer)
         try {
-            withTimeout(6_000) { model.state.first { it.playbackReady && it.offline.connected } }
+            withTimeout(6_000) { model.state.first { it.playbackReady } }
             block(model, main)
         } finally {
             model.viewModelScope.cancel()
-            repo.detach()
             network.retire()
             Dispatchers.resetMain()
             main.close()

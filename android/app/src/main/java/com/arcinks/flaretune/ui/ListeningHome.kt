@@ -106,6 +106,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -229,7 +230,8 @@ internal fun rememberHomeFeedUiState(state: ClientUiState): HomeFeedUiState {
     }
     // A successful refresh replaces the snapshot. Other reference data can enrich its artwork
     // without rebuilding its cards or taking the reader back to the first page.
-    val continueItems = remember(state.navigationIdentity, state.homeListeningSnapshotRevision, state.continueListeningSongs, state.artistLinks) {
+    val continueItems = remember(state.navigationIdentity, state.homeListeningSnapshotRevision,
+        state.continueListeningSongs, state.continueListeningArtists, state.continueListeningPlaylists) {
         buildContinueListeningCardItems(state)
     }
     val artistCovers = rememberArtistCoversById(state)
@@ -286,7 +288,7 @@ internal fun HomeScreen(
     loader: ImageLoader?,
     openFavoritesFallback: () -> Unit,
     openHistory: () -> Unit,
-    openQueue: () -> Unit,
+    openQueue: () -> Unit = {},
     openAllSongs: () -> Unit,
     topInset: Dp,
     bottomInset: Dp,
@@ -325,17 +327,17 @@ internal fun HomeScreen(
             resolveContinueListeningTileMetrics(continueShelfLayout.itemWidth).cornerRadius
         }
         val isCompactPhone = maxWidth < 600.dp
-        val cardWidth = ((maxWidth - 48.dp) / 2.15f).coerceIn(148.dp, 208.dp)
         val quickCardWidth = when {
-            maxWidth >= 840.dp -> ((maxWidth - 48.dp) * 0.34f).coerceIn(328.dp, 376.dp)
-            maxWidth >= 600.dp -> ((maxWidth - 44.dp) * 0.50f).coerceIn(300.dp, 360.dp)
+            maxWidth >= 840.dp -> ((maxWidth - 48.dp) * 0.34f).coerceIn(300.dp, 360.dp)
+            maxWidth >= 600.dp -> ((maxWidth - 44.dp) * 0.48f).coerceIn(280.dp, 340.dp)
             else -> (maxWidth - 32.dp).coerceAtLeast(292.dp)
         }
         val quickCardHeight = when {
-            maxWidth >= 840.dp -> (quickCardWidth * 0.58f).coerceIn(190.dp, 214.dp)
-            maxWidth >= 600.dp -> (quickCardWidth * 0.58f).coerceIn(174.dp, 208.dp)
-            else -> (quickCardWidth * 0.54f).coerceIn(176.dp, 204.dp)
+            maxWidth >= 840.dp -> 148.dp
+            maxWidth >= 600.dp -> 142.dp
+            else -> 146.dp
         }
+        val cardWidth = ((maxWidth - 48.dp) / 2.15f).coerceIn(148.dp, 208.dp)
         val favoritePlaylist = state.favoritePlaylist
         val toFavorites = remember(actions, favoritePlaylist, openFavoritesFallback) {
             {
@@ -447,7 +449,7 @@ internal fun HomeScreen(
                     .verticalScroll(scrollState)
                     .padding(bottom = bottomInset),
             ) {
-                ShellTopHeaderRow(topInset = topInset, modifier = Modifier.padding(bottom = 2.dp)) {
+                ShellTopHeaderRow(topInset = topInset, modifier = Modifier.padding(bottom = 6.dp)) {
                     AccountAvatar(state.account, actions)
                 }
 
@@ -465,14 +467,14 @@ internal fun HomeScreen(
                             FeaturedHeroCard(
                                 spec = spec,
                                 loader = loader,
-                                width = quickCardWidth,
+                                width = Dp.Unspecified,
                                 height = quickCardHeight,
                                 cornerSize = heroCorner,
                                 animateChanges = animatorsEnabled && revealFinished && artworkStage >= HOME_WALL_ART_STAGE,
                                 showDecorativeArtwork = artworkStage >= HOME_QUICK_ART_STAGE,
                                 showCoverWall = artworkStage >= HOME_WALL_ART_STAGE,
                                 photoWall = photoWall,
-                                modifier = Modifier.testTag(spec.tag),
+                                modifier = Modifier.fillMaxWidth().testTag(spec.tag),
                             )
                         }
                         HomeFeaturedPagerDots(
@@ -483,7 +485,7 @@ internal fun HomeScreen(
                     }
                 } else {
                     LazyRow(
-                        Modifier.fillMaxWidth().testTag("home_featured_cards"),
+                        modifier = Modifier.fillMaxWidth().testTag("home_featured_cards"),
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -1229,14 +1231,16 @@ private fun FeaturedHeroCard(
     photoWall: HomePhotoWallCache,
     modifier: Modifier = Modifier,
 ) {
-    val largeCard = width >= 272.dp
-    val innerPad = if (largeCard) 16.dp else 14.dp
-    val actionBtnSize = 48.dp
+    val compactHeight = height <= 160.dp
+    val largeCard = !compactHeight && (width == Dp.Unspecified || width >= 272.dp)
+    val innerPad = if (compactHeight) 14.dp else if (largeCard) 16.dp else 14.dp
+    val actionBtnSize = if (compactHeight) 42.dp else 48.dp
+    val stackScale = if (compactHeight) 0.78f else 1f
     val shape = RoundedCornerShape(cornerSize)
     val cardInteraction = remember { MutableInteractionSource() }
     Box(
         modifier
-            .width(width)
+            .then(if (width != Dp.Unspecified) Modifier.width(width) else Modifier)
             .height(height)
             .flarePressScale(pressedScale = 0.97f, interactionSource = cardInteraction)
             .clip(shape)
@@ -1305,7 +1309,12 @@ private fun FeaturedHeroCard(
                         showRearTiles = showDecorativeArtwork,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = 18.dp, end = 18.dp),
+                            .padding(top = if (compactHeight) 12.dp else 18.dp, end = if (compactHeight) 14.dp else 18.dp)
+                            .graphicsLayer {
+                                scaleX = stackScale
+                                scaleY = stackScale
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)
+                            },
                     )
                 } else if (hasArtworkStage && spec.coverUrls.isNotEmpty()) {
                     HeroCardFanoutArtworkStack(
@@ -1314,14 +1323,24 @@ private fun FeaturedHeroCard(
                         showRearTiles = showDecorativeArtwork,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = 16.dp, end = 16.dp),
+                            .padding(top = if (compactHeight) 12.dp else 16.dp, end = if (compactHeight) 14.dp else 16.dp)
+                            .graphicsLayer {
+                                scaleX = stackScale
+                                scaleY = stackScale
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)
+                            },
                     )
                 } else {
                     HeroCardEmptyEmblem(
                         icon = spec.icon,
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = 16.dp, end = 20.dp),
+                            .padding(top = if (compactHeight) 12.dp else 16.dp, end = if (compactHeight) 16.dp else 20.dp)
+                            .graphicsLayer {
+                                scaleX = stackScale
+                                scaleY = stackScale
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)
+                            },
                     )
                 }
             }
@@ -1444,8 +1463,8 @@ private fun HeroCardPhotoWallBackdrop(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val verified = LocalArtworkConnectionVerified.current
-    val loaded by produceState(cache.get(coverUrls, verified), coverUrls, cache, verified) {
+    val verified = true
+    val loaded by produceState(cache.get(coverUrls, verified), coverUrls, cache) {
         cache.get(coverUrls, verified)?.let {
             value = it
             return@produceState
@@ -1760,62 +1779,11 @@ internal sealed interface ContinueListeningCardItem {
 }
 
 private fun buildContinueListeningCardItems(state: ClientUiState): List<ContinueListeningCardItem> {
-    if (state.continueListeningSongs.isEmpty()) return emptyList()
-
     val songs = state.continueListeningSongs.mapIndexed { index, song ->
         ContinueListeningCardItem.SongCard(song, indexInContinue = index)
     }
-
-    val playlists = state.playlists
-        .filter { it.kind != "favorite" && it.songCount > 0 }
-        .sortedByDescending { it.updatedAt.coerceAtLeast(it.createdAt) }
-        .distinctBy { it.id }
-        .take(5)
-        .map { ContinueListeningCardItem.PlaylistCard(it) }
-
-    val relatedTracks = state.continueListeningSongs.asSequence() + state.playHistory.asSequence() +
-        state.favoriteSongs.asSequence() + state.playStats?.songs.orEmpty().asSequence().map { it.song }
-    val artistsById = state.artists.associateBy { it.id }
-    val coversByArtistId = buildMap<String, String> {
-        relatedTracks.forEach { song ->
-            val cover = song.coverUrl?.takeIf(String::isNotBlank) ?: return@forEach
-            song.artists.forEach { artist -> artist.id?.let { getOrPut(it) { cover } } }
-            song.artistId?.let { getOrPut(it) { cover } }
-        }
-    }
-    val artistGroups = mutableMapOf<String, Int>()
-    val artists = mutableListOf<ContinueListeningCardItem.ArtistCard>()
-    fun addArtistCandidate(artist: Artist) {
-        val id = artist.id?.takeIf { it.length <= 256 && validOpaqueEntityId(it) } ?: return
-        if (artist.name.isBlank()) return
-        val resolved = artistsById[id] ?: artist
-        val groupId = state.artistLinks[id] ?: id
-        val cover = resolved.preferredArtistCover() ?: artist.preferredArtistCover() ?: coversByArtistId[id]
-        val existingIndex = artistGroups[groupId]
-        if (existingIndex != null) {
-            val existing = artists[existingIndex].artist
-            if (existing.preferredArtistCover() == null && cover != null) {
-                artists[existingIndex] = ContinueListeningCardItem.ArtistCard(existing.copy(coverUrl = cover))
-            }
-            return
-        }
-        if (artists.size >= 4) return
-        artistGroups[groupId] = artists.size
-        artists += ContinueListeningCardItem.ArtistCard(resolved.copy(
-            coverUrl = cover,
-            source = resolved.source ?: artist.source,
-        ))
-    }
-
-    state.visitedArtists.forEach { entry -> addArtistCandidate(entry.toArtist().copy(source = entry.source)) }
-    state.recentSearches.filter { it.type == "artist" && it.id != it.name }.forEach { entity ->
-        addArtistCandidate(Artist(name = entity.name, id = entity.id, source = entity.relations.source))
-    }
-    relatedTracks.forEach { song ->
-        val primary = song.artists.firstOrNull { it.id != null && it.name.isNotBlank() }
-        addArtistCandidate(Artist(name = primary?.name ?: song.artist, id = primary?.id ?: song.artistId, source = song.source))
-    }
-    state.artists.forEach(::addArtistCandidate)
+    val playlists = state.continueListeningPlaylists.map { ContinueListeningCardItem.PlaylistCard(it) }
+    val artists = state.continueListeningArtists.map { ContinueListeningCardItem.ArtistCard(it) }
 
     val result = mutableListOf<ContinueListeningCardItem>()
     var songCursor = 0

@@ -46,7 +46,7 @@ data class SavedPlaybackQueue(
     val currentIndex: Int,
     val positionMs: Long = 0,
     val shuffle: Boolean = false,
-    val repeatMode: Int = 0,
+    val repeatMode: Int = 2,
 )
 
 interface PlaybackQueueStore {
@@ -272,6 +272,18 @@ class PlaybackQueueRepository(
             mutableLoaded.value = false
             mutableNotice.value = null
             enqueue(Command.Clear(generation, previous))
+        }
+    }
+
+    /** Clears persisted queue for one specific account without disturbing a different active account. */
+    fun clearAccount(target: HistoryIdentity) {
+        val normalized = runCatching { target.normalized() }.getOrNull() ?: return
+        synchronized(lock) {
+            if (identity == normalized) {
+                clear()
+            } else {
+                enqueue(Command.Clear(generation, normalized))
+            }
         }
     }
 

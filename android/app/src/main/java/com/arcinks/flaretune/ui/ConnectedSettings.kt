@@ -37,7 +37,6 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.InstanceAddress
-import com.arcinks.flaretune.model.SpeakerSettingsStatus
 import com.arcinks.flaretune.model.SiteSettingsStatus
 import kotlinx.coroutines.CancellationException
 
@@ -65,7 +64,7 @@ internal fun ChangeOwnPasswordDialog(state: ClientUiState, actions: ClientAction
     var submitted by remember { mutableStateOf(false) }
     var validationError by remember { mutableStateOf<Int?>(null) }
     val keyboard = LocalSoftwareKeyboardController.current
-    val editable = !state.busy && state.offline.connected
+    val editable = !state.busy
 
     FlareDialog(
         onDismissRequest = { if (!state.busy) onDismiss() },
@@ -145,177 +144,77 @@ internal fun ChangeOwnPasswordDialog(state: ClientUiState, actions: ClientAction
 }
 
 @Composable
-internal fun SpeakerConnectionSettings(state: ClientUiState, actions: ClientActions) {
-    val active = LocalSecondaryPageActive.current
-    val resumes = rememberSettingsResumeCount()
-    var status by remember(state.navigationIdentity) { mutableStateOf<SpeakerSettingsStatus?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var failed by remember { mutableStateOf(false) }
-    var reload by remember { mutableIntStateOf(0) }
-    var refreshDevices by remember { mutableStateOf(false) }
-    LaunchedEffect(active, state.navigationIdentity, state.offline.connected, resumes, reload) {
-        if (!active) return@LaunchedEffect
-        val refresh = refreshDevices
-        refreshDevices = false
-        if (!state.offline.connected) {
-            status = null
-            loading = false
-            failed = false
-            return@LaunchedEffect
-        }
-        loading = true
-        failed = false
-        connectedSettingResult {
-            if (refresh) actions.refreshSpeakerDevices() else actions.loadSpeakerSettings()
-        }.onSuccess { status = it }.onFailure { error ->
-            if ((error as? ApiFailure)?.code in setOf("SPEAKER_RECONNECT_REQUIRED", "XIAOMI_AUTH_EXPIRED")) {
-                status = SpeakerSettingsStatus(connected = false, needsReconnect = true, devices = emptyList())
-            } else {
-                failed = true
-                if (!refresh) status = null
-            }
-        }
-        loading = false
-    }
-    val current = status
-    val connectionLabel = when {
-        !state.offline.connected -> R.string.ft_settings_online_required
-        loading -> R.string.ft_settings_working
-        failed -> R.string.ft_notice_request_failed
-        current?.needsReconnect == true -> R.string.ft_settings_connection_expired
-        current?.connected == true -> R.string.ft_settings_connected
-        else -> R.string.ft_settings_disconnected
-    }
-    SettingsSectionCard(
-        title = stringResource(R.string.ft_settings_xiaomi_speaker),
-        tag = "ft_settings_section_connections",
-    ) {
-        if (current?.connected == true && !current.needsReconnect) {
-            if (current.devices.isEmpty()) {
-                SettingsInfoRow(
-                    icon = ClientIcons.VolumeHigh,
-                    title = stringResource(connectionLabel),
-                    subtitle = stringResource(R.string.ft_settings_no_speakers),
-                )
-            } else {
-                current.devices.forEachIndexed { index, device ->
-                    if (index > 0) SettingsDivider()
-                    val deviceTitle = device.name.ifBlank {
-                        device.hardware.ifBlank { stringResource(R.string.ft_settings_xiaomi_speaker) }
-                    }
-                    val deviceSubtitle = if (device.supported) {
-                        listOf(device.hardware.takeIf { it.isNotBlank() }, stringResource(R.string.ft_settings_connected))
-                            .filterNotNull()
-                            .joinToString(" · ")
-                    } else {
-                        stringResource(R.string.ft_settings_speaker_unsupported)
-                    }
-                    SettingsInfoRow(
-                        icon = ClientIcons.VolumeHigh,
-                        title = deviceTitle,
-                        subtitle = deviceSubtitle,
-                    )
-                }
-            }
-            SettingsDivider()
-            SettingsActionRow(
-                icon = ClientIcons.Refresh,
-                title = stringResource(R.string.ft_settings_refresh_speakers),
-                enabled = !loading && state.offline.connected,
-                tag = "settings_refresh_speakers",
-                onClick = { loading = true; refreshDevices = true; reload++ },
-            )
-        } else {
-            SettingsInfoRow(
-                icon = ClientIcons.VolumeHigh,
-                title = stringResource(connectionLabel),
-            )
-            if (failed) {
-                SettingsDivider()
-                SettingsActionRow(
-                    icon = ClientIcons.Refresh,
-                    title = stringResource(R.string.ft_retry),
-                    enabled = !loading && state.offline.connected,
-                    tag = "settings_retry_speakers",
-                    onClick = { loading = true; reload++ },
-                )
-            }
-        }
-        SettingsDivider()
-        SettingsWebRow(
-            state, "/settings/connections", R.string.ft_settings_open_connections_web, "settings_open_connections_web",
-        )
-        SpeakerOutputRecoveryRow(state, actions)
-    }
-}
-
-@Composable
 internal fun SiteOverviewSettings(state: ClientUiState, actions: ClientActions, onAccessDenied: () -> Unit) {
     val active = LocalSecondaryPageActive.current
     val resumes = rememberSettingsResumeCount()
     var status by remember(state.navigationIdentity) { mutableStateOf<SiteSettingsStatus?>(null) }
     var loading by remember { mutableStateOf(true) }
     var retry by remember { mutableIntStateOf(0) }
-    LaunchedEffect(active, state.navigationIdentity, state.offline.connected, resumes, retry) {
+    LaunchedEffect(active, state.navigationIdentity, resumes, retry) {
         if (!active) return@LaunchedEffect
         status = null
         loading = true
-        if (state.offline.connected) {
-            connectedSettingResult { actions.loadSiteSettings() }
-                .onSuccess { status = it }
-                .onFailure {
-                    if ((it as? ApiFailure)?.httpStatus in setOf(401, 403) || (it as? ApiFailure)?.code == "ACCOUNT_MISMATCH") {
-                        onAccessDenied()
-                    }
+        connectedSettingResult { actions.loadSiteSettings() }
+            .onSuccess { status = it }
+            .onFailure {
+                if ((it as? ApiFailure)?.httpStatus in setOf(401, 403) || (it as? ApiFailure)?.code == "ACCOUNT_MISMATCH") {
+                    onAccessDenied()
                 }
-        }
+            }
         loading = false
     }
     val current = status
     val host = state.instanceUrl
-    SettingsInfoRow(
-        icon = ClientIcons.Globe,
-        title = current?.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.ft_settings_current_instance),
-        subtitle = host,
-    )
-    if (current != null) {
-        val youtubeStatus = when {
-            !current.youtubeEnabled -> R.string.ft_settings_status_off
-            current.youtubeNeedsReconnect -> R.string.ft_settings_connection_expired
-            current.youtubeConnected -> R.string.ft_settings_connected
-            else -> R.string.ft_settings_disconnected
-        }
-        SettingsInfoRow(icon = ClientIcons.Search, title = "YouTube Music", subtitle = stringResource(youtubeStatus))
+    SettingsSectionCard(tag = "ft_settings_section_site") {
         SettingsInfoRow(
-            icon = ClientIcons.Lyrics,
-            title = stringResource(R.string.ft_settings_online_lyrics),
-            subtitle = stringResource(if (current.onlineLyricsEnabled) R.string.ft_settings_status_on else R.string.ft_settings_status_off),
+            icon = ClientIcons.Globe,
+            title = current?.name?.takeIf { it.isNotBlank() } ?: stringResource(R.string.ft_settings_current_instance),
+            subtitle = host,
         )
-        SettingsInfoRow(
-            icon = ClientIcons.Translate,
-            title = stringResource(R.string.ft_settings_automatic_translation),
-            subtitle = stringResource(if (current.automaticTranslationEnabled) R.string.ft_settings_status_on else R.string.ft_settings_status_off),
-        )
-    } else {
-        val statusText = when {
-            !state.offline.connected -> R.string.ft_settings_online_required
-            loading -> R.string.ft_settings_working
-            else -> R.string.ft_notice_request_failed
-        }
-        Text(stringResource(statusText), modifier = Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (!loading && state.offline.connected) {
-            SettingsActionRow(
-                icon = ClientIcons.Refresh,
-                title = stringResource(R.string.ft_retry),
-                tag = "settings_site_retry",
-                onClick = { loading = true; retry++ },
+        if (current != null) {
+            val youtubeStatus = when {
+                !current.youtubeEnabled -> R.string.ft_settings_status_off
+                current.youtubeNeedsReconnect -> R.string.ft_settings_connection_expired
+                current.youtubeConnected -> R.string.ft_settings_connected
+                else -> R.string.ft_settings_disconnected
+            }
+            SettingsDivider()
+            SettingsInfoRow(icon = ClientIcons.Search, title = "YouTube Music", subtitle = stringResource(youtubeStatus))
+            SettingsDivider()
+            SettingsInfoRow(
+                icon = ClientIcons.Lyrics,
+                title = stringResource(R.string.ft_settings_online_lyrics),
+                subtitle = stringResource(if (current.onlineLyricsEnabled) R.string.ft_settings_status_on else R.string.ft_settings_status_off),
             )
+            SettingsDivider()
+            SettingsInfoRow(
+                icon = ClientIcons.Translate,
+                title = stringResource(R.string.ft_settings_automatic_translation),
+                subtitle = stringResource(if (current.automaticTranslationEnabled) R.string.ft_settings_status_on else R.string.ft_settings_status_off),
+            )
+        } else {
+            val statusText = when {
+                loading -> R.string.ft_settings_working
+                else -> R.string.ft_notice_request_failed
+            }
+            SettingsDivider()
+            Text(stringResource(statusText), modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (!loading) {
+                SettingsActionRow(
+                    icon = ClientIcons.Refresh,
+                    title = stringResource(R.string.ft_retry),
+                    tag = "settings_site_retry",
+                    onClick = { loading = true; retry++ },
+                )
+            }
         }
+        SettingsDivider()
+        SettingsWebRow(state, "/settings/admin/catalog", R.string.ft_settings_open_sources_web, "settings_open_sources_web")
+        SettingsDivider()
+        SettingsWebRow(state, "/settings/features/services", R.string.ft_settings_open_lyrics_web, "settings_open_lyrics_web")
+        SettingsDivider()
+        SettingsWebRow(state, "/settings/admin/system", R.string.ft_settings_open_site_web, "settings_open_site_web")
     }
-    SettingsDivider()
-    SettingsWebRow(state, "/settings/features/sources", R.string.ft_settings_open_sources_web, "settings_open_sources_web")
-    SettingsWebRow(state, "/settings/features/lyrics", R.string.ft_settings_open_lyrics_web, "settings_open_lyrics_web")
-    SettingsWebRow(state, "/settings/admin/system", R.string.ft_settings_open_site_web, "settings_open_site_web")
 }
 
 @Composable
@@ -331,7 +230,8 @@ private fun SettingsWebRow(state: ClientUiState, path: String, label: Int, tag: 
     SettingsActionRow(
         icon = ClientIcons.Globe,
         title = stringResource(label),
-        enabled = url != null && state.offline.connected,
+        titleMaxLines = 2,
+        enabled = url != null,
         tag = tag,
         onClick = {
             if (url != null) failed = runCatching {
