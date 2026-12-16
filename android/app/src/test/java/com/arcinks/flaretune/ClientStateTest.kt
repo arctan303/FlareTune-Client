@@ -19,6 +19,45 @@ class ClientStateTest {
     private val song = Song("one", "First song", audioUrl = "https://music.example/media/one.mp3")
     private val auth = AuthSession(Account("account-one", "listener", "Listener"), "csrf", false)
 
+    @Test fun playbackEventsKeepCatalogEditsOnlyWhileTrackRemainsQueued() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val original = song.copy(artist = "Old", artistId = "old-id")
+        val api = object : FakeAccountApi(listOf(original)) {
+            override fun updateCatalogTrack(trackId: String, patch: CatalogTrackPatch) =
+                original.copy(title = "Edited", artist = "", artistId = null, audioUrl = "")
+        }
+        val player = FakePlayback()
+        val model = ClientViewModel(FakeConnections(active(api)), player, dispatcher)
+        try {
+            advanceUntilIdle()
+            val queue = listOf(original, song.copy(id = "two"))
+            player.play(queue, 0)
+            advanceUntilIdle()
+            model.saveCatalogTrack(original.id, CatalogTrackPatch(title = "Edited", artistIds = emptyList(), expectedUpdatedAt = "v1"))
+            assertEquals("", model.state.value.playback.current?.artist)
+            player.state.value = player.state.value.copy(playing = false)
+            advanceUntilIdle()
+            val paused = model.state.value.playback
+            assertEquals("", paused.current?.artist)
+            assertNull(paused.queue.first().artistId)
+            assertEquals("Edited", paused.queue.first().title)
+            assertEquals(original.audioUrl, paused.current?.audioUrl)
+            assertFalse(model.removeQueueItemIfUnchanged(0, queue))
+            assertFalse(model.moveQueueItemIfUnchanged(0, 1, paused.queue.reversed()))
+            assertTrue(model.moveQueueItemIfUnchanged(0, 1, paused.queue))
+            assertTrue(model.removeQueueItemIfUnchanged(0, paused.queue))
+            player.state.value = PlaybackSnapshot()
+            advanceUntilIdle()
+            player.play(listOf(original.copy(title = "Newer")), 0)
+            advanceUntilIdle()
+            assertEquals("Newer", model.state.value.playback.current?.title)
+        } finally {
+            model.viewModelScope.cancel()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test fun fullRefreshFromAnAlbumCoalescesAndKeepsDetailsAndPlaybackOnFailure() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)

@@ -188,6 +188,8 @@ class ClientViewModel(
     private var queueRestoreRevision = 0L
     private var queueNoticeJob: Job? = null
     private var queueRestoreNotice: ClientNotice? = null
+    // Media3 re-emits the original queue metadata on pause, seek and resume.
+    private val queuedEdits = mutableMapOf<Song, Song>()
     private var startupPreviewPlayback: PlaybackSnapshot? = null
     private var playOnRestoreComplete = false
     private var homeHydrationJob: Job? = null
@@ -360,6 +362,7 @@ class ClientViewModel(
         queueNoticeJob?.cancel()
         homeHydrationJob?.cancel()
         homeHydrationJob = null
+        queuedEdits.clear()
         startupPreviewPlayback = null
         playOnRestoreComplete = false
         mutationJob?.cancel()
@@ -944,8 +947,14 @@ class ClientViewModel(
     private fun effectivePlaybackSnapshot(live: PlaybackSnapshot): PlaybackSnapshot {
         if (live.current != null || live.queue.isNotEmpty()) {
             startupPreviewPlayback = null
-            return live
+            if (queuedEdits.isEmpty()) return live
+            val retained = live.queue.toMutableSet()
+            live.current?.let { retained.add(it) }
+            queuedEdits.keys.retainAll(retained)
+            return live.copy(current = live.current?.let { queuedEdits[it] ?: it },
+                queue = live.queue.map { queuedEdits[it] ?: it })
         }
+        queuedEdits.clear()
         val preview = startupPreviewPlayback
         return if (preview != null && mutable.value.queueRestoring) preview else live
     }
@@ -3454,7 +3463,7 @@ class ClientViewModel(
                     startupPreviewPlayback = null
                     val shouldAutoPlay = playOnRestoreComplete
                     playOnRestoreComplete = false
-                    mutable.value = mutable.value.copy(queueRestoring = false, playback = player.state.value)
+                    mutable.value = mutable.value.copy(queueRestoring = false, playback = effectivePlaybackSnapshot(player.state.value))
                     if (shouldAutoPlay && player.state.value.current != null && !player.state.value.playing) {
                         player.togglePlay()
                     }
@@ -3907,6 +3916,12 @@ class ClientViewModel(
             cataloged = updated.cataloged ?: cataloged,
         )
         val ui = mutable.value
+        val live = player.state.value
+        fun rememberEdit(original: Song) {
+            if (original.id == updated.id) queuedEdits[original] = (queuedEdits[original] ?: original).mergeEdited()
+        }
+        live.current?.let(::rememberEdit)
+        live.queue.forEach(::rememberEdit)
         val updatedPlayback = ui.playback.copy(
             current = ui.playback.current?.mergeEdited(),
             queue = ui.playback.queue.map { it.mergeEdited() },
@@ -5207,15 +5222,26 @@ class ClientViewModel(
         player.removeQueueItem(index)
     }
 
+    // Check the displayed snapshot first, then let the gateway compare the original items again.
+    private fun originalQueue(expected: List<Song>): List<Song>? {
+        if (queuedEdits.isEmpty()) return expected
+        val live = player.state.value.queue
+        return live.takeIf { live.size == expected.size && live.indices.all { i ->
+            (queuedEdits[live[i]] ?: live[i]) == expected[i]
+        } }
+    }
+
     override fun removeQueueItemIfUnchanged(index: Int, expectedQueue: List<Song>): Boolean {
-        if (current() == null || !player.removeQueueItemIfUnchanged(index, expectedQueue)) return false
+        val original = originalQueue(expectedQueue) ?: return false
+        if (current() == null || !player.removeQueueItemIfUnchanged(index, original)) return false
         beginPlaybackCommand()
         playJob?.cancel()
         return true
     }
 
     override fun moveQueueItemIfUnchanged(fromIndex: Int, toIndex: Int, expectedQueue: List<Song>): Boolean {
-        if (current() == null || !player.moveQueueItemIfUnchanged(fromIndex, toIndex, expectedQueue)) return false
+        val original = originalQueue(expectedQueue) ?: return false
+        if (current() == null || !player.moveQueueItemIfUnchanged(fromIndex, toIndex, original)) return false
         beginPlaybackCommand()
         playJob?.cancel()
         return true
