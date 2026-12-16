@@ -65,8 +65,6 @@ internal class LibraryRefresh {
         LibraryRefreshSection.CATALOG -> DiagnosticOperation.CATALOG
         LibraryRefreshSection.DETAIL -> DiagnosticOperation.DETAIL
         LibraryRefreshSection.LISTENING -> DiagnosticOperation.LISTENING
-        LibraryRefreshSection.OFFLINE_PLAYLISTS -> DiagnosticOperation.OFFLINE_PLAYLISTS
-        LibraryRefreshSection.OFFLINE_AUDIO -> DiagnosticOperation.OFFLINE_AUDIO
     }
 
     private class Work(val result: AtomicReference<DiagnosticResult> = AtomicReference(DiagnosticResult.OK))

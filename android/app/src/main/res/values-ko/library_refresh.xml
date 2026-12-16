@@ -10,6 +10,4 @@
     <string name="ft_library_refresh_catalog">음악 카탈로그</string>
     <string name="ft_library_refresh_detail">현재 상세 정보</string>
     <string name="ft_library_refresh_listening">청취 기록 및 통계</string>
-    <string name="ft_library_refresh_offline_playlists">오프라인 재생목록</string>
-    <string name="ft_library_refresh_audio_versions">다운로드한 음원 버전</string>
 </resources>

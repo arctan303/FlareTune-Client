@@ -26,7 +26,7 @@ data class PersonalLibrary(val revision: Long, val items: List<LibraryItem>) {
 
 internal fun Album.libraryRef() = LibraryItemRef(LibraryItemKind.ALBUM, id, source)
 
-internal fun Artist.libraryRef() = LibraryItemRef(LibraryItemKind.ARTIST, id ?: name, source)
+internal fun Artist.libraryRef() = LibraryItemRef(LibraryItemKind.ARTIST, canonicalArtistId ?: id ?: name, canonicalSource ?: source)
 data class PlaylistTarget(val playlistId: String, val expectedRevision: Long)
 data class PlaylistMutationResult(
     val playlist: PlaylistSummary,
@@ -67,7 +67,19 @@ data class Artist(
     val photoAttribution: ArtistPhotoAttribution? = null,
     val thumbnailUrl: String? = null,
     val canonicalArtistId: String? = null,
-)
+    val canonicalSource: String? = null,
+    val merged: Boolean = false,
+    val sources: List<String> = emptyList(),
+) {
+    val isMergedMultiSource: Boolean get() = merged || sources.distinct().size > 1
+}
+
+/** A legacy detail response echoes the requested ID, even when the visible artist has changed. */
+internal fun Artist.canonicalDisplay(aliases: List<Artist> = emptyList()): Artist {
+    val target = canonicalArtistId?.takeIf(::validOpaqueEntityId) ?: return this
+    val resolvedSource = canonicalSource ?: aliases.firstOrNull { it.id == target }?.source
+    return copy(id = target, source = resolvedSource ?: source)
+}
 
 private val localArtistPhotoIdPattern = Regex("art_loc_[A-Za-z0-9_-]{1,120}")
 private val youtubeArtistIdPattern = Regex("art_youtube_UC[A-Za-z0-9_-]{1,126}")
@@ -113,12 +125,19 @@ data class PlayStats(
     val summaryOnly: Boolean = false,
     val window: PlayStatsWindow? = null,
 )
-data class PlayEvent(val eventId: String, val songId: String, val playedAt: Long)
+data class PlayEvent(
+    val eventId: String,
+    val songId: String,
+    val playedAt: Long,
+    val mode: ListeningMode? = null,
+    val origin: ListeningOrigin? = null,
+)
 data class PlayEventReceipt(
     val recorded: Int,
     val acceptedEventIds: List<String>,
     val deferredEventIds: List<String> = emptyList(),
     val rejectedEventIds: List<String> = emptyList(),
+    val historyRevision: Long? = null,
 )
 
 data class UserImage(val id: String, val url: String, val width: Int, val height: Int, val byteSize: Int)

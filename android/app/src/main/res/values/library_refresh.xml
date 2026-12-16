@@ -10,6 +10,4 @@
     <string name="ft_library_refresh_catalog">Catalog</string>
     <string name="ft_library_refresh_detail">Current details</string>
     <string name="ft_library_refresh_listening">Listening activity</string>
-    <string name="ft_library_refresh_offline_playlists">Offline playlists</string>
-    <string name="ft_library_refresh_audio_versions">Downloaded audio versions</string>
 </resources>

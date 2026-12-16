@@ -1,8 +1,10 @@
 package com.arcinks.flaretune
 
 import com.arcinks.flaretune.data.*
-import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.model.SpotlightArtist
+import androidx.media3.common.Player
+import com.arcinks.flaretune.model.*
+import com.arcinks.flaretune.playback.ListeningRequest
+import com.arcinks.flaretune.playback.ListeningAttribution
 import com.arcinks.flaretune.playback.QualifiedListeningTracker
 import com.arcinks.flaretune.ui.PlaybackSnapshot
 import org.json.JSONObject
@@ -96,6 +98,51 @@ class ListeningHelpersTest {
         backend.values[key] = JSONObject(backend.values.getValue(key)).put("cookie", "PRIVATE_COOKIE_CANARY").toString()
         assertEquals(Failure.STORAGE, assertThrows(ApiFailure::class.java) { store.load(a) }.failure)
         assertTrue(store.load(b).terms.isEmpty())
+    }
+
+    @Test fun aSkippedFirstTrackLeavesTheManualCreditForTheNextQualifiedItemAndInsertsDoNotStealIt() {
+        val request = ListeningRequest(ListeningOrigin("playlist", "tiny"), "queue-action")
+        val insert = ListeningRequest(token = "explicit-insert")
+        val source = ListeningAttribution()
+        source.transition(Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) { setOf(request.token) }
+        source.transition(Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        assertEquals(ListeningMode.MANUAL, source.qualified(request))
+        source.transition(Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+        assertEquals(ListeningMode.REPEAT, source.qualified(request))
+        source.transition(Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+        assertNull(insert.origin)
+        assertEquals(ListeningMode.MANUAL, source.qualified(insert))
+        source.transition(Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        assertEquals(ListeningMode.AUTO, source.qualified(request))
+        assertEquals(ListeningMode.AUTO, source.qualified(null))
+        assertNull(Artist("Legacy", id = "legacy:id").listeningOrigin())
+        assertNull(Album("legacy", "Album", "Artist").listeningOrigin())
+    }
+
+    @Test fun aSingleQualifiedSongOnlyProducesItsRealCollectionAndRepeatDoesNotAddManualVisits() {
+        val owner = HistoryIdentity("https://music.example", "listener")
+        val song = Song("trk_one", "One", "Artist", "Album", audioUrl = "https://music.example/media/one")
+        val artist = Artist("Artist", id = "art_primary")
+        val album = Album("alb_one", "Album", "Artist")
+        val playlist = PlaylistSummary("tiny", "Small", "regular", songCount = 1)
+        val source = PlayingOrigin()
+        fun preview(origin: ListeningOrigin?, event: String, previous: AccountHistory = AccountHistory(1),
+            mode: ListeningMode = ListeningMode.MANUAL): AccountHistory {
+            source.capture(origin, artist, album, playlist)
+            return source.preview(previous, QualifiedPlay(owner, PlayEvent(event, song.id, 1000, mode, origin), song))
+        }
+        assertTrue(preview(null, "search").artists.isEmpty())
+        assertTrue(preview(null, "search").collections.isEmpty())
+        val singer = preview(artist.listeningOrigin(), "artist")
+        assertEquals(artist.id, singer.artists.single().item.id)
+        assertTrue(singer.collections.isEmpty())
+        assertEquals("album", preview(album.listeningOrigin(), "album").collections.single().item.kind)
+        val first = preview(playlist.listeningOrigin(), "playlist")
+        val repeat = preview(playlist.listeningOrigin(), "repeat", first, ListeningMode.REPEAT)
+        assertEquals(2L, repeat.collections.single().playCount)
+        assertEquals(1L, repeat.collections.single().manualCount)
+        assertTrue(repeat.artists.isEmpty())
+        assertEquals(repeat, preview(playlist.listeningOrigin(), "repeat", repeat, ListeningMode.REPEAT))
     }
 
     @Test fun qualifiedListeningNeedsThirtyRealSecondsAndOnlyOneEventPerIteration() {

@@ -3,7 +3,11 @@ package com.arcinks.flaretune
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.Failure
+import com.arcinks.flaretune.data.HistoryIdentity
+import com.arcinks.flaretune.data.LyricRequestLane
+import com.arcinks.flaretune.data.LyricsCache
 import com.arcinks.flaretune.data.LyricsCoordinator
+import com.arcinks.flaretune.data.isCacheableTerminalLyrics
 import com.arcinks.flaretune.model.LyricCandidate
 import com.arcinks.flaretune.model.LyricCandidatePreview
 import com.arcinks.flaretune.model.LyricDocument
@@ -12,7 +16,6 @@ import com.arcinks.flaretune.model.LyricTimeline
 import com.arcinks.flaretune.model.LyricTimelineSave
 import com.arcinks.flaretune.model.LyricWorkspace
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.offline.OfflineMediaRepository
 import com.arcinks.flaretune.ui.LyricCandidateSession
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -22,12 +25,13 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** Serializes published-lyric edits and keeps the confirmed recording's offline copy in sync. */
+/** Serializes published-lyric edits and keeps the local lyrics cache in sync. */
 internal class LyricWorkbenchActions(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher,
     private val lyrics: LyricsCoordinator,
-    private val offlineMedia: OfflineMediaRepository?,
+    private val lyricRequests: LyricRequestLane?,
+    private val lyricsCache: LyricsCache?,
     private val currentLyricConnection: (Song) -> ActiveConnection,
     private val generation: () -> Long,
     private val valid: (Long, ActiveConnection) -> Boolean,
@@ -148,8 +152,18 @@ internal class LyricWorkbenchActions(
 
     private suspend fun updateOfflineLyrics(connection: ActiveConnection, song: Song, document: LyricDocument): Boolean =
         try {
-            offlineMedia?.lyricRequests?.invalidateCalibratedSong(connection, song.id)
-            offlineMedia?.saveCalibratedLyrics(connection, song, document)
+            lyricRequests?.invalidateCalibratedSong(connection, song.id)
+            lyricsCache?.let { cache ->
+                withContext(ioDispatcher) {
+                    val identity = HistoryIdentity(connection.network.address.origin, connection.auth.account.id).normalized()
+                    if (document.isCacheableTerminalLyrics()) {
+                        val expectedEpoch = cache.epoch(identity)
+                        cache.putIfEpoch(identity, expectedEpoch, song.id, song.recordingVersion, document)
+                    } else {
+                        cache.remove(identity, song.id)
+                    }
+                }
+            }
             true
         } catch (cancelled: CancellationException) {
             throw cancelled

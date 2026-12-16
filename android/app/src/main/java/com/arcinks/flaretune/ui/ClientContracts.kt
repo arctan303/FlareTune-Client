@@ -18,12 +18,8 @@ import com.arcinks.flaretune.data.ListeningPreferenceChange
 import com.arcinks.flaretune.data.PlayedCollectionType
 import com.arcinks.flaretune.data.SearchEntity
 import com.arcinks.flaretune.data.SavedAccountSummary
-import com.arcinks.flaretune.offline.OfflineDownloadEstimate
-import com.arcinks.flaretune.offline.OfflineLibraryState
 import com.arcinks.flaretune.playback.AudioPlaybackSettings
 import com.arcinks.flaretune.playback.SleepTimerState
-import com.arcinks.flaretune.playback.SpeakerPlaybackController
-import com.arcinks.flaretune.playback.isPendingMedia
 import kotlinx.coroutines.flow.StateFlow
 
 enum class AppUpdateStatus {
@@ -74,7 +70,7 @@ data class PlaybackSnapshot(
     val positionMs: Long = 0,
     val durationMs: Long = 0,
     val shuffle: Boolean = false,
-    val repeatMode: Int = 0,
+    val repeatMode: Int = 2,
     val failed: Boolean = false,
     val previousQueueIndex: Int? = null,
     val nextQueueIndex: Int? = null,
@@ -85,6 +81,7 @@ data class ClientUiState(
     val instanceUrl: String = "",
     val username: String = "",
     val accountName: String = "",
+    val isAdmin: Boolean = false,
     val avatarUrl: String? = null,
     val avatarRevision: Long = 0L,
     val profileBusy: Boolean = false,
@@ -126,7 +123,6 @@ data class ClientUiState(
     val playlistsNotice: ClientNotice? = null,
     val selectedPlaylist: PlaylistSummary? = null,
     val playlistSongs: List<Song> = emptyList(),
-    val playlistFromCache: Boolean = false,
     val playlistLoading: Boolean = false,
     val playlistNotice: ClientNotice? = null,
     val favoriteSongs: List<Song> = emptyList(),
@@ -134,6 +130,7 @@ data class ClientUiState(
     val favoritesLoading: Boolean = false,
     val favoritesNotice: ClientNotice? = null,
     val playHistory: List<Song> = emptyList(),
+    val accountHistorySynced: Boolean = false,
     val historyNotice: ClientNotice? = null,
     val queueRestoring: Boolean = false,
     val queueNotice: ClientNotice? = null,
@@ -198,6 +195,8 @@ data class ClientUiState(
     val playlistSortMode: PlaylistSortMode = PlaylistSortMode.CUSTOM,
     val playlistSongSort: PlaylistSongSortMode = PlaylistSongSortMode.DEFAULT,
     val continueListeningSongs: List<Song> = emptyList(),
+    val continueListeningPlaylists: List<PlaylistSummary> = emptyList(),
+    val continueListeningArtists: List<Artist> = emptyList(),
     val homeRefreshing: Boolean = false,
     val homeRefreshNotice: ClientNotice? = null,
     val homeListeningSnapshotRevision: Long = 0,
@@ -220,22 +219,16 @@ data class ClientUiState(
     val googleNativeLoginEnabled: Boolean = false,
     val googleAuthLaunchUrl: String? = null,
     val appUpdate: AppUpdateState = AppUpdateState(),
-    val offline: OfflineLibraryState = OfflineLibraryState(),
     val audioSettings: AudioPlaybackSettings = AudioPlaybackSettings(),
     val listeningPreferences: ListeningPreferences = ListeningPreferences(),
     val listeningPreferencesBusy: Boolean = false,
     val listeningPreferencesLocal: Boolean = false,
     val listeningPreferencesNotice: ClientNotice? = null,
-    val downloadPrompt: DownloadPrompt? = null,
-    val offlineNotice: ClientNotice? = null,
     val audioSettingsNotice: ClientNotice? = null,
     val crashLogNotice: ClientNotice? = null,
     val crashLogAvailable: Boolean = false,
     val syncedQueueSourceLabel: String? = null,
-
-) {
-    internal val queueNeedsNetwork: Boolean get() = !offline.connected && playback.queue.any { it.isPendingMedia() }
-}
+)
 
 internal fun ClientNotice?.browseNotice(): ClientNotice? =
     takeUnless { it == ClientNotice.NETWORK || it == ClientNotice.NOT_READY }
@@ -256,7 +249,6 @@ enum class PlaybackFeedbackKind {
     FAVORITE_NEEDS_NETWORK,
     NETWORK_REQUIRED,
     QUEUE_RESTORE_UNAVAILABLE,
-    SPEAKER_OUTPUT_STOP_FIRST,
 }
 
 data class PlaybackFeedbackEvent(
@@ -265,23 +257,9 @@ data class PlaybackFeedbackEvent(
     val omittedCount: Int = 0,
 )
 
-enum class LibraryRefreshSection { LOCAL, PLAYLISTS, CATALOG, DETAIL, LISTENING, OFFLINE_PLAYLISTS, OFFLINE_AUDIO }
+enum class LibraryRefreshSection { LOCAL, PLAYLISTS, CATALOG, DETAIL, LISTENING }
 
 data class LibraryRefreshFeedback(val id: Long, val offline: Boolean, val failed: Set<LibraryRefreshSection>)
-
-sealed interface DownloadTarget {
-    data class Track(val song: Song) : DownloadTarget
-    data class Album(val album: com.arcinks.flaretune.model.Album) : DownloadTarget
-    data class Playlist(val playlist: PlaylistSummary) : DownloadTarget
-    data object Favorites : DownloadTarget
-}
-
-data class DownloadPrompt(
-    val id: Long,
-    val target: DownloadTarget,
-    val estimate: OfflineDownloadEstimate? = null,
-    val failed: Boolean = false,
-)
 
 data class VisitedArtist(
     val id: String? = null,
@@ -297,7 +275,7 @@ data class VisitedArtist(
             else "name:${source.trim().lowercase()}:${name.trim().lowercase()}"
         }
 
-    fun toArtist(): Artist = Artist(name = name, coverUrl = coverUrl, id = id)
+    fun toArtist(): Artist = Artist(name = name, coverUrl = coverUrl, id = id, source = source)
 }
 
 data class PlayedCollection(
@@ -341,14 +319,10 @@ interface ClientActions {
     fun changePassword(currentPassword: String, newPassword: String)
     suspend fun canManageSiteSettings(): Boolean = false
     suspend fun loadSiteSettings(): SiteSettingsStatus = throw ApiFailure(Failure.REQUEST)
-    suspend fun loadSpeakerSettings(): SpeakerSettingsStatus = throw ApiFailure(Failure.REQUEST)
-    suspend fun refreshSpeakerDevices(): SpeakerSettingsStatus = throw ApiFailure(Failure.REQUEST)
-    val speakerPlayback: SpeakerPlaybackController? get() = null
     fun beginAddAccount() {}
     fun cancelAddAccount() {}
     fun switchAccount(accountKey: String) {}
     fun removeSavedAccount(accountKey: String) {}
-    fun removeSavedAccount(accountKey: String, deleteDownloads: Boolean) = removeSavedAccount(accountKey)
     fun setSleepTimer(minutes: Int) {}
     fun setSleepTimerEndOfTrack() {}
     fun setSleepTimerFinishCurrentTrack(enabled: Boolean) {}
@@ -358,17 +332,6 @@ interface ClientActions {
     fun setAppLanguage(language: AppLanguage) {}
     fun setBluetoothLyricsMode(mode: BluetoothLyricsMode) {}
     fun clearImageCache() {}
-    fun requestDownload(target: DownloadTarget) {}
-    fun confirmDownload(requestId: Long, allowMobileOnce: Boolean) {}
-    fun dismissDownload(requestId: Long) {}
-    fun pauseDownload(songId: String) {}
-    fun retryDownload(songId: String, allowMobileOnce: Boolean = false) {}
-    fun cancelDownload(songId: String) {}
-    fun deleteDownload(songId: String) {}
-    fun retryOfflineLyrics() {}
-    fun setAudioCachePolicy(enabled: Boolean, limitBytes: Long) {}
-    fun clearAudioCache() {}
-    fun clearRetainedDownloads(storageKey: String) {}
     fun setAudioSettings(settings: AudioPlaybackSettings) {}
     fun setListeningPreference(change: ListeningPreferenceChange) {}
     fun exportCrashLogs() {}
@@ -404,7 +367,7 @@ interface ClientActions {
         shuffle: Boolean,
         repeatMode: Int,
         currentShuffle: Boolean = false,
-        currentRepeatMode: Int = 0,
+        currentRepeatMode: Int = 2,
     ) {
         if (currentShuffle != shuffle) toggleShuffle()
         var mode = currentRepeatMode.coerceIn(0, 2)
@@ -426,7 +389,6 @@ interface ClientActions {
     fun addPlaylistSongs(playlistIds: List<String>, songIds: List<String>) {}
     fun removePlaylistSongs(songIds: List<String>) {}
     fun removePlaylistSong(playlistId: String, songId: String) = removePlaylistSongs(listOf(songId))
-    fun replacePlaylistOrder(songIds: List<String>) {}
     fun movePlaylistShelf(fromIndex: Int, toIndex: Int) {}
     fun replacePlaylistShelfOrder(ids: List<String>) {}
     fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean) {}
@@ -436,12 +398,16 @@ interface ClientActions {
     fun selectPlaylistSongSort(mode: PlaylistSongSortMode) {}
     fun addFavorites(songs: List<Song>) {}
     fun playSongs(songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {}
+    fun playCollectionSongs(origin: ListeningOrigin?, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) =
+        playSongs(songs, startIndex, shuffle)
     fun playSingleAsNext(song: Song, fromSearch: Boolean = false) {}
     fun playFromDiscovery(song: Song, songs: List<Song>, fromSearch: Boolean = false) = playSingleAsNext(song, fromSearch)
     fun setSecondaryOverlayActive(active: Boolean) {}
     fun dismissPlaybackFeedback(eventId: Long) {}
     fun dismissLibraryRefreshFeedback(eventId: Long) {}
     fun playPlaylist(playlist: PlaylistSummary, shuffle: Boolean = false) {}
+    fun playPlaylistView(playlist: PlaylistSummary, songs: List<Song>, shuffle: Boolean = false) =
+        playPlaylistSongs(playlist.id, if (shuffle) songs.shuffled() else songs)
     fun enqueuePlaylist(playlist: PlaylistSummary) {}
     fun playPlaylistSong(playlistId: String, song: Song) = playSong(song)
     fun playPlaylistSongs(playlistId: String, songs: List<Song>, startIndex: Int = 0) = playSongs(songs, startIndex)
@@ -453,7 +419,8 @@ interface ClientActions {
     fun enqueue(songs: List<Song>) {}
     fun clearQueue() {}
     fun removeHistory(songId: String) {}
-    fun removeHistorySongs(songIds: List<String>) { songIds.distinct().forEach(::removeHistory) }
+    /** True only when a batch request has started. A skipped action must not await another edit's result. */
+    fun removeHistorySongs(songIds: List<String>): Boolean = false
     fun clearHistory() {}
     fun removeVisitedArtist(artistKey: String) {}
     fun clearVisitedArtists() {}
@@ -480,6 +447,17 @@ interface ClientActions {
     suspend fun previewArtistLink(artistId: String): List<Song> = emptyList()
     suspend fun saveArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex =
         error("Artist links unavailable")
+    suspend fun loadCatalogArtist(artistId: String): CatalogArtistDetail = error("Catalog admin unavailable")
+    suspend fun saveCatalogArtistDisplayName(artistId: String, displayName: String, expectedUpdatedAt: String): CatalogArtistDetail =
+        error("Catalog admin unavailable")
+    suspend fun loadCatalogTrack(trackId: String): CatalogTrackDetail = error("Catalog admin unavailable")
+    suspend fun saveCatalogTrack(trackId: String, patch: CatalogTrackPatch): Song = error("Catalog admin unavailable")
+    suspend fun searchLocalCatalogArtists(query: String): List<CatalogEntityCandidate> = emptyList()
+    suspend fun searchLocalCatalogAlbums(query: String): List<CatalogEntityCandidate> = emptyList()
+    suspend fun createLocalCatalogArtist(name: String): CatalogEntityCandidate = error("Catalog admin unavailable")
+    suspend fun createLocalCatalogAlbum(title: String, artistId: String? = null): CatalogEntityCandidate =
+        error("Catalog admin unavailable")
+    suspend fun uploadCatalogCover(bytes: ByteArray, mimeType: String): String = error("Catalog admin unavailable")
     fun closeArtist() {}
     fun loadMoreArtistSongs() {}
     fun refreshPlayStats() {}

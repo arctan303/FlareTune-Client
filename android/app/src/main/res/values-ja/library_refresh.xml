@@ -10,6 +10,4 @@
     <string name="ft_library_refresh_catalog">楽曲カタログ</string>
     <string name="ft_library_refresh_detail">表示中の詳細</string>
     <string name="ft_library_refresh_listening">再生履歴と統計</string>
-    <string name="ft_library_refresh_offline_playlists">オフラインのプレイリスト</string>
-    <string name="ft_library_refresh_audio_versions">ダウンロードした音源のバージョン</string>
 </resources>

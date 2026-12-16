@@ -26,6 +26,7 @@ data class SavedAccount(
     val avatarUrl: String? = null,
     val offlineDeviceToken: String? = null,
     val mustChangePassword: Boolean = false,
+    val role: String = "member",
 ) {
     companion object {
         fun key(origin: String, accountId: String): String = InstanceAddress.parse(origin).origin + "|" + accountId
@@ -112,7 +113,8 @@ class AndroidSessionStore private constructor(
                     row.optString("cookie").takeIf { it.isNotBlank() }, row.getLong("lastUsedAt"), row.getBoolean("needsReauth"),
                     row.optString("avatarUrl").takeIf { it.isNotBlank() },
                     row.optString("offlineDeviceToken").takeIf { it.isOfflineDeviceToken() },
-                    row.optBoolean("mustChangePassword"))
+                    row.optBoolean("mustChangePassword"),
+                    row.optString("role").takeIf { it.isNotBlank() } ?: "member")
             }
             require(stored.map { it.accountKey }.distinct().size == stored.size)
             val active = json.optString("activeAccountKey").takeIf { it.isNotEmpty() }
@@ -143,7 +145,8 @@ class AndroidSessionStore private constructor(
                     .put("cookie", account.cookie ?: "").put("lastUsedAt", account.lastUsedAt).put("needsReauth", account.needsReauth)
                     .put("avatarUrl", account.avatarUrl ?: "")
                     .put("offlineDeviceToken", account.offlineDeviceToken ?: "")
-                    .put("mustChangePassword", account.mustChangePassword))
+                    .put("mustChangePassword", account.mustChangePassword)
+                    .put("role", account.role))
             }
             val plain = JSONObject().put("version", 2).put("accounts", rows)
                 .put("activeAccountKey", snapshot.activeAccountKey ?: "").toString().toByteArray(Charsets.UTF_8)

@@ -94,41 +94,6 @@ class ListeningFeaturesUiTest {
         }
     }
 
-    @Test fun aVisibleCoverRetriesWhenTheAccountFinishesOnlineVerification() {
-        val coverUrl = "https://fixture.invalid/media/covers/reconnect.webp"
-        val appOnline = java.util.concurrent.atomic.AtomicBoolean(false)
-        val earlyRequest = java.util.concurrent.atomic.AtomicBoolean(false)
-        val retriedRequest = java.util.concurrent.atomic.AtomicBoolean(false)
-        val initial = fixture().let { state ->
-            state.copy(playlists = listOf(regular.copy(customCoverUrl = coverUrl)),
-                playlistShelf = null, offline = state.offline.copy(connected = false))
-        }
-        controller = FeatureActions(mutableStateOf(initial), songs, regular)
-        val resources = rule.activity.resources
-        val loader = coil.ImageLoader.Builder(rule.activity).components {
-            add(object : coil.intercept.Interceptor {
-                override suspend fun intercept(chain: coil.intercept.Interceptor.Chain): coil.request.ImageResult {
-                    if (chain.request.data == coverUrl) {
-                        if (appOnline.get()) retriedRequest.set(true) else earlyRequest.set(true)
-                    }
-                    if (!appOnline.get()) return coil.request.ErrorResult(null, chain.request, java.io.IOException("Not verified"))
-                    val image = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
-                    return coil.request.SuccessResult(android.graphics.drawable.BitmapDrawable(resources, image),
-                        chain.request, coil.decode.DataSource.MEMORY)
-                }
-            })
-        }.build()
-        rule.setContent { FlareTuneTheme { ClientApp(controller.state.value, controller, loader) } }
-        rule.waitUntil(5_000) { earlyRequest.get() }
-        rule.runOnIdle {
-            appOnline.set(true)
-            controller.state.value = initial.copy(offline = initial.offline.copy(connected = true))
-        }
-        rule.waitForIdle()
-        rule.onNodeWithTag("library_playlist_" + regular.id).assertIsDisplayed()
-        rule.waitUntil(5_000) { retriedRequest.get() }
-    }
-
     @Test fun createPlaylistSubmitsNameAndDescriptionAndClosesOnlyAfterAcknowledgement() {
         render()
         rule.onNodeWithTag("create_playlist").performClick()
@@ -325,26 +290,71 @@ class ListeningFeaturesUiTest {
         }
     }
 
-    @Test fun playlistOrderIncludesUnavailableMembershipAndCancelDoesNotWrite() {
-        render(fixture().copy(selectedPlaylist = regular, selectedPlaylistEntries = songs.mapIndexed { i, s -> PlaylistSong(s, i) }, playlistSongs = songs.filter { it.canPlay }))
-        rule.onNodeWithTag("playlist_more_commute").performClick()
-        rule.onNodeWithTag("playlist_menu_order").performClick()
-        rule.onNodeWithTag("playlist_order_down_first").performScrollTo().performClick()
-        rule.onNodeWithTag("playlist_order_save").performClick()
-        rule.runOnIdle { assertEquals(listOf("unavailable", "first", "last"), controller.order) }
-        rule.onNodeWithTag("playlist_more_commute").performClick()
-        rule.onNodeWithTag("playlist_menu_order").performClick()
-        rule.onNodeWithTag("playlist_order_down_unavailable").performScrollTo().performClick()
-        rule.onNodeWithTag("playlist_order_cancel").performClick()
-        rule.runOnIdle { assertEquals(1, controller.orderWrites) }
+    @Test fun favoriteDetailSearchRetainsUnavailableMembersAndNeverEnqueuesHiddenSongs() {
+        val entries = songs.mapIndexed { i, song -> PlaylistSong(song.copy(source = if (i == 2) "local" else "youtube"), i) }
+        render(fixture().copy(selectedPlaylist = favorites.copy(songCount = 3), selectedPlaylistEntries = entries,
+            playlistSongs = entries.map { it.song }.filter { it.canPlay }, favoriteSongIds = entries.map { it.song.id }.toSet()))
+        rule.onNodeWithTag("playlist_more_liked-real").performClick()
+        rule.onNodeWithTag("playlist_filter_button").performScrollTo().performClick()
+        rule.onNodeWithTag("playlist_source_youtube").performScrollTo().performClick()
+        rule.onNodeWithTag("playlist_search_toggle").performClick()
+        rule.onNodeWithTag("playlist_search").performTextReplacement("slow Blue")
+        rule.onNodeWithTag("playlist_detail_tracks").performScrollToNode(hasTestTag("playlist_song_unavailable"))
+        rule.onNodeWithTag("playlist_song_unavailable").assertIsDisplayed().assertIsNotEnabled()
+        rule.onNodeWithTag("playlist_song_last").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_more_liked-real").performClick()
+        rule.onNodeWithTag("playlist_menu_order").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_menu_edit").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_menu_sync").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_menu_enqueue").performScrollTo().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("first"), controller.enqueued)
+            assertEquals(setOf("first", "unavailable", "last"), controller.state.value.favoriteSongIds)
+            assertEquals(entries, controller.state.value.selectedPlaylistEntries)
+        }
     }
 
-    @Test fun playlistDetailMenuOpensOrderSheet() {
-        render(fixture().copy(selectedPlaylist = regular, selectedPlaylistEntries = songs.mapIndexed { i, s -> PlaylistSong(s, i) }, playlistSongs = songs.filter { it.canPlay }))
+    @Test
+    @Config(qualifiers = "zh-rCN-w900dp-h700dp-night-mdpi")
+    fun playlistSearchKeepsFiltersAvailableInSplitPaneAfterNoMatch() {
+        render(fixture().copy(selectedPlaylist = regular, selectedPlaylistEntries = songs.mapIndexed { i, s -> PlaylistSong(s, i) },
+            playlistSongs = songs.filter { it.canPlay }))
+        rule.onNodeWithTag("playlist_search_toggle").performClick()
+        rule.onNodeWithTag("playlist_search").assertIsDisplayed().performTextReplacement("no match")
+        rule.onNodeWithTag("playlist_play").assertIsNotEnabled()
+        rule.onNodeWithTag("playlist_shuffle").assertIsNotEnabled()
+        rule.onNodeWithTag("playlist_search_clear").assertHeightIsAtLeast(48.dp).performClick()
+        rule.onNodeWithTag("playlist_play").assertIsEnabled()
+        rule.onNodeWithTag("playlist_song_first").assertIsDisplayed()
         rule.onNodeWithTag("playlist_more_commute").performClick()
-        rule.onNodeWithTag("playlist_menu_order").performScrollTo().performClick()
-        rule.onNodeWithTag("playlist_order_dialog").assertExists()
-        rule.onNodeWithTag("playlist_order_save").assertIsNotEnabled()
+        rule.onNodeWithTag("playlist_menu_order").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_menu_sync").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_menu_edit").performScrollTo().assertExists()
+        screenshot("playlist-actions-wide-zh")
+    }
+
+    @Test fun siteManagementShowsTheLibrarySourceActionAtDoubleTextSize() {
+        val state = fixture().copy(navigationIdentity = "admin")
+        val delegate = FeatureActions(mutableStateOf(state), songs, regular)
+        val actions = object : ClientActions by delegate {
+            override suspend fun canManageSiteSettings() = true
+            override suspend fun loadSiteSettings() = SiteSettingsStatus("Listening Room", true, true, false, true, false)
+        }
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                FlareTuneTheme { SettingsScreen(state, actions, 0.dp, 0.dp, onBack = {}, onOpenSleepTimer = {}) }
+            }
+        }
+        rule.onNodeWithTag("settings_category_site").performScrollTo().performClick()
+        rule.onNodeWithTag("settings_open_sources_web").performScrollTo().assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        rule.onNodeWithText(rule.activity.getString(R.string.ft_settings_open_sources_web), useUnmergedTree = true)
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { action ->
+                assertTrue(action(layouts))
+            }
+        assertEquals(2f, layouts.single().layoutInput.density.fontScale, .001f)
+        assertFalse(layouts.single().hasVisualOverflow)
+        screenshot("library-source-settings-390-200pct")
     }
 
     @Test fun songActionFeedbackToastAppearsOnPlayNext() {
@@ -479,7 +489,7 @@ class ListeningFeaturesUiTest {
         )
         render(fixture().copy(personalLibrary = PersonalLibrary(8, items)))
         rule.onNodeWithTag("library_item_${artistRef.key}").assertExists()
-        rule.onNodeWithTag("library_downloads").assertExists()
+        rule.onNodeWithTag("library_downloads").assertDoesNotExist()
         rule.onNodeWithTag("create_playlist").assertExists()
         screenshot("mixed-library-items")
         rule.onNodeWithTag("library_header_pills").performScrollToNode(hasTestTag("library_filter_playlist"))
@@ -572,7 +582,7 @@ class ListeningFeaturesUiTest {
 
         openMerge()
         rule.onNodeWithTag("artist_merge_linked_${remote.id}").assertExists()
-        rule.onNodeWithTag("artist_merge_candidate_${sameSource.id}").assertDoesNotExist()
+        rule.onNodeWithTag("artist_merge_candidate_${sameSource.id}").performScrollTo().assertExists()
         rule.onNodeWithTag("artist_merge_candidate_${thirdSource.id}").performScrollTo().assertExists()
         rule.onNodeWithText("Future Provider").assertExists()
         rule.onNodeWithText("Undo merge").performClick()
@@ -603,6 +613,28 @@ class ListeningFeaturesUiTest {
         rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
         rule.onNodeWithTag("artist_detail").assertDoesNotExist()
         rule.onNodeWithTag("mini_player").assertExists()
+    }
+
+    @Test fun accountHistoryNamesTheAffectedDevicesAndReportsSuccessOnlyAfterTheDeleteIsAcknowledged() {
+        val artist = VisitedArtist(id = "art-1", name = "The Slow Hours", source = "local", visitedAtMs = 500L)
+        render(fixture(MainDestination.HOME).copy(accountHistorySynced = true, visitedArtists = listOf(artist)))
+        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
+        rule.onNodeWithTag("home_history").performClick()
+        rule.onNodeWithTag("history_clear").performClick()
+        rule.onNodeWithText(rule.activity.getString(R.string.ft_listening_clear_account_history_message)).assertIsDisplayed()
+        rule.onNodeWithText(rule.activity.getString(R.string.ft_listening_clear_history_message)).assertDoesNotExist()
+        rule.onNodeWithText(rule.activity.getString(R.string.ft_library_cancel)).performClick()
+
+        rule.onNodeWithTag("history_tab_artists").performClick()
+        rule.onNodeWithTag("history_remove_artist_id:art-1").performClick()
+        rule.onNodeWithTag("action_feedback_toast").assertDoesNotExist()
+        rule.runOnIdle { controller.state.value = controller.state.value.copy(libraryMutationConflict = true) }
+        rule.waitForIdle()
+        rule.runOnIdle { controller.state.value = controller.state.value.copy(libraryMutationVersion = 1, libraryMutationConflict = false) }
+        rule.onNodeWithTag("action_feedback_toast").assertDoesNotExist()
+        rule.onNodeWithTag("history_remove_artist_id:art-1").performClick()
+        rule.runOnIdle { controller.state.value = controller.state.value.copy(libraryMutationVersion = 2, visitedArtists = emptyList()) }
+        rule.onNodeWithTag("action_feedback_toast").assertExists()
     }
 
     @Test fun historyHasIndependentRemoveAndClearActions() {
@@ -676,6 +708,41 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("nav_home").assertIsDisplayed()
     }
 
+    @Test fun historyBatchNeverTreatsAnUnrelatedEditAsSuccessAfterConflict() {
+        val initial = fixture(MainDestination.HOME).copy(accountHistorySynced = true)
+        render(initial)
+        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
+        rule.onNodeWithTag("home_history").performClick()
+        rule.onNodeWithTag("history_multiselect").performClick()
+        rule.onNodeWithTag("history_multiselect_select_all").performClick()
+        val remove = rule.onNodeWithTag("batch_action_remove")
+        remove.assertIsEnabled()
+        fun update(change: (ClientUiState) -> ClientUiState) {
+            rule.runOnIdle { controller.state.value = change(controller.state.value) }
+            rule.waitForIdle()
+        }
+        fun unrelatedSuccess() {
+            update { it.copy(libraryMutationVersion = it.libraryMutationVersion + 1, libraryMutationBusy = false,
+                libraryMutationConflict = false) }
+            rule.onNodeWithTag("history_multiselect_bar").assertIsDisplayed()
+            rule.onNodeWithTag("action_feedback_toast").assertDoesNotExist()
+            remove.assertIsEnabled()
+        }
+        unrelatedSuccess()
+        rule.runOnIdle { assertNull(controller.removedHistoryBatch); controller.acceptHistoryBatch = false }
+        remove.performClick()
+        unrelatedSuccess()
+        rule.runOnIdle { controller.acceptHistoryBatch = true; controller.holdHistoryBatch = true }
+        remove.performClick()
+        remove.assertIsNotEnabled()
+        update { it.copy(libraryMutationConflict = true, libraryMutationBusy = false) }
+        unrelatedSuccess()
+        rule.runOnIdle { controller.holdHistoryBatch = false }
+        remove.performClick()
+        rule.onNodeWithTag("history_multiselect_bar").assertDoesNotExist()
+        rule.runOnIdle { assertTrue(controller.state.value.playHistory.isEmpty()) }
+    }
+
     @Test fun metadataOnlyHistoryRemainsClickableForFreshResolution() {
         render(fixture(MainDestination.HOME).copy(playHistory = listOf(songs[1])))
         rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
@@ -693,6 +760,8 @@ class ListeningFeaturesUiTest {
             continueListeningSongs = listOf(songs.first()),
         ))
         rule.onNodeWithTag("home_continue_song_first").performScrollTo()
+        rule.onNodeWithTag("home_continue_playlist_commute").assertDoesNotExist()
+        rule.onNodeWithTag("home_continue_artist_art_local_slow_hours").assertDoesNotExist()
         rule.onNodeWithTag("home_continue_song_queued-0").assertDoesNotExist()
         rule.onNodeWithTag("home_continue_song_queued-1").assertDoesNotExist()
         rule.onNodeWithTag("home_continue_song_first").performClick()
@@ -817,16 +886,13 @@ class ListeningFeaturesUiTest {
             ),
         )
         val favBounds = rule.onNodeWithTag("home_favorites").fetchSemanticsNode().boundsInRoot
-        val queueBounds = rule.onNodeWithTag("home_queue_card").fetchSemanticsNode().boundsInRoot
         val historyBounds = rule.onNodeWithTag("home_history").fetchSemanticsNode().boundsInRoot
+        val statsBounds = rule.onNodeWithTag("home_stats_card").fetchSemanticsNode().boundsInRoot
         val dockBounds = rule.onNodeWithTag("dock_wide").fetchSemanticsNode().boundsInRoot
         val navHomeBounds = rule.onNodeWithTag("nav_home").fetchSemanticsNode().boundsInRoot
         val navLibBounds = rule.onNodeWithTag("nav_library").fetchSemanticsNode().boundsInRoot
         val miniBounds = rule.onNodeWithTag("mini_player").fetchSemanticsNode().boundsInRoot
-        rule.onAllNodes(
-            hasText(rule.activity.getString(R.string.ft_queue)) and hasAnyAncestor(hasTestTag("home_queue_card")),
-            useUnmergedTree = true,
-        ).assertCountEquals(1)
+        rule.onNodeWithTag("home_queue_card").assertExists()
         rule.onAllNodes(
             hasText(rule.activity.getString(R.string.ft_drawer_recent_plays)) and hasAnyAncestor(hasTestTag("home_history")),
             useUnmergedTree = true,
@@ -850,8 +916,8 @@ class ListeningFeaturesUiTest {
         val col2Row0 = rule.onNodeWithTag("home_song_song-4").fetchSemanticsNode().boundsInRoot
         val col3Row0 = rule.onNodeWithTag("home_song_song-8").fetchSemanticsNode().boundsInRoot
         val density = rule.density.density
-        assertTrue("Featured card order should place Queue after Favorites", favBounds.right < queueBounds.left && queueBounds.right < historyBounds.left)
-        assertTrue("Wide hero card should be enlarged (>=320dp wide, >=190dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp", favBounds.width / density >= 320f && favBounds.height / density >= 190f)
+        assertTrue("Shortcut row order should place History and Stats after Favorites", favBounds.right < historyBounds.left && historyBounds.right < statsBounds.left)
+        assertTrue("Wide hero card should be full-bleed (>=280dp wide, >=140dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp", favBounds.width / density >= 280f && favBounds.height / density >= 140f)
         assertTrue("Continue listening card should be 1:1 square tile (>=140dp wide on 1280dp), got ${continueCardBounds.width / density}x${continueCardBounds.height / density}dp", continueCardBounds.width / density >= 140f && kotlin.math.abs(continueCardBounds.width - continueCardBounds.height) / density <= 2f)
         assertTrue("Wide dock should be enlarged (~78dp tall, >=880dp wide on 1280dp), got ${dockBounds.width / density}x${dockBounds.height / density}dp", dockBounds.height / density >= 76f && dockBounds.width / density >= 880f)
         val navWidth = navLibBounds.right - navHomeBounds.left
@@ -892,6 +958,8 @@ class ListeningFeaturesUiTest {
         render(
             fixture(MainDestination.HOME).copy(
                 continueListeningSongs = songs.filter { it.canPlay },
+                continueListeningPlaylists = listOf(regular),
+                continueListeningArtists = listOf(Artist("Slow Hours", id = "art_local_slow_hours", source = "local")),
                 discoverySongs = songs.filter { it.canPlay },
             ),
         )
@@ -899,12 +967,12 @@ class ListeningFeaturesUiTest {
         val density = rule.density.density
         val favBounds = rule.onNodeWithTag("home_favorites").fetchSemanticsNode().boundsInRoot
         assertTrue(
-            "Phone hero card should be enlarged (>=290dp wide, >=170dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp",
-            favBounds.width / density >= 290f && favBounds.height / density >= 170f,
+            "Phone hero card should be full-bleed (>=290dp wide, >=140dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp",
+            favBounds.width / density >= 290f && favBounds.height / density >= 140f,
         )
         rule.onNodeWithTag("home_featured_dots").assertIsDisplayed()
         rule.onNodeWithTag("home_featured_dot_0").assertIsDisplayed()
-        rule.onNodeWithTag("home_featured_dot_3").assertIsDisplayed()
+        rule.onNodeWithTag("home_featured_dot_2").assertIsDisplayed()
 
         rule.onNodeWithTag("home_continue_shelf").assertExists()
         rule.onNodeWithTag("home_continue_song_first").assertExists()
@@ -933,6 +1001,8 @@ class ListeningFeaturesUiTest {
         val track = songs.first().copy(source = "youtube", artistId = externalArtistId, albumId = externalAlbumId)
         render(fixture(MainDestination.HOME).copy(
             continueListeningSongs = listOf(track),
+            continueListeningPlaylists = listOf(regular),
+            continueListeningArtists = listOf(Artist(track.artist, id = externalArtistId, source = "youtube")),
             recentSearches = listOf(SearchEntity.fromArtist(track.artist)),
         ))
 
@@ -980,6 +1050,7 @@ class ListeningFeaturesUiTest {
         val portraitRequested = java.util.concurrent.atomic.AtomicBoolean(false)
         val track = songs.first().copy(source = "youtube", artistId = artistId, coverUrl = null)
         val initial = fixture(MainDestination.HOME).copy(continueListeningSongs = listOf(track),
+            continueListeningArtists = listOf(Artist(track.artist, id = artistId, source = "youtube")),
             visitedArtists = listOf(VisitedArtist(artistId, track.artist, "youtube", 10)))
         render(initial, observeArtwork = { if (it == portrait) portraitRequested.set(true) })
         val artistTag = "home_continue_artist_$artistId"
@@ -1015,7 +1086,7 @@ class ListeningFeaturesUiTest {
     @Test @Config(qualifiers = "zh-rCN-w360dp-h740dp-night-mdpi")
     fun renderLargeTextPlaylistAndAccessibleControls() {
         render(fixture().copy(selectedPlaylist = regular, selectedPlaylistEntries = songs.map { PlaylistSong(it) }, playlistSongs = songs.filter { it.canPlay }), largeText = true)
-        rule.onNodeWithTag("playlist_sort_button").assertIsDisplayed()
+        rule.onNodeWithTag("playlist_search_toggle").assertIsDisplayed()
         rule.onNodeWithTag("playlist_play").performScrollTo().assertIsDisplayed()
         screenshot("listening-playlist-large")
     }
@@ -1428,8 +1499,6 @@ private class FeatureActions(
     var created: Triple<String,String,List<String>>? = null
     var favoriteId: String? = null
     var added: Pair<List<String>,List<String>>? = null
-    var order: List<String>? = null
-    var orderWrites = 0
     var deleted: String? = null
     var shelf: List<String>? = null
     var mixedOrder: Pair<List<LibraryItemRef>, Long>? = null
@@ -1536,7 +1605,6 @@ private class FeatureActions(
         success { current -> current.copy(selectedPlaylistEntries = current.selectedPlaylistEntries.filterNot { it.song.id in songIds }) }
     }
     override fun addPlaylistSongs(playlistIds:List<String>,songIds:List<String>) { added=playlistIds to songIds; success() }
-    override fun replacePlaylistOrder(songIds:List<String>) { order=songIds; orderWrites++; success { it.copy(selectedPlaylistEntries=songIds.map { id->PlaylistSong(songs.first { it.id==id }) }) } }
     override fun deletePlaylist(playlist:PlaylistSummary) { deleted=playlist.id; success { it.copy(playlists=it.playlists.filterNot { row->row.id==playlist.id },selectedPlaylist=null,selectedPlaylistEntries=emptyList()) } }
     override fun replacePlaylistShelfOrder(ids:List<String>) { shelf=ids; success() }
     override fun replacePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long) {
@@ -1569,7 +1637,17 @@ private class FeatureActions(
     override fun searchAlbums(query:String) { albumQuery=query }
     override fun enqueue(songs:List<Song>) { enqueued=songs.map { it.id } }
     override fun removeHistory(songId:String) { removedHistory=songId; success { it.copy(playHistory=it.playHistory.filterNot { row->row.id==songId }) } }
-    override fun removeHistorySongs(songIds:List<String>) { removedHistoryBatch=songIds; val drop=songIds.toSet(); success { it.copy(playHistory=it.playHistory.filterNot { row->row.id in drop }) } }
+    var acceptHistoryBatch = true
+    var holdHistoryBatch = false
+    override fun removeHistorySongs(songIds: List<String>): Boolean {
+        if (!acceptHistoryBatch) return false
+        removedHistoryBatch = songIds
+        if (holdHistoryBatch) state.value = state.value.copy(libraryMutationBusy = true) else {
+            val drop = songIds.toSet()
+            success { it.copy(playHistory = it.playHistory.filterNot { row -> row.id in drop }) }
+        }
+        return true
+    }
     override fun clearVisitedArtists() { clearedVisitedArtistsCount++; state.value=state.value.copy(visitedArtists=emptyList()) }
     override fun clearPlayedCollections() { clearedPlayedCollectionsCount++; state.value=state.value.copy(playedCollections=emptyList()) }
     override fun clearQueueSnapshots() { clearedQueueSnapshotsCount++; state.value=state.value.copy(queueSnapshots=emptyList()) }

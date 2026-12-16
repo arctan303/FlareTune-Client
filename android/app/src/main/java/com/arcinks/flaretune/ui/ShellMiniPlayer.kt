@@ -12,6 +12,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,8 +34,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -42,28 +45,38 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import coil.ImageLoader
 import com.arcinks.flaretune.R
+import com.arcinks.flaretune.model.LyricInterlude
 import com.arcinks.flaretune.model.LyricLine
 import com.arcinks.flaretune.model.LyricState
 import com.arcinks.flaretune.model.LyricStatus
@@ -75,13 +88,226 @@ import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
 import kotlin.math.hypot
 
+private const val MINI_LYRIC_MIN_WINDOW_MS = 600L
+private const val MINI_LYRIC_LONG_GAP_THRESHOLD_SEC = 12.0
+private const val MINI_LYRIC_MIN_ESTIMATED_SEC = 2.5
+private const val MINI_LYRIC_MAX_ESTIMATED_SEC = 10.0
+private const val MINI_LYRIC_CHAR_RATE_SEC = 0.28
+private const val MINI_LYRIC_BASE_HOLD_SEC = 1.5
+private const val SINGLE_PASS_LEAD_IN_FRACTION = 0.08f
+private const val SINGLE_PASS_TAIL_HOLD_FRACTION = 0.92f
+
+internal enum class MiniPlayerPrimaryMode {
+    WORD_LYRIC,
+    LINE_LYRIC,
+    METADATA,
+}
+
+internal enum class MiniPlayerSecondaryMode {
+    TRANSLATION,
+    NEXT_LYRIC,
+    METADATA,
+}
+
+internal data class MiniPlayerLineWindow(
+    val startMs: Long,
+    val endMs: Long,
+) {
+    val durationMs: Long get() = (endMs - startMs).coerceAtLeast(1L)
+
+    fun progressAt(positionMs: Long): Float {
+        if (endMs <= startMs) return 0f
+        return ((positionMs - startMs).toFloat() / (endMs - startMs).toFloat()).coerceIn(0f, 1f)
+    }
+}
+
 internal data class MiniPlayerLyricTarget(
     val songId: String,
     val line: LyricLine?,
     val primary: String,
     val secondary: String,
     val wordSynced: Boolean,
+    val primaryMode: MiniPlayerPrimaryMode = if (wordSynced) MiniPlayerPrimaryMode.WORD_LYRIC else MiniPlayerPrimaryMode.METADATA,
+    val secondaryMode: MiniPlayerSecondaryMode = MiniPlayerSecondaryMode.METADATA,
+    val lineWindow: MiniPlayerLineWindow? = null,
 )
+
+internal fun estimateMiniPlayerLineDurationSec(text: String): Double {
+    val nonWsChars = text.trim().count { !it.isWhitespace() }
+    return (MINI_LYRIC_BASE_HOLD_SEC + nonWsChars * MINI_LYRIC_CHAR_RATE_SEC)
+        .coerceIn(MINI_LYRIC_MIN_ESTIMATED_SEC, MINI_LYRIC_MAX_ESTIMATED_SEC)
+}
+
+internal fun resolveMiniPlayerLineWindow(
+    lines: List<LyricLine>,
+    activeIndex: Int,
+    interludes: List<LyricInterlude> = emptyList(),
+    songDurationMs: Long = 0L,
+): MiniPlayerLineWindow? {
+    val activeLine = lines.getOrNull(activeIndex) ?: return null
+    val startSec = activeLine.timeSeconds?.takeIf { it.isFinite() && it >= 0.0 }
+        ?: activeLine.words.firstOrNull()?.startTimeSeconds?.takeIf { it.isFinite() && it >= 0.0 }
+        ?: return null
+    val startMs = (startSec * 1000.0).toLong()
+
+    val explicitEndSec = activeLine.endTimeSeconds
+        ?.takeIf { it.isFinite() && it > startSec + 0.05 }
+    if (explicitEndSec != null) {
+        val endMs = maxOf(startMs + MINI_LYRIC_MIN_WINDOW_MS, (explicitEndSec * 1000.0).toLong())
+        return MiniPlayerLineWindow(startMs = startMs, endMs = endMs)
+    }
+
+    val wordEndSec = activeLine.words.lastOrNull()?.endTimeSeconds
+        ?.takeIf { it.isFinite() && it > startSec + 0.05 }
+    if (wordEndSec != null) {
+        val endMs = maxOf(startMs + MINI_LYRIC_MIN_WINDOW_MS, (wordEndSec * 1000.0).toLong())
+        return MiniPlayerLineWindow(startMs = startMs, endMs = endMs)
+    }
+
+    val estimatedSec = estimateMiniPlayerLineDurationSec(activeLine.text)
+
+    val nextStartSec = lines.drop(activeIndex + 1)
+        .firstNotNullOfOrNull { line ->
+            line.timeSeconds?.takeIf { it.isFinite() && it > startSec + 0.05 }
+                ?: line.words.firstOrNull()?.startTimeSeconds?.takeIf { it.isFinite() && it > startSec + 0.05 }
+        }
+    if (nextStartSec != null) {
+        val interludeStartSec = interludes
+            .mapNotNull { it.timeSeconds.takeIf { t -> t.isFinite() && t > startSec + 0.05 && t < nextStartSec } }
+            .minOrNull()
+        val rawEndSec = interludeStartSec ?: nextStartSec
+        val gapSec = rawEndSec - startSec
+        val resolvedEndSec = if (gapSec > MINI_LYRIC_LONG_GAP_THRESHOLD_SEC) {
+            minOf(rawEndSec, startSec + maxOf(estimatedSec, 8.0))
+        } else {
+            rawEndSec
+        }
+        val endMs = maxOf(startMs + MINI_LYRIC_MIN_WINDOW_MS, (resolvedEndSec * 1000.0).toLong())
+        return MiniPlayerLineWindow(startMs = startMs, endMs = endMs)
+    }
+
+    val songDurationSec = if (songDurationMs > 0L) songDurationMs / 1000.0 else 0.0
+    val fallbackEndSec = if (songDurationSec > startSec + 0.05) {
+        val remainingSec = songDurationSec - startSec
+        if (remainingSec <= MINI_LYRIC_LONG_GAP_THRESHOLD_SEC) {
+            songDurationSec
+        } else {
+            minOf(songDurationSec, startSec + estimatedSec)
+        }
+    } else {
+        startSec + estimatedSec
+    }
+    val endMs = maxOf(startMs + MINI_LYRIC_MIN_WINDOW_MS, (fallbackEndSec * 1000.0).toLong())
+    return MiniPlayerLineWindow(startMs = startMs, endMs = endMs)
+}
+
+internal fun computeSinglePassScrollOffsetPx(
+    progress: Float,
+    maxScrollPx: Int,
+    leadInFraction: Float = SINGLE_PASS_LEAD_IN_FRACTION,
+    tailHoldFraction: Float = SINGLE_PASS_TAIL_HOLD_FRACTION,
+): Float {
+    if (maxScrollPx <= 0) return 0f
+    val clampedProgress = progress.coerceIn(0f, 1f)
+    val span = (tailHoldFraction - leadInFraction).coerceAtLeast(0.01f)
+    val scrollFraction = ((clampedProgress - leadInFraction) / span).coerceIn(0f, 1f)
+    return scrollFraction * maxScrollPx.toFloat()
+}
+
+@Composable
+internal fun ProgressSyncedLyricText(
+    resetKey: Any?,
+    text: String,
+    style: TextStyle,
+    color: Color,
+    progressProvider: () -> Float,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+    onOverflowChanged: ((Boolean) -> Unit)? = null,
+) {
+    var overflowMetrics by remember(resetKey, text) { mutableStateOf(0 to 0) }
+    val containerW = overflowMetrics.first
+    val textW = overflowMetrics.second
+    val maxScrollPx = (textW - containerW).coerceAtLeast(0)
+    val scrollOffsetState = remember(resetKey, text) { mutableFloatStateOf(0f) }
+
+    val latestOnOverflowChanged by rememberUpdatedState(onOverflowChanged)
+    LaunchedEffect(resetKey, text, maxScrollPx > 0) {
+        latestOnOverflowChanged?.invoke(maxScrollPx > 0)
+    }
+
+    Layout(
+        modifier = modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .then(
+                if (maxScrollPx > 0) {
+                    Modifier
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            val edgePx = 14.dp.toPx().coerceAtMost(size.width * 0.16f)
+                            val edgeFrac = (edgePx / size.width.coerceAtLeast(1f)).coerceIn(0.01f, 0.25f)
+                            val currentScroll = scrollOffsetState.floatValue
+                            val leftFaded = currentScroll > 1f
+                            val rightFaded = currentScroll < maxScrollPx - 1f
+                            drawRect(
+                                brush = Brush.horizontalGradient(
+                                    0f to Color.Black.copy(alpha = if (leftFaded) 0f else 1f),
+                                    edgeFrac to Color.Black,
+                                    (1f - edgeFrac) to Color.Black,
+                                    1f to Color.Black.copy(alpha = if (rightFaded) 0f else 1f),
+                                ),
+                                blendMode = BlendMode.DstIn,
+                            )
+                        }
+                } else {
+                    Modifier
+                },
+            ),
+        content = {
+            Box(
+                Modifier.graphicsLayer {
+                    if (maxScrollPx > 0) {
+                        val targetScroll = computeSinglePassScrollOffsetPx(
+                            progress = progressProvider(),
+                            maxScrollPx = maxScrollPx,
+                        )
+                        scrollOffsetState.floatValue = targetScroll
+                        translationX = -targetScroll
+                    } else {
+                        scrollOffsetState.floatValue = 0f
+                    }
+                },
+            ) {
+                Text(
+                    text = text,
+                    style = style,
+                    color = color,
+                    fontWeight = fontWeight,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip,
+                )
+            }
+        },
+    ) { measurables, constraints ->
+        val textPlaceable = measurables.first().measure(
+            constraints.copy(minWidth = 0, maxWidth = Constraints.Infinity),
+        )
+        val viewportW = if (constraints.maxWidth == Constraints.Infinity) {
+            textPlaceable.width
+        } else {
+            constraints.maxWidth
+        }
+        if (overflowMetrics.first != viewportW || overflowMetrics.second != textPlaceable.width) {
+            overflowMetrics = viewportW to textPlaceable.width
+        }
+        layout(viewportW, textPlaceable.height) {
+            textPlaceable.placeRelative(0, 0)
+        }
+    }
+}
 
 @Composable
 internal fun resolveMiniPlayerLyricTarget(
@@ -90,6 +316,7 @@ internal fun resolveMiniPlayerLyricTarget(
     lyricState: LyricState,
     translationEnabled: Boolean,
     syncedQueueSourceLabel: String? = null,
+    songDurationMs: Long = 0L,
 ): MiniPlayerLyricTarget {
     if (syncedQueueSourceLabel != null && !buffering) {
         val source = syncedQueueSourceLabel.ifBlank { stringResource(R.string.ft_checkpoint_other_device) }
@@ -99,6 +326,9 @@ internal fun resolveMiniPlayerLyricTarget(
             primary = song.title,
             secondary = stringResource(R.string.ft_queue_synced_from, source),
             wordSynced = false,
+            primaryMode = MiniPlayerPrimaryMode.METADATA,
+            secondaryMode = MiniPlayerSecondaryMode.METADATA,
+            lineWindow = null,
         )
     }
     val unknownArtistLabel = stringResource(R.string.ft_unknown_artist)
@@ -109,32 +339,56 @@ internal fun resolveMiniPlayerLyricTarget(
     val nextLyricText = if (lyricState.status == LyricStatus.READY && lyricState.activeLyricIndex >= 0) {
         lyricState.lines.getOrNull(lyricState.activeLyricIndex + 1)?.text?.takeIf { it.isNotBlank() }
     } else null
+    val isActiveLyricLine = !buffering &&
+        lyricState.status == LyricStatus.READY &&
+        activeLine != null &&
+        activeLine.text.isNotBlank()
     val line1 = when {
         buffering -> stringResource(R.string.ft_buffering)
         lyricState.status == LyricStatus.INSTRUMENTAL -> stringResource(R.string.ft_instrumental_lyrics)
-        activeLine != null && activeLine.text.isNotBlank() -> activeLine.text
+        isActiveLyricLine -> activeLine!!.text
         else -> song.title
+    }
+    val translationText = if (isActiveLyricLine) {
+        activeLine!!.translation?.takeIf { translationEnabled && it.isNotBlank() }
+    } else null
+    val secondaryMode = when {
+        !isActiveLyricLine -> MiniPlayerSecondaryMode.METADATA
+        translationText != null -> MiniPlayerSecondaryMode.TRANSLATION
+        nextLyricText != null -> MiniPlayerSecondaryMode.NEXT_LYRIC
+        else -> MiniPlayerSecondaryMode.METADATA
     }
     val line2 = when {
         buffering -> song.title
         lyricState.status == LyricStatus.INSTRUMENTAL -> "${song.title} · $fallbackArtist"
-        activeLine != null && activeLine.text.isNotBlank() ->
-            activeLine.translation?.takeIf { translationEnabled && it.isNotBlank() }
-                ?: nextLyricText
-                ?: "${song.title} · $fallbackArtist"
+        isActiveLyricLine -> translationText ?: nextLyricText ?: "${song.title} · $fallbackArtist"
         else -> fallbackArtist
     }
-    val wordSynced = !buffering &&
-        lyricState.status == LyricStatus.READY &&
+    val wordSynced = isActiveLyricLine &&
         lyricState.syncMode == "word" &&
-        activeLine != null &&
-        activeLine.words.isNotEmpty()
+        activeLine!!.words.isNotEmpty()
+    val primaryMode = when {
+        wordSynced -> MiniPlayerPrimaryMode.WORD_LYRIC
+        isActiveLyricLine -> MiniPlayerPrimaryMode.LINE_LYRIC
+        else -> MiniPlayerPrimaryMode.METADATA
+    }
+    val lineWindow = if (isActiveLyricLine) {
+        resolveMiniPlayerLineWindow(
+            lines = lyricState.lines,
+            activeIndex = lyricState.activeLyricIndex,
+            interludes = lyricState.interludes,
+            songDurationMs = songDurationMs,
+        )
+    } else null
     return MiniPlayerLyricTarget(
         songId = song.id,
         line = activeLine,
         primary = line1,
         secondary = line2,
         wordSynced = wordSynced,
+        primaryMode = primaryMode,
+        secondaryMode = secondaryMode,
+        lineWindow = lineWindow,
     )
 }
 
@@ -153,47 +407,138 @@ internal fun MiniPlayerLyricSlotContent(
     val activeScroll = playing && !buffering && miniPlayerActive()
     val primaryColor = if (coverTinted) Color.White else MaterialTheme.colorScheme.onSurface
     val secondaryColor = if (coverTinted) Color.White.copy(alpha = 0.83f) else MaterialTheme.colorScheme.onSurfaceVariant
-    Column(modifier.fillMaxWidth()) {
-        if (lineSlot.wordSynced && lineSlot.line != null) {
-            val livePositionMsState = rememberPlaybackPositionMsState(positionMs)
-            KaraokeLyricText(
-                line = lineSlot.line,
-                basePositionMs = positionMs,
-                playing = activeScroll,
-                fontSize = if (wideStyle) 16.sp else 14.5.sp,
-                lineHeight = if (wideStyle) 21.sp else 19.sp,
-                sungColor = primaryColor,
-                unsungColor = primaryColor.copy(alpha = if (coverTinted) 0.80f else if (dark) 0.46f else 0.60f),
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Clip,
-                textAlign = TextAlign.Start,
-                trackHorizontalFocus = true,
-                positionMsState = livePositionMsState,
-            )
-        } else {
-            MarqueeFadedText(
-                text = lineSlot.primary,
-                style = MaterialTheme.typography.titleMedium.let {
-                    if (wideStyle) it.copy(fontSize = 16.sp, lineHeight = 21.sp) else it.copy(fontSize = 14.5.sp, lineHeight = 19.sp)
-                },
-                color = primaryColor,
-                fontWeight = FontWeight.SemiBold,
-                overflow = TextOverflow.Ellipsis,
-                iterations = if (activeScroll) Int.MAX_VALUE else 0,
-                initialDelayMillis = 800,
-            )
+    val primaryStyle = MaterialTheme.typography.titleMedium.let {
+        if (wideStyle) it.copy(fontSize = 16.sp, lineHeight = 21.sp) else it.copy(fontSize = 14.5.sp, lineHeight = 19.sp)
+    }
+    val secondaryStyle = MaterialTheme.typography.bodyMedium.let {
+        if (wideStyle) it.copy(fontSize = 13.5.sp, lineHeight = 18.sp) else it.copy(fontSize = 12.5.sp, lineHeight = 16.sp)
+    }
+
+    val primaryNeedsProgress = lineSlot.primaryMode == MiniPlayerPrimaryMode.WORD_LYRIC ||
+        lineSlot.primaryMode == MiniPlayerPrimaryMode.LINE_LYRIC
+    val secondaryNeedsProgress = lineSlot.secondaryMode == MiniPlayerSecondaryMode.TRANSLATION && primaryNeedsProgress
+
+    var primaryOverflows by remember(lineSlot) { mutableStateOf(false) }
+    var secondaryOverflows by remember(lineSlot) { mutableStateOf(false) }
+
+    val smoothClockEndMs = remember(lineSlot) {
+        when {
+            lineSlot.wordSynced && lineSlot.line != null ->
+                ((lineSlot.line.endTimeSeconds ?: lineSlot.line.words.lastOrNull()?.endTimeSeconds ?: 0.0) * 1000.0).toLong() + 300L
+            lineSlot.lineWindow != null ->
+                lineSlot.lineWindow.endMs + 300L
+            else -> 0L
         }
-        MarqueeFadedText(
-            text = lineSlot.secondary,
-            style = MaterialTheme.typography.bodyMedium.let {
-                if (wideStyle) it.copy(fontSize = 13.5.sp, lineHeight = 18.sp) else it.copy(fontSize = 12.5.sp, lineHeight = 16.sp)
-            },
-            color = secondaryColor,
-            overflow = TextOverflow.Ellipsis,
-            iterations = if (activeScroll) Int.MAX_VALUE else 0,
-            initialDelayMillis = 1000,
+    }
+    val needsSmoothClock = primaryNeedsProgress && (
+        lineSlot.wordSynced ||
+            (lineSlot.lineWindow != null && (primaryOverflows || (secondaryNeedsProgress && secondaryOverflows)))
         )
+    val sharedPositionMsState: State<Long>? = if (primaryNeedsProgress) {
+        val livePositionMsState = rememberPlaybackPositionMsState(positionMs)
+        rememberSmoothPlaybackPositionMsState(
+            key = lineSlot,
+            basePositionMs = positionMs,
+            playing = activeScroll,
+            endMs = smoothClockEndMs,
+            positionMsState = livePositionMsState,
+            enabled = needsSmoothClock,
+        )
+    } else {
+        null
+    }
+    val primaryProgressProvider: () -> Float = {
+        val posMs = sharedPositionMsState?.value ?: positionMs
+        when {
+            lineSlot.wordSynced && lineSlot.line != null ->
+                computeKaraokeLineProgress(lineSlot.line, posMs / 1000.0)
+            lineSlot.lineWindow != null ->
+                lineSlot.lineWindow.progressAt(posMs)
+            else -> 0f
+        }
+    }
+
+    Column(modifier.fillMaxWidth()) {
+        when {
+            lineSlot.primaryMode == MiniPlayerPrimaryMode.WORD_LYRIC && lineSlot.line != null -> {
+                KaraokeLyricText(
+                    line = lineSlot.line,
+                    basePositionMs = positionMs,
+                    playing = activeScroll,
+                    fontSize = if (wideStyle) 16.sp else 14.5.sp,
+                    lineHeight = if (wideStyle) 21.sp else 19.sp,
+                    sungColor = primaryColor,
+                    unsungColor = primaryColor.copy(alpha = if (coverTinted) 0.80f else if (dark) 0.46f else 0.60f),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Clip,
+                    textAlign = TextAlign.Start,
+                    trackHorizontalFocus = true,
+                    positionMsState = sharedPositionMsState,
+                    externalClockDriven = sharedPositionMsState != null,
+                    modifier = Modifier.testTag("mini_player_lyric_word"),
+                )
+            }
+            lineSlot.primaryMode == MiniPlayerPrimaryMode.LINE_LYRIC -> {
+                ProgressSyncedLyricText(
+                    resetKey = lineSlot,
+                    text = lineSlot.primary,
+                    style = primaryStyle,
+                    color = primaryColor,
+                    fontWeight = FontWeight.SemiBold,
+                    progressProvider = primaryProgressProvider,
+                    onOverflowChanged = { primaryOverflows = it },
+                    modifier = Modifier.testTag("mini_player_lyric_line"),
+                )
+            }
+            else -> {
+                MarqueeFadedText(
+                    text = lineSlot.primary,
+                    style = primaryStyle,
+                    color = primaryColor,
+                    fontWeight = FontWeight.SemiBold,
+                    overflow = TextOverflow.Ellipsis,
+                    iterations = if (activeScroll) Int.MAX_VALUE else 0,
+                    initialDelayMillis = 800,
+                )
+            }
+        }
+        when (lineSlot.secondaryMode) {
+            MiniPlayerSecondaryMode.TRANSLATION -> {
+                ProgressSyncedLyricText(
+                    resetKey = lineSlot,
+                    text = lineSlot.secondary,
+                    style = secondaryStyle,
+                    color = secondaryColor,
+                    progressProvider = primaryProgressProvider,
+                    onOverflowChanged = { secondaryOverflows = it },
+                    modifier = Modifier.testTag("mini_player_lyric_translation"),
+                )
+            }
+            MiniPlayerSecondaryMode.NEXT_LYRIC -> {
+                Text(
+                    text = lineSlot.secondary,
+                    style = secondaryStyle,
+                    color = secondaryColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("mini_player_lyric_next"),
+                )
+            }
+            MiniPlayerSecondaryMode.METADATA -> {
+                MarqueeFadedText(
+                    text = lineSlot.secondary,
+                    style = secondaryStyle,
+                    color = secondaryColor,
+                    overflow = TextOverflow.Ellipsis,
+                    iterations = if (activeScroll) Int.MAX_VALUE else 0,
+                    initialDelayMillis = 1000,
+                )
+            }
+        }
     }
 }
 
@@ -244,39 +589,40 @@ internal fun ShellMiniPlayer(
         lyricState = resolvedLyricState,
         translationEnabled = translationEnabled,
         syncedQueueSourceLabel = syncedQueueSourceLabel,
+        songDurationMs = playback.durationMs,
     )
     val currentCardSlot = MiniPlayerTrackCardState(song = song, lyricTarget = lyricTarget)
 
-    val coverTones = if (wideStyle) remember(loader) { LruCache<String, Color>(24) } else null
+    val coverPalettes = if (wideStyle) remember(loader) { LruCache<String, MiniPlayerColorPalette>(24) } else null
     val currentCover = song.coverUrl?.trim().orEmpty()
     val latestCover by rememberUpdatedState(currentCover)
-    var targetTone by remember(loader) { mutableStateOf(WideMiniPlayerFallbackTone) }
-    val onCoverTone: (String, Color?) -> Unit = remember(coverTones) {
-        { cover, tone ->
-            if (tone != null) coverTones?.put(cover, tone)
-            if (cover == latestCover) targetTone = tone ?: WideMiniPlayerFallbackTone
+    var targetPalette by remember(loader) { mutableStateOf(MiniPlayerColorPalette.Default) }
+    val onCoverPalette: (String, MiniPlayerColorPalette?) -> Unit = remember(coverPalettes) {
+        { cover, palette ->
+            if (palette != null) coverPalettes?.put(cover, palette)
+            if (cover == latestCover) targetPalette = palette ?: MiniPlayerColorPalette.Default
         }
     }
-    if (coverTones != null) {
-        LaunchedEffect(currentCover, coverTones) {
-            // Keep the previous tone while the new artwork is loading.
+    if (coverPalettes != null) {
+        LaunchedEffect(currentCover, coverPalettes, loader) {
             if (currentCover.isBlank() || loader == null) {
-                targetTone = WideMiniPlayerFallbackTone
+                targetPalette = MiniPlayerColorPalette.Default
             } else {
-                coverTones.get(currentCover)?.let { targetTone = it }
+                coverPalettes.get(currentCover)?.let { targetPalette = it }
             }
         }
     }
-    val miniCornerDp = if (wideStyle) 22.dp else 0.dp
+    val useCoverTint = wideStyle
+    val miniCornerDp = if (wideStyle) 16.dp else 0.dp
     val compactShape = RoundedCornerShape(miniCornerDp)
     val miniSurfaceColor = if (wideStyle) {
-        targetTone
+        targetPalette.primary
     } else {
         MaterialTheme.colorScheme.surfaceContainer
     }
     val surfaceModifier = if (wideStyle) {
         Modifier.floatingDockSurface(shape = compactShape, dark = dark, elevation = 14.dp)
-            .then(rememberWideMiniPlayerBackdrop(targetTone))
+            .then(rememberMiniPlayerAuroraBackdrop(targetPalette))
     } else {
         Modifier.background(miniSurfaceColor)
     }
@@ -306,7 +652,9 @@ internal fun ShellMiniPlayer(
         playback.shuffle,
         unknownArtistLabel,
     ) {
-        resolveAdjacentQueueSong(playback, +1)?.let { adj ->
+        val nextSong = resolveAdjacentQueueSong(playback, +1)
+            ?: playback.queue.firstOrNull()?.takeIf { playback.queue.size > 1 }
+        nextSong?.let { adj ->
             val artist = adj.artist.ifBlank { unknownArtistLabel }
             MiniPlayerTrackCardState(
                 song = adj,
@@ -319,8 +667,8 @@ internal fun ShellMiniPlayer(
     val canGoNext = nextPreviewSlot != null || (
         playback.nextQueueIndex == null && (
             playback.currentIndex < playback.queue.lastIndex ||
-                playback.repeatMode == 2 ||
-                (playback.shuffle && playback.queue.size > 1)
+                playback.queue.size > 1 ||
+                playback.repeatMode == 2
             )
         )
     val directionTracker = rememberTrackDirectionTracker(playback)
@@ -339,7 +687,7 @@ internal fun ShellMiniPlayer(
     val latestOnExpandStart by rememberUpdatedState(onExpandDragStart)
     val latestOnExpandDelta by rememberUpdatedState(onExpandDragDelta)
     val latestOnExpandEnd by rememberUpdatedState(onExpandDragEnd)
-    val miniArtCornerDp = if (wideStyle) 0.dp else 6.dp
+    val miniArtCornerDp = if (wideStyle) 0.dp else 10.dp
     val miniArtShape = RoundedCornerShape(miniArtCornerDp)
 
     Box(
@@ -531,8 +879,8 @@ internal fun ShellMiniPlayer(
                                     coverUrl = cover,
                                     loader = loader,
                                     artworkSize = cardArtSize,
-                                    cachedTone = cover?.let { coverTones?.get(it) },
-                                    onCoverTone = onCoverTone,
+                                    cachedPalette = cover?.let { coverPalettes?.get(it) },
+                                    onCoverPalette = onCoverPalette,
                                     modifier = artworkBounds.testTag("mini_player_wide_cover"),
                                 )
                             } else {
@@ -573,7 +921,7 @@ internal fun ShellMiniPlayer(
                                     miniPlayerActive = miniPlayerActive,
                                     wideStyle = wideStyle,
                                     dark = dark,
-                                    coverTinted = wideStyle,
+                                    coverTinted = useCoverTint,
                                 )
                             }
                         }
@@ -581,7 +929,7 @@ internal fun ShellMiniPlayer(
                 }
             }
             Spacer(Modifier.width(if (wideStyle) 4.dp else 2.dp))
-            val playTint = if (wideStyle) Color.White else MaterialTheme.colorScheme.onSurface
+            val playTint = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
             val playDesc = stringResource(if (playing) R.string.ft_pause else R.string.ft_play)
             IconButton(
                 onClick = actions::togglePlay,
@@ -615,7 +963,7 @@ internal fun ShellMiniPlayer(
             }
         }
         // Subtle hairline progress indicator flush inside the bottom edge (drawn without per-tick re-layout).
-        val progressColor = if (wideStyle) Color.White else MaterialTheme.colorScheme.onSurface
+        val progressColor = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
         MiniPlayerProgressBar(
             fallbackPositionMs = playback.positionMs,
             durationMs = playback.durationMs,

@@ -37,7 +37,7 @@ import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.TrackAvailability
 import com.arcinks.flaretune.model.TrackCapabilities
-import com.arcinks.flaretune.offline.PendingPlaybackSourceException
+import com.arcinks.flaretune.playback.PendingPlaybackSourceException
 import com.arcinks.flaretune.playback.AudibleHandoff
 import com.arcinks.flaretune.playback.AudioEffectPreset
 import com.arcinks.flaretune.playback.AudioPlaybackSettings
@@ -171,9 +171,9 @@ class PlaybackRoadmapTest {
             resolutions++
             video
         }
-        connection.network.setOnlineVerified(false)
+        var online = false
         val engine = TestEngine(listOf(pending, local)).apply { playWhenReady = true; position = 12_345L }
-        val recovery = PlaybackRecovery(connection, this, { connection.network.onlineVerified.value },
+        val recovery = PlaybackRecovery(connection, this, { online },
             { connection.network.isActive }, {}, { fail("The queue must stay on the pending occurrence") },
             { _, _ -> fail("A placeholder must become a resolved media item") }, StandardTestDispatcher(testScheduler))
         recovery.attach(engine.player)
@@ -185,7 +185,7 @@ class PlaybackRoadmapTest {
             assertEquals(0, engine.prepares)
             assertEquals(pending, engine.player.currentMediaItem!!.song())
 
-            connection.network.setOnlineVerified(true)
+            online = true
             recovery.onConnectivityChanged()
             advanceTimeBy(10); runCurrent()
             assertFalse(recovery.isWaitingForNetwork)
@@ -266,26 +266,27 @@ class PlaybackRoadmapTest {
         val engine = TestEngine(listOf(track("a"), track("b")))
         engine.playWhenReady = true
         engine.position = 7_350L
-        val recovery = PlaybackRecovery(connection, this, { connection.network.onlineVerified.value },
+        var online = true
+        val recovery = PlaybackRecovery(connection, this, { online },
             { connection.network.isActive }, {}, { fail("An auth failure should not skip the queue") }, { _, _ -> })
         recovery.attach(engine.player)
         try {
-            connection.network.setOnlineVerified(false)
+            online = false
             engine.failHttp(401, mapOf(PLAYBACK_VERIFICATION_HEADER to listOf("1")))
             advanceTimeBy(1_000); runCurrent()
             assertEquals(0, engine.prepares)
             assertTrue(recovery.isWaitingForNetwork)
 
-            connection.network.setOnlineVerified(true)
+            online = true
             recovery.onConnectivityChanged()
             advanceTimeBy(10); runCurrent()
             assertEquals(1, engine.prepares)
             assertEquals(7_350L, engine.position)
             assertEquals(0, engine.index)
 
-            connection.network.setOnlineVerified(false)
+            online = false
             engine.failHttp(401, mapOf(PLAYBACK_VERIFICATION_HEADER to listOf("1")))
-            connection.network.setOnlineVerified(true)
+            online = true
             recovery.onConnectivityChanged()
             advanceTimeBy(1_000); runCurrent()
             assertEquals(1, engine.prepares)
@@ -296,15 +297,16 @@ class PlaybackRoadmapTest {
     @Test fun pending401DoesNotResumeAfterPauseOrRevocationAndOrdinary409Retries() = runTest {
         val connection = connection()
         val engine = TestEngine(listOf(track("a"), track("b")))
-        val recovery = PlaybackRecovery(connection, this, { connection.network.onlineVerified.value },
+        var online = true
+        val recovery = PlaybackRecovery(connection, this, { online },
             { connection.network.isActive }, {}, { fail("Unexpected skip") }, { _, _ -> })
         recovery.attach(engine.player)
         try {
             engine.playWhenReady = true
-            connection.network.setOnlineVerified(false)
+            online = false
             engine.failHttp(401, mapOf(PLAYBACK_VERIFICATION_HEADER to listOf("1")))
             engine.player.pause()
-            connection.network.setOnlineVerified(true)
+            online = true
             recovery.onConnectivityChanged()
             advanceTimeBy(10); runCurrent()
             assertEquals(0, engine.prepares)
@@ -314,7 +316,7 @@ class PlaybackRoadmapTest {
             advanceTimeBy(400); runCurrent()
             assertEquals(1, engine.prepares)
 
-            connection.network.setOnlineVerified(false)
+            online = false
             engine.failHttp(401, mapOf(PLAYBACK_VERIFICATION_HEADER to listOf("1")))
             connection.network.retire()
             recovery.onConnectivityChanged()

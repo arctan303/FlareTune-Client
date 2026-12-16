@@ -15,6 +15,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
@@ -31,7 +32,9 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
@@ -147,7 +150,7 @@ class BatchCUiTest {
         rule.runOnIdle { assertEquals(listOf("p-alpha", "p-commute", "fav-1"), actions.shelfSaved) }
     }
 
-    @Test fun playlistSongSortPlaysCurrentViewOrderAndOrderSheetQuickSortStaysDraftUntilSaved() {
+    @Test fun playlistSongSortPlaysAndEnqueuesCurrentViewWithoutEditingMembership() {
         val entries = listOf(
             PlaylistSong(songs[0], 0), // Zebra, Bob, 120s
             PlaylistSong(songs[1], 1), // Apple, Alice, 300s
@@ -160,6 +163,7 @@ class BatchCUiTest {
                 playlistSongs = entries.map { it.song },
             ),
         )
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
         rule.onNodeWithTag("playlist_sort_button").assertHeightIsAtLeast(48.dp).performClick()
         rule.onNodeWithTag("playlist_sort_option_TITLE").performClick()
         rule.onNodeWithTag("playlist_play").performScrollTo().performClick()
@@ -171,18 +175,83 @@ class BatchCUiTest {
         rule.onNodeWithTag("playlist_shuffle").performScrollTo().performClick()
         rule.runOnIdle { assertEquals(commute.id to true, actions.playedPlaylist) }
         rule.onNodeWithTag("playlist_more_p-commute").performClick()
-        rule.onNodeWithTag("playlist_menu_add").assertDoesNotExist()
-        rule.onNodeWithTag("playlist_menu_play").assertDoesNotExist()
-        rule.onNodeWithTag("playlist_menu_shuffle").assertDoesNotExist()
-        rule.onNodeWithTag("playlist_menu_enqueue").performClick()
-        rule.runOnIdle { assertEquals(commute.id, actions.enqueuedPlaylistId) }
+        rule.onNodeWithTag("playlist_menu_enqueue").performScrollTo().performClick()
+        rule.runOnIdle {
+            assertNull(actions.enqueuedPlaylistId)
+            assertEquals(listOf("s2", "s3", "s1"), actions.enqueued)
+            assertEquals(entries, actions.state.value.selectedPlaylistEntries)
+        }
+        // Quick actions in the menu opened from the detail page follow the current view,
+        // never the complete playlist order on disk.
+        rule.runOnIdle { actions.playedList = null; actions.playedPlaylist = null; actions.viewShuffle = null }
         rule.onNodeWithTag("playlist_more_p-commute").performClick()
-        rule.onNodeWithTag("playlist_menu_order").performScrollTo().performClick()
-        rule.onNodeWithTag("playlist_order_save").assertIsNotEnabled()
-        rule.onNodeWithTag("playlist_order_quick_duration").performScrollTo().performClick()
-        rule.runOnIdle { assertNull(actions.orderSaved) }
-        rule.onNodeWithTag("playlist_order_save").assertIsEnabled().performClick()
-        rule.runOnIdle { assertEquals(listOf("s2", "s3", "s1"), actions.orderSaved) }
+        rule.onNodeWithTag("playlist_menu_play").performScrollTo().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("s2", "s3", "s1"), actions.playedList?.first?.map { it.id })
+            assertNull(actions.playedPlaylist)
+        }
+        rule.runOnIdle { actions.playedList = null; actions.viewShuffle = null }
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_shuffle").performScrollTo().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("s2", "s3", "s1"), actions.playedList?.first?.map { it.id })
+            assertEquals(true, actions.viewShuffle)
+            assertNull(actions.playedPlaylist)
+        }
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_order").assertDoesNotExist()
+    }
+
+    @Test fun mixedPlaylistCombinesLocalSearchSourceAndViewSortForPlaybackShuffleAndBatchRemoval() {
+        val entries = songs.mapIndexed { i, song -> PlaylistSong(song.copy(source = if (i == 1) "local" else "youtube"), i) }
+        render(
+            baseState(MainDestination.LIBRARY).copy(
+                selectedPlaylist = commute,
+                selectedPlaylistEntries = entries,
+                playlistSongs = entries.map { it.song }.filter { it.canPlay },
+                playlistSongSort = PlaylistSongSortMode.TITLE,
+            ),
+        )
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_filter_button").performScrollTo().performClick()
+        rule.onNodeWithTag("playlist_source_youtube").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
+        rule.onNodeWithTag("playlist_search_toggle").performClick()
+        rule.onNodeWithTag("playlist_search").performTextReplacement("BLUE")
+        rule.onNodeWithTag("playlist_song_s2").assertDoesNotExist()
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_play").performScrollTo().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("s3", "s1"), actions.playedList?.first?.map { it.id })
+            assertNull(actions.playedPlaylist)
+        }
+        rule.runOnIdle { actions.playedList = null }
+        rule.onNodeWithTag("playlist_play").performScrollTo().performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("s3", "s1"), actions.playedList?.first?.map { it.id })
+            assertNull(actions.playedPlaylist)
+        }
+        rule.onNodeWithTag("playlist_shuffle").performScrollTo().performClick()
+        rule.runOnIdle {
+            assertEquals(setOf("s3", "s1"), actions.playedList?.first?.map { it.id }?.toSet())
+            assertEquals(true, actions.viewShuffle)
+        }
+        rule.runOnIdle { actions.playedList = null }
+        rule.onNodeWithTag("playlist_detail_tracks").performScrollToNode(hasTestTag("playlist_song_s1"))
+        rule.onNodeWithTag("playlist_song_s1").performScrollTo().assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        rule.runOnIdle {
+            assertEquals(listOf("s3", "s1"), actions.playedList?.first?.map { it.id })
+            assertEquals(1, actions.playedList?.second)
+        }
+        rule.onNodeWithTag("playlist_search").performTextReplacement("Bob")
+        rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_menu_multiselect").performScrollTo().performClick()
+        rule.onNodeWithTag("playlist_multiselect_select_all").performClick()
+        rule.onNodeWithTag("batch_action_remove").performClick()
+        rule.onNodeWithTag("listening_confirm").performClick()
+        rule.runOnIdle {
+            assertEquals(setOf("s1", "s4"), actions.removedPlaylistSongs?.toSet())
+            assertEquals(listOf("s2", "s3"), actions.state.value.selectedPlaylistEntries.map { it.song.id })
+        }
     }
 
     @Test fun playlistMultiSelectLongPressBackHandlerAndRealFeedbackRules() {
@@ -416,7 +485,7 @@ class BatchCUiTest {
         rule.onNodeWithTag("playlist_menu_enqueue").assertIsDisplayed()
         rule.onNodeWithTag("playlist_menu_add").assertExists()
         rule.onNodeWithTag("playlist_menu_multiselect").performScrollTo().assertExists()
-        rule.onNodeWithTag("playlist_menu_order").performScrollTo().assertExists()
+        rule.onNodeWithTag("playlist_menu_order").assertDoesNotExist()
         rule.onNodeWithTag("playlist_menu_edit").performScrollTo().assertExists()
         rule.onNodeWithTag("playlist_menu_cover").performScrollTo().assertExists()
         rule.onNodeWithTag("playlist_menu_reset_cover").performScrollTo().assertExists()
@@ -664,8 +733,9 @@ class BatchCUiTest {
         assertTrue("Expected track list right of split left pane", listBounds.left >= leftBounds.right - 1.dp)
         assertTrue("Expected track list bounded <= 722.dp (was $listWidth)", listWidth <= 722.dp)
 
-        rule.onNodeWithTag("playlist_sort_button").assertIsDisplayed()
+        rule.onNodeWithTag("playlist_search_toggle").assertIsDisplayed()
         rule.onNodeWithTag("playlist_more_p-commute").performClick()
+        rule.onNodeWithTag("playlist_sort_button").assertIsDisplayed()
         rule.onNodeWithTag("playlist_menu_multiselect").performScrollTo().performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("playlist_multiselect_bar").assertIsDisplayed()
@@ -726,7 +796,7 @@ private class BatchCTestActions(
     var playedNextBatch: List<String>? = null
     var enqueued: List<String>? = null
     var shelfSaved: List<String>? = null
-    var orderSaved: List<String>? = null
+    var viewShuffle: Boolean? = null
     var batchFavorited: List<String>? = null
     var removedPlaylistSongs: List<String>? = null
     var addedToPlaylists: Pair<List<String>, List<String>>? = null
@@ -781,13 +851,6 @@ private class BatchCTestActions(
         bumpMutation()
     }
 
-    override fun replacePlaylistOrder(songIds: List<String>) {
-        orderSaved = songIds
-        bumpMutation { cur ->
-            cur.copy(selectedPlaylistEntries = songIds.mapIndexed { idx, id -> PlaylistSong(catalogSongs.first { it.id == id }, idx) })
-        }
-    }
-
     override fun openPlaylist(playlist: PlaylistSummary) {
         val entries = catalogSongs.mapIndexed { idx, s -> PlaylistSong(s, idx) }
         state.value = state.value.copy(
@@ -811,6 +874,10 @@ private class BatchCTestActions(
     override fun playSingleAsNext(song: Song, fromSearch: Boolean) { insertedNext = song }
     override fun playSongs(songs: List<Song>, startIndex: Int, shuffle: Boolean) { playedList = songs to startIndex }
     override fun playPlaylist(playlist: PlaylistSummary, shuffle: Boolean) { playedPlaylist = playlist.id to shuffle }
+    override fun playPlaylistView(playlist: PlaylistSummary, songs: List<Song>, shuffle: Boolean) {
+        viewShuffle = shuffle
+        playedList = songs to 0
+    }
     override fun enqueuePlaylist(playlist: PlaylistSummary) { enqueuedPlaylistId = playlist.id }
     override fun playNextSongs(songs: List<Song>) { playedNextBatch = songs.map { it.id } }
     override fun enqueue(songs: List<Song>) { enqueued = songs.map { it.id } }

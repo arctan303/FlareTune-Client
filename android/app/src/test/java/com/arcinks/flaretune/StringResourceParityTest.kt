@@ -35,6 +35,7 @@ class StringResourceParityTest {
         "language.xml",
         "song_actions_strings.xml",
         "listening_preferences.xml",
+        "connected_settings.xml",
     )
     private val baseDir = "values"
     private val localeDirs = listOf("values-zh-rCN", "values-b+zh+Hant", "values-ja", "values-ko")

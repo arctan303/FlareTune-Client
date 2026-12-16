@@ -84,7 +84,7 @@ import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.isCurrentAlbumTrack
 import com.arcinks.flaretune.model.libraryRef
-import com.arcinks.flaretune.offline.OfflineMediaRepository
+import com.arcinks.flaretune.model.listeningOrigin
 import com.arcinks.flaretune.ui.theme.FlareTokens
 
 @Composable
@@ -103,6 +103,7 @@ internal fun CatalogScreen(
     val inPlaylistDetail = selectedPlaylist != null
 
     if (inFavoritesDetail) {
+        val origin = state.playlists.firstOrNull { it.kind == "favorite" }?.listeningOrigin()
         val favLeadCover = state.latestFavoriteCoverUrl
             ?: state.favoriteSongs.firstOrNull { !it.coverUrl.isNullOrBlank() }?.coverUrl
         val previewCovers = remember(state.favoriteSongs) {
@@ -147,7 +148,7 @@ internal fun CatalogScreen(
                         Icon(ClientIcons.Play, stringResource(R.string.ft_play_all), Modifier.size(30.dp))
                     }
                     FilledTonalIconButton(
-                        onClick = { actions.playSongs(state.favoriteSongs, 0, shuffle = true) },
+                        onClick = { actions.playCollectionSongs(origin, state.favoriteSongs, 0, shuffle = true) },
                         enabled = state.favoriteSongs.size > 1 && !state.favoritesLoading,
                         shape = CircleShape,
                         modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("favorites_shuffle"),
@@ -164,7 +165,7 @@ internal fun CatalogScreen(
             isEmpty = state.favoriteSongs.isEmpty(),
             listTestTag = "favorites_song_list",
         ) {
-            itemsIndexed(state.favoriteSongs, key = { index, song -> "$index:${song.id}" }) { _, song ->
+            itemsIndexed(state.favoriteSongs, key = { index, song -> "$index:${song.id}" }) { index, song ->
                 SongRow(
                     song = song,
                     imageLoader = loader,
@@ -172,7 +173,7 @@ internal fun CatalogScreen(
                     playing = state.playback.playing,
                     buffering = state.playback.buffering,
                     modifier = Modifier.testTag("song_" + song.id),
-                ) { actions.playSong(song) }
+                ) { actions.playCollectionSongs(origin, state.favoriteSongs, index) }
             }
         }
         if (favMenuOpen) {
@@ -181,17 +182,23 @@ internal fun CatalogScreen(
                 previewCovers = previewCovers,
                 leadCover = favLeadCover,
                 loading = state.favoritesLoading,
-                online = state.offline.connected,
+                online = true,
                 loader = loader,
-                onDownload = {
-                    favMenuDismiss.dismiss {
-                        favMenuOpen = false
-                        actions.requestDownload(DownloadTarget.Favorites)
-                    }
-                },
                 onEnqueue = {
                     actions.enqueue(state.favoriteSongs)
                     favMenuDismiss.dismiss { favMenuOpen = false }
+                },
+                onPlay = {
+                    favMenuDismiss.dismiss {
+                        favMenuOpen = false
+                        actions.playFavorites()
+                    }
+                },
+                onShuffle = {
+                    favMenuDismiss.dismiss {
+                        favMenuOpen = false
+                        actions.playCollectionSongs(origin, state.favoriteSongs, 0, shuffle = true)
+                    }
                 },
                 onDismiss = { favMenuOpen = false },
                 dismissHandle = favMenuDismiss,
@@ -279,7 +286,7 @@ internal fun CatalogScreen(
                             )
                         }
                         itemsIndexed(state.playlistSongs, key = { index, song -> "$index:${song.id}" }) { _, song ->
-                            val canClick = song.canPlay || !state.offline.connected
+                            val canClick = song.canPlay
                             val unplayableSub = if (canClick) null else song.unavailableSubtitle()
                             SongRow(
                                 song = song,
@@ -661,14 +668,14 @@ internal fun SongFeed(
                         item(key = "library-shortcuts") { headerContent() }
                     }
                     items(state.songs, key = { it.id }) { song ->
-                        val unplayableLabel = if (song.canPlay || !state.offline.connected) null else song.unavailableSubtitle()
+                        val unplayableLabel = if (song.canPlay) null else song.unavailableSubtitle()
                         SongRow(
                             song = song,
                             imageLoader = loader,
                             current = song.id == state.playback.current?.id,
                             playing = state.playback.playing,
                             buffering = state.playback.buffering,
-                            clickEnabled = song.canPlay || !state.offline.connected,
+                            clickEnabled = song.canPlay,
                             subtitleOverride = unplayableLabel,
                             selectionActive = selectionActive,
                             selected = song.id in selectedIds,
@@ -750,6 +757,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
         selectedSongs = multiSelect.selectedSongs(state.albumSongs),
         state = state,
         actions = actions,
+        playOrigin = album.listeningOrigin(),
         removeMode = BatchRemoveMode.NONE,
         onExitMultiSelect = multiSelect::exit,
     )
@@ -757,7 +765,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
     val playLabel = stringResource(R.string.ft_play_album)
     val trackCount = state.albumSongs.size.takeIf { it > 0 } ?: (album.knownTrackCount ?: 0)
     CollectionDetailScaffold(
-        kindLabel = stringResource(R.string.ft_album),
+        kindLabel = withMusicSource(stringResource(R.string.ft_album), album.source),
         title = album.title,
         subtitle = album.artist.ifBlank { stringResource(R.string.ft_unknown_artist) },
         onSubtitleClick = album.artistId?.takeIf { album.artist.isNotBlank() }?.let { id ->
@@ -797,7 +805,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 FilledIconButton(
-                    onClick = { state.albumSongs.firstOrNull()?.let(actions::playSong) },
+                    onClick = { actions.playCollectionSongs(album.listeningOrigin(), state.albumSongs) },
                     enabled = state.albumSongs.isNotEmpty() && !state.albumLoading,
                     shape = CircleShape,
                     colors = FlareTokens.primaryActionIconColors(),
@@ -806,7 +814,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                     Icon(ClientIcons.Play, playLabel, Modifier.size(30.dp))
                 }
                 FilledTonalIconButton(
-                    onClick = { actions.playSongs(state.albumSongs, 0, shuffle = true) },
+                    onClick = { actions.playCollectionSongs(album.listeningOrigin(), state.albumSongs, 0, shuffle = true) },
                     enabled = state.albumSongs.size > 1 && !state.albumLoading,
                     shape = CircleShape,
                     modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("album_shuffle"),
@@ -823,15 +831,15 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
         isEmpty = !state.albumLoading && state.albumNotice.browseNotice() == null && state.albumSongs.isEmpty(),
         listTestTag = "album_song_list",
     ) {
-        items(state.albumSongs, key = { it.id }) { song ->
-            val unplayableLabel = if (song.canPlay || !state.offline.connected) null else song.unavailableSubtitle()
+        itemsIndexed(state.albumSongs, key = { _, song -> song.id }) { index, song ->
+            val unplayableLabel = if (song.canPlay) null else song.unavailableSubtitle()
             SongRow(
                 song = song,
                 imageLoader = loader,
                 current = song.isCurrentAlbumTrack(state.playback.current, album.id),
                 playing = state.playback.playing,
                 buffering = state.playback.buffering,
-                clickEnabled = song.canPlay || !state.offline.connected,
+                clickEnabled = song.canPlay,
                 subtitleOverride = unplayableLabel,
                 selectionActive = multiSelect.active,
                 selected = song.id in multiSelect.selectedIds,
@@ -839,35 +847,36 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                 modifier = Modifier.testTag("song_" + song.id),
             ) {
                 if (multiSelect.active) multiSelect.toggle(song.id)
-                else actions.playSong(song)
+                else actions.playCollectionSongs(album.listeningOrigin(), state.albumSongs, index)
             }
         }
     }
     if (albumMenuOpen) {
-        val canDownloadAlbum = state.albumSongs.any { OfflineMediaRepository.supportsOffline(it) }
-        val downloadUnsupported = !state.albumLoading && state.albumSongs.isNotEmpty() && !canDownloadAlbum
         AlbumActionsSheet(
             album = album,
             coverSong = state.albumSongs.firstOrNull(),
             trackCount = trackCount,
             loading = state.albumLoading,
-            online = state.offline.connected,
+            online = true,
             loader = loader,
             onEnqueue = {
                 actions.enqueue(state.albumSongs)
                 albumMenuDismiss.dismiss { albumMenuOpen = false }
             },
-            onDownload = if (canDownloadAlbum) {
-                {
-                    albumMenuDismiss.dismiss {
-                        albumMenuOpen = false
-                        actions.requestDownload(DownloadTarget.Album(album))
-                    }
+            onPlay = {
+                albumMenuDismiss.dismiss {
+                    albumMenuOpen = false
+                    actions.playCollectionSongs(album.listeningOrigin(), state.albumSongs)
                 }
-            } else null,
-            downloadUnsupported = downloadUnsupported,
+            },
+            onShuffle = {
+                albumMenuDismiss.dismiss {
+                    albumMenuOpen = false
+                    actions.playCollectionSongs(album.listeningOrigin(), state.albumSongs, 0, shuffle = true)
+                }
+            },
             savedToLibrary = saved,
-            saveToLibraryEnabled = state.offline.connected && !state.libraryMutationBusy,
+            saveToLibraryEnabled = !state.libraryMutationBusy,
             onToggleLibrary = { if (saved != null) actions.setLibraryItemSaved(libraryRef, !saved) },
             saveLibraryNotice = state.libraryMutationNotice.takeIf { state.libraryItemMutationRef?.key == libraryRef.key },
             onMultiSelect = {

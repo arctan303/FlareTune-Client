@@ -46,7 +46,7 @@ data class SavedPlaybackQueue(
     val currentIndex: Int,
     val positionMs: Long = 0,
     val shuffle: Boolean = false,
-    val repeatMode: Int = 0,
+    val repeatMode: Int = 2,
 )
 
 interface PlaybackQueueStore {

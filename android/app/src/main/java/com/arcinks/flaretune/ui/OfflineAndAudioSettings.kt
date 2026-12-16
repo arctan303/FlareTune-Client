@@ -37,185 +37,12 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.SavedAccountSummary
-import com.arcinks.flaretune.offline.RetainedDownloads
 import com.arcinks.flaretune.playback.AudioEffectPreset
 import com.arcinks.flaretune.playback.AudioPlaybackSettings
 import kotlin.math.roundToInt
 
 @Composable
-internal fun OfflineStorageSettings(state: ClientUiState, actions: ClientActions, onOpenDownloads: () -> Unit) {
-    val offline = state.offline
-    var clearCache by rememberSaveable { mutableStateOf(false) }
-    SettingsSwitchRow(
-        icon = ClientIcons.Music,
-        title = stringResource(R.string.ft_offline_cache_enable),
-        subtitle = stringResource(R.string.ft_offline_cache_description),
-        checked = offline.cacheEnabled,
-        onCheckedChange = { actions.setAudioCachePolicy(it, offline.cacheLimitBytes) },
-        tag = "settings_audio_cache_switch",
-    )
-    SettingsDivider()
-    val mib = 1024L * 1024
-    val cacheLimits = listOf(256L, 512L, 1024L, 2048L, 4096L, 8192L, 20480L).map { it * mib }
-    val limits = (cacheLimits + offline.cacheLimitBytes).distinct().sorted()
-    SettingsDropdownRow(
-        icon = ClientIcons.Storage,
-        title = stringResource(R.string.ft_offline_cache_limit),
-        selected = offline.cacheLimitBytes,
-        options = limits.map { value ->
-            val label = if (value % (1024 * mib) == 0L) {
-                stringResource(R.string.ft_offline_limit_size, value / (1024 * mib), "GB")
-            } else if (value % mib == 0L) {
-                stringResource(R.string.ft_offline_limit_size, value / mib, "MB")
-            } else fileSize(value)
-            SettingsDropdownOption(value, label, "audio_cache_limit_$value")
-        },
-        rowTag = "settings_audio_cache_limit",
-        triggerTag = "settings_audio_cache_limit_trigger",
-        enabled = offline.cacheEnabled,
-        onSelect = { actions.setAudioCachePolicy(offline.cacheEnabled, it) },
-    )
-    SettingsDivider()
-    SettingsActionRow(
-        icon = ClientIcons.Trash,
-        title = stringResource(R.string.ft_offline_clear_audio_cache),
-        subtitle = stringResource(R.string.ft_offline_cache_usage, fileSize(offline.cacheBytes)),
-        enabled = offline.cacheBytes > 0,
-        tag = "settings_clear_audio_cache",
-        onClick = { clearCache = true },
-    )
-    SettingsDivider()
-    SettingsActionRow(
-        icon = ClientIcons.Download,
-        title = stringResource(R.string.ft_offline_manage_downloads),
-        subtitle = stringResource(R.string.ft_offline_download_usage, fileSize(offline.downloadBytes)),
-        tag = "settings_manage_downloads",
-        onClick = onOpenDownloads,
-    )
-    if (offline.retained.isNotEmpty()) {
-        SettingsDivider()
-        RetainedDownloadSettings(state, actions)
-    } else {
-        state.offlineNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-    }
-    if (clearCache) {
-        OfflineStorageConfirmation(
-            title = stringResource(R.string.ft_offline_clear_audio_cache),
-            description = stringResource(R.string.ft_offline_clear_audio_body, fileSize(offline.cacheBytes)),
-            confirmLabel = stringResource(R.string.ft_offline_clear_audio_cache),
-            tag = "confirm_audio_cache_clear",
-            onDismiss = { clearCache = false },
-            onConfirm = actions::clearAudioCache,
-        )
-    }
-}
-
-@Composable
-internal fun RetainedDownloadsLoginEntry(state: ClientUiState, actions: ClientActions) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    if (state.offline.retained.isEmpty()) return
-    TextButton(
-        onClick = { open = true },
-        enabled = !state.busy,
-        modifier = Modifier.heightIn(min = 48.dp).testTag("login_retained_downloads"),
-    ) { Text(stringResource(R.string.ft_offline_retained_title)) }
-    if (open) {
-        val retainedDismiss = remember { FlareSheetDismissHandle() }
-        FlareAlertDialog(
-            onDismissRequest = { open = false },
-            dismissHandle = retainedDismiss,
-            title = { Text(stringResource(R.string.ft_offline_retained_title)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    RetainedDownloadSettings(state, actions, showHeading = false)
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { retainedDismiss.dismiss { open = false } }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(stringResource(R.string.ft_close))
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun RetainedDownloadSettings(state: ClientUiState, actions: ClientActions, showHeading: Boolean = true) {
-    var pendingKey by rememberSaveable { mutableStateOf<String?>(null) }
-    val retained = state.offline.retained
-    if (showHeading) {
-        SettingsInfoRow(
-            title = stringResource(R.string.ft_offline_retained_title),
-            subtitle = stringResource(R.string.ft_offline_retained_description),
-        )
-    } else {
-        Text(stringResource(R.string.ft_offline_retained_description), style = MaterialTheme.typography.bodyMedium)
-    }
-    retained.forEachIndexed { index, group ->
-        SettingsActionRow(
-            icon = ClientIcons.Trash,
-            title = stringResource(R.string.ft_offline_retained_group, fileSize(group.bytes)),
-            tag = "retained_downloads_$index",
-            titleMaxLines = 2,
-            onClick = { pendingKey = group.storageKey },
-        )
-    }
-    state.offlineNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-    retained.firstOrNull { it.storageKey == pendingKey }?.let { group ->
-        ConfirmRetainedDownloadClear(group, onDismiss = { pendingKey = null }) {
-            actions.clearRetainedDownloads(group.storageKey)
-        }
-    }
-}
-
-@Composable
-private fun ConfirmRetainedDownloadClear(group: RetainedDownloads, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    OfflineStorageConfirmation(
-        title = stringResource(R.string.ft_offline_retained_clear_title),
-        description = stringResource(R.string.ft_offline_retained_clear_body, fileSize(group.bytes)),
-        confirmLabel = stringResource(R.string.ft_remove),
-        tag = "confirm_retained_downloads_clear",
-        onDismiss = onDismiss,
-        onConfirm = onConfirm,
-    )
-}
-
-@Composable
-internal fun OfflineStorageConfirmation(
-    title: String,
-    description: String,
-    confirmLabel: String,
-    tag: String,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    val confirmDismiss = remember { FlareSheetDismissHandle() }
-    FlareAlertDialog(
-        onDismissRequest = onDismiss,
-        dismissHandle = confirmDismiss,
-        title = { Text(title) },
-        text = { Text(description, Modifier.verticalScroll(rememberScrollState())) },
-        dismissButton = {
-            TextButton(onClick = { confirmDismiss.dismiss(onDismiss) }, modifier = Modifier.heightIn(min = 48.dp)) { Text(stringResource(R.string.ft_cancel)) }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    confirmDismiss.dismiss {
-                        onDismiss()
-                        onConfirm()
-                    }
-                },
-                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                modifier = Modifier.heightIn(min = 48.dp).testTag(tag),
-            ) { Text(confirmLabel) }
-        },
-    )
-}
-
-@Composable
 internal fun RemoveSavedAccountDialog(account: SavedAccountSummary, actions: ClientActions, onDismiss: () -> Unit) {
-    var deleteDownloads by rememberSaveable(account.accountKey) { mutableStateOf(false) }
     val label = account.displayName.ifBlank { account.username }
     val removeDismiss = remember { FlareSheetDismissHandle() }
     FlareAlertDialog(
@@ -228,15 +55,6 @@ internal fun RemoveSavedAccountDialog(account: SavedAccountSummary, actions: Cli
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
             ) {
                 Text(stringResource(R.string.ft_remove_account_body, label))
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .toggleable(value = deleteDownloads, role = Role.Checkbox) { deleteDownloads = it }
-                        .testTag("settings_remove_account_downloads"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = deleteDownloads, onCheckedChange = null, modifier = Modifier.padding(end = 10.dp))
-                    Text(stringResource(R.string.ft_offline_remove_account_downloads))
-                }
             }
         },
         dismissButton = {
@@ -247,7 +65,7 @@ internal fun RemoveSavedAccountDialog(account: SavedAccountSummary, actions: Cli
                 onClick = {
                     removeDismiss.dismiss {
                         onDismiss()
-                        actions.removeSavedAccount(account.accountKey, deleteDownloads)
+                        actions.removeSavedAccount(account.accountKey)
                     }
                 },
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),

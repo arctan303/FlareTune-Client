@@ -346,11 +346,13 @@ internal fun FlareDialog(
             dismissOnBackPress = dismissOnBackPress,
             dismissOnClickOutside = false,
             usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
         ),
     ) {
         val dialogView = LocalView.current
         SideEffect {
             (dialogView.parent as? DialogWindowProvider)?.window?.apply {
+                configureEdgeToEdgeOverlayWindow(this)
                 clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 setDimAmount(0f)
                 setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
@@ -396,6 +398,8 @@ internal fun FlareDialog(
             Box(
                 Modifier
                     .fillMaxSize()
+                    .systemBarsPadding()
+                    .imePadding()
                     .padding(horizontal = 24.dp, vertical = 24.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -551,9 +555,31 @@ internal fun FlareModalSheet(
         tonalElevation = 2.dp,
         modifier = modifier,
     ) {
+        val sheetView = LocalView.current
+        SideEffect {
+            (sheetView.parent as? DialogWindowProvider)?.window?.let(::configureEdgeToEdgeOverlayWindow)
+        }
         CompositionLocalProvider(LocalFlareSheetDismiss provides animatedDismiss) {
             BackHandler(enabled = onNavigateBack != null) { if (!blockDismiss) onNavigateBack?.invoke() }
             content()
+        }
+    }
+}
+
+internal fun configureEdgeToEdgeOverlayWindow(window: android.view.Window) {
+    androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+    window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+    @Suppress("DEPRECATION")
+    window.statusBarColor = android.graphics.Color.TRANSPARENT
+    @Suppress("DEPRECATION")
+    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+        window.isStatusBarContrastEnforced = false
+        window.isNavigationBarContrastEnforced = false
+    }
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
     }
 }
@@ -1082,6 +1108,7 @@ internal fun CollectionDetailScaffold(
     isEmpty: Boolean,
     listTestTag: String = "detail_track_list",
     topBarOverride: (@Composable () -> Unit)? = null,
+    listHeader: (@Composable () -> Unit)? = null,
     tracksContent: LazyListScope.() -> Unit,
 ) {
     val listState = rememberLazyListState()
@@ -1145,6 +1172,7 @@ internal fun CollectionDetailScaffold(
                     Notice(secondaryNotice, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                 }
             }
+            if (listHeader != null) item(key = "collection-filter") { listHeader() }
             if (isEmpty && !loading) {
                 item(key = "collection-empty") {
                     Box(
@@ -1518,6 +1546,9 @@ internal fun PlayHistoryPage(
     )
 
     var pendingClearTab by remember { mutableStateOf<PlayHistoryTab?>(null) }
+    fun removeEntry(message: String, remove: () -> Unit) {
+        if (listeningInteractions == null) remove() else listeningInteractions.removeHistoryEntry(message, remove)
+    }
     val fontScale = LocalDensity.current.fontScale
     val tabItems = listOf(
         Triple(PlayHistoryTab.SONGS, R.string.ft_history_tab_songs, "history_tab_songs"),
@@ -1793,8 +1824,7 @@ internal fun PlayHistoryPage(
                                         ClientIcons.Trash,
                                         stringResource(R.string.ft_history_remove_item),
                                         {
-                                            actions.removeVisitedArtist(artist.key)
-                                            listeningInteractions?.feedback?.invoke(removedMessage)
+                                            removeEntry(removedMessage) { actions.removeVisitedArtist(artist.key) }
                                         },
                                         modifier = Modifier.testTag("history_remove_artist_" + artist.key),
                                     )
@@ -1882,8 +1912,7 @@ internal fun PlayHistoryPage(
                                         ClientIcons.Trash,
                                         stringResource(R.string.ft_history_remove_item),
                                         {
-                                            actions.removePlayedCollection(collection.key)
-                                            listeningInteractions?.feedback?.invoke(removedMessage)
+                                            removeEntry(removedMessage) { actions.removePlayedCollection(collection.key) }
                                         },
                                         modifier = Modifier.testTag("history_remove_collection_" + collection.key),
                                     )
@@ -1998,8 +2027,7 @@ internal fun PlayHistoryPage(
                                                 ClientIcons.Trash,
                                                 stringResource(R.string.ft_history_remove_item),
                                                 {
-                                                    actions.removeQueueSnapshot(snapshot.id)
-                                                    listeningInteractions?.feedback?.invoke(removedMessage)
+                                                    removeEntry(removedMessage) { actions.removeQueueSnapshot(snapshot.id) }
                                                 },
                                                 modifier = Modifier.testTag("history_remove_queue_" + snapshot.id),
                                             )
@@ -2034,8 +2062,7 @@ internal fun PlayHistoryPage(
                                         val saveableSnapshotIds = remember(snapshot.songs) {
                                             extractSaveablePlaylistTrackIds(snapshot.songs)
                                         }
-                                        val canSaveSnapshot = state.offline.connected &&
-                                            saveableSnapshotIds.isNotEmpty() &&
+                                        val canSaveSnapshot = saveableSnapshotIds.isNotEmpty() &&
                                             !state.libraryMutationBusy &&
                                             listeningInteractions != null
                                         val saveSnapshotButton: @Composable () -> Unit = {
@@ -2289,7 +2316,9 @@ internal fun PlayHistoryPage(
             PlayHistoryTab.ARTISTS -> R.string.ft_history_clear_artists_title to R.string.ft_history_clear_artists_message
             PlayHistoryTab.COLLECTIONS -> R.string.ft_history_clear_collections_title to R.string.ft_history_clear_collections_message
             PlayHistoryTab.QUEUES -> R.string.ft_history_clear_queues_title to R.string.ft_history_clear_queues_message
-            PlayHistoryTab.SONGS -> R.string.ft_listening_clear_history to R.string.ft_listening_clear_history_message
+            PlayHistoryTab.SONGS -> R.string.ft_listening_clear_history to
+                if (state.accountHistorySynced) R.string.ft_listening_clear_account_history_message
+                else R.string.ft_listening_clear_history_message
         }
         val clearDismiss = remember { FlareSheetDismissHandle() }
         FlareAlertDialog(

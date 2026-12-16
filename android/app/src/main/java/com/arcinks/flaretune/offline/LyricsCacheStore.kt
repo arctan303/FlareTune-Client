@@ -3,10 +3,16 @@ package com.arcinks.flaretune.offline
 import com.arcinks.flaretune.data.HistoryIdentity
 import com.arcinks.flaretune.data.LyricsCache
 import com.arcinks.flaretune.data.isCacheableTerminalLyrics
+import com.arcinks.flaretune.data.readLyricInterludes
 import com.arcinks.flaretune.data.writeAtomically
 import com.arcinks.flaretune.model.LyricDocument
+import com.arcinks.flaretune.model.LyricLine
+import com.arcinks.flaretune.model.LyricTranslationStatus
+import com.arcinks.flaretune.model.LyricWord
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Account-isolated local LRU cache for terminal lyrics documents.
@@ -55,7 +61,7 @@ class LyricsCacheStore(
     override fun get(identity: HistoryIdentity, songId: String, recordingVersion: String?): LyricDocument? = synchronized(lock) {
         if (songId.isBlank()) return@synchronized null
         val owner = ownerKey(identity)
-        val fileKey = offlineHash(songId)
+        val fileKey = lyricsCacheHash(songId)
         val expectedVersion = normalizeVersion(recordingVersion)
         val now = clock()
 
@@ -142,7 +148,7 @@ class LyricsCacheStore(
         etag: String?,
     ) {
         if (songId.isBlank() || !document.isCacheableTerminalLyrics()) return
-        val fileKey = offlineHash(songId)
+        val fileKey = lyricsCacheHash(songId)
         val normalizedVersion = normalizeVersion(recordingVersion)
         val normalizedEtag = etag?.takeUnless { it.isBlank() }
         val sanitized = document.copy(resultRef = null)
@@ -188,7 +194,7 @@ class LyricsCacheStore(
 
     override fun remove(identity: HistoryIdentity, songId: String) = synchronized(lock) {
         if (songId.isBlank()) return@synchronized
-        removeLocked(ownerKey(identity), offlineHash(songId))
+        removeLocked(ownerKey(identity), lyricsCacheHash(songId))
     }
 
     override fun clearAccount(identity: HistoryIdentity) {
@@ -222,7 +228,9 @@ class LyricsCacheStore(
         diskIndexLocked(ownerKey(identity)).values.sumOf { it.sizeBytes }
     }
 
-    private fun ownerKey(identity: HistoryIdentity): String = OfflineMediaRepository.identityKey(identity)
+    private fun ownerKey(identity: HistoryIdentity): String = identity.normalized().let {
+        lyricsCacheHash(it.origin + "\u0000" + it.accountId)
+    }
 
     private fun ownerDirectory(owner: String): File = directory.resolve(owner)
 
@@ -287,3 +295,49 @@ class LyricsCacheStore(
         private const val SCHEMA_VERSION = 1
     }
 }
+
+private fun lyricsCacheHash(value: String): String = MessageDigest.getInstance("SHA-256")
+    .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
+private fun JSONObject.text(key: String): String? = (opt(key) as? String)?.takeUnless { it.isBlank() }
+
+private fun JSONObject.rows(key: String): List<JSONObject> = optJSONArray(key)?.let { rows ->
+    List(rows.length()) { i -> rows.getJSONObject(i) }
+}.orEmpty()
+
+private fun writeLyrics(document: LyricDocument): JSONObject = JSONObject()
+    .put("instrumental", document.instrumental).put("syncMode", document.syncMode)
+    .put("translationState", document.translationState.name)
+    .put("translationSupported", document.translationSupported)
+    .put("sourceId", document.sourceId)
+    .put("translationLanguage", document.translationLanguage)
+    .put("translationTarget", document.translationTargetLanguage)
+    .put("lines", JSONArray(document.lines.map { line ->
+        JSONObject().put("text", line.text).put("translation", line.translation)
+            .put("start", line.timeSeconds).put("end", line.endTimeSeconds)
+            .put("words", JSONArray(line.words.map { word ->
+                JSONObject().put("text", word.text).put("start", word.startTimeSeconds).put("end", word.endTimeSeconds)
+            }))
+    }))
+    .apply {
+        if (document.interludes.isNotEmpty()) put("interludes", JSONArray(document.interludes.map { interlude ->
+            JSONObject().put("time", interlude.timeSeconds).put("endTime", interlude.endTimeSeconds)
+        }))
+    }
+
+private fun readLyrics(json: JSONObject): LyricDocument = LyricDocument(
+    instrumental = json.optBoolean("instrumental"), syncMode = json.optString("syncMode", "none"),
+    translationState = LyricTranslationStatus.valueOf(json.getString("translationState")),
+    translationSupported = json.optBoolean("translationSupported", false),
+    sourceId = json.text("sourceId"),
+    translationLanguage = json.text("translationLanguage"), translationTargetLanguage = json.text("translationTarget"),
+    interludes = json.readLyricInterludes(),
+    lines = json.rows("lines").map { line ->
+        LyricLine(
+            line.getString("text"), line.text("translation"), (line.opt("start") as? Number)?.toDouble(),
+            (line.opt("end") as? Number)?.toDouble(), line.rows("words").map { word ->
+                LyricWord(word.getString("text"), word.getDouble("start"), word.getDouble("end"))
+            },
+        )
+    },
+)

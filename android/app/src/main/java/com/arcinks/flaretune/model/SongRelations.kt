@@ -1,7 +1,7 @@
 package com.arcinks.flaretune.model
 
 /** An opaque server-owned entity reference, not a display-name or prefix-parsed identity. */
-data class SongArtist(val id: String? = null, val name: String)
+data class SongArtist(val id: String? = null, val name: String, val source: String? = null)
 
 /** Safe metadata only; suitable for queue/history snapshots without signed URLs. */
 data class SongRelations(
@@ -17,7 +17,7 @@ val Song.relations: SongRelations get() = SongRelations(source, artists, artistI
 fun Song.relatedArtists(): List<Artist> {
     val identified = artists.mapNotNull { reference ->
         val id = reference.id?.takeIf(::validOpaqueEntityId) ?: return@mapNotNull null
-        Artist(reference.name, coverUrl = coverUrl, id = id, knownSongCount = null, knownAlbumCount = null, source = source)
+        Artist(reference.name, coverUrl = coverUrl, id = id, knownSongCount = null, knownAlbumCount = null, source = reference.source ?: source)
     }.distinctBy { it.id }
     if (identified.isNotEmpty()) return identified
     val primaryId = artistId?.takeIf(::validOpaqueEntityId)
@@ -35,7 +35,15 @@ fun Song.relatedArtists(): List<Artist> {
 
 fun Song.relatedAlbum(): Album? {
     val target = albumId?.takeIf(::validOpaqueEntityId) ?: return null
-    return Album(target, album, artist, coverUrl, knownTrackCount = null, source = source)
+    // A recording can be reassigned across sources. Only the placeholder label uses
+    // known album namespaces. Navigation still passes the entire server ID unchanged.
+    fun hasPrefix(prefix: String) = target.length > prefix.length && target.startsWith(prefix)
+    val albumSource = when {
+        hasPrefix("alb_loc_") -> "local"
+        hasPrefix("alb_youtube_") || hasPrefix("yt:album:") -> "youtube"
+        else -> source
+    }
+    return Album(target, album, artist, coverUrl, knownTrackCount = null, source = albumSource)
 }
 
 /** Fresh media remains authoritative. Only a same-song reference can fill omitted relationships. */

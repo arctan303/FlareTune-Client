@@ -40,39 +40,12 @@ class ClientStateTest {
             advanceUntilIdle()
             val refreshed = model.state.value
             assertEquals(playlistsBefore + 1, api.playlistsRequests)
-            assertEquals(setOf(null, 1, 7), api.requestedStatsDays.drop(statsBefore).toSet())
+            assertEquals(setOf<Int?>(null), api.requestedStatsDays.drop(statsBefore).toSet())
             assertEquals(before.albumSongs, refreshed.albumSongs)
             assertEquals(before.playback.queue, refreshed.playback.queue)
             assertEquals(ClientNotice.NETWORK, refreshed.albumNotice)
             assertFalse(refreshed.libraryRefreshing)
             assertTrue(LibraryRefreshSection.DETAIL in requireNotNull(refreshed.libraryRefreshFeedback).failed)
-        } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
-    }
-
-    @Test fun fullRefreshOfflineReloadsLocalHistoryWithoutRemoteReads() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
-        val api = FakeAccountApi(listOf(song))
-        val connection = active(api)
-        val storage = object : HistoryStorage {
-            private val values = mutableMapOf<String, String>()
-            override fun read(key: String) = values[key]
-            override fun write(key: String, value: String) { values[key] = value }
-            override fun remove(key: String) { values.remove(key) }
-        }
-        val searchHistory = SearchHistoryStore(storage)
-        val model = ClientViewModel(FakeConnections(connection), FakePlayback(), dispatcher, searchHistoryStore = searchHistory)
-        try {
-            advanceUntilIdle()
-            connection.network.setOnlineVerified(false)
-            searchHistory.addTerm(HistoryIdentity(connection.network.address.origin, auth.account.id), "local search")
-            val reads = api.requests + api.playlistsRequests + api.requestedStatsDays.size
-            model.refresh()
-            advanceUntilIdle()
-            assertEquals(reads, api.requests + api.playlistsRequests + api.requestedStatsDays.size)
-            assertTrue(requireNotNull(model.state.value.libraryRefreshFeedback).offline)
-            assertEquals(listOf("local search"), model.state.value.recentSearchTerms)
-            assertEquals(listOf(song), model.state.value.homeLibrarySongs)
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
@@ -425,191 +398,165 @@ class ClientStateTest {
         } finally { model.viewModelScope.cancel(); historyScope.cancel(); Dispatchers.resetMain() }
     }
 
-    @Test fun continueListeningMixesRecentRepeatsAllTimeStatsAndFavoritesWithDeduplication() {
-        val recentA = RankedSong(Song("r1", "Repeat One", "Artist A", audioUrl = "https://music.example/media/r1.mp3"), 5, 500)
-        val recentDupTitle = RankedSong(Song("r2-alt", "Repeat One", "Artist A", audioUrl = "https://music.example/media/r2a.mp3"), 3, 450)
-        val recentB = RankedSong(Song("r2", "Repeat Two", "Artist B", audioUrl = "https://music.example/media/r2.mp3"), 3, 400)
-        val unplayable = RankedSong(Song("dead", "Unavailable", "Artist X", audioUrl = ""), 10, 900)
-        val frequentA = RankedSong(Song("f1", "Frequent One", "Artist C", audioUrl = "https://music.example/media/f1.mp3"), 20, 300)
-        val frequentB = RankedSong(Song("f2", "Frequent Two", "Artist D", audioUrl = "https://music.example/media/f2.mp3"), 18, 250)
-        val favA = Song("fav1", "Liked One", "Artist E", audioUrl = "https://music.example/media/fav1.mp3")
-        val favB = Song("fav2", "Liked Two", "Artist F", audioUrl = "https://music.example/media/fav2.mp3")
-        val mixed = buildContinueListeningMix(
-            recentStats = listOf(recentA, recentDupTitle, recentB, unplayable),
-            allTimeStats = listOf(unplayable, frequentA, frequentB),
-            favorites = listOf(favA, favB, recentA.song),
-            limit = 6,
-            random = kotlin.random.Random(42),
-        )
-        assertEquals(6, mixed.size)
-        assertEquals(6, mixed.map { it.id }.distinct().size)
-        // Different stable IDs may be different editions of the same title and artist.
-        assertTrue(mixed.all { it.canPlay })
-        assertTrue(mixed.any { it.id == "r1" || it.id == "r2" })
-        assertTrue(mixed.any { it.id == "f1" || it.id == "f2" })
-        assertTrue(mixed.any { it.id == "fav1" || it.id == "fav2" })
-    }
+    private fun <T> listen(item: T, event: String, manual: Long = 1L) =
+        ListeningRecord(item, System.currentTimeMillis(), manual, manual, System.currentTimeMillis(), event)
 
-    @Test fun continueListeningAndHomePreviewLockAcrossPlaybackUntilManualRefresh() = runTest {
+    @Test fun homeRejectsUnplayedFavoritesSearchStatsAndLegacyDeviceRows() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
-        val s1 = Song("one", "Track One", "Singer A", audioUrl = "https://music.example/media/1.mp3")
-        val s2 = Song("two", "Track Two", "Singer B", audioUrl = "https://music.example/media/2.mp3")
-        val s3 = Song("three", "Track Three", "Singer C", audioUrl = "https://music.example/media/3.mp3")
-        val s4 = Song("four", "Track Four", "Singer D", audioUrl = "https://music.example/media/4.mp3")
-        val s5 = Song("five", "Track Five", "Singer E", audioUrl = "https://music.example/media/5.mp3")
-        val s6 = Song("six", "Track Six", "Singer F", audioUrl = "https://music.example/media/6.mp3")
-        val s7 = Song("seven", "Track Seven", "Singer G", audioUrl = "https://music.example/media/7.mp3")
-        val api = FakeAccountApi(listOf(s1, s2, s3, s4, s5, s6, s7)).apply {
-            recentStats = PlayStats(songs = listOf(RankedSong(s2, 4, 200), RankedSong(s3, 2, 190)), summaryOnly = true)
-            allTimeStats = PlayStats(songs = listOf(RankedSong(s4, 15, 180), RankedSong(s5, 12, 170)))
-            favoritePlaylistSongs = listOf(s6)
+        val key = HistoryIdentity("https://music.example", auth.account.id)
+        val search = SearchHistoryStore(ContinueSearchStorage())
+        search.addEntity(key, SearchEntity.fromSong(song))
+        val legacy = InMemoryPlaybackHistoryStore().apply {
+            write(key, listOf(HistoryEntry(song.id, song.title, "", "", 50.0, null, 100)))
         }
-        val player = FakePlayback()
-        val historyScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val store = InMemoryPlaybackHistoryStore()
-        store.write(
-            HistoryIdentity("https://music.example", auth.account.id),
-            listOf(HistoryEntry("one", "Track One", "Singer A", "", 180.0, null, 100)),
-        )
-        val repository = PlaybackHistoryRepository(store, historyScope, dispatcher)
-        val model = ClientViewModel(FakeConnections(active(api)), player, dispatcher, history = repository)
+        val api = HistoryApi(song).apply {
+            favoritePlaylistSongs = listOf(song)
+            allTimeStats = PlayStats(songs = listOf(RankedSong(song, 100, 100)))
+        }
+        val model = ClientViewModel(FakeConnections(active(api)), FakePlayback(), dispatcher,
+            history = PlaybackHistoryRepository(legacy, backgroundScope, dispatcher), searchHistoryStore = search)
         try {
             advanceUntilIdle()
-            val initialMix = model.state.value.continueListeningSongs.map { it.id }
-            assertEquals(listOf("two", "three", "four", "five", "six"), initialMix.sortedBy {
-                listOf("two", "three", "four", "five", "six").indexOf(it)
-            })
-            assertEquals("one", model.state.value.homeHistoryPreviewSong?.id)
-            assertTrue(7 in api.requestedStatsDays)
-
-            // Recording playback & changing favorites later updates live history, NOT the locked Home snapshots.
-            api.allTimeStats = PlayStats(songs = listOf(RankedSong(s7, 99, 500)))
-            api.recentStats = PlayStats(songs = listOf(RankedSong(s7, 20, 500)), summaryOnly = true)
-            api.favoritePlaylistSongs = listOf(s7)
-            repository.record(s7, playedAt = 900)
-            model.playSong(s7)
-            model.navigate(MainDestination.HOME)
-            advanceUntilIdle()
-            assertEquals("seven", model.state.value.playHistory.first().id)
-            assertEquals("one", model.state.value.homeHistoryPreviewSong?.id)
-            assertEquals(initialMix, model.state.value.continueListeningSongs.map { it.id })
-
-            // Pull to refresh preserves the displayed cards until their replacement is ready.
-            model.refreshHome()
-            assertTrue(model.state.value.homeRefreshing)
-            assertEquals(initialMix, model.state.value.continueListeningSongs.map { it.id })
-            model.refreshHome() // Ignore a second pull while the first is running.
-            advanceUntilIdle()
-            assertFalse(model.state.value.homeRefreshing)
-            assertNull(model.state.value.homeRefreshNotice)
-            assertEquals("seven", model.state.value.homeHistoryPreviewSong?.id)
-            assertTrue("seven" in model.state.value.continueListeningSongs.map { it.id })
-        } finally { model.viewModelScope.cancel(); historyScope.cancel(); Dispatchers.resetMain() }
+            assertTrue(model.state.value.continueListeningSongs.isEmpty())
+            assertTrue(model.state.value.continueListeningPlaylists.isEmpty())
+            assertTrue(model.state.value.playHistory.isEmpty())
+            assertTrue(model.state.value.recentSearches.any { it.id == song.id })
+            assertTrue(api.requestedStatsDays.all { it == null })
+            assertEquals(1, api.historyReads)
+        } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
-    @Test fun continueListeningGracefullyFallsBackWhenRecentStatsWindowFails() = runTest {
+    @Test fun historyProjectsTheRealEntryAndDeletesOnlyTheChosenCategoryWithTheLatestRevision() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
-        val s1 = Song("f1", "Frequent", "Artist 1", audioUrl = "https://music.example/media/f1.mp3")
-        val s2 = Song("fav1", "Favorite", "Artist 2", audioUrl = "https://music.example/media/fav1.mp3")
-        val api = FakeAccountApi(listOf(s1, s2)).apply {
-            failRecentStats = true
-            allTimeStats = PlayStats(songs = listOf(RankedSong(s1, 10, 100)))
-            favoritePlaylistSongs = listOf(s2)
+        val api = HistoryApi(song).apply {
+            favoritePlaylistSongs = listOf(song)
+            snapshot = AccountHistory(9, listOf(listen(song, "shared")),
+                listOf(listen(Artist("Singer", id = "artist", source = "youtube"), "artist", 2)),
+                listOf(listen(ListeningCollection("playlist", "fav-id", "Likes"), "shared", 2),
+                    listen(ListeningCollection("album", "album", "Album"), "album")))
         }
         val model = ClientViewModel(FakeConnections(active(api)), FakePlayback(), dispatcher)
         try {
             advanceUntilIdle()
-            assertEquals(setOf("f1", "fav1"), model.state.value.continueListeningSongs.map { it.id }.toSet())
-            assertNull(model.state.value.statsNotice)
+            val ui = model.state.value
+            assertEquals(listOf(song.id), ui.playHistory.map { it.id })
+            assertEquals("youtube", ui.visitedArtists.single().toArtist().source)
+            assertEquals(listOf("artist"), ui.continueListeningArtists.map { it.id })
+            assertEquals(listOf("fav-id"), ui.continueListeningPlaylists.map { it.id })
+            assertTrue(ui.continueListeningSongs.isEmpty())
+            assertEquals(2, ui.playedCollections.size)
+            assertTrue(ui.accountHistorySynced)
+            val mutation = ui.libraryMutationVersion
+            model.removeVisitedArtist(ui.visitedArtists.single().key)
+            advanceUntilIdle()
+            assertTrue(model.state.value.visitedArtists.isEmpty())
+            model.removePlayedCollection(ui.playedCollections.first { it.id == "album" }.key)
+            advanceUntilIdle()
+            assertEquals("fav-id", model.state.value.playedCollections.single().id)
+            model.clearPlayedCollections()
+            advanceUntilIdle()
+            assertEquals(listOf(song.id), model.state.value.continueListeningSongs.map { it.id })
+            assertFalse(model.removeHistorySongs(listOf("")))
+            assertTrue(model.removeHistorySongs(listOf(song.id, song.id)))
+            assertFalse(model.removeHistorySongs(listOf(song.id)))
+            advanceUntilIdle()
+            assertTrue(model.state.value.playHistory.isEmpty())
+            assertTrue(model.state.value.continueListeningSongs.isEmpty())
+            assertNull(model.state.value.homeHistoryPreviewSong)
+            assertEquals(mutation + 4, model.state.value.libraryMutationVersion)
+            assertEquals(listOf(
+                Triple(HistoryKind.ARTIST, listOf("artist"), 9L), Triple(HistoryKind.ALBUM, listOf("album"), 10L),
+                Triple(HistoryKind.COLLECTION, null, 11L), Triple(HistoryKind.TRACK, listOf(song.id), 12L),
+            ), api.deletes)
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
-
-    @Test fun continueListeningUsesResolvedSearchSongsAndRefreshReadsTheLatestCommittedHistory() = runTest {
+    @Test fun staleHistoryDeletionRefreshesOnceAndFailedReadsKeepTheGoodBatch() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
-        val searchA = song.copy(id="searched-a", title="Search A", coverUrl="https://music.example/a.jpg")
-        val searchB = song.copy(id="searched-b", title="Search B")
-        val recent = song.copy(id="recent", title="Recent")
-        val frequent = song.copy(id="frequent", title="Frequent")
-        val liked = song.copy(id="liked", title="Liked")
-        val storage = ContinueSearchStorage()
-        val store = SearchHistoryStore(storage)
-        val key = HistoryIdentity("https://music.example", auth.account.id)
-        store.addTerm(key,"This term is not a song")
-        store.addEntity(key,SearchEntity.fromArtist("Not a song either"))
-        store.addEntity(key,SearchEntity.fromSong(searchA))
-        val api = FakeAccountApi(listOf(searchA,searchB,recent,frequent,liked)).apply {
-            favoritePlaylistSongs=listOf(liked)
-            allTimeStats=PlayStats(songs=listOf(RankedSong(frequent,20,100)))
-            recentStats=PlayStats(songs=listOf(RankedSong(recent,3,200)),summaryOnly=true)
-        }
-        val player=FakePlayback()
-        val model=ClientViewModel(FakeConnections(active(api)),player,dispatcher,searchHistoryStore=store)
+        val next = song.copy(id = "next")
+        val api = HistoryApi(song).apply { snapshot = AccountHistory(4, listOf(listen(song, "a"))) }
+        val model = ClientViewModel(FakeConnections(active(api)), FakePlayback(), dispatcher)
         try {
             advanceUntilIdle()
-            val initial=model.state.value.continueListeningSongs
-            assertEquals(setOf("searched-a","recent","frequent","liked"),initial.map { it.id }.toSet())
-            assertEquals(searchA.coverUrl,initial.single { it.id==searchA.id }.coverUrl)
-            assertTrue(api.resolveRequests.flatten().contains(searchA.id))
-            assertFalse(api.resolveRequests.flatten().contains("Not a song either"))
-            assertTrue(api.requestedStatsDays.containsAll(listOf(1,7)))
-            val index=initial.indexOfFirst { it.id==searchA.id }
-            model.playSongs(initial,index); advanceUntilIdle()
-            assertEquals(initial.map { it.id },player.state.value.queue.map { it.id })
-            assertEquals(searchA.id,player.state.value.current?.id)
-
-            // Search cards update immediately after recording; the home mix stays stable until refreshed.
-            model.navigate(MainDestination.SEARCH); advanceUntilIdle()
-            model.playSong(searchB); advanceUntilIdle()
-            assertEquals(listOf(searchB.id, searchA.id),model.state.value.recentSearches.filter { it.type=="song" }.map { it.id })
-            assertTrue(store.load(key).entities.any { it.id==searchB.id })
-            assertEquals(initial.map { it.id },model.state.value.continueListeningSongs.map { it.id })
-            model.refresh(); advanceUntilIdle()
-            assertTrue(model.state.value.continueListeningSongs.any { it.id==searchB.id })
-        } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
-    }
-
-    @Test fun aFailedSearchResolutionReleasesItsQuotaToOtherSources() = runTest {
-        val dispatcher=StandardTestDispatcher(testScheduler); Dispatchers.setMain(dispatcher)
-        val store=SearchHistoryStore(ContinueSearchStorage())
-        store.addEntity(HistoryIdentity("https://music.example",auth.account.id),SearchEntity.fromSong(song.copy(id="missing")))
-        val fallback=(0 until 18).map { song.copy(id="fallback-$it",title="Song $it") }
-        val api=FakeAccountApi(fallback).apply {
-            failResolveSongs=true
-            allTimeStats=PlayStats(songs=fallback.map { RankedSong(it,10,100) })
-        }
-        val model=ClientViewModel(FakeConnections(active(api)),FakePlayback(),dispatcher,searchHistoryStore=store)
-        try {
+            api.snapshot = AccountHistory(5, listOf(listen(next, "b")))
+            model.clearHistory()
             advanceUntilIdle()
-            assertEquals(12,model.state.value.continueListeningSongs.size)
-            assertEquals(12,model.state.value.continueListeningSongs.map { it.id }.distinct().size)
-            assertTrue(model.state.value.continueListeningSongs.none { it.id=="missing" })
-        } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
-    }
-
-    @Test fun aLateSearchResolutionCannotRepopulateAReplacementAccount() = runTest {
-        val dispatcher=StandardTestDispatcher(testScheduler); Dispatchers.setMain(dispatcher)
-        val store=SearchHistoryStore(ContinueSearchStorage())
-        store.addEntity(HistoryIdentity("https://music.example",auth.account.id),SearchEntity.fromSong(song))
-        val oldApi=FakeAccountApi(listOf(song))
-        val connections=FakeConnections(active(oldApi))
-        lateinit var model:ClientViewModel
-        oldApi.onResolve={ model.logout() }
-        model=ClientViewModel(connections,FakePlayback(),dispatcher,searchHistoryStore=store)
-        try {
+            assertTrue(model.state.value.libraryMutationConflict)
+            assertEquals(0L, model.state.value.libraryMutationVersion)
+            assertEquals(1, api.deletes.size)
+            assertEquals(2, api.historyReads)
+            assertEquals(listOf(next.id), model.state.value.continueListeningSongs.map { it.id })
+            api.failHistory = true
+            model.refreshHome()
             advanceUntilIdle()
-            assertEquals(ClientScreen.CONNECT,model.state.value.screen)
+            assertEquals(3, api.historyReads)
+            assertEquals(listOf(next.id), model.state.value.continueListeningSongs.map { it.id })
+            assertEquals(listOf(next.id), model.state.value.playHistory.map { it.id })
+            api.failHistory = false
+            api.snapshot = AccountHistory(6)
+            model.refreshHome()
+            advanceUntilIdle()
+            assertTrue(model.state.value.playHistory.isEmpty())
             assertTrue(model.state.value.continueListeningSongs.isEmpty())
-            val replacement=song.copy(id="new-account-song")
-            val newApi=FakeAccountApi(listOf(replacement)).apply {
-                allTimeStats=PlayStats(songs=listOf(RankedSong(replacement,4,100)))
-            }
-            connections.current=active(newApi).copy(auth=auth.copy(account=Account("other-account","other","Other")))
-            model.login("https://music.example","other","password"); advanceUntilIdle()
-            assertEquals(listOf(replacement.id),model.state.value.continueListeningSongs.map { it.id })
+        } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
+    }
+
+    @Test fun aQualifiedPlayUpdatesHistoryButKeepsTheHomeBatchUntilRefreshAndLateAcknowledgementCannotUndoClear() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val api = HistoryApi(song).apply { snapshot = AccountHistory(7, listOf(listen(song, "first"))) }
+        val connection = active(api)
+        val events = PlayEventRepository(JsonPlayEventStore(ContinueSearchStorage()), backgroundScope, dispatcher)
+        val model = ClientViewModel(FakeConnections(connection), FakePlayback(), dispatcher, playEvents = events)
+        try {
+            events.bind(HistoryIdentity("https://music.example", auth.account.id), connection) { true }
+            runCurrent()
+            val next = song.copy(id = "next")
+            val playlist = PlaylistSummary("mix", "Mixtape", "regular", songCount = 1)
+            model.playCollectionSongs(playlist.listeningOrigin(), listOf(next), 0, false)
+            runCurrent()
+            assertEquals(listOf(song.id), model.state.value.playHistory.map { it.id })
+            events.record(next, ListeningMode.MANUAL, playlist.listeningOrigin())
+            runCurrent()
+            assertEquals(listOf(next.id, song.id), model.state.value.playHistory.map { it.id })
+            assertEquals(listOf(song.id), model.state.value.continueListeningSongs.map { it.id })
+            model.clearHistory()
+            runCurrent()
+            assertTrue(model.state.value.playHistory.isEmpty())
+            events.flush()
+            runCurrent()
+            assertTrue(events.pending.value.isEmpty())
+            assertTrue(model.state.value.playHistory.isEmpty())
+            assertTrue(model.state.value.continueListeningSongs.isEmpty())
+            assertEquals(1, api.historyReads)
+            events.record(next, ListeningMode.MANUAL)
+            runCurrent()
+            assertEquals(listOf(next.id), model.state.value.playHistory.map { it.id })
+        } finally { events.clear(); model.viewModelScope.cancel(); Dispatchers.resetMain() }
+    }
+
+    @Test fun aLateHistoryResponseCannotRepopulateAReplacementAccount() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val oldApi = HistoryApi(song).apply { snapshot = AccountHistory(4, listOf(listen(song, "old"))) }
+        val connections = FakeConnections(active(oldApi))
+        lateinit var model: ClientViewModel
+        oldApi.onHistory = { model.logout() }
+        model = ClientViewModel(connections, FakePlayback(), dispatcher)
+        try {
+            advanceUntilIdle()
+            assertEquals(ClientScreen.CONNECT, model.state.value.screen)
+            assertTrue(model.state.value.continueListeningSongs.isEmpty())
+            val replacement = song.copy(id = "new-account-song")
+            val newApi = HistoryApi(replacement).apply { snapshot = AccountHistory(1, listOf(listen(replacement, "new"))) }
+            connections.current = active(newApi).copy(auth = auth.copy(account = Account("other-account", "other", "Other")))
+            model.login("https://music.example", "other", "password")
+            advanceUntilIdle()
+            assertEquals(listOf(replacement.id), model.state.value.continueListeningSongs.map { it.id })
+            assertEquals(listOf(replacement.id), model.state.value.playHistory.map { it.id })
             assertTrue(newApi.resolveRequests.isEmpty())
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
@@ -926,6 +873,36 @@ class ClientStateTest {
 
     private fun active(api: AccountApi) = ActiveConnection(
         SessionNetwork(InstanceAddress.parse("https://music.example")), api, auth)
+}
+
+private class HistoryApi(song: Song) : FakeAccountApi(listOf(song)) {
+    var snapshot = AccountHistory(0)
+    var historyReads = 0
+    var failHistory = false
+    var onHistory: (() -> Unit)? = null
+    val deletes = mutableListOf<Triple<HistoryKind, List<String>?, Long>>()
+    override fun syncState() = AccountSyncState(1, 1, historyRevision = snapshot.revision)
+    override fun accountHistory(): AccountHistory {
+        historyReads++
+        onHistory?.invoke()
+        if (failHistory) throw ApiFailure(Failure.NETWORK)
+        return snapshot
+    }
+    override fun submitPlayEvents(events: List<PlayEvent>) =
+        PlayEventReceipt(0, events.map { it.eventId }, historyRevision = snapshot.revision)
+    override fun removeAccountHistory(kind: HistoryKind, ids: List<String>?, expectedRevision: Long): AccountHistory {
+        deletes += Triple(kind, ids, expectedRevision)
+        if (expectedRevision != snapshot.revision) throw ApiFailure(Failure.REQUEST, 409, "REVISION_CONFLICT")
+        snapshot = snapshot.copy(
+            revision = expectedRevision + 1,
+            tracks = snapshot.tracks.filterNot { kind == HistoryKind.TRACK && (ids == null || it.item.id in ids) },
+            artists = snapshot.artists.filterNot { kind == HistoryKind.ARTIST && (ids == null || it.item.id in ids) },
+            collections = snapshot.collections.filterNot {
+                kind == HistoryKind.COLLECTION || it.item.kind == kind.wire && (ids == null || it.item.id in ids)
+            },
+        )
+        return snapshot
+    }
 }
 
 private open class FakeAccountApi(private val songs: List<Song>) : AccountApi {

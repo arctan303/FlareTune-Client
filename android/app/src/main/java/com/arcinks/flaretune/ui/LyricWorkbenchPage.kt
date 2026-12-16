@@ -27,7 +27,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,6 +49,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,10 +83,34 @@ import com.arcinks.flaretune.model.LyricSearchQuery
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 
 private const val LYRIC_INSPECTION_BATCH_SIZE = 4
+
+// The API has deduplicated and ranked these summaries. Reordering the cards
+// as previews arrive must never change which source is checked next.
+internal fun initialLyricInspections(candidates: List<LyricCandidate>): List<LyricCandidate> {
+    val seen = mutableMapOf<String, Int>()
+    val first = mutableListOf<LyricCandidate>()
+    val second = mutableListOf<LyricCandidate>()
+    val rest = mutableListOf<LyricCandidate>()
+    for (candidate in candidates) {
+        val count = seen[candidate.source] ?: 0
+        seen[candidate.source] = count + 1
+        when (count) {
+            0 -> first.add(candidate)
+            1 -> second.add(candidate)
+            else -> rest.add(candidate)
+        }
+    }
+    val rounds = first + second
+    return rounds + rest.take((LYRIC_INSPECTION_BATCH_SIZE - rounds.size).coerceAtLeast(0))
+}
+
+internal fun nextLyricInspectionBatch(plan: List<LyricCandidate>, checked: Set<LyricCandidate>) =
+    plan.filterNot { it in checked }.take(LYRIC_INSPECTION_BATCH_SIZE)
 
 private enum class LyricWorkbenchStage { SEARCH, RESULTS }
 
@@ -110,23 +139,25 @@ internal fun LyricWorkbenchBar(
     onSaved: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val scope = rememberCoroutineScope()
+    val scope = key(song.id, song.recordingVersion) { rememberCoroutineScope() }
     var title by rememberSaveable(song.id) { mutableStateOf(song.title.take(300)) }
     var artist by rememberSaveable(song.id) { mutableStateOf(song.artist.take(300)) }
-    var stage by remember(song.id) { mutableStateOf(LyricWorkbenchStage.SEARCH) }
-    var session by remember(song.id) { mutableStateOf<LyricCandidateSession?>(null) }
+    var stage by remember(song.id, song.recordingVersion) { mutableStateOf(LyricWorkbenchStage.SEARCH) }
+    var session by remember(song.id, song.recordingVersion) { mutableStateOf<LyricCandidateSession?>(null) }
+    var searchRevision by remember(song.id) { mutableIntStateOf(0) }
     var selected by remember(song.id) { mutableStateOf<LyricCandidate?>(null) }
     var userSelected by remember(song.id) { mutableStateOf(false) }
-    var searching by remember(song.id) { mutableStateOf(false) }
-    var saving by remember(song.id) { mutableStateOf(false) }
+    var searching by remember(song.id, song.recordingVersion) { mutableStateOf(false) }
+    var saving by remember(song.id, song.recordingVersion) { mutableStateOf(false) }
     var searchError by remember(song.id) { mutableStateOf<Int?>(null) }
     var applyError by remember(song.id) { mutableStateOf<Int?>(null) }
 
     val lookup = session
     val query = LyricSearchQuery(title.trim(), artist.trim())
-    val inspections = remember(lookup) { mutableStateMapOf<LyricCandidate, Result<LyricCandidatePreview>>() }
-    var pendingBatch by remember(lookup) {
-        mutableStateOf(lookup?.results?.candidates?.take(LYRIC_INSPECTION_BATCH_SIZE).orEmpty())
+    val inspections = remember(lookup, searchRevision) { mutableStateMapOf<LyricCandidate, Result<LyricCandidatePreview>>() }
+    val automatic = remember(lookup) { initialLyricInspections(lookup?.results?.candidates.orEmpty()) }
+    var pendingBatch by remember(lookup, searchRevision) {
+        mutableStateOf(nextLyricInspectionBatch(automatic, emptySet()))
     }
     val batch = pendingBatch
     val candidates = if (lookup?.query == query) lookup.results.candidates else emptyList()
@@ -173,6 +204,7 @@ internal fun LyricWorkbenchBar(
 
     fun search() {
         if (!canSearch || searching) return
+        searchRevision += 1
         searching = true
         searchError = null
         applyError = null
@@ -182,6 +214,7 @@ internal fun LyricWorkbenchBar(
         scope.launch {
             try {
                 val result = actions.searchLyricCandidates(song, query)
+                ensureActive()
                 session = result
                 if (result.results.candidates.isNotEmpty()) {
                     stage = LyricWorkbenchStage.RESULTS
@@ -196,20 +229,29 @@ internal fun LyricWorkbenchBar(
         }
     }
 
-    LaunchedEffect(lookup, batch) {
-        if (lookup == null || batch.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(lookup, searchRevision, stage, online, batch) {
+        if (!online || stage != LyricWorkbenchStage.RESULTS || lookup == null || batch.isEmpty()) return@LaunchedEffect
         try {
             val checked = actions.inspectLyricCandidates(song, lookup, batch)
+            ensureActive()
+            if (lookup !== session || stage != LyricWorkbenchStage.RESULTS) return@LaunchedEffect
             batch.forEach { match ->
                 inspections[match] = checked[match] ?: Result.failure(ApiFailure(Failure.INVALID_RESPONSE))
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
+            ensureActive()
+            if (lookup !== session || stage != LyricWorkbenchStage.RESULTS) return@LaunchedEffect
+            if (failure is ApiFailure && failure.failure in setOf(Failure.RETIRED, Failure.SESSION_EXPIRED)) {
+                session = null
+                stage = LyricWorkbenchStage.SEARCH
+                searchError = lyricWorkbenchError(failure, R.string.ft_lyric_workbench_search_failed)
+                return@LaunchedEffect
+            }
             batch.forEach { inspections[it] = Result.failure(failure) }
-        } finally {
-            pendingBatch = emptyList()
         }
+        pendingBatch = nextLyricInspectionBatch(automatic, inspections.keys)
     }
 
     LaunchedEffect(lookup, activeCandidate, batch, online) {
@@ -243,6 +285,8 @@ internal fun LyricWorkbenchBar(
     fun apply() {
         val chosen = activeCandidate ?: return
         if (!online || saving || lookup == null || preview == null) return
+        selected = chosen
+        userSelected = true
         saving = true
         applyError = null
         scope.launch {
@@ -270,15 +314,18 @@ internal fun LyricWorkbenchBar(
 
     val shape = RoundedCornerShape(20.dp)
     val maxBarWidth = if (stage == LyricWorkbenchStage.RESULTS) 780.dp else 600.dp
+    val maxBarHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.48f).coerceAtLeast(180.dp)
 
     CompositionLocalProvider(LocalContentColor provides Color.White) {
     Column(
         modifier = modifier
             .widthIn(max = maxBarWidth)
             .fillMaxWidth()
+            .heightIn(max = maxBarHeight)
             .clip(shape)
             .background(Color(0xE016171E))
             .border(0.8.dp, Color.White.copy(alpha = 0.14f), shape)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .animateContentSize(FlareMotion.fastTween())
             .testTag("lyric_workbench_page"),

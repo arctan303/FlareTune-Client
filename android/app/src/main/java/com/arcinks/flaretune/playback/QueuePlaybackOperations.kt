@@ -7,6 +7,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ShuffleOrder
+import com.arcinks.flaretune.data.MAX_PERSISTED_QUEUE_ENTRIES
 import com.arcinks.flaretune.data.putSongRelations
 import com.arcinks.flaretune.data.readSongRelations
 import com.arcinks.flaretune.model.Song
@@ -27,8 +28,7 @@ internal fun navigatePlaybackTrack(player: Player, navigation: PlaybackTrackNavi
             previousTrack(player)
         }
         PlaybackTrackNavigation.NEXT -> {
-            if (!player.hasNextMediaItem()) return false
-            player.seekToNextMediaItem()
+            if (!nextTrack(player)) return false
         }
         PlaybackTrackNavigation.SELECT -> {
             if (id == null || index !in 0 until player.mediaItemCount || player.getMediaItemAt(index).mediaId != id) return false
@@ -42,6 +42,29 @@ internal fun navigatePlaybackTrack(player: Player, navigation: PlaybackTrackNavi
 /** Track navigation deliberately does not use Media3's restart-current threshold. */
 internal fun previousTrack(player: Player) {
     if (player.hasPreviousMediaItem()) player.seekToPreviousMediaItem() else player.seekTo(0)
+}
+
+/** Manual next advances normally or wraps to the first track at queue end without mutating repeatMode. */
+internal fun nextTrack(player: Player): Boolean {
+    if (player.mediaItemCount <= 0) return false
+    if (player.hasNextMediaItem()) {
+        player.seekToNextMediaItem()
+        return true
+    }
+    val timeline = player.currentTimeline
+    val target = if (player.shuffleModeEnabled && !timeline.isEmpty) {
+        timeline.getFirstWindowIndex(true).takeIf { it in 0 until player.mediaItemCount } ?: 0
+    } else {
+        0
+    }
+    player.seekToDefaultPosition(target)
+    if (player.playbackState == Player.STATE_ENDED) {
+        player.prepare()
+        player.play()
+    } else if (player.playbackState == Player.STATE_IDLE && player.playWhenReady) {
+        player.prepare()
+    }
+    return true
 }
 
 internal fun removePlayerQueueItem(player: Player, index: Int) {
@@ -89,16 +112,12 @@ internal fun Player.playbackSnapshot(): PlaybackSnapshot {
     )
 }
 
-/** Relocate selected IDs without restarting or replacing the active native timeline. */
+/** Insert or append items (allowing duplicates, including the active track) up to the queue cap. */
 internal fun enqueuePlayerSongs(player: Player, items: List<MediaItem>, next: Boolean) {
-    val currentId = player.currentMediaItem?.mediaId
-    val targets = items.distinctBy { it.mediaId }.filter { it.mediaId != currentId }
-    if (targets.isEmpty()) return
-    val ids = targets.map { it.mediaId }.toSet()
-    for (index in player.mediaItemCount - 1 downTo 0) {
-        if (index != player.currentMediaItemIndex && player.getMediaItemAt(index).mediaId in ids)
-            player.removeMediaItem(index)
-    }
+    if (items.isEmpty()) return
+    val remainingCapacity = (MAX_PERSISTED_QUEUE_ENTRIES - player.mediaItemCount).coerceAtLeast(0)
+    if (remainingCapacity == 0) return
+    val targets = if (items.size > remainingCapacity) items.take(remainingCapacity) else items
     if (player.mediaItemCount == 0) {
         player.setMediaItems(targets)
         player.playWhenReady = next
@@ -145,6 +164,7 @@ internal fun Song.toSingleNextBundle(): Bundle = Bundle().apply {
     putString("cover_url", coverUrl)
     putString("language", language)
     putString("song_relations_v1", JSONObject().putSongRelations(id, relations).toString())
+    cataloged?.let { putBoolean("cataloged", it) }
     putAudioFields(this@toSingleNextBundle)
 }
 
@@ -190,6 +210,7 @@ internal fun Bundle.toSingleNextSong(): Song? {
         trackPeak = finiteDouble("track_peak"),
         trackNumber = getInt("track_number", -1).takeIf { it >= 0 },
         discNumber = getInt("disc_number", -1).takeIf { it >= 0 },
+        cataloged = if (containsKey("cataloged")) getBoolean("cataloged") else null,
     )
 }
 

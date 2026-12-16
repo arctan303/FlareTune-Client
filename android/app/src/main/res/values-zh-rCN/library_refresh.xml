@@ -10,6 +10,4 @@
     <string name="ft_library_refresh_catalog">曲库</string>
     <string name="ft_library_refresh_detail">当前详情</string>
     <string name="ft_library_refresh_listening">收听数据</string>
-    <string name="ft_library_refresh_offline_playlists">离线歌单</string>
-    <string name="ft_library_refresh_audio_versions">本机音源版本</string>
 </resources>

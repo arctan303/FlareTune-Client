@@ -549,8 +549,7 @@ private fun ClassicTransportRow(
                 onTrackDirectionHint(1)
                 actions.next()
             },
-            enabled = state.currentIndex < state.queue.lastIndex || state.repeatMode == 2 ||
-                (state.shuffle && state.queue.size > 1),
+            enabled = state.queue.isNotEmpty(),
             iconSize = skipIconSize,
             buttonSize = skipButtonSize,
             modifier = Modifier.testTag("player_next"),

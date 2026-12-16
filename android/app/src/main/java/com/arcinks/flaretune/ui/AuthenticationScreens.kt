@@ -632,15 +632,6 @@ private fun ConnectionFormCard(
                 }
             }
         }
-        if (state.offline.retained.isNotEmpty()) {
-            HorizontalDivider(color = FlareTokens.dividerColor())
-            Box(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = contentPadding, vertical = 4.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                RetainedDownloadsLoginEntry(state, actions)
-            }
-        }
         }
     }
 }

@@ -12,13 +12,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 import java.text.SimpleDateFormat
 import java.util.Locale
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 const val SESSION_COOKIE_NAME = "__Host-ft_session"
 internal const val PLAYBACK_VERIFICATION_HEADER = "X-FlareTune-Android-Verify-Playback"
 internal const val D1_READ_QUOTA_EXCEEDED = "D1_READ_QUOTA_EXCEEDED"
-internal object OfflineReadyProbe
 
 class SessionCookieJar(private val address: InstanceAddress, saved: String? = null) : CookieJar {
     @Volatile var active: Boolean = true
@@ -51,11 +48,8 @@ class SessionNetwork(
 ) {
     val jar = SessionCookieJar(address, savedCookie)
     val isActive get() = jar.active
-    private val verified = MutableStateFlow(true)
-    val onlineVerified = verified.asStateFlow()
     @Volatile private var expectedAccount: String? = null
 
-    internal fun setOnlineVerified(value: Boolean) { verified.value = value }
     internal fun bindAccount(accountId: String) { expectedAccount = accountId }
 
     internal fun quotaRetryAfterMs(now: Long = System.currentTimeMillis()): Long? {
@@ -76,11 +70,6 @@ class SessionNetwork(
             if (address.sameOrigin(request.url)) quotaRetryAfterMs()?.let {
                 throw ApiFailure(Failure.RATE_LIMITED, 503, D1_READ_QUOTA_EXCEEDED, retryAfterMs = it)
             }
-            val verification = address.sameOrigin(request.url) && (
-                (request.url.encodedPath == "/api/auth/session" && request.header("X-FlareTune-Offline-Device") != null) ||
-                    (request.url.encodedPath == "/api/instance/status" && request.tag(OfflineReadyProbe::class.java) != null)
-                )
-            if (!onlineVerified.value && !verification) throw ApiFailure(Failure.NETWORK)
             val response = chain.proceed(request)
             val sameOrigin = address.sameOrigin(response.request.url)
             if (sameOrigin && response.code == 503 && responseErrorCode(response) == D1_READ_QUOTA_EXCEEDED) {
@@ -99,7 +88,7 @@ class SessionNetwork(
             val rejectedPassword = sameOrigin && response.code == 401 &&
                 response.request.url.encodedPath == "/api/auth/change-password" &&
                 responseErrorCode(response) == "CURRENT_PASSWORD_INCORRECT"
-            val invalidSession = !verification && sameOrigin && !rejectedPassword &&
+            val invalidSession = sameOrigin && !rejectedPassword &&
                 response.request.url.encodedPath !in setOf("/api/auth/login", "/api/auth/google/exchange", "/api/auth/google/status") &&
                 (response.code == 401 || identityChanged)
             if (invalidSession) {
@@ -135,7 +124,6 @@ class SessionNetwork(
     }.followRedirects(true).followSslRedirects(false).build()
     fun retire() {
         jar.retire()
-        setOnlineVerified(false)
         // Closing pooled TLS sockets writes close_notify; run off the caller thread so UI actions never trigger NetworkOnMainThreadException.
         try {
             common.dispatcher.executorService.execute {

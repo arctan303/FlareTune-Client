@@ -92,9 +92,6 @@ internal class PlaybackCrossfade(
         set(value) { field = value; applyAudio() }
     var focusGain = 1f
         set(value) { field = value; applyAudio() }
-    var localOutputLocked = false
-        set(value) { field = value; applyAudio() }
-    private val outputFocusGain get() = if (localOutputLocked) 0f else focusGain
 
     init { first.player.addListener(this) }
 
@@ -154,8 +151,8 @@ internal class PlaybackCrossfade(
     }
 
     private fun applyAudio() {
-        active.apply(settings, sleepGain, outputFocusGain)
-        candidate?.lane?.apply(settings, sleepGain, outputFocusGain)
+        active.apply(settings, sleepGain, focusGain)
+        candidate?.lane?.apply(settings, sleepGain, focusGain)
     }
 
     override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -300,7 +297,7 @@ internal class PlaybackCrossfade(
             lane.player.shuffleModeEnabled = true
         }
         lane.player.playbackParameters = player.playbackParameters
-        lane.apply(settings, sleepGain, outputFocusGain)
+        lane.apply(settings, sleepGain, focusGain)
         lane.player.prepare()
         return true
     }

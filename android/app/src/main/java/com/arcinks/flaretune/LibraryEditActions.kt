@@ -195,20 +195,12 @@ internal class LibraryEditActions(
     fun removePlaylistSongs(songIds: List<String>) {
         val snapshot = mutable.value
         val selected = snapshot.selectedPlaylist ?: return
-        if (snapshot.playlistLoading || snapshot.playlistNotice != null) return
-        val remove = songIds.toSet()
-        val ids = snapshot.selectedPlaylistEntries.map { it.song.id }.filterNot { it in remove }
-        mutateLibrary { it.api.replacePlaylistSongs(selected.id, ids, selected.revision).update() }
-    }
-
-    fun replacePlaylistOrder(songIds: List<String>) {
-        val snapshot = mutable.value
-        val selected = snapshot.selectedPlaylist ?: return
-        val currentIds = snapshot.selectedPlaylistEntries.map { it.song.id }
-        if (snapshot.playlistLoading || snapshot.playlistNotice != null || snapshot.libraryMutationConflict ||
-            songIds.size != currentIds.size || songIds.toSet().size != songIds.size ||
-            songIds.toSet() != currentIds.toSet()) return
-        mutateLibrary { it.api.replacePlaylistSongs(selected.id, songIds.toList(), selected.revision).update() }
+        if (snapshot.playlistLoading || snapshot.playlistNotice != null || snapshot.libraryMutationBusy || snapshot.libraryMutationConflict) return
+        val ids = songIds.distinct()
+        val members = snapshot.selectedPlaylistEntries.map { it.song.id }.toSet()
+        if (ids.isEmpty() || ids.size != songIds.size || ids.any { it !in members }) return
+        // Submit just the explicitly selected members, never a filtered replacement list.
+        mutateLibrary { it.api.removePlaylistSongs(selected.id, ids, selected.revision).update() }
     }
 
     fun movePlaylistShelf(fromIndex: Int, toIndex: Int) {

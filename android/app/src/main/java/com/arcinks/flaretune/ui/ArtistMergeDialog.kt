@@ -95,11 +95,10 @@ internal fun ArtistMergeDialog(artist: Artist, aliases: List<Artist>, actions: C
     val canonicalName = knownArtists[canonicalId]?.name ?: artist.name
     val currentLinks = current?.links.orEmpty()
     val linked = currentLinks.filterValues { it == canonicalId }.keys
-    val groupSources = (linked + canonicalId).mapNotNullTo(mutableSetOf()) { id -> mergeSourceKey(knownArtists[id]?.source, id) }
     val candidates = current?.artists.orEmpty().filter { candidate ->
         val id = candidate.id ?: return@filter false
-        val source = mergeSourceKey(candidate.source, id) ?: return@filter false
-        source !in groupSources && id != canonicalId && id !in currentLinks && id !in currentLinks.values
+        // A group may merge into another root. A member must be unlinked first.
+        id != canonicalId && id !in currentLinks
     }
 
     val maxHeight = (LocalConfiguration.current.screenHeightDp.dp - 48.dp).coerceAtLeast(200.dp)
@@ -216,7 +215,7 @@ internal fun ArtistMergeDialog(artist: Artist, aliases: List<Artist>, actions: C
 
 @Composable
 private fun artistMergeSource(artist: Artist): String = when (val source = mergeSourceKey(artist.source, artist.id)) {
-    "youtube" -> "YouTube Music"
+    "youtube" -> musicSourceName(source)
     "local" -> stringResource(R.string.ft_artist_merge_local)
     else -> source.orEmpty()
 }

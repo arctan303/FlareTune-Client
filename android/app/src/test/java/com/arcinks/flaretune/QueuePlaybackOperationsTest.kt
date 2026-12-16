@@ -3,14 +3,18 @@ package com.arcinks.flaretune
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import com.arcinks.flaretune.data.QueueEntry
+import com.arcinks.flaretune.data.SavedPlaybackQueue
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.playback.item
 import com.arcinks.flaretune.playback.movePlayerQueueItem
+import com.arcinks.flaretune.playback.nextTrack
 import com.arcinks.flaretune.playback.playSingleAsNext
 import com.arcinks.flaretune.playback.playbackSnapshot
 import com.arcinks.flaretune.playback.previousTrack
 import com.arcinks.flaretune.playback.removePlayerQueueItem
 import com.arcinks.flaretune.playback.restorePlayerQueue
+import com.arcinks.flaretune.ui.PlaybackSnapshot
 import java.lang.reflect.Proxy
 import org.junit.Assert.*
 import org.junit.Test
@@ -31,6 +35,31 @@ class QueuePlaybackOperationsTest {
         previousTrack(fixture.player)
         assertEquals(listOf("hasPreviousMediaItem", "seekTo"), fixture.calls.map { it.name })
         assertEquals(listOf(0L), fixture.calls.last().arguments)
+    }
+
+    @Test fun nextTrackAdvancesWhenNextExistsAndWrapsToFirstAtQueueEnd() {
+        val withNext = PlayerCalls(next = true, count = 3, currentIndex = 0)
+        assertTrue(nextTrack(withNext.player))
+        assertEquals(listOf("seekToNextMediaItem"), withNext.mutations.map { it.name })
+
+        val atEndReady = PlayerCalls(next = false, count = 3, currentIndex = 2, playbackState = Player.STATE_READY, shuffle = false)
+        assertTrue(nextTrack(atEndReady.player))
+        assertEquals(listOf("seekToDefaultPosition"), atEndReady.mutations.map { it.name })
+        assertEquals(listOf(0), atEndReady.mutations.single().arguments)
+
+        val atEndEnded = PlayerCalls(next = false, count = 3, currentIndex = 2, playbackState = Player.STATE_ENDED, shuffle = false)
+        assertTrue(nextTrack(atEndEnded.player))
+        assertEquals(listOf("seekToDefaultPosition", "prepare", "play"), atEndEnded.mutations.map { it.name })
+        assertEquals(listOf(0), atEndEnded.mutations[0].arguments)
+
+        val empty = PlayerCalls(next = false, count = 0)
+        assertFalse(nextTrack(empty.player))
+        assertTrue(empty.mutations.isEmpty())
+    }
+
+    @Test fun defaultRepeatModeIsRepeatAllAcrossSnapshotAndPersistence() {
+        assertEquals(Player.REPEAT_MODE_ALL, PlaybackSnapshot().repeatMode)
+        assertEquals(Player.REPEAT_MODE_ALL, SavedPlaybackQueue(listOf(QueueEntry("a", "A")), 0).repeatMode)
     }
 
     @Test fun removeAndMoveUseNativeTimelineOperationsWithoutRebuildingOrSeeking() {
@@ -155,12 +184,14 @@ class QueuePlaybackOperationsTest {
     /** Records calls on the real Player interface, without reimplementing queue algorithms. */
     private class PlayerCalls(
         previous: Boolean = false,
+        next: Boolean = false,
         count: Int = 0,
         position: Long = 0,
         items: List<MediaItem>? = null,
         currentIndex: Int = 0,
         duration: Long = 20_000,
         private val playbackState: Int = Player.STATE_READY,
+        private val shuffle: Boolean = true,
     ) {
         val calls = mutableListOf<Call>()
         val mutations get() = calls.filterNot { it.name.startsWith("get") || it.name.startsWith("is") || it.name.startsWith("has") }
@@ -173,13 +204,15 @@ class QueuePlaybackOperationsTest {
                     calls += Call(method.name, args?.toList() ?: emptyList())
                     when (method.name) {
                         "hasPreviousMediaItem" -> previous
+                        "hasNextMediaItem" -> next
                         "getMediaItemCount" -> items?.size ?: count
                         "getCurrentPosition" -> position
                         "getMediaItemAt" -> items!![args!![0] as Int]
                         "getCurrentMediaItem" -> items?.getOrNull(currentIndex)
                         "getCurrentMediaItemIndex" -> currentIndex
+                        "getCurrentTimeline" -> androidx.media3.common.Timeline.EMPTY
                         "getDuration" -> duration
-                        "getShuffleModeEnabled" -> true
+                        "getShuffleModeEnabled" -> shuffle
                         "getRepeatMode" -> Player.REPEAT_MODE_ALL
                         "isPlaying", "getPlayWhenReady" -> true
                         "getPlaybackState" -> playbackState

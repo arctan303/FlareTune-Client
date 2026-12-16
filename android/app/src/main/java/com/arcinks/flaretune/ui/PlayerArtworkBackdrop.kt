@@ -6,8 +6,14 @@ import android.graphics.drawable.BitmapDrawable
 import android.util.LruCache
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -243,13 +249,12 @@ private suspend fun createBlurredBackdropBitmap(
 ): ImageBitmap =
     withContext(Dispatchers.Default) {
         val targetSize = 96
-        val blurredCover = stackBlurScaledCover(bitmap, targetSize = targetSize, radius = 14)
+        val blurredCover = stackBlurScaledCover(bitmap, targetSize = targetSize, radius = 16)
         val composite = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
         val canvas = android.graphics.Canvas(composite)
         val sizeF = targetSize.toFloat()
 
-        // Bake the multi-layer backdrop (base, palette sweep, saturated 1.18x blurred cover,
-        // readability scrim, and vertical vignette) once on Dispatchers.Default so runtime renders 1 layer.
+        // Preserve vibrant multi-color spatial regions of the cover with a single light legibility scrim.
         canvas.drawColor(FlareTokens.ClassicFallbackBase.toArgb())
         val basePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             shader = android.graphics.LinearGradient(
@@ -258,8 +263,8 @@ private suspend fun createBlurredBackdropBitmap(
                 sizeF,
                 sizeF,
                 intArrayOf(
-                    palette.dominant.copy(alpha = 0.85f).toArgb(),
-                    palette.secondary.copy(alpha = 0.65f).toArgb(),
+                    palette.dominant.copy(alpha = 0.90f).toArgb(),
+                    palette.secondary.copy(alpha = 0.78f).toArgb(),
                     palette.deep.toArgb(),
                 ),
                 floatArrayOf(0f, 0.5f, 1f),
@@ -268,34 +273,34 @@ private suspend fun createBlurredBackdropBitmap(
         }
         canvas.drawRect(0f, 0f, sizeF, sizeF, basePaint)
 
-        val satMatrix = android.graphics.ColorMatrix().apply { setSaturation(2.0f) }
+        val satMatrix = android.graphics.ColorMatrix().apply { setSaturation(1.65f) }
         val coverPaint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
-            alpha = (0.66f * 255f).roundToInt()
+            alpha = (0.86f * 255f).roundToInt()
             colorFilter = android.graphics.ColorMatrixColorFilter(satMatrix)
         }
         canvas.save()
-        canvas.scale(1.18f, 1.18f, sizeF * 0.5f, sizeF * 0.5f)
+        canvas.scale(1.22f, 1.22f, sizeF * 0.5f, sizeF * 0.5f)
         canvas.drawBitmap(blurredCover, 0f, 0f, coverPaint)
         canvas.restore()
         blurredCover.recycle()
 
-        canvas.drawColor(FlareTokens.ClassicLegibilityScrim.copy(alpha = 0.42f).toArgb())
-        val vignettePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        // Single light legibility gradient keeps white lyrics/controls crisp without muting cover colors.
+        val legibilityPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             shader = android.graphics.LinearGradient(
                 0f,
                 0f,
                 0f,
                 sizeF,
                 intArrayOf(
-                    palette.deep.copy(alpha = 0.34f).toArgb(),
-                    android.graphics.Color.argb((0.28f * 255f).roundToInt(), 0, 0, 0),
-                    palette.deep.copy(alpha = 0.72f).toArgb(),
+                    android.graphics.Color.argb((0.24f * 255f).roundToInt(), 0, 0, 0),
+                    android.graphics.Color.argb((0.18f * 255f).roundToInt(), 0, 0, 0),
+                    android.graphics.Color.argb((0.42f * 255f).roundToInt(), 0, 0, 0),
                 ),
-                floatArrayOf(0f, 0.45f, 1f),
+                floatArrayOf(0f, 0.48f, 1f),
                 android.graphics.Shader.TileMode.CLAMP,
             )
         }
-        canvas.drawRect(0f, 0f, sizeF, sizeF, vignettePaint)
+        canvas.drawRect(0f, 0f, sizeF, sizeF, legibilityPaint)
         composite.asImageBitmap()
     }
 
@@ -543,10 +548,23 @@ internal fun ClassicPlayerBackdrop(song: Song, imageLoader: ImageLoader?, atmosp
         animationSpec = if (animatorsEnabled) tween(420, easing = FlareMotion.StandardDecelerate) else snap(),
         label = "backdrop_base_color",
     )
+    val breathScale = if (animatorsEnabled && atmospheric) {
+        val transition = rememberInfiniteTransition(label = "backdrop_breath")
+        transition.animateFloat(
+            initialValue = 1.04f,
+            targetValue = 1.10f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 14_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "backdrop_breath_scale",
+        ).value
+    } else 1.0f
+
     Box(Modifier.fillMaxSize().clipToBounds().background(base)) {
         Crossfade(
             targetState = rendered,
-            animationSpec = if (animatorsEnabled) tween(600, easing = FlareMotion.StandardDecelerate) else snap(),
+            animationSpec = if (animatorsEnabled) tween(650, easing = FlareMotion.StandardDecelerate) else snap(),
             label = "backdrop_cover_crossfade",
         ) { state ->
             if (!state.atmospheric) {
@@ -557,7 +575,10 @@ internal fun ClassicPlayerBackdrop(song: Song, imageLoader: ImageLoader?, atmosp
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     filterQuality = FilterQuality.Medium,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        scaleX = breathScale
+                        scaleY = breathScale
+                    },
                 )
             } else {
                 Box(

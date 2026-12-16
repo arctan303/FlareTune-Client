@@ -141,7 +141,6 @@ import kotlin.math.sign
 
 private enum class PlayerPanel { NONE, PLAYER, QUEUE }
 
-internal val LocalArtworkConnectionVerified = compositionLocalOf { true }
 internal val LocalColdHomeRevealFinished = compositionLocalOf { true }
 
 @Composable
@@ -168,18 +167,7 @@ internal fun SessionArtwork(
 ) {
     val context = LocalContext.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
-    val connected = LocalArtworkConnectionVerified.current
-    val latestConnected by rememberUpdatedState(connected)
     val coverModel = model as? ImageRequest
-    val modelKey = coverModel?.data ?: model
-    var failedWhileUnverified by remember(modelKey) { mutableStateOf(false) }
-    var retryEpoch by remember(modelKey) { mutableIntStateOf(0) }
-    LaunchedEffect(connected, failedWhileUnverified) {
-        if (connected && failedWhileUnverified) {
-            failedWhileUnverified = false
-            retryEpoch++
-        }
-    }
     val placeholderColor = if (isFlareDarkTheme()) 0x14FFFFFF else 0x0F000000
     // Preserve memory-cached frames and placeholderMemoryCacheKey without flashing a blank crossfade.
     val request = remember(context, model, imageLoader, animatorsEnabled, placeholderColor) {
@@ -197,23 +185,15 @@ internal fun SessionArtwork(
                 .build()
         }
     }
-    key(retryEpoch) {
-        AsyncImage(
-            model = request,
-            contentDescription = contentDescription,
-            imageLoader = imageLoader,
-            modifier = modifier,
-            contentScale = contentScale,
-            onSuccess = { result ->
-                failedWhileUnverified = false
-                onSuccess?.invoke(result)
-            },
-            onError = { result ->
-                if (!latestConnected) failedWhileUnverified = true
-                onError?.invoke(result)
-            },
-        )
-    }
+    AsyncImage(
+        model = request,
+        contentDescription = contentDescription,
+        imageLoader = imageLoader,
+        modifier = modifier,
+        contentScale = contentScale,
+        onSuccess = { result -> onSuccess?.invoke(result) },
+        onError = { result -> onError?.invoke(result) },
+    )
 }
 
 @Composable
@@ -229,8 +209,6 @@ private fun libraryRefreshMessage(feedback: LibraryRefreshFeedback): String {
             LibraryRefreshSection.CATALOG -> R.string.ft_library_refresh_catalog
             LibraryRefreshSection.DETAIL -> R.string.ft_library_refresh_detail
             LibraryRefreshSection.LISTENING -> R.string.ft_library_refresh_listening
-            LibraryRefreshSection.OFFLINE_PLAYLISTS -> R.string.ft_library_refresh_offline_playlists
-            LibraryRefreshSection.OFFLINE_AUDIO -> R.string.ft_library_refresh_audio_versions
         })
     }
     return stringResource(R.string.ft_library_refresh_partial, labels.joinToString(" / "))
@@ -254,7 +232,6 @@ fun ClientApp(
         LocalPlaybackPositionMs provides positionMsFlow,
         LocalSleepTimer provides sleepTimerFlow,
         LocalLyricState provides lyricStateFlow,
-        LocalArtworkConnectionVerified provides state.offline.connected,
     ) {
         ClientAppContent(
             state = state,
@@ -405,8 +382,6 @@ private fun ClientAppContent(
                 stringResource(R.string.ft_offline_needs_network)
             PlaybackFeedbackKind.QUEUE_RESTORE_UNAVAILABLE ->
                 stringResource(R.string.ft_feedback_queue_restore_unavailable)
-            PlaybackFeedbackKind.SPEAKER_OUTPUT_STOP_FIRST ->
-                stringResource(R.string.ft_speaker_output_stop_first)
         }
     }
     LaunchedEffect(pendingPlaybackFeedback?.id) {
@@ -636,7 +611,6 @@ private fun ClientAppContent(
         },
         onFeedback = showFeedback,
     ) {
-    if (state.screen == ClientScreen.LIBRARY) DownloadConfirmation(state, actions)
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(
             Modifier.fillMaxSize().onGloballyPositioned {
@@ -835,7 +809,7 @@ private fun ClientAppContent(
                         translationEnabled = state.translationEnabled,
                         translationNotice = state.translationNotice,
                         keepScreenOnEnabled = state.keepScreenOnEnabled,
-                        online = state.offline.connected,
+                        online = true,
                         actions = actions,
                         imageLoader = imageLoader,
                         onQueue = {
@@ -897,9 +871,9 @@ private fun ClientAppContent(
                         state = state.playback,
                         loader = imageLoader,
                         close = closeQueue,
-                        online = state.offline.connected,
+                        online = true,
                         queueNotice = state.queueNotice,
-                        queueNeedsNetwork = state.queueNeedsNetwork,
+                        queueNeedsNetwork = false,
                         onRetryRestore = actions::retryQueueRestore,
                         onRemove = actions::removeQueueItem,
                         onMoveIfUnchanged = actions::moveQueueItemIfUnchanged,
@@ -1223,7 +1197,7 @@ internal fun SongRow(
         label = "song_row_bg",
     )
     val titleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha)
-    val baseSubtitle = subtitleOverride ?: song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) }
+    val baseSubtitle = withMusicSource(subtitleOverride ?: song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) }, song.source)
     val durationText = song.durationSeconds.takeIf { it > 0 }?.let { formatTime((it * 1000).toLong()) }
     val inlineSubtitle = if (trailingMeta.isNullOrBlank() && durationText != null) {
         "$baseSubtitle · $durationText"
@@ -2054,7 +2028,7 @@ private fun QueueTrackRow(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             val meta = buildString {
-                append(song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) })
+                append(withMusicSource(song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) }, song.source))
                 if (song.durationSeconds > 0) {
                     append(" · ")
                     append(formatTime((song.durationSeconds * 1000).toLong()))

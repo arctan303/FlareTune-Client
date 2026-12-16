@@ -19,13 +19,11 @@ import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.playback.PlaybackRuntime
 import com.arcinks.flaretune.playback.PlaybackService
 import com.arcinks.flaretune.playback.QueuePersistenceTracker
-import com.arcinks.flaretune.playback.SpeakerPlaybackState
 import com.arcinks.flaretune.playback.item
 import com.arcinks.flaretune.playback.playSingleAsNext
 import com.arcinks.flaretune.playback.playbackSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -148,12 +146,30 @@ class PlaybackServiceQueueTest {
         } finally { close(f) }
     }
 
+    @Test fun upgradeFromPendingExternalOutputKeepsTheQueuePausedAndAllowsExplicitPlayback() = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val legacy = app.getSharedPreferences("speaker_output_v1", android.content.Context.MODE_PRIVATE)
+        legacy.edit().putBoolean("pending", true).apply()
+        val old = SavedPlaybackQueue(listOf(QueueEntry("saved", "Saved track")), 0, 3456, false, Player.REPEAT_MODE_OFF)
+        val f = fixture(old)
+        try {
+            flushMain()
+            assertFalse(legacy.contains("pending"))
+            assertEquals(old, f.repository.state.value)
+            f.player.setMediaItems(listOf(track("saved").item()), 0, old.positionMs)
+            flushMain()
+            assertFalse(f.player.playWhenReady)
+            assertEquals(old.positionMs, f.player.currentPosition)
+            f.player.playWhenReady = true
+            flushMain()
+            assertTrue(f.player.playWhenReady)
+        } finally { close(f) }
+    }
+
     @Test fun serviceTimerRunsWithoutAnActivityAndPreservesPlatformVolume() = runTest {
         val f = fixture()
         try {
             flushMain()
-            assertEquals(SpeakerPlaybackState.LOCAL,
-                f.runtime.speakerPlayback.state.first { it != SpeakerPlaybackState.CHECKING_CHECKPOINT })
             val volume = f.player.deviceVolume
             f.player.playWhenReady = true
             f.runtime.sleepTimer.setSleepTimer(1)
@@ -396,7 +412,7 @@ class PlaybackServiceQueueTest {
         val app = RuntimeEnvironment.getApplication() as ClientApplication
         val store = RecordingStore(initial)
         val repository = PlaybackQueueRepository(store, backgroundScope, dispatcher)
-        val runtime = PlaybackRuntime(app, queueRepository = repository)
+        val runtime = PlaybackRuntime(app, queueRepository = repository, ioDispatcher = dispatcher)
         // Keep injection in the test; production Service constructs its real ExoPlayer unchanged.
         app.javaClass.getDeclaredField("playbackRuntime\$delegate").apply {
             isAccessible = true

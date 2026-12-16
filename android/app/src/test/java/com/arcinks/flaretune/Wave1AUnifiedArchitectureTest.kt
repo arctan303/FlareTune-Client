@@ -14,8 +14,6 @@ import androidx.lifecycle.viewModelScope
 import coil.ImageLoader
 import com.arcinks.flaretune.data.*
 import com.arcinks.flaretune.model.*
-import com.arcinks.flaretune.offline.OfflineBrowsingSnapshot
-import com.arcinks.flaretune.offline.OfflineLibraryState
 import com.arcinks.flaretune.playback.PlaybackGateway
 import com.arcinks.flaretune.ui.*
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
@@ -95,16 +93,12 @@ class Wave1AUnifiedArchitectureTest {
             assertEquals("alb_local_1", page.songs[0].relatedAlbum()!!.id)
             assertEquals("alb_kugou_1", page.songs[1].relatedAlbum()!!.id)
 
-            // Same title/sourceId also stay distinct across buildContinueListeningMix and OfflineBrowsingSnapshot.
+            // Same title/sourceId also stay distinct across buildContinueListeningMix.
             val mix = buildContinueListeningMix(
-                recentStats = page.songs.map { RankedSong(it, playCount = 3, lastPlayedAt = 1_000L) },
-                allTimeStats = emptyList(),
-                favorites = emptyList(),
+                AccountHistory(3, page.songs.map { ListeningRecord(it, 1000, 3, 1, 1000, it.id) }),
+                emptyList(), now = 1001,
             )
-            assertEquals(setOf("trk_local_01", "trk_kugou_01"), mix.map { it.id }.toSet())
-
-            val snapshot = OfflineBrowsingSnapshot(searchSongs = page.songs)
-            assertEquals(listOf("trk_local_01", "trk_kugou_01"), snapshot.search("Night Echo").songs.map { it.id })
+            assertEquals(setOf("trk_local_01", "trk_kugou_01"), mix.songs.map { it.id }.toSet())
         } finally {
             network.retire()
             server.shutdown()
@@ -194,7 +188,6 @@ class Wave1AUnifiedArchitectureTest {
             selectedPlaylistEntries = listOf(PlaylistSong(disabled, 0), PlaylistSong(authExpired, 1)),
             playlistSongs = emptyList(),
             playlists = listOf(playlist),
-            offline = OfflineLibraryState(connected = true),
         )
         val uiState = mutableStateOf(initialState)
         val played = mutableListOf<Song>()

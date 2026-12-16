@@ -105,10 +105,10 @@ class ClientUiTest {
     @Test fun refreshShowsEachIncompleteSectionAtLargeTextSize() {
         render(fixture().copy(libraryRefreshFeedback = LibraryRefreshFeedback(
             id = 1, offline = false, failed = setOf(LibraryRefreshSection.PLAYLISTS, LibraryRefreshSection.CATALOG,
-                LibraryRefreshSection.OFFLINE_PLAYLISTS, LibraryRefreshSection.OFFLINE_AUDIO),
+                LibraryRefreshSection.DETAIL, LibraryRefreshSection.LISTENING),
         )), artwork = false, largeText = true)
         rule.onNodeWithTag("action_feedback_toast").assertIsDisplayed()
-        rule.onNodeWithText(rule.activity.getString(R.string.ft_library_refresh_audio_versions), substring = true).assertIsDisplayed()
+        rule.onNodeWithText(rule.activity.getString(R.string.ft_library_refresh_listening), substring = true).assertIsDisplayed()
         screenshot("android-refresh-partial-large")
     }
 
@@ -225,9 +225,9 @@ class ClientUiTest {
         assertTrue("Compact dock should flush to left/right/bottom edges", dockBounds.left <= 1f && kotlin.math.abs(dockBounds.right - rootBounds.right) <= 1f && kotlin.math.abs(dockBounds.bottom - rootBounds.bottom) <= 1f)
         assertTrue("Compact dock should keep enlarged balanced height (134..146dp), was ${dockBounds.height / density}dp", dockBounds.height / density in 134f..146f)
         rule.onNodeWithTag("home_featured_cards").assertExists()
-        rule.onNodeWithTag("home_favorites").assertExists()
-        rule.onNodeWithTag("home_history").assertDoesNotExist()
-        rule.onNodeWithTag("home_featured_cards").performScrollToIndex(2)
+        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+        rule.onNodeWithTag("home_featured_dots").assertIsDisplayed()
+        rule.onNodeWithTag("home_featured_cards").performScrollToIndex(1)
         rule.onNodeWithTag("home_history").assertIsDisplayed()
         rule.onNodeWithTag("home_featured_cards").performScrollToIndex(0)
         rule.onNodeWithTag("nav_discover").assertExists()
@@ -422,7 +422,7 @@ class ClientUiTest {
         }
         rule.onNodeWithTag("player_lyrics_list").assertExists()
         rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.onNodeWithTag("full_player").assertExists()
+        rule.onNodeWithTag("mini_player").assertIsDisplayed()
         rule.onNodeWithTag("player_lyrics_list").assertDoesNotExist()
     }
 
@@ -930,6 +930,7 @@ class ClientUiTest {
                 playing = true,
                 positionMs = 0L,
                 durationMs = 180_000L,
+                repeatMode = 0,
             ),
         )
         rule.setContent {

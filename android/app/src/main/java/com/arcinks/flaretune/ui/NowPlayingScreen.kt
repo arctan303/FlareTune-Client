@@ -529,9 +529,6 @@ internal fun NowPlayingScreen(
                     setMobilePane(ClassicMobilePane.LYRICS)
                 }
             }
-            BackHandler(enabled = sheetVisible && !lyricTimelineActive && !twoColumns && mobilePane == ClassicMobilePane.LYRICS) {
-                setMobilePane(ClassicMobilePane.SONG)
-            }
             val bodyHeight = (screenMaxHeight - ClassicDragHeaderHeight).coerceAtLeast(0.dp)
             val metrics = resolveClassicPlayerMetrics(
                 screenMaxWidth = screenMaxWidth,
@@ -861,9 +858,11 @@ internal fun NowPlayingScreen(
                 enter = slideInVertically(tween(240, easing = FlareMotion.StandardDecelerate)) { it } + fadeIn(tween(180)),
                 exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { it } + fadeOut(tween(140)),
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
+                    .align(Alignment.BottomEnd)
+                    .fillMaxWidth(0.56f)
+                    .widthIn(max = 680.dp)
                     .imePadding()
-                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
                 label = "wide_lyric_workbench_bar",
             ) {
                 LyricWorkbenchBar(
@@ -1126,13 +1125,7 @@ private fun ClassicArtworkCarousel(
     }
     val hasPreviousTrack = prevPreview != null
     fun canGoPreviousNow(): Boolean = hasPreviousTrack || livePositionMsState.value > 3000L
-    val canGoNext = nextPreview != null || (
-        state.nextQueueIndex == null && (
-            state.currentIndex < state.queue.lastIndex ||
-                state.repeatMode == 2 ||
-                (state.shuffle && state.queue.size > 1)
-            )
-        )
+    val canGoNext = nextPreview != null || state.queue.size > 1
     val activePlayback = state.playing || state.buffering
     val carouselController = rememberTrackCarouselController(
         songId = song.id,

@@ -134,6 +134,43 @@ class HostMusicApiContractsTest {
         val removeBody = JSONObject(request.body.readUtf8())
         assertEquals(3, removeBody.getInt("expectedRevision"))
         assertEquals(listOf("missing-audio"), removeBody.getJSONArray("trackIds").strings())
+
+        enqueue(write("noop", detail()))
+        val ids = List(500) { "track-$it" }
+        api.removePlaylistSongs("p", ids, 3)
+        request = take(); assertWrite(request, "DELETE", "/api/account/playlists/p/items")
+        val batch = JSONObject(request.body.readUtf8())
+        assertEquals(3, batch.getInt("expectedRevision"))
+        assertEquals(ids, batch.getJSONArray("trackIds").strings())
+    }
+
+    @Test fun externalPlaylistMemberKeepsItsIdentityWhenCatalogEditsAreAppliedAndRemoved() {
+        val id = "trk_youtube_abcd1234567"
+        val original = song(id).put("source", "youtube").put("cataloged", false)
+            .put("album", "").put("albumId", JSONObject.NULL).put("artistId", "art_youtube_UCabcdefgh")
+        val edited = JSONObject(original.toString()).put("cataloged", true).put("language", "zh")
+            .put("title", "七里香").put("artist", "周杰伦").put("artistId", "art_main")
+            .put("album", "七里香").put("albumId", "alb_main")
+            .put("artists", JSONArray().put(JSONObject().put("id", "art_main").put("name", "周杰伦").put("source", "local")))
+        fun read(row: JSONObject): Song {
+            enqueue(member(JSONObject().put("playlist", summary().put("tracks", JSONArray().put(row).put(song("local", order = 1))))))
+            val list = api.playlist("p")
+            val request = take()
+            assertEquals("GET", request.method)
+            assertEquals("host-account", request.getHeader("X-FlareTune-Expected-Account"))
+            assertEquals(listOf(id, "local"), list.entries.map { it.song.id })
+            return list.entries.first().song.also { assertEquals("youtube", it.source) }
+        }
+        val changed = read(edited)
+        assertEquals("七里香", changed.title)
+        assertEquals("zh", changed.language)
+        assertEquals("alb_main", changed.relatedAlbum()?.id)
+        assertEquals("local", changed.relatedArtists().single().source)
+        val restored = read(original)
+        assertEquals("Singer", restored.artist)
+        assertEquals("art_youtube_UCabcdefgh", restored.artistId)
+        assertNull(restored.relatedAlbum())
+        assertEquals(changed.audioUrl, restored.audioUrl)
     }
 
     @Test fun favoriteMembershipIsTwoModernReadsAndIncludesUnplayableMembers() {
@@ -292,6 +329,9 @@ class HostMusicApiContractsTest {
             { api.createPlaylist(" ") }, { api.createPlaylist("x".repeat(41)) },
             { api.replacePlaylistSongs("p", listOf("same", "same"), 3) },
             { api.replacePlaylistSongs("p", List(501) { "s-$it" }, 3) },
+            { api.removePlaylistSongs("p", emptyList(), 3) },
+            { api.removePlaylistSongs("p", listOf("same", "same"), 3) },
+            { api.removePlaylistSongs("p", List(501) { "s-$it" }, 3) },
             { api.addPlaylistSongs(List(51) { PlaylistTarget("p-$it", 0) }, listOf("s")) },
             { api.addPlaylistSongs(List(50) { PlaylistTarget("p-$it", 0) }, List(11) { "s-$it" }) },
             { api.createPlaylist("x", songIds = List(100) { "界".repeat(235) + it }) },
@@ -340,6 +380,58 @@ class HostMusicApiContractsTest {
         assertTrue(recommendations.all { it.canPlay }); assertNull(recommendations.last().language)
         assertEquals("recent", take().requestUrl!!.queryParameter("exclude"))
         enqueue(catalog(JSONObject.NULL)); assertNull(api.spotlightArtist(listOf("Singer"))); assertEquals("Singer", take().requestUrl!!.queryParameter("exclude"))
+    }
+
+    @Test fun accountHistorySnapshotsAndClearUseOneRevisionAndRetainStableIdsAndTimestamps() {
+        fun facts(row: JSONObject, event: String) = row.put("playedAt", 4567L).put("playCount", 3L)
+            .put("manualCount", 2L).put("lastManualAt", 4444L).put("lastEventId", event)
+        fun empty(revision: Long) = JSONObject().put("revision", revision).put("tracks", JSONArray())
+            .put("artists", JSONArray()).put("collections", JSONArray())
+        enqueue(member(JSONObject().put("catalogRevision", 10).put("libraryRevision", 3).put("historyRevision", 7)))
+        assertEquals(7L, api.syncState()?.historyRevision)
+        take()
+        enqueue(member(empty(7).put("tracks", JSONArray().put(facts(song("trk_one"), "song")))
+            .put("artists", JSONArray().put(facts(JSONObject().put("id", "art_primary").put("name", "Artist"), "artist")))
+            .put("collections", JSONArray().put(facts(JSONObject().put("kind", "album").put("id", "alb_one")
+                .put("title", "Album").put("source", "youtube"), "song")))))
+        val first = api.accountHistory()
+        assertEquals(7L, first.revision)
+        assertEquals("trk_one", first.tracks.single().item.id)
+        assertEquals(4444L, first.tracks.single().lastManualAt)
+        assertEquals("art_primary", first.artists.single().item.id)
+        assertEquals("youtube", first.collections.single().item.source)
+        assertEquals("song", first.collections.single().lastEventId)
+        val get = take()
+        assertEquals("GET", get.method)
+        assertEquals("/api/account/history", get.path)
+        enqueue(member(empty(8)))
+        assertEquals(8L, api.removeAccountHistory(HistoryKind.ALBUM, listOf("alb_one"), first.revision).revision)
+        val delete = take()
+        assertWrite(delete, "DELETE", "/api/account/history")
+        val body = JSONObject(delete.body.readUtf8())
+        assertEquals("album", body.getString("kind"))
+        assertEquals("alb_one", body.getJSONArray("ids").getString(0))
+        assertEquals(7L, body.getLong("expectedRevision"))
+        val before = server.requestCount
+        assertThrows(ApiFailure::class.java) { api.removeAccountHistory(HistoryKind.COLLECTION, listOf("p"), 8) }
+        assertThrows(ApiFailure::class.java) { api.removeAccountHistory(HistoryKind.TRACK, emptyList(), 8) }
+        assertEquals(before, server.requestCount)
+        enqueue(member(empty(9).put("tracks", JSONArray().put(facts(song("trk_bad"), "event").put("manualCount", 4)))))
+        assertThrows(ApiFailure::class.java) { api.accountHistory() }
+        take()
+    }
+
+    @Test fun eventOriginIsExplicitAndReturnedHistoryRevisionIsIndependentOfReceiptCount() {
+        val origin = ListeningOrigin("artist", "art_primary")
+        enqueue(member(JSONObject().put("recorded", 1).put("acceptedEventIds", JSONArray().put("stable_event"))
+            .put("historyRevision", 89)))
+        val receipt = api.submitPlayEvents(listOf(PlayEvent("stable_event", "trk_one", 1234567, ListeningMode.MANUAL, origin)))
+        assertEquals(89L, receipt.historyRevision)
+        val row = JSONObject(take().body.readUtf8()).getJSONArray("events").getJSONObject(0)
+        assertEquals("artist", row.getString("originKind"))
+        assertEquals("art_primary", row.getString("originId"))
+        assertEquals("manual", row.getString("mode"))
+        assertThrows(ApiFailure::class.java) { api.submitPlayEvents(listOf(PlayEvent("bad", "trk_one", 1234567, origin = origin))) }
     }
 
     @Test fun statsAndEventReceiptsUseServerCountsMillisAndStableAcknowledgementIds() {
@@ -477,6 +569,22 @@ class HostMusicApiContractsTest {
         assertEquals(remote, body.getString("artistId"))
         assertEquals(7L, body.getLong("expectedRevision"))
         assertTrue(body.has("canonicalArtistId") && body.isNull("canonicalArtistId"))
+    }
+
+    @Test fun artistDetailAcceptsTheOldIdAndResolvesTheCanonicalDisplayWithoutAnotherRead() {
+        val before = server.requestCount
+        val data = JSONObject().put("id", "old-channel").put("name", "周杰伦").put("source", "youtube")
+            .put("canonicalArtistId", "main-artist").put("canonicalSource", "local").put("tracks", JSONArray())
+        enqueue(catalog(data))
+        val entry = api.artist("old-channel", 0, null, visit = true)
+        assertEquals("1", take().requestUrl!!.queryParameter("visit"))
+        assertEquals("old-channel", entry.artist.id)
+        assertEquals("main-artist", entry.artist.canonicalDisplay().id)
+        assertEquals("local", entry.artist.canonicalDisplay().source)
+        assertEquals(before + 1, server.requestCount)
+        enqueue(catalog(data))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.artist("another", 0) }.failure)
+        take()
     }
 
     @Test fun artistVisitIsOptInForCanonicalFirstDetailOnly() {

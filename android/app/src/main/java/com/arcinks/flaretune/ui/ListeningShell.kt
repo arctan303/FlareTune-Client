@@ -132,7 +132,6 @@ internal val LocalSecondaryPageActive = compositionLocalOf { true }
 
 private fun secondaryPageDepth(route: String?): Int = when {
     route == null -> 0
-    route == "downloads:settings" -> 2
     route.startsWith("artist:") || route.startsWith("album:") || route.startsWith("playlist:") -> 2
     else -> 1
 }
@@ -186,8 +185,6 @@ internal fun ListeningShell(
     var historyTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var pendingDrawerTarget by remember { mutableStateOf<PendingDrawerTarget?>(null) }
-    var downloadsOpen by rememberSaveable { mutableStateOf(false) }
-    var returnToStorage by rememberSaveable { mutableStateOf(false) }
     var statsOpen by rememberSaveable { mutableStateOf(false) }
     var sleepSheetOpen by rememberSaveable { mutableStateOf(false) }
     var drawerOpen by rememberSaveable { mutableStateOf(false) }
@@ -205,8 +202,6 @@ internal fun ListeningShell(
         {
             pendingDrawerTarget = null
             drawerOpen = false
-            downloadsOpen = false
-            returnToStorage = false
             settingsOpen = false
             historyOpen = false
             statsOpen = true
@@ -283,18 +278,14 @@ internal fun ListeningShell(
                 pendingDrawerTarget = null
                 when (target) {
                     PendingDrawerTarget.SETTINGS -> {
-                        downloadsOpen = false
                         historyOpen = false
                         statsOpen = false
-                        returnToStorage = false
                         settingsOpen = true
                     }
                     PendingDrawerTarget.STATS -> {
                         openStats()
                     }
                     PendingDrawerTarget.HISTORY -> {
-                        downloadsOpen = false
-                        returnToStorage = false
                         settingsOpen = false
                         statsOpen = false
                         historyTabIndex = 0
@@ -387,7 +378,6 @@ internal fun ListeningShell(
                 homeSubpage == HomeSubpage.NONE &&
                 !historyOpen &&
                 !settingsOpen &&
-                !downloadsOpen &&
                 !statsOpen &&
                 !hasSelection &&
                 !(dest == MainDestination.LIBRARY && state.tab != LibraryTab.CATALOG)
@@ -395,8 +385,6 @@ internal fun ListeningShell(
             historyOpen = false
             settingsOpen = false
             pendingDrawerTarget = null
-            downloadsOpen = false
-            returnToStorage = false
             statsOpen = false
             if (atRootSameTab) {
                 when (dest) {
@@ -426,9 +414,8 @@ internal fun ListeningShell(
         BackHandler(enabled = historyOpen && !detailOpen && !drawerOpen) {
             historyOpen = false
         }
-        BackHandler(enabled = settingsOpen && !downloadsOpen && !detailOpen && !historyOpen && !drawerOpen) {
+        BackHandler(enabled = settingsOpen && !detailOpen && !historyOpen && !drawerOpen) {
             settingsOpen = false
-            returnToStorage = false
         }
         BackHandler(enabled = statsOpen && !detailOpen && !settingsOpen && !historyOpen && !drawerOpen) {
             statsOpen = false
@@ -437,13 +424,11 @@ internal fun ListeningShell(
             pendingDrawerTarget = null
             closeDrawer()
         }
-        BackHandler(enabled = downloadsOpen && !drawerOpen && !detailOpen) { downloadsOpen = false }
 
         val overlayRouteKey = when {
             state.selectedArtist != null -> "artist:" + (state.selectedArtist.id ?: state.selectedArtist.name)
             state.selectedAlbum != null -> "album:" + state.selectedAlbum.id
             state.selectedPlaylist != null -> "playlist:" + state.selectedPlaylist.id
-            downloadsOpen -> if (settingsOpen) "downloads:settings" else "downloads"
             historyOpen -> "history"
             settingsOpen -> "settings"
             statsOpen -> "stats"
@@ -659,7 +644,6 @@ internal fun ListeningShell(
                                     topInset = topInset,
                                     bottomInset = contentBottomInset,
                                     scrollToTopNonce = libraryScrollNonce,
-                                    onOpenDownloads = { downloadsOpen = true },
                                 )
                             }
                         }
@@ -699,22 +683,6 @@ internal fun ListeningShell(
                                     AlbumScreen(pageState, actions, imageLoader, topInset, contentBottomInset)
                                 activeOverlay.startsWith("playlist:") ->
                                     ListeningPlaylistDetailPage(pageState, actions, imageLoader, topInset, contentBottomInset)
-                                activeOverlay.startsWith("downloads") -> {
-                                    val hasActiveQueue = pageState.offline.downloads.any {
-                                        it.status != com.arcinks.flaretune.offline.OfflineDownloadStatus.COMPLETE ||
-                                            it.lyricsStatus == com.arcinks.flaretune.offline.OfflineLyricsStatus.PAUSED ||
-                                            it.lyricsStatus == com.arcinks.flaretune.offline.OfflineLyricsStatus.PENDING
-                                    }
-                                    DownloadsPage(
-                                        state = pageState,
-                                        actions = actions,
-                                        loader = imageLoader,
-                                        topInset = topInset,
-                                        bottomInset = if (activeOverlay == "downloads:settings") compactBottomClearance else contentBottomInset,
-                                        onBack = { downloadsOpen = false },
-                                        initialTab = if (activeOverlay == "downloads:settings" && hasActiveQueue) DownloadsTab.QUEUE else DownloadsTab.SONGS,
-                                    )
-                                }
                                 activeOverlay == "history" -> PlayHistoryPage(
                                     state = pageState,
                                     actions = actions,
@@ -731,16 +699,8 @@ internal fun ListeningShell(
                                     actions = actions,
                                     topInset = topInset,
                                     bottomInset = if (wideLayout) bottomSystemInset else compactBottomClearance,
-                                    onBack = {
-                                        settingsOpen = false
-                                        returnToStorage = false
-                                    },
+                                    onBack = { settingsOpen = false },
                                     onOpenSleepTimer = { sleepSheetOpen = true },
-                                    onOpenDownloads = {
-                                        downloadsOpen = true
-                                        returnToStorage = true
-                                    },
-                                    startInStorage = returnToStorage,
                                 )
                                 activeOverlay == "stats" -> ListeningStatsPage(
                                     state = pageState,
@@ -810,9 +770,9 @@ internal fun ListeningShell(
         }
 
         overlayTransition.AnimatedVisibility(
-            visible = { route -> route != "settings" && route != "downloads:settings" },
+            visible = { route -> route != "settings" },
             modifier = Modifier.align(Alignment.BottomCenter)
-                .blockInactivePage(overlayRouteKey != "settings" && overlayRouteKey != "downloads:settings" && !drawerOpen),
+                .blockInactivePage(overlayRouteKey != "settings" && !drawerOpen),
             enter = slideInVertically(tween(200, delayMillis = 50, easing = FastOutSlowInEasing)) { dockOffsetPx } +
                 fadeIn(tween(170, delayMillis = 50)),
             exit = slideOutVertically(tween(190, easing = FastOutSlowInEasing)) { dockOffsetPx } +
@@ -1104,7 +1064,7 @@ private fun MainNavigation(
         modifier
             .fillMaxWidth()
             .height(dockHeight)
-            .floatingDockSurface(shape = RoundedCornerShape(22.dp), elevation = 14.dp)
+            .floatingDockSurface(shape = RoundedCornerShape(16.dp), elevation = 14.dp)
     } else {
         modifier
             .fillMaxWidth()
@@ -1187,7 +1147,7 @@ private fun RowScope.NavItem(
     Column(
         Modifier.weight(1f)
             .fillMaxHeight()
-            .then(if (wideStyle) Modifier.clip(RoundedCornerShape(16.dp)).background(activeFill) else Modifier)
+            .then(if (wideStyle) Modifier.clip(RoundedCornerShape(10.dp)).background(activeFill) else Modifier)
             .selectable(active, role = Role.Tab, onClick = { navigate(item) })
             .padding(horizontal = 4.dp, vertical = if (wideStyle) 4.dp else 2.dp)
             .testTag(tag),
