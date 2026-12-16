@@ -56,10 +56,15 @@ class SessionContractsTest {
             assertEquals(1, invalidations)
         }
         server.enqueue(MockResponse().setResponseCode(409).setHeader("X-FlareTune-Session-State", "account_changed"))
-        network.mediaClient.newCall(media).execute().use {
-            assertFalse(network.isActive)
-            assertEquals(2, invalidations)
+        val conflict = network.mediaClient.newCall(media)
+        try {
+            conflict.execute().use { assertEquals(409, it.code) }
+        } catch (error: java.io.IOException) {
+            // Session retirement may cancel this very call before OkHttp returns the 409.
+            if (!conflict.isCanceled()) throw error
         }
+        assertFalse(network.isActive)
+        assertEquals(2, invalidations)
     }
 
     @Test fun fixtureHttpsAndSharedClientCanReadPublicStatus() {
