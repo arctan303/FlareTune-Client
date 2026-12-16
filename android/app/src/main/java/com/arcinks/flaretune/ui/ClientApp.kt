@@ -2094,6 +2094,8 @@ internal fun clientNoticeMessageRes(notice: ClientNotice): Int = when (notice) {
     ClientNotice.NETWORK -> R.string.ft_notice_network
     ClientNotice.INVALID_LOGIN -> R.string.ft_notice_invalid_login
     ClientNotice.SESSION_EXPIRED -> R.string.ft_notice_session_expired
+    ClientNotice.ACCOUNT_DISABLED -> R.string.ft_notice_account_disabled
+    ClientNotice.ACCOUNT_DELETED -> R.string.ft_notice_account_deleted
     ClientNotice.PASSWORD_CHANGED -> R.string.ft_notice_password_changed
     ClientNotice.CURRENT_PASSWORD_INCORRECT -> R.string.ft_settings_current_password_incorrect
     ClientNotice.REQUEST_FAILED -> R.string.ft_notice_request_failed

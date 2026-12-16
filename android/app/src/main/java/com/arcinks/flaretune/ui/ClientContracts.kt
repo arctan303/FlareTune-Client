@@ -87,6 +87,7 @@ data class ClientUiState(
     val profileBusy: Boolean = false,
     val profileNotice: ClientNotice? = null,
     val savedAccounts: List<SavedAccountSummary> = emptyList(),
+    val restrictedAccount: SavedAccountSummary? = null,
     val addingAccount: Boolean = false,
     val splashNonce: Int = 0,
     val keepScreenOnEnabled: Boolean = true,

@@ -55,6 +55,8 @@
     <string name="ft_notice_network">インスタンスに接続できませんでした。接続を確認して再試行してください。</string>
     <string name="ft_notice_invalid_login">ユーザー名またはパスワードが正しくありません。</string>
     <string name="ft_notice_session_expired">セッションが切れました。続行するには再度ログインしてください。</string>
+    <string name="ft_notice_account_disabled">このアカウントはサーバーで無効化されています。別のアカウントに切り替えるか、この端末から削除してください。再開後は再ログインが必要です。</string>
+    <string name="ft_notice_account_deleted">このアカウントはサーバーで削除されました。別のアカウントに切り替えるか、この端末から削除してください。</string>
     <string name="ft_notice_password_changed">パスワードを更新しました。新しいパスワードでログインしてください。</string>
     <string name="ft_notice_request_failed">リクエストを完了できませんでした。再試行してください。</string>
     <string name="ft_notice_rate_limited">試行回数が多すぎます。後で再試行してください。</string>
@@ -147,10 +149,12 @@
     <string name="ft_saved_accounts">保存済みのアカウント</string>
     <string name="ft_account_current">使用中</string>
     <string name="ft_account_reauth_required">再ログイン</string>
+    <string name="ft_account_disabled">無効</string>
+    <string name="ft_account_deleted">削除済み</string>
     <string name="ft_switch_account">アカウントを切り替え</string>
     <string name="ft_remove_account">アカウントを削除</string>
     <string name="ft_remove_account_confirm">保存済みのアカウントを削除しますか？</string>
-    <string name="ft_remove_account_body">この端末から %1$s のローカル履歴と再生キューが削除されます。</string>
+    <string name="ft_remove_account_body">この端末から %1$s の認証情報、キャッシュされた閲覧データ、再生キュー、履歴が削除されます。サーバー上のアカウントは削除されません。</string>
     <string name="ft_drawer_statistics">再生統計</string>
     <string name="ft_drawer_recent_plays">最近の再生</string>
     <string name="ft_drawer_sleep_timer">スリープタイマー</string>

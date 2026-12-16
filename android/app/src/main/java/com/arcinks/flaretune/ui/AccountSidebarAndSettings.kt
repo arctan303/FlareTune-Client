@@ -545,10 +545,15 @@ private fun DrawerSavedAccountRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        if (account.needsReauth) {
+        if (account.isDeleted || account.isDisabled || account.needsReauth) {
             Spacer(Modifier.width(8.dp))
+            val statusRes = when {
+                account.isDeleted -> R.string.ft_account_deleted
+                account.isDisabled -> R.string.ft_account_disabled
+                else -> R.string.ft_account_reauth_required
+            }
             Text(
-                stringResource(R.string.ft_account_reauth_required),
+                stringResource(statusRes),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.error.copy(alpha = rowAlpha),
                 maxLines = 1,
@@ -2061,13 +2066,18 @@ private fun SettingsDetailPane(
                                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                             )
                                         }
-                                    } else if (account.needsReauth) {
+                                    } else if (account.isDeleted || account.isDisabled || account.needsReauth) {
+                                        val statusRes = when {
+                                            account.isDeleted -> R.string.ft_account_deleted
+                                            account.isDisabled -> R.string.ft_account_disabled
+                                            else -> R.string.ft_account_reauth_required
+                                        }
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
                                         ) {
                                             Text(
-                                                stringResource(R.string.ft_account_reauth_required),
+                                                stringResource(statusRes),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Medium,
                                                 color = MaterialTheme.colorScheme.error,

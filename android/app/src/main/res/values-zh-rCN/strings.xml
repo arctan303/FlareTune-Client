@@ -55,6 +55,8 @@
     <string name="ft_notice_network">暂时无法连接实例，请检查网络后重试。</string>
     <string name="ft_notice_invalid_login">用户名或密码不正确。</string>
     <string name="ft_notice_session_expired">登录状态已失效，请重新登录。</string>
+    <string name="ft_notice_account_disabled">此账号已被服务端停用。你可以切换其他账号、从本机移除，或在解除停用后重新登录。</string>
+    <string name="ft_notice_account_deleted">此账号已在服务端删除。请切换其他账号或从本机移除。</string>
     <string name="ft_notice_password_changed">密码已更新，请使用新密码重新登录。</string>
     <string name="ft_notice_request_failed">暂时无法完成请求，请重试。</string>
     <string name="ft_notice_rate_limited">尝试次数较多，请稍后再试。</string>
@@ -147,10 +149,12 @@
     <string name="ft_saved_accounts">已保存的账号</string>
     <string name="ft_account_current">当前使用</string>
     <string name="ft_account_reauth_required">需要重新登录</string>
+    <string name="ft_account_disabled">已停用</string>
+    <string name="ft_account_deleted">已删除</string>
     <string name="ft_switch_account">切换账号</string>
     <string name="ft_remove_account">移除账号</string>
     <string name="ft_remove_account_confirm">移除已保存的账号？</string>
-    <string name="ft_remove_account_body">将从本机移除 %1$s 的本地登录状态、播放历史与队列。</string>
+    <string name="ft_remove_account_body">将从本机移除 %1$s 的登录凭据、本地浏览快照、播放队列与历史记录，不会删除服务端账号。</string>
     <string name="ft_drawer_statistics">收听统计信息</string>
     <string name="ft_drawer_recent_plays">最近播放</string>
     <string name="ft_drawer_sleep_timer">定时休眠</string>

@@ -67,7 +67,10 @@ class ClientApplication : Application() {
         return true
     }
     val connections by lazy {
-        ConnectionManager(AndroidSessionStore(this), onAccountRevoked = lyricsCache::clearAccount).also { manager ->
+        ConnectionManager(AndroidSessionStore(this), onAccountRevoked = { identity ->
+            lyricsCache.clearAccount(identity)
+            browsingSnapshotStore.clear(identity)
+        }).also { manager ->
             // Register when the real application first needs a session, independently of any Activity.
             scope.launch { manager.invalidations.collect { if (manager.current == null) playbackRuntime.clear() } }
         }
@@ -85,6 +88,7 @@ class ClientApplication : Application() {
     val listeningPreferences by lazy { com.arcinks.flaretune.data.JsonListeningPreferencesStore(listeningLocalStorage) }
     val historyExtras by lazy { com.arcinks.flaretune.data.ListeningHistoryExtrasRepository(com.arcinks.flaretune.data.JsonListeningHistoryExtrasStore(listeningLocalStorage), scope) }
     val playbackCheckpointStore by lazy { com.arcinks.flaretune.data.JsonPlaybackCheckpointStore(listeningLocalStorage) }
+    val browsingSnapshotStore by lazy { com.arcinks.flaretune.data.BrowsingSnapshotStore(listeningLocalStorage) }
     val appUpdater by lazy {
         GitHubAppUpdateRepository(
             cacheDir = cacheDir,

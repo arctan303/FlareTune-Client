@@ -490,7 +490,12 @@ private data class RenderedClassicBackdrop(
 )
 
 @Composable
-internal fun ClassicPlayerBackdrop(song: Song, imageLoader: ImageLoader?, atmospheric: Boolean) {
+internal fun ClassicPlayerBackdrop(
+    song: Song,
+    imageLoader: ImageLoader?,
+    atmospheric: Boolean,
+    animateBreath: Boolean = true,
+) {
     val context = LocalContext.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
     val coverKey = song.coverUrl.orEmpty()
@@ -548,7 +553,7 @@ internal fun ClassicPlayerBackdrop(song: Song, imageLoader: ImageLoader?, atmosp
         animationSpec = if (animatorsEnabled) tween(420, easing = FlareMotion.StandardDecelerate) else snap(),
         label = "backdrop_base_color",
     )
-    val breathScale = if (animatorsEnabled && atmospheric) {
+    val breathScale = if (animatorsEnabled && atmospheric && animateBreath) {
         val transition = rememberInfiniteTransition(label = "backdrop_breath")
         transition.animateFloat(
             initialValue = 1.04f,

@@ -275,6 +275,18 @@ class PlaybackQueueRepository(
         }
     }
 
+    /** Clears persisted queue for one specific account without disturbing a different active account. */
+    fun clearAccount(target: HistoryIdentity) {
+        val normalized = runCatching { target.normalized() }.getOrNull() ?: return
+        synchronized(lock) {
+            if (identity == normalized) {
+                clear()
+            } else {
+                enqueue(Command.Clear(generation, normalized))
+            }
+        }
+    }
+
     private fun enqueue(command: Command) {
         if (!worker.isActive || commands.trySend(command).isFailure) {
             mutableNotice.value = ClientNotice.STORAGE_FAILED

@@ -2,6 +2,7 @@ package com.arcinks.flaretune.ui
 
 import android.util.LruCache
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -626,6 +627,8 @@ internal fun ShellMiniPlayer(
     } else {
         Modifier.background(miniSurfaceColor)
     }
+    val context = LocalContext.current
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
     val haptic = LocalHapticFeedback.current
     val livePositionMsState = rememberPlaybackPositionMsState(playback.positionMs)
     val prevPreviewSlot = remember(
@@ -908,8 +911,26 @@ internal fun ShellMiniPlayer(
                                     }
                                 },
                                 transitionSpec = {
-                                    (slideInVertically(tween(240)) { it / 2 } + fadeIn(tween(200))) togetherWith
-                                        (slideOutVertically(tween(180)) { -it / 2 } + fadeOut(tween(160)))
+                                    if (!animatorsEnabled) {
+                                        fadeIn(snap()) togetherWith fadeOut(snap())
+                                    } else {
+                                        val prevTime = initialState.line?.timeSeconds
+                                        val nextTime = targetState.line?.timeSeconds
+                                        val dir = if (
+                                            initialState.songId == targetState.songId &&
+                                            prevTime != null &&
+                                            nextTime != null &&
+                                            nextTime < prevTime - 0.05
+                                        ) {
+                                            -1
+                                        } else {
+                                            1
+                                        }
+                                        (slideInVertically(tween(240, easing = FlareMotion.StandardDecelerate)) { dir * (it / 2) } +
+                                            fadeIn(tween(200, easing = FlareMotion.StandardDecelerate))) togetherWith
+                                            (slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { -dir * (it / 2) } +
+                                                fadeOut(tween(160)))
+                                    }
                                 },
                                 label = "mini_player_lines",
                             ) { lineSlot ->
@@ -932,7 +953,10 @@ internal fun ShellMiniPlayer(
             val playTint = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
             val playDesc = stringResource(if (playing) R.string.ft_pause else R.string.ft_play)
             IconButton(
-                onClick = actions::togglePlay,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    actions.togglePlay()
+                },
                 modifier = Modifier
                     .size(if (wideStyle) 52.dp else 48.dp)
                     .graphicsLayer {

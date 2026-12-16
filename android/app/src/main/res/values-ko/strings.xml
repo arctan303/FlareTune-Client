@@ -55,6 +55,8 @@
     <string name="ft_notice_network">인스턴스에 연결할 수 없습니다. 네트워크 연결을 확인하고 다시 시도하세요.</string>
     <string name="ft_notice_invalid_login">사용자 이름 또는 비밀번호가 올바르지 않습니다.</string>
     <string name="ft_notice_session_expired">세션이 만료되었습니다. 계속하려면 다시 로그인하세요.</string>
+    <string name="ft_notice_account_disabled">이 계정은 서버에서 비활성화되었습니다. 다른 계정으로 전환하거나 이 기기에서 제거할 수 있으며, 해제 후 다시 로그인해야 합니다.</string>
+    <string name="ft_notice_account_deleted">이 계정은 서버에서 삭제되었습니다. 다른 계정으로 전환하거나 이 기기에서 제거하세요.</string>
     <string name="ft_notice_password_changed">비밀번호를 변경했습니다. 새 비밀번호로 다시 로그인하세요.</string>
     <string name="ft_notice_request_failed">요청을 완료하지 못했습니다. 다시 시도하세요.</string>
     <string name="ft_notice_rate_limited">시도 횟수가 너무 많습니다. 잠시 후 다시 시도하세요.</string>
@@ -147,10 +149,12 @@
     <string name="ft_saved_accounts">저장된 계정</string>
     <string name="ft_account_current">사용 중</string>
     <string name="ft_account_reauth_required">다시 로그인</string>
+    <string name="ft_account_disabled">비활성화됨</string>
+    <string name="ft_account_deleted">삭제됨</string>
     <string name="ft_switch_account">계정 전환</string>
     <string name="ft_remove_account">계정 제거</string>
     <string name="ft_remove_account_confirm">저장된 계정을 제거할까요?</string>
-    <string name="ft_remove_account_body">이 기기에서 %1$s의 로컬 기록과 재생 대기열이 제거됩니다.</string>
+    <string name="ft_remove_account_body">이 기기에서 %1$s의 인증 정보, 로컬 탐색 스냅샷, 재생 대기열 및 기록이 제거됩니다. 서버 계정은 삭제되지 않습니다.</string>
     <string name="ft_drawer_statistics">청취 통계</string>
     <string name="ft_drawer_recent_plays">최근 재생</string>
     <string name="ft_drawer_sleep_timer">취침 타이머</string>

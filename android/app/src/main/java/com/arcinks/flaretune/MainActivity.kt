@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.arcinks.flaretune.data.AppLocale
 import com.arcinks.flaretune.data.GoogleAuthPkce
 import com.arcinks.flaretune.playback.AndroidPlaybackGateway
+import com.arcinks.flaretune.playback.PlaybackConnectivity
 import com.arcinks.flaretune.ui.ClientApp
 import com.arcinks.flaretune.ui.SplashHandoffMetrics
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
@@ -31,6 +32,8 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private lateinit var model: ClientViewModel
+    private var connectivity: PlaybackConnectivity? = null
+    private var lastNetworkAvailable = false
     // Baseline of the last applied language change, so recreation does not loop on configuration change.
     private var appliedLanguageToken = -1L
     private var splashHandoff by mutableStateOf<SplashHandoffMetrics?>(null)
@@ -146,12 +149,21 @@ class MainActivity : ComponentActivity() {
                     appLanguagePreferences = app.appLanguagePreferences,
                     lyricsCache = app.lyricsCache,
                     lyricRequests = app.lyricRequestLane,
+                    browsingSnapshots = app.browsingSnapshotStore,
                     hasCrashLogs = com.arcinks.flaretune.data.DiagnosticEvents::enabled,
                     shareCrashLogs = app::shareCrashLogs,
                 ) as T
             }
         }
         model = ViewModelProvider(this, factory)[ClientViewModel::class.java]
+        connectivity = PlaybackConnectivity(this) {
+            val available = connectivity?.isAvailable == true
+            val wasAvailable = lastNetworkAvailable
+            lastNetworkAvailable = available
+            if (available && !wasAvailable && ::model.isInitialized) {
+                model.onNetworkAvailable()
+            }
+        }.also { lastNetworkAvailable = it.isAvailable }
         handleIncomingIntent(intent)
         setContent {
             val state by model.state.collectAsStateWithLifecycle()
@@ -206,6 +218,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() { super.onStart(); model.setUiVisible(true) }
     override fun onStop() { model.setUiVisible(false); super.onStop() }
     override fun onDestroy() {
+        connectivity?.close()
+        connectivity = null
         removePendingSystemSplash()
         super.onDestroy()
     }

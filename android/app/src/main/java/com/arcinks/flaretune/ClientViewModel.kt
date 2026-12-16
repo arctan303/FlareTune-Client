@@ -49,6 +49,7 @@ class ClientViewModel(
     private val checkpointStore: PlaybackCheckpointStore? = null,
     private val listeningPreferencesStore: JsonListeningPreferencesStore? = null,
     private val playEvents: PlayEventRepository? = null,
+    private val browsingSnapshots: BrowsingSnapshotStore? = null,
 ) : ViewModel(), ClientActions {
     private val navigation = ClientNavigationState(savedStateHandle)
     private var translationEnabled = false
@@ -84,6 +85,12 @@ class ClientViewModel(
         includePrereleases = includePrereleaseUpdates,
     )
     private var addingAccount = false
+    private var activeLocalAccount: SavedAccountSummary? = null
+    private var recoveryJob: Job? = null
+    private var recoveryAccountKey: String? = null
+    private var recoveryTicket: Long = -1L
+    private var snapshotSaveJob: Job? = null
+    private var offlineProofJob: Job? = null
     private var fullRefreshJob: Job? = null
     private var refreshFeedbackId = 0L
     private val favoritePublisher = Any()
@@ -101,7 +108,7 @@ class ClientViewModel(
     private val ownsLyricsCoordinator = player.sharedLyricsCoordinator == null
     private val lyrics: LyricsCoordinator = player.sharedLyricsCoordinator ?: LyricsCoordinator(viewModelScope, ioDispatcher, requests = lyricRequests)
     val lyricStateFlow: StateFlow<LyricState> get() = lyrics.state
-    private var identity = 0L
+    @Volatile private var identity = 0L
     private val lyricWorkbench = LyricWorkbenchActions(
         viewModelScope, ioDispatcher, lyrics, lyricRequests, lyricsCache, ::currentLyricConnection, { identity }, ::valid,
     )
@@ -248,6 +255,7 @@ class ClientViewModel(
         googleLoginEnabled: Boolean = false,
         googleNativeLoginEnabled: Boolean = false,
         accounts: Result<List<SavedAccountSummary>> = runCatching { connections.savedAccounts },
+        restrictedAccount: SavedAccountSummary? = null,
         crashLogAvailable: Boolean = hasCrashLogs(),
     ): ClientUiState {
         return ClientUiState(
@@ -256,7 +264,9 @@ class ClientViewModel(
             busy = busy, notice = notice ?: if (accounts.isFailure) ClientNotice.STORAGE_FAILED else null,
             translationEnabled = translationEnabled, playback = playback,
             navigationIdentity = navigationIdentity, playbackReady = playbackReady,
-            savedAccounts = accounts.getOrDefault(emptyList()), addingAccount = addingAccount,
+            savedAccounts = accounts.getOrDefault(emptyList()),
+            restrictedAccount = restrictedAccount,
+            addingAccount = addingAccount,
             splashNonce = splashNonce,
             keepScreenOnEnabled = keepScreenOnEnabled,
             themeMode = themeMode,
@@ -327,6 +337,14 @@ class ClientViewModel(
     private fun cancelRequests() {
         listeningPreferencesJob?.cancel()
         listeningPreferencesJob = null
+        recoveryJob?.cancel()
+        recoveryJob = null
+        recoveryAccountKey = null
+        recoveryTicket = -1L
+        snapshotSaveJob?.cancel()
+        snapshotSaveJob = null
+        offlineProofJob?.cancel()
+        offlineProofJob = null
         fullRefreshJob?.cancel()
         fullRefreshJob = null
         browseDetailJob?.cancel()
@@ -602,46 +620,111 @@ class ClientViewModel(
             var startup: StartupAccountUi? = null
             try {
                 if (ticket != identity) return@launch
+                startup = readStartupAccountUi()
+                if (ticket != identity) return@launch
+                val selected = startup.selected
+                if (selected != null && selected.isRestricted) {
+                    startupPreferencesJob.join()
+                    if (ticket != identity) return@launch
+                    navigation.clear()
+                    presentConnectForAccount(selected, startup = startup)
+                    return@launch
+                }
+                if (selected != null && selected.hasLocalSession) {
+                    enterLocalAccount(selected, ticket, startup)
+                    if (ticket != identity) return@launch
+                    recoverActiveAccount(RecoveryTrigger.STARTUP, ticket)
+                    return@launch
+                }
                 val connection = connections.restore()
                 if (ticket != identity) return@launch
                 if (connection == null) {
                     startupPreferencesJob.join()
                     if (ticket != identity) return@launch
                     navigation.clear()
-                    val selected = accountSummaries().firstOrNull { it.accountKey == connections.selectedAccountKey }
-                    val origin = selected?.origin ?: connections.lastOrigin
-                    val prefilledUsername = selected?.username ?: ""
-                    mutable.value = freshUi(screen = ClientScreen.CONNECT,
-                        instanceUrl = origin, username = prefilledUsername,
-                        notice = if (selected?.needsReauth == true) ClientNotice.SESSION_EXPIRED else null,
-                        accounts = runCatching { connections.savedAccounts },
-                        crashLogAvailable = hasCrashLogs())
-                    if (prefilledUsername.isNotBlank() && origin.isNotBlank()) {
-                        probeGoogleStatusQuietly(origin)
+                    val refreshed = accountSummaries().firstOrNull { it.accountKey == connections.selectedAccountKey } ?: selected
+                    presentConnectForAccount(refreshed, startup = startup)
+                    if (refreshed != null && refreshed.needsReauth && !refreshed.isRestricted) {
+                        probeRestrictedInBackground(refreshed.accountKey, ticket)
                     }
                 }
                 else enter(connection, ticket, startup)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (ticket != identity) return@launch
+                val selected = startup?.selected
+                if (selected != null && selected.hasLocalSession && mutable.value.screen == ClientScreen.LIBRARY) {
+                    return@launch
+                }
                 mutable.value = freshUi(screen = ClientScreen.CONNECT, notice = notice(error),
-                    instanceUrl = connections.lastOrigin,
+                    instanceUrl = selected?.origin ?: connections.lastOrigin,
+                    username = selected?.username.orEmpty(),
                     accounts = runCatching { connections.savedAccounts },
+                    restrictedAccount = selected?.takeIf { it.isRestricted },
                     crashLogAvailable = hasCrashLogs())
             }
         }
     }
 
-    private fun showExpiredSession(notice: ClientNotice) {
-        identity++
+    private enum class RecoveryTrigger { STARTUP, FOREGROUND, NETWORK, MANUAL_REFRESH, SWITCH_ACCOUNT }
+
+    private fun accountRestrictionNotice(account: SavedAccountSummary?): ClientNotice? = when (account?.restriction) {
+        AccountRestriction.DELETED -> ClientNotice.ACCOUNT_DELETED
+        AccountRestriction.DISABLED -> ClientNotice.ACCOUNT_DISABLED
+        else -> if (account?.needsReauth == true) ClientNotice.SESSION_EXPIRED else null
+    }
+
+    private fun presentConnectForAccount(
+        target: SavedAccountSummary?,
+        fallbackNotice: ClientNotice? = null,
+        startup: StartupAccountUi? = null,
+    ) {
+        val origin = target?.origin ?: startup?.lastOrigin ?: connections.lastOrigin
+        val prefilledUsername = target?.username.orEmpty()
+        val restricted = target?.takeIf { it.isRestricted }
+        val step = when {
+            target?.isDeleted == true -> ConnectStep.INSTANCE
+            prefilledUsername.isNotBlank() && origin.isNotBlank() -> ConnectStep.CREDENTIALS
+            else -> ConnectStep.INSTANCE
+        }
+        mutable.value = freshUi(
+            screen = ClientScreen.CONNECT,
+            instanceUrl = origin,
+            username = prefilledUsername,
+            notice = accountRestrictionNotice(target) ?: fallbackNotice,
+            connectStep = step,
+            accounts = startup?.accounts ?: runCatching { connections.savedAccounts },
+            restrictedAccount = restricted,
+            crashLogAvailable = startup?.crashLogAvailable ?: hasCrashLogs(),
+        )
+        if (restricted == null && prefilledUsername.isNotBlank() && origin.isNotBlank()) {
+            probeGoogleStatusQuietly(origin)
+        }
+    }
+
+    private fun probeRestrictedInBackground(accountKey: String, expectedTicket: Long) {
+        viewModelScope.launch {
+            val updated = runCatching { connections.probeRestrictedAccount(accountKey) }.getOrNull() ?: return@launch
+            if (expectedTicket != identity || mutable.value.screen != ClientScreen.CONNECT) return@launch
+            if (updated.isRestricted) {
+                presentConnectForAccount(updated)
+            } else {
+                refreshSavedAccounts()
+            }
+        }
+    }
+
+    private fun showExpiredSession(notice: ClientNotice, restricted: SavedAccountSummary? = null) {
+        val ticket = ++identity
+        activeLocalAccount = null
         resetPrivateData()
         player.stopAndClear()
         addingAccount = false
-        val selected = accountSummaries().firstOrNull { it.accountKey == connections.selectedAccountKey }
-        val origin = selected?.origin ?: connections.lastOrigin
-        val username = selected?.username.orEmpty()
-        mutable.value = freshUi(screen = ClientScreen.CONNECT, instanceUrl = origin, username = username, notice = notice)
-        if (username.isNotBlank() && origin.isNotBlank()) probeGoogleStatusQuietly(origin)
+        val selected = restricted ?: accountSummaries().firstOrNull { it.accountKey == connections.selectedAccountKey }
+        presentConnectForAccount(selected, fallbackNotice = notice)
+        if (selected != null && !selected.isRestricted) {
+            probeRestrictedInBackground(selected.accountKey, ticket)
+        }
     }
 
     private fun enteringConnectionIsCurrent(connection: ActiveConnection, ticket: Long): Boolean {
@@ -659,6 +742,38 @@ class ClientViewModel(
     private fun cacheBrowsing(connection: ActiveConnection, update: (SessionBrowsingCache) -> SessionBrowsingCache) {
         if (current() !== connection) return
         browsing = update(browsing)
+        scheduleSnapshotPersist(connection, identity)
+    }
+
+    private fun scheduleSnapshotPersist(connection: ActiveConnection, ticket: Long) {
+        val store = browsingSnapshots ?: return
+        if (!valid(ticket, connection)) return
+        val accountIdentity = HistoryIdentity(connection.network.address.origin, connection.auth.account.id)
+        val ui = mutable.value
+        val snapshot = BrowsingSnapshot(
+            updatedAtMs = accountSyncClock(),
+            homeLibrarySongs = browsing.homeLibrarySongs.ifEmpty { ui.homeLibrarySongs },
+            discoverySongs = browsing.discoverySongs.ifEmpty { ui.discoverySongs },
+            continueListeningSongs = browsing.continueListeningSongs.ifEmpty { ui.continueListeningSongs },
+            continueListeningPlaylists = browsing.continueListeningPlaylists.ifEmpty { ui.continueListeningPlaylists },
+            continueListeningArtists = browsing.continueListeningArtists.ifEmpty { ui.continueListeningArtists },
+            playlists = browsing.playlists ?: ui.playlists,
+            personalLibrary = browsing.personalLibrary ?: ui.personalLibrary,
+            favoriteSongIds = ui.favoriteSongIds,
+            playlistDetails = browsing.playlistDetails,
+        )
+        if (snapshot.isEmpty) return
+        snapshotSaveJob?.cancel()
+        snapshotSaveJob = viewModelScope.launch {
+            delay(SNAPSHOT_PERSIST_DEBOUNCE_MS)
+            if (!valid(ticket, connection)) return@launch
+            withContext(ioDispatcher) {
+                ensureActive()
+                store.save(accountIdentity, snapshot) {
+                    ticket == identity && connections.current === connection && connection.network.isActive
+                }
+            }
+        }
     }
 
     private fun browseNotice(connection: ActiveConnection, error: Exception): ClientNotice? = notice(error)
@@ -807,7 +922,7 @@ class ClientViewModel(
     }
 
     fun onForegroundResume() {
-        checkAccountSync()
+        recoverActiveAccount(RecoveryTrigger.FOREGROUND)
         val ui = mutable.value
         if (ui.screen == ClientScreen.CONNECT &&
             ui.busy &&
@@ -829,6 +944,58 @@ class ClientViewModel(
                 updateAppUpdateState { it.copy(status = AppUpdateStatus.AVAILABLE, errorKind = null) }
             }
         }
+    }
+
+    fun onNetworkAvailable() {
+        recoverActiveAccount(RecoveryTrigger.NETWORK)
+    }
+
+    private fun recoverActiveAccount(trigger: RecoveryTrigger, explicitTicket: Long = identity): Job? {
+        if (mutable.value.screen != ClientScreen.LIBRARY || explicitTicket != identity) return null
+        val verified = current()
+        if (verified != null) {
+            if (trigger == RecoveryTrigger.FOREGROUND || trigger == RecoveryTrigger.NETWORK) {
+                checkAccountSync(force = trigger == RecoveryTrigger.NETWORK)
+            }
+            return null
+        }
+        val local = activeLocalAccount ?: return null
+        val existing = recoveryJob
+        if (existing?.isActive == true && recoveryTicket == explicitTicket && recoveryAccountKey == local.accountKey) {
+            return existing
+        }
+        existing?.cancel()
+        recoveryTicket = explicitTicket
+        recoveryAccountKey = local.accountKey
+        val job = viewModelScope.launch {
+            try {
+                val connection = withTimeoutOrNull(RECOVERY_TIMEOUT_MS) {
+                    connections.verifySelectedAccount()
+                }
+                if (explicitTicket != identity || activeLocalAccount?.accountKey != local.accountKey) return@launch
+                if (connection != null) {
+                    enter(connection, explicitTicket, preserveCurrentUi = true)
+                } else {
+                    val updated = accountSummaries().firstOrNull { it.accountKey == local.accountKey }
+                    if (updated == null || updated.needsReauth || updated.isRestricted || updated.mustChangePassword) {
+                        showExpiredSession(
+                            accountRestrictionNotice(updated) ?: ClientNotice.SESSION_EXPIRED,
+                            restricted = updated?.takeIf { it.isRestricted },
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // Transient network/timeout/5xx failure: stay in local-cached LIBRARY silently without wiping state.
+            } finally {
+                if (recoveryTicket == explicitTicket && recoveryAccountKey == local.accountKey) {
+                    recoveryJob = null
+                }
+            }
+        }
+        recoveryJob = job
+        return job
     }
 
     fun handleGoogleAuthCallback(code: String?, error: String?) {
@@ -956,7 +1123,7 @@ class ClientViewModel(
         }
         queuedEdits.clear()
         val preview = startupPreviewPlayback
-        return if (preview != null && mutable.value.queueRestoring) preview else live
+        return if (preview != null && (mutable.value.queueRestoring || current() == null)) preview else live
     }
 
     private fun buildStartupPlaybackPreview(
@@ -1008,31 +1175,178 @@ class ClientViewModel(
         )
     }
 
-    private suspend fun enter(connection: ActiveConnection, ticket: Long, startup: StartupAccountUi? = null) {
-        if (!enteringConnectionIsCurrent(connection, ticket)) return
+    private suspend fun enterLocalAccount(
+        account: SavedAccountSummary,
+        ticket: Long,
+        startup: StartupAccountUi? = null,
+    ) {
+        if (ticket != identity) return
         addingAccount = false
-        favoriteOwner = connection
-        knownFavoriteSummary = null
-        knownFavoriteDetail = null
-        val restoredNavigation = if (connection.auth.mustChangePassword) { navigation.clear(); null } else navigation.restore(connection)
-        val accounts = startup?.accounts ?: runCatching { connections.savedAccounts }
-        val initialAvatarUrl = connection.auth.account.avatarUrl ?: accounts.getOrDefault(emptyList()).firstOrNull { it.active }?.avatarUrl
+        activeLocalAccount = account
+        val accountIdentity = HistoryIdentity(account.origin, account.accountId)
+        val restoredNavigation = navigation.restore(account.origin, account.accountId)
+        val accountsResult = startup?.accounts ?: runCatching { connections.savedAccounts }
+        val displayedAccounts = accountsResult.getOrDefault(emptyList()).map { summary ->
+            summary.copy(active = summary.accountKey == account.accountKey)
+        }
         val baseState = freshUi(
-            screen = if (connection.auth.mustChangePassword) ClientScreen.CHANGE_PASSWORD else ClientScreen.LIBRARY,
-            instanceUrl = connection.network.address.origin, username = connection.auth.account.username,
-            accountName = connection.auth.account.displayName,
-            isAdmin = connection.auth.account.isAdmin && !connection.auth.mustChangePassword,
-            avatarUrl = initialAvatarUrl,
-            avatarRevision = connection.auth.account.avatarRevision,
+            screen = ClientScreen.LIBRARY,
+            instanceUrl = account.origin,
+            username = account.username,
+            accountName = account.displayName.ifBlank { account.username },
+            isAdmin = account.isAdmin,
+            avatarUrl = account.avatarUrl,
             translationEnabled = translationEnabled,
-            navigationIdentity = ClientNavigationState.identity(connection), playbackReady = false,
-            accounts = accounts, crashLogAvailable = startup?.crashLogAvailable ?: hasCrashLogs())
+            navigationIdentity = ClientNavigationState.identity(account.origin, account.accountId),
+            playbackReady = false,
+            accounts = Result.success(displayedAccounts),
+            crashLogAvailable = startup?.crashLogAvailable ?: hasCrashLogs(),
+        )
         var initialUi = restoredNavigation?.applyTo(baseState) ?: baseState
         initialUi = initialUi.copy(
             discoverLanguage = initialUi.discoverLanguage.asBrowseLanguage(),
             songLanguage = initialUi.songLanguage.asBrowseLanguage(),
             albumLanguage = initialUi.albumLanguage.asBrowseLanguage(),
+            albumLoading = false,
+            playlistLoading = false,
+            artistLoading = false,
         )
+        val snapshot = withContext(ioDispatcher) { browsingSnapshots?.load(accountIdentity) }
+        if (ticket != identity) return
+        if (snapshot != null) {
+            val favoriteDetail = snapshot.playlistDetails.firstOrNull { it.playlist.kind == "favorite" }
+            browsing = browsing.copy(
+                homeLibrarySongs = snapshot.homeLibrarySongs,
+                discoverySongs = snapshot.discoverySongs,
+                continueListeningSongs = snapshot.continueListeningSongs,
+                continueListeningPlaylists = snapshot.continueListeningPlaylists,
+                continueListeningArtists = snapshot.continueListeningArtists,
+                playlists = snapshot.playlists.takeIf { it.isNotEmpty() },
+                personalLibrary = snapshot.personalLibrary,
+                playlistDetails = snapshot.playlistDetails,
+            )
+            val restoredSelectedPlaylist = initialUi.selectedPlaylist?.let { selected ->
+                snapshot.playlists.firstOrNull { it.id == selected.id } ?: selected
+            }
+            val restoredPlaylistDetail = restoredSelectedPlaylist?.let { selected ->
+                snapshot.playlistDetails.firstOrNull { it.playlist.id == selected.id }
+            }
+            initialUi = initialUi.copy(
+                homeLibrarySongs = snapshot.homeLibrarySongs,
+                discoverySongs = snapshot.discoverySongs,
+                continueListeningSongs = snapshot.continueListeningSongs,
+                continueListeningPlaylists = snapshot.continueListeningPlaylists,
+                continueListeningArtists = snapshot.continueListeningArtists,
+                playlists = snapshot.playlists,
+                personalLibrary = snapshot.personalLibrary,
+                favoriteSongIds = snapshot.favoriteSongIds,
+                favoriteSongs = favoriteDetail?.entries?.map { it.song }.orEmpty(),
+                latestFavoriteCoverUrl = favoriteDetail?.latestFavoriteCoverUrl(),
+                selectedPlaylist = restoredPlaylistDetail?.playlist ?: restoredSelectedPlaylist,
+                playlistSongs = restoredPlaylistDetail?.entries?.map { it.song }.orEmpty(),
+                selectedPlaylistEntries = restoredPlaylistDetail?.entries.orEmpty(),
+            )
+        }
+        queueRepository?.bind(accountIdentity)
+        queueRepository?.let { repo ->
+            if (player.state.value.queue.isEmpty()) {
+                withTimeoutOrNull(120L) { repo.loaded.first { it } }
+            }
+        }
+        if (ticket != identity) return
+        val livePlayback = player.state.value
+        if (livePlayback.current != null || livePlayback.queue.isNotEmpty()) {
+            startupPreviewPlayback = null
+            initialUi = initialUi.copy(playback = livePlayback)
+        } else {
+            val preview = queueRepository?.state?.value?.let { savedQueue ->
+                buildStartupPlaybackPreview(savedQueue, browsing)
+            }
+            startupPreviewPlayback = preview
+            if (preview != null) {
+                initialUi = initialUi.copy(playback = preview, queueRestoring = false)
+            }
+        }
+        startupPreferencesJob.join()
+        if (ticket != identity) return
+        val listeningPreferences = listeningPreferencesMutex.withLock {
+            if (ticket != identity) return
+            withContext(ioDispatcher) {
+                runCatching { listeningPreferencesStore?.read(accountIdentity) }.getOrNull() ?: ListeningPreferences()
+            }
+        }
+        val savedPlaylistSort = withContext(ioDispatcher) {
+            runCatching { playlistPreferences?.readSortMode(accountIdentity) ?: PlaylistSortMode.CUSTOM }
+                .getOrDefault(PlaylistSortMode.CUSTOM)
+        }
+        if (ticket != identity) return
+        history?.bind(accountIdentity)
+        historyExtras?.bind(accountIdentity)
+        mutable.value = initialUi.copy(
+            translationEnabled = translationEnabled,
+            listeningPreferences = listeningPreferences,
+            listeningPreferencesLocal = true,
+            keepScreenOnEnabled = keepScreenOnEnabled,
+            themeMode = themeMode,
+            appLanguage = appLanguage,
+            bluetoothLyricsMode = bluetoothLyricsMode,
+            appUpdate = appUpdateState,
+            playlistSortMode = savedPlaylistSort,
+            homeHydrating = false,
+            playbackReady = false,
+        )
+    }
+
+    private suspend fun enter(
+        connection: ActiveConnection,
+        ticket: Long,
+        startup: StartupAccountUi? = null,
+        preserveCurrentUi: Boolean = false,
+    ) {
+        if (!enteringConnectionIsCurrent(connection, ticket)) return
+        addingAccount = false
+        val accountKey = SavedAccount.key(connection.network.address.origin, connection.auth.account.id)
+        val accounts = startup?.accounts ?: runCatching { connections.savedAccounts }
+        activeLocalAccount = accounts.getOrDefault(emptyList()).firstOrNull { it.accountKey == accountKey }
+        favoriteOwner = connection
+        knownFavoriteSummary = null
+        knownFavoriteDetail = null
+        val restoredNavigation = if (connection.auth.mustChangePassword) { navigation.clear(); null } else navigation.restore(connection)
+        val initialAvatarUrl = connection.auth.account.avatarUrl ?: accounts.getOrDefault(emptyList()).firstOrNull { it.active }?.avatarUrl
+        val preserving = preserveCurrentUi &&
+            !connection.auth.mustChangePassword &&
+            mutable.value.screen == ClientScreen.LIBRARY &&
+            mutable.value.navigationIdentity == ClientNavigationState.identity(connection)
+        var initialUi = if (preserving) {
+            mutable.value.copy(
+                instanceUrl = connection.network.address.origin,
+                username = connection.auth.account.username,
+                accountName = connection.auth.account.displayName,
+                isAdmin = connection.auth.account.isAdmin,
+                avatarUrl = initialAvatarUrl,
+                avatarRevision = connection.auth.account.avatarRevision,
+                savedAccounts = accounts.getOrDefault(emptyList()),
+                restrictedAccount = null,
+                addingAccount = false,
+            )
+        } else {
+            val baseState = freshUi(
+                screen = if (connection.auth.mustChangePassword) ClientScreen.CHANGE_PASSWORD else ClientScreen.LIBRARY,
+                instanceUrl = connection.network.address.origin, username = connection.auth.account.username,
+                accountName = connection.auth.account.displayName,
+                isAdmin = connection.auth.account.isAdmin && !connection.auth.mustChangePassword,
+                avatarUrl = initialAvatarUrl,
+                avatarRevision = connection.auth.account.avatarRevision,
+                translationEnabled = translationEnabled,
+                navigationIdentity = ClientNavigationState.identity(connection), playbackReady = false,
+                accounts = accounts, crashLogAvailable = startup?.crashLogAvailable ?: hasCrashLogs())
+            val navigated = restoredNavigation?.applyTo(baseState) ?: baseState
+            navigated.copy(
+                discoverLanguage = navigated.discoverLanguage.asBrowseLanguage(),
+                songLanguage = navigated.songLanguage.asBrowseLanguage(),
+                albumLanguage = navigated.albumLanguage.asBrowseLanguage(),
+            )
+        }
         val accountIdentity = HistoryIdentity(connection.network.address.origin, connection.auth.account.id)
         if (!connection.auth.mustChangePassword) {
             // Prepare ImageLoader & disk cache on IO and bind queue store early so Frame 0 of Home
@@ -1059,14 +1373,14 @@ class ClientViewModel(
             } else {
                 val preview = queueRepository?.state?.value?.let { savedQueue ->
                     buildStartupPlaybackPreview(savedQueue, browsing)
-                }
+                } ?: startupPreviewPlayback
                 startupPreviewPlayback = preview
                 if (preview != null) {
                     initialUi = initialUi.copy(playback = preview, queueRestoring = true)
                 }
             }
         }
-        val expectOnlineHydration = !connection.auth.mustChangePassword
+        val expectOnlineHydration = !connection.auth.mustChangePassword && !preserving
         startupPreferencesJob.join()
         if (!enteringConnectionIsCurrent(connection, ticket)) return
         val listeningPreferences = if (connection.auth.mustChangePassword) ListeningPreferences()
@@ -1082,7 +1396,27 @@ class ClientViewModel(
         if (!enteringConnectionIsCurrent(connection, ticket)) return
         appliedCheckpoint = savedCheckpoint
         pendingArtistVisitId = initialUi.selectedArtist?.visitId()
-        mutable.value = initialUi.copy(
+        val baseForApply = if (preserving) mutable.value else initialUi
+        val preservedPlayback = if (preserving) {
+            val live = player.state.value
+            if (live.current != null || live.queue.isNotEmpty()) live
+            else startupPreviewPlayback ?: baseForApply.playback
+        } else {
+            initialUi.playback
+        }
+        val keepRestoring = preserving && startupPreviewPlayback != null && player.state.value.queue.isEmpty()
+        mutable.value = baseForApply.copy(
+            instanceUrl = initialUi.instanceUrl,
+            username = initialUi.username,
+            accountName = initialUi.accountName,
+            isAdmin = initialUi.isAdmin,
+            avatarUrl = initialUi.avatarUrl,
+            avatarRevision = initialUi.avatarRevision,
+            savedAccounts = initialUi.savedAccounts,
+            restrictedAccount = null,
+            addingAccount = false,
+            playback = preservedPlayback,
+            queueRestoring = if (preserving) keepRestoring else initialUi.queueRestoring,
             translationEnabled = translationEnabled,
             listeningPreferences = listeningPreferences,
             listeningPreferencesLocal = false,
@@ -1137,9 +1471,28 @@ class ClientViewModel(
             if (online(connection)) {
                 homeHydrationJob?.cancel()
                 homeHydrationJob = null
-                checkAccountSync()
-                refreshAvatarSlot(connection, ticket)
-                refreshListeningPreferences(connection, ticket)
+                if (preserving) {
+                    // Let playback binding and the current frame settle before launching silent background sync.
+                    viewModelScope.launch {
+                        delay(80L)
+                        if (!valid(ticket, connection)) return@launch
+                        checkAccountSync()
+                        refreshAvatarSlot(connection, ticket)
+                        refreshListeningPreferences(connection, ticket)
+                        offlineProofJob?.cancel()
+                        offlineProofJob = viewModelScope.launch {
+                            connections.ensureOfflineDeviceProof(connection)
+                        }
+                    }
+                } else {
+                    checkAccountSync()
+                    refreshAvatarSlot(connection, ticket)
+                    refreshListeningPreferences(connection, ticket)
+                    offlineProofJob?.cancel()
+                    offlineProofJob = viewModelScope.launch {
+                        connections.ensureOfflineDeviceProof(connection)
+                    }
+                }
             }
         }
     }
@@ -1186,16 +1539,21 @@ class ClientViewModel(
 
     override fun logout() {
         val logoutIdentity = current()?.let { HistoryIdentity(it.network.address.origin, it.auth.account.id) }
+            ?: activeLocalAccount?.let { HistoryIdentity(it.origin, it.accountId) }
             ?: connections.activeAccountKey?.let { key ->
                 accountSummaries().firstOrNull { it.accountKey == key }?.let { HistoryIdentity(it.origin, it.accountId) }
             }
         addingAccount = false
+        activeLocalAccount = null
         clearPendingGoogleAuth()
         exchangingGoogleCode = false
         resetAppUpdateInteraction()
         val ticket = ++identity
         resetPrivateData()
-        logoutIdentity?.let { checkpointStore?.clearAccount(it) }
+        logoutIdentity?.let {
+            checkpointStore?.clearAccount(it)
+            browsingSnapshots?.clear(it)
+        }
         player.stopAndClear()
         mutable.value = freshUi(screen = ClientScreen.CONNECT, instanceUrl = connections.lastOrigin, busy = true)
         viewModelScope.launch {
@@ -1210,6 +1568,7 @@ class ClientViewModel(
                 logoutIdentity?.let { identityToClear ->
                     withContext(kotlinx.coroutines.NonCancellable + ioDispatcher) {
                         runCatching { lyricsCache?.clearAccount(identityToClear) }
+                        runCatching { browsingSnapshots?.clear(identityToClear) }
                     }
                 }
             }
@@ -1220,6 +1579,7 @@ class ClientViewModel(
     override fun beginAddAccount() {
         clearPendingGoogleAuth()
         exchangingGoogleCode = false
+        activeLocalAccount = null
         ++identity
         resetPrivateData()
         player.stopAndClear()
@@ -1234,8 +1594,57 @@ class ClientViewModel(
     }
 
     override fun switchAccount(accountKey: String) {
-        if (accountSummaries().none { it.accountKey == accountKey }) return
+        val target = accountSummaries().firstOrNull { it.accountKey == accountKey } ?: return
         if (!addingAccount && connections.activeAccountKey == accountKey && current() != null) return
+        if (!addingAccount && activeLocalAccount?.accountKey == accountKey &&
+            mutable.value.screen == ClientScreen.LIBRARY && current() == null) {
+            recoverActiveAccount(RecoveryTrigger.MANUAL_REFRESH)
+            return
+        }
+        val selectedLocal = connections.selectLocalAccount(accountKey)
+        if (selectedLocal != null) {
+            clearPendingGoogleAuth()
+            exchangingGoogleCode = false
+            val ticket = ++identity
+            splashNonce++
+            activeLocalAccount = null
+            resetPrivateData()
+            player.stopAndClear()
+            addingAccount = false
+            if (selectedLocal.isRestricted || !selectedLocal.hasLocalSession) {
+                presentConnectForAccount(selectedLocal)
+                if (selectedLocal.needsReauth && !selectedLocal.isRestricted) {
+                    probeRestrictedInBackground(selectedLocal.accountKey, ticket)
+                }
+                return
+            }
+            // Retire the previous library before any asynchronous account reads.
+            mutable.value = freshUi(
+                screen = ClientScreen.RESTORING,
+                instanceUrl = selectedLocal.origin,
+                username = selectedLocal.username,
+                accountName = selectedLocal.displayName.ifBlank { selectedLocal.username },
+                busy = true,
+            )
+            viewModelScope.launch {
+                if (ticket != identity) return@launch
+                try {
+                    enterLocalAccount(selectedLocal, ticket)
+                } catch (error: Exception) {
+                    if (error is CancellationException) throw error
+                    if (ticket == identity) {
+                        activeLocalAccount = null
+                        resetPrivateData()
+                        player.stopAndClear()
+                        presentConnectForAccount(selectedLocal, notice(error))
+                    }
+                    return@launch
+                }
+                if (ticket != identity) return@launch
+                recoverActiveAccount(RecoveryTrigger.SWITCH_ACCOUNT, ticket)
+            }
+            return
+        }
         transitionAccount(accountKey, playSplash = true) { connections.switchAccount(accountKey) }
     }
 
@@ -1268,18 +1677,7 @@ class ClientViewModel(
                 else {
                     refreshSavedAccounts()
                     val target = accountSummaries().firstOrNull { it.accountKey == connections.selectedAccountKey } ?: selected
-                    val origin = target?.origin ?: mutable.value.instanceUrl
-                    val prefilledUsername = target?.username ?: mutable.value.username
-                    mutable.value = mutable.value.copy(
-                        screen = ClientScreen.CONNECT,
-                        busy = false,
-                        instanceUrl = origin,
-                        username = prefilledUsername,
-                        accountName = "",
-                        connectStep = if (prefilledUsername.isNotBlank() && origin.isNotBlank()) ConnectStep.CREDENTIALS else ConnectStep.INSTANCE,
-                        notice = if (target?.needsReauth == true) ClientNotice.SESSION_EXPIRED else null,
-                    )
-                    if (prefilledUsername.isNotBlank() && origin.isNotBlank()) probeGoogleStatusQuietly(origin)
+                    presentConnectForAccount(target)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -1303,22 +1701,36 @@ class ClientViewModel(
         }
     }
 
+    private suspend fun clearRemovedAccountLocalData(targetHistoryIdentity: HistoryIdentity) {
+        withContext(kotlinx.coroutines.NonCancellable + ioDispatcher) {
+            runCatching { browsingSnapshots?.clear(targetHistoryIdentity) }
+            runCatching { lyricsCache?.clearAccount(targetHistoryIdentity) }
+            runCatching { searchHistoryStore?.clear(targetHistoryIdentity) }
+            runCatching { discoveryCache?.clear(targetHistoryIdentity) }
+            runCatching { playlistPreferences?.clear(targetHistoryIdentity) }
+            runCatching { checkpointStore?.clearAccount(targetHistoryIdentity) }
+        }
+        history?.clearAccount(targetHistoryIdentity)
+        queueRepository?.clearAccount(targetHistoryIdentity)
+        historyExtras?.clearAccount(targetHistoryIdentity)
+        clearListeningPreferences(targetHistoryIdentity)
+    }
+
     override fun removeSavedAccount(accountKey: String) {
         val target = accountSummaries().firstOrNull { it.accountKey == accountKey } ?: return
         val targetHistoryIdentity = HistoryIdentity(target.origin, target.accountId)
-        val active = connections.activeAccountKey == accountKey
+        val active = connections.activeAccountKey == accountKey ||
+            activeLocalAccount?.accountKey == accountKey ||
+            mutable.value.restrictedAccount?.accountKey == accountKey
         if (active || mutable.value.busy || addingAccount) {
+            activeLocalAccount = null
             transitionAccount { stillCurrent ->
                 connections.removeSavedAccount(accountKey)
-                withContext(ioDispatcher) { runCatching { lyricsCache?.clearAccount(targetHistoryIdentity) } }
-                historyExtras?.clearAccount(targetHistoryIdentity)
-                playlistPreferences?.clear(targetHistoryIdentity)
-                clearListeningPreferences(targetHistoryIdentity)
-                checkpointStore?.clearAccount(targetHistoryIdentity)
+                clearRemovedAccountLocalData(targetHistoryIdentity)
                 if (!stillCurrent()) return@transitionAccount null
                 // Newest first; never let an old fallback retire a newer user intent.
                 var next: ActiveConnection? = null
-                for (candidate in accountSummaries().filterNot { it.needsReauth }) {
+                for (candidate in accountSummaries().filterNot { it.needsReauth || it.isRestricted }) {
                     if (!stillCurrent()) return@transitionAccount null
                     next = connections.switchAccount(candidate.accountKey)
                     if (!stillCurrent()) return@transitionAccount null
@@ -1331,11 +1743,7 @@ class ClientViewModel(
             viewModelScope.launch {
                 try {
                     connections.removeSavedAccount(accountKey)
-                    withContext(ioDispatcher) { runCatching { lyricsCache?.clearAccount(targetHistoryIdentity) } }
-                    historyExtras?.clearAccount(targetHistoryIdentity)
-                    playlistPreferences?.clear(targetHistoryIdentity)
-                    clearListeningPreferences(targetHistoryIdentity)
-                    checkpointStore?.clearAccount(targetHistoryIdentity)
+                    clearRemovedAccountLocalData(targetHistoryIdentity)
                     if (ticket == identity) refreshSavedAccounts()
                 } catch (error: Exception) {
                     if (error is CancellationException) throw error
@@ -2059,15 +2467,54 @@ class ClientViewModel(
     }
 
     override fun refreshHome() {
-        val connection = current() ?: return
         if (homeRefreshJob?.isActive == true || fullRefreshJob?.isActive == true ||
-            mutable.value.destination != MainDestination.HOME) return
+            mutable.value.destination != MainDestination.HOME ||
+            mutable.value.screen != ClientScreen.LIBRARY) return
+        val ticket = identity
+        val initialConnection = current()
+        if (initialConnection == null) {
+            if (activeLocalAccount == null) return
+            mutable.value = mutable.value.copy(homeRefreshing = true, homeRefreshNotice = null)
+            homeRefreshJob = viewModelScope.launch {
+                try {
+                    val recovery = recoverActiveAccount(RecoveryTrigger.MANUAL_REFRESH, ticket)
+                    if (recovery != null) withTimeoutOrNull(RECOVERY_TIMEOUT_MS) { recovery.join() }
+                    if (ticket != identity || mutable.value.screen != ClientScreen.LIBRARY) return@launch
+                    val recovered = current()
+                    if (recovered == null) {
+                        mutable.value = mutable.value.copy(homeRefreshNotice = ClientNotice.NETWORK)
+                        return@launch
+                    }
+                    val run = LibraryRefresh()
+                    homeRefreshRun = run
+                    withContext(run.context()) {
+                        refreshHomeReads()
+                        run.awaitLoads()
+                    }
+                    if (valid(ticket, recovered) && mutable.value.homeRefreshNotice == null) {
+                        val state = mutable.value
+                        val warning = state.homeLibraryNotice ?: state.discoveryNotice ?: state.favoritesNotice
+                            ?: ClientNotice.REQUEST_FAILED.takeIf { run.failures().isNotEmpty() }
+                        mutable.value = state.copy(homeRefreshNotice = warning)
+                    }
+                } finally {
+                    if (ticket == identity) {
+                        homeRefreshJob = null
+                        homeRefreshRun = null
+                        if (mutable.value.screen == ClientScreen.LIBRARY) {
+                            mutable.value = mutable.value.copy(homeRefreshing = false)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        val connection = initialConnection
         if (!online(connection)) {
             updateSearchHistory { store, key -> store.load(key) }
             emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
             return
         }
-        val ticket = identity
         val run = LibraryRefresh()
         homeRefreshRun = run
         mutable.value = mutable.value.copy(homeRefreshing = true, homeRefreshNotice = null)
@@ -2082,7 +2529,13 @@ class ClientViewModel(
                     mutable.value = state.copy(homeRefreshNotice = warning)
                 }
             } finally {
-                if (valid(ticket, connection)) mutable.value = mutable.value.copy(homeRefreshing = false)
+                if (ticket == identity) {
+                    homeRefreshJob = null
+                    homeRefreshRun = null
+                    if (mutable.value.screen == ClientScreen.LIBRARY) {
+                        mutable.value = mutable.value.copy(homeRefreshing = false)
+                    }
+                }
             }
         }
     }
@@ -2180,9 +2633,11 @@ class ClientViewModel(
     }
 
     override fun refresh() {
-        val connection = current() ?: return
+        if (mutable.value.screen != ClientScreen.LIBRARY) return
         if (fullRefreshJob?.isActive == true) return
         val ticket = identity
+        val initialConnection = current()
+        if (initialConnection == null && activeLocalAccount == null) return
         val playbackRevision = playRevision
         val checkpointRevision = checkpointLocalRevision
         val checkpointHasLocalWrite = checkpointWritePending || checkpointSyncJob?.isActive == true
@@ -2195,7 +2650,27 @@ class ClientViewModel(
             var result = DiagnosticResult.CANCELLED
             DiagnosticEvents.record(DiagnosticOperation.REFRESH, DiagnosticResult.STARTED)
             try {
-                activeHomeRefresh?.join()
+                val connection = if (initialConnection != null) {
+                    initialConnection
+                } else {
+                    val recovery = recoverActiveAccount(RecoveryTrigger.MANUAL_REFRESH, ticket)
+                    if (recovery != null) withTimeoutOrNull(RECOVERY_TIMEOUT_MS) { recovery.join() }
+                    if (ticket != identity || mutable.value.screen != ClientScreen.LIBRARY) return@launch
+                    current()
+                }
+                if (connection == null) {
+                    if (ticket == identity && mutable.value.screen == ClientScreen.LIBRARY) {
+                        result = DiagnosticResult.OFFLINE
+                        mutable.value = mutable.value.copy(
+                            libraryRefreshing = false,
+                            libraryRefreshFeedback = LibraryRefreshFeedback(++refreshFeedbackId, offline = true, failed = emptySet()),
+                        )
+                    }
+                    return@launch
+                }
+                if (activeHomeRefresh != null) {
+                    withTimeoutOrNull(REFRESH_JOIN_TIMEOUT_MS) { activeHomeRefresh.join() }
+                }
                 sharedRun?.failures()?.forEach { run.report(it, false) }
                 updateSearchHistory { store, key -> store.load(key) }
                 run.awaitLoads()
@@ -2203,10 +2678,12 @@ class ClientViewModel(
                 val startedOffline = !online(connection)
                 if (!startedOffline) {
                     if (checkpointWritePending) syncPlaybackCheckpointInternal()
-                    listeningPreferencesJob?.join()
+                    listeningPreferencesJob?.let { prefJob ->
+                        withTimeoutOrNull(REFRESH_JOIN_TIMEOUT_MS) { prefJob.join() }
+                    }
                     if (!valid(ticket, connection)) return@launch
                     val preferenceRead = refreshListeningPreferences(connection, ticket)
-                    if (connection.network.quotaRetryAfterMs() == null) {
+                    if (connection.network.activeBackoffMs() == null) {
                         val now = accountSyncClock()
                         val sync = try {
                             withContext(ioDispatcher) { connection.api.syncState() }
@@ -2229,7 +2706,9 @@ class ClientViewModel(
                     }
                     refreshLibraryReads(homeAlreadyRefreshed = activeHomeRefresh != null)
                     run.awaitLoads()
-                    preferenceRead?.join()
+                    preferenceRead?.let { prefJob ->
+                        withTimeoutOrNull(REFRESH_JOIN_TIMEOUT_MS) { prefJob.join() }
+                    }
                     if (!valid(ticket, connection)) return@launch
                 }
                 if (!valid(ticket, connection)) return@launch
@@ -2246,11 +2725,17 @@ class ClientViewModel(
                 )
             } finally {
                 DiagnosticEvents.record(DiagnosticOperation.REFRESH, result, durationMs = (System.nanoTime() - started) / 1_000_000)
-                if (valid(ticket, connection)) {
-                    mutable.value = mutable.value.copy(libraryRefreshing = false)
-                    viewModelScope.launch {
-                        if (!valid(ticket, connection)) return@launch
-                        resumePersonalSync()
+                if (ticket == identity) {
+                    fullRefreshJob = null
+                    if (mutable.value.screen == ClientScreen.LIBRARY) {
+                        mutable.value = mutable.value.copy(libraryRefreshing = false)
+                    }
+                    val active = current()
+                    if (active != null && valid(ticket, active)) {
+                        viewModelScope.launch {
+                            if (!valid(ticket, active)) return@launch
+                            resumePersonalSync()
+                        }
                     }
                 }
             }
@@ -2288,17 +2773,17 @@ class ClientViewModel(
         }
     }
 
-    private fun checkAccountSync() {
+    private fun checkAccountSync(force: Boolean = false) {
         val connection = current() ?: return
         if (!online(connection) || !mutable.value.playbackReady || accountSyncJob?.isActive == true ||
             fullRefreshJob?.isActive == true || homeRefreshJob?.isActive == true) return
-        if (connection.network.quotaRetryAfterMs() != null) return
+        if (connection.network.activeBackoffMs() != null) return
         val ticket = identity
         accountSyncJob = viewModelScope.launch {
             val now = accountSyncClock()
             val checkedAt = lastSyncAttemptAtMs.takeIf { it > 0 } ?: browsing.syncCheckedAtMs ?: 0
             val initialEntrySync = !initialCheckpointSyncCompleted
-            if (initialEntrySync || checkedAt == 0L || now < checkedAt || now - checkedAt >= ACCOUNT_SYNC_INTERVAL_MS) {
+            if (force || initialEntrySync || checkedAt == 0L || now < checkedAt || now - checkedAt >= ACCOUNT_SYNC_INTERVAL_MS) {
                 lastSyncAttemptAtMs = now
                 accountSyncEpoch++
                 try {
@@ -2603,7 +3088,9 @@ class ClientViewModel(
         val ticket = identity
         val revision = ++homeLibraryRevision
         val catalogRevision = browsing.observedSync?.catalogRevision
-        mutable.value = mutable.value.copy(homeLibraryLoading = true)
+        if (mutable.value.homeLibrarySongs.isEmpty() || LibraryRefresh.run.get() != null) {
+            mutable.value = mutable.value.copy(homeLibraryLoading = true)
+        }
         homeLibraryJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
                 val page = withContext(ioDispatcher) { connection.api.recentLibrarySongs() }
@@ -2812,10 +3299,32 @@ class ClientViewModel(
     }
 
     override fun openPlaylist(playlist: PlaylistSummary) {
-        val connection = current() ?: return
+        val connection = current()
         val canonical = mutable.value.playlists.find { it.id == playlist.id }
             ?: mutable.value.selectedPlaylist?.takeIf { it.id == playlist.id } ?: return
         val samePlaylist = mutable.value.selectedPlaylist?.id == canonical.id
+        if (connection == null) {
+            if (activeLocalAccount == null) return
+            val cached = cachedPlaylist(canonical.id)
+            if (!samePlaylist) {
+                closeAlbum()
+                closeArtist()
+                closePlaylistSongPicker()
+            }
+            if (cached != null) {
+                mutable.value = mutable.value.copy(
+                    selectedPlaylist = cached.playlist,
+                    playlistSongs = cached.entries.map { it.song },
+                    selectedPlaylistEntries = cached.entries,
+                    playlistSongSort = if (samePlaylist) mutable.value.playlistSongSort else PlaylistSongSortMode.DEFAULT,
+                    playlistLoading = false,
+                    playlistNotice = null,
+                )
+            } else {
+                emitPlaybackFeedback(PlaybackFeedbackKind.NETWORK_REQUIRED)
+            }
+            return
+        }
         if (!samePlaylist) {
             closeAlbum()
             closeArtist()
@@ -3597,7 +4106,9 @@ class ClientViewModel(
         }
         val ticket = identity
         val revision = ++discoveryRevision
-        mutable.value = mutable.value.copy(discoveryLoading = true, discoveryNotice = null)
+        if (mutable.value.discoverySongs.isEmpty() || force || LibraryRefresh.run.get() != null) {
+            mutable.value = mutable.value.copy(discoveryLoading = true, discoveryNotice = null)
+        }
         discoveryJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
             try {
                 if (!force) {
@@ -5340,7 +5851,17 @@ class ClientViewModel(
     override fun retryPlayback() {
         player.retry()
     }
-    fun saveNavigationState() { current()?.let { navigation.save(it, mutable.value) } }
+    fun saveNavigationState() {
+        val active = current()
+        if (active != null) {
+            navigation.save(active, mutable.value)
+        } else {
+            val local = activeLocalAccount
+            if (local != null && mutable.value.screen == ClientScreen.LIBRARY) {
+                navigation.save(local.origin, local.accountId, mutable.value)
+            }
+        }
+    }
 
     fun setUiVisible(visible: Boolean) {
         player.setUiVisible(visible)
@@ -5563,6 +6084,9 @@ class ClientViewModel(
         const val HOME_CATALOG_SLICE = "home"
         const val ARTIST_LINKS_SLICE = "artist-links"
         const val ACCOUNT_SYNC_INTERVAL_MS = 5 * 60_000L
+        const val RECOVERY_TIMEOUT_MS = 35_000L
+        const val REFRESH_JOIN_TIMEOUT_MS = 35_000L
+        const val SNAPSHOT_PERSIST_DEBOUNCE_MS = 150L
         val languages = setOf("all", "zh", "en", "ja", "ko", "instrumental", "other")
     }
 }

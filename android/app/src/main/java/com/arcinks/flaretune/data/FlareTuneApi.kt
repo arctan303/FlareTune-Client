@@ -138,8 +138,11 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                             Failure.GOOGLE_FAILED
                         url.encodedPath == "/api/auth/change-password" && code == "CURRENT_PASSWORD_INCORRECT" ->
                             Failure.REQUEST
-                        response.code == 401 || code == "UNAUTHORIZED" ->
-                            if (url.encodedPath == "/api/auth/login") Failure.INVALID_LOGIN else Failure.SESSION_EXPIRED
+                        response.code == 401 || code == "UNAUTHORIZED" -> when {
+                            url.encodedPath == "/api/auth/login" -> Failure.INVALID_LOGIN
+                            response.code == 401 && error == null -> Failure.NETWORK
+                            else -> Failure.SESSION_EXPIRED
+                        }
                         response.code == 403 || code == "FORBIDDEN" -> Failure.FORBIDDEN
                         response.code == 429 || code == "RATE_LIMITED" ||
                             response.code == 503 && code == D1_READ_QUOTA_EXCEEDED -> Failure.RATE_LIMITED
@@ -148,7 +151,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                         else -> Failure.REQUEST
                     }
                     lyricOperation?.let { LyricsDiagnostics.http(it, response.code, code, reason) }
-                    throw ApiFailure(failure, response.code, code, reason, parseFailureDetails(error), network.quotaRetryAfterMs())
+                    throw ApiFailure(failure, response.code, code, reason, parseFailureDetails(error), network.activeBackoffMs())
                 }
                 lyricOperation?.let { LyricsDiagnostics.http(it, response.code) }
                 val source = response.body?.source() ?: invalidResponse()

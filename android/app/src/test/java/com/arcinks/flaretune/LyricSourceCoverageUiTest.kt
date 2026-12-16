@@ -3,6 +3,7 @@ package com.arcinks.flaretune
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -95,6 +96,27 @@ class LyricSourceCoverageUiTest {
         checkCancellation()
     }
 
+    @Test fun automaticWinnerStaysAnchoredAtStartAndSelectingUncheckedCandidateFreezesOrderInPlace() {
+        search()
+        rule.runOnIdle { actions.secondBatch.complete(Unit) }
+        rule.waitForIdle()
+        // Automatic scoring promoted e/e2 to index 0; viewport must stay anchored at the start showing e2.
+        rule.onNodeWithTag("lyric_workbench_candidate_e2").assertIsDisplayed()
+        rule.onNodeWithTag("lyric_workbench_candidate_e2").assertIsSelected()
+
+        // Scroll to an unchecked later candidate (a10), give it a higher score when tapped, and verify it stays visible in place.
+        actions.boostIds += "a10"
+        val uncheckedTag = "lyric_workbench_candidate_a10"
+        rule.onNodeWithTag("lyric_workbench_content").performScrollToNode(hasTestTag(uncheckedTag))
+        rule.onNodeWithTag(uncheckedTag).performClick()
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals("a/a10", (preview as LyricWorkbenchPreviewState.Ready).candidateKey)
+        }
+        rule.onNodeWithTag(uncheckedTag).assertIsDisplayed()
+        rule.onNodeWithTag(uncheckedTag).assertIsSelected()
+    }
+
     private fun checkCancellation() {
         rule.runOnIdle {
             assertTrue(actions.cancelled)
@@ -109,6 +131,7 @@ private class SourceCoverageActions : ClientActions {
     val batches = mutableListOf<List<String>>()
     var failMiddle = false
     var cancelled = false
+    val boostIds = mutableSetOf<String>()
 
     override suspend fun searchLyricCandidates(song: Song, query: LyricSearchQuery): LyricCandidateSession {
         val summaries = (1..52).map { "a" + it } +
@@ -133,10 +156,16 @@ private class SourceCoverageActions : ClientActions {
             if (failMiddle) error("Source temporarily unavailable")
         }
         return candidates.associateWith {
-            val winner = it.providerLyricId == "e2"
+            val boosted = it.providerLyricId in boostIds
+            val winner = it.providerLyricId == "e2" || boosted
+            val score = when {
+                boosted -> 99
+                it.providerLyricId == "e2" -> 24
+                else -> 19
+            }
             Result.success(LyricCandidatePreview(
                 lines = listOf(LyricLine(it.title, timeSeconds = 4.0)), syncMode = if (winner) "word" else "line",
-                score = if (winner) 24 else 19, versionPoints = 11, syncPoints = if (winner) 12 else 8,
+                score = score, versionPoints = 11, syncPoints = if (winner) 12 else 8,
                 translationPoints = if (winner) 1 else 0, versionEvidence = "aligned",
                 translationAvailable = winner, translationLanguage = "zh".takeIf { winner },
             ))

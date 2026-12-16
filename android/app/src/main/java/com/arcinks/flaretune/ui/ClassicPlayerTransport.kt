@@ -268,12 +268,17 @@ private fun ClassicPlayerTimelineRow(
         lineHeight = 16.sp * controlScale,
         fontFeatureSettings = "tnum",
     )
+    val elapsedTimeColor by animateColorAsState(
+        targetValue = if (dragging != null) FlareTokens.ClassicTitle else FlareTokens.ClassicTime,
+        animationSpec = tween(150, easing = FlareMotion.StandardDecelerate),
+        label = "player_elapsed_time_color",
+    )
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp * controlScale),
     ) {
-        Text(playerTime(displaySec * 1000L), style = timeStyle, color = FlareTokens.ClassicTime)
+        Text(playerTime(displaySec * 1000L), style = timeStyle, color = elapsedTimeColor)
         StreamlinedTrackBar(
             valueProvider = valueProvider,
             range = 0f..duration.coerceAtLeast(1).toFloat(),
@@ -502,7 +507,10 @@ private fun ClassicTransportRow(
             label = "player_play_glyph_size",
         )
         IconButton(
-            onClick = actions::togglePlay,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                actions.togglePlay()
+            },
             interactionSource = playInteraction,
             modifier = Modifier
                 .size(playButtonSize)
@@ -667,7 +675,7 @@ private fun ClassicSkipGlyphButton(
         pulseProgress.snapTo(0f)
         pulseProgress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 950, easing = LinearEasing),
+            animationSpec = tween(durationMillis = 480, easing = LinearEasing),
         )
         pulseProgress.snapTo(0f)
     }

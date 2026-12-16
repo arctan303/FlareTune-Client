@@ -91,6 +91,10 @@ internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
         actions.cancelAddAccount()
     }
     val activeOrigin = state.instanceUrl.ifBlank { url.trim() }
+    var pendingRemoveRestricted by remember { mutableStateOf<com.arcinks.flaretune.data.SavedAccountSummary?>(null) }
+    pendingRemoveRestricted?.let { target ->
+        RemoveSavedAccountDialog(target, actions) { pendingRemoveRestricted = null }
+    }
     val retrySavedAccount = remember(state.savedAccounts, state.addingAccount, activeOrigin, username) {
         if (state.addingAccount) null
         else {
@@ -181,6 +185,7 @@ internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
                         canSubmitLogin = canSubmitLogin,
                         onSubmitLogin = submitLogin,
                         actions = actions,
+                        onRemoveRestricted = { pendingRemoveRestricted = it },
                         contentPadding = 24.dp,
                         modifier = Modifier.widthIn(min = 360.dp, max = 440.dp).weight(1f, fill = false),
                     )
@@ -255,6 +260,7 @@ internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
                         canSubmitLogin = canSubmitLogin,
                         onSubmitLogin = submitLogin,
                         actions = actions,
+                        onRemoveRestricted = { pendingRemoveRestricted = it },
                         contentPadding = 20.dp,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -348,6 +354,7 @@ private fun ConnectionFormCard(
     canSubmitLogin: Boolean,
     onSubmitLogin: () -> Unit,
     actions: ClientActions,
+    onRemoveRestricted: (com.arcinks.flaretune.data.SavedAccountSummary) -> Unit,
     contentPadding: Dp,
     modifier: Modifier = Modifier,
 ) {
@@ -392,6 +399,18 @@ private fun ConnectionFormCard(
                         exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
                     ) {
                         state.notice?.let { Notice(it, Modifier.padding(top = 14.dp)) }
+                    }
+                    state.restrictedAccount?.let { restricted ->
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { onRemoveRestricted(restricted) },
+                            enabled = !state.busy,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("connect_remove_restricted_account"),
+                        ) {
+                            Text(stringResource(R.string.ft_remove_account))
+                        }
                     }
                     Spacer(Modifier.height(20.dp))
                     Button(
@@ -472,9 +491,14 @@ private fun ConnectionFormCard(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        if (acc.needsReauth) {
+                                        if (acc.isDeleted || acc.isDisabled || acc.needsReauth) {
+                                            val statusRes = when {
+                                                acc.isDeleted -> R.string.ft_account_deleted
+                                                acc.isDisabled -> R.string.ft_account_disabled
+                                                else -> R.string.ft_account_reauth_required
+                                            }
                                             Text(
-                                                stringResource(R.string.ft_account_reauth_required),
+                                                stringResource(statusRes),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.error,
                                             )
@@ -553,6 +577,18 @@ private fun ConnectionFormCard(
                         exit = shrinkVertically(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
                     ) {
                         state.notice?.let { Notice(it, Modifier.padding(top = 14.dp)) }
+                    }
+                    state.restrictedAccount?.let { restricted ->
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { onRemoveRestricted(restricted) },
+                            enabled = !state.busy,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("connect_remove_restricted_account"),
+                        ) {
+                            Text(stringResource(R.string.ft_remove_account))
+                        }
                     }
                     Spacer(Modifier.height(20.dp))
                     Button(

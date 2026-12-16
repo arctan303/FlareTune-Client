@@ -10,6 +10,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -112,6 +113,21 @@ internal fun initialLyricInspections(candidates: List<LyricCandidate>): List<Lyr
 internal fun nextLyricInspectionBatch(plan: List<LyricCandidate>, checked: Set<LyricCandidate>) =
     plan.filterNot { it in checked }.take(LYRIC_INSPECTION_BATCH_SIZE)
 
+internal fun rankLyricCandidates(
+    candidates: List<LyricCandidate>,
+    inspections: Map<LyricCandidate, Result<LyricCandidatePreview>>,
+): List<LyricCandidate> {
+    val scored = candidates.mapNotNull { match ->
+        val checked = inspections[match]?.getOrNull()
+        checked?.takeIf { it.score != null }?.let { match to it }
+    }.toMap()
+    return candidates.sortedWith(
+        compareByDescending<LyricCandidate> { scored[it]?.score }
+            .thenByDescending { scored[it]?.versionPoints }
+            .thenBy { scored[it]?.durationDeltaSeconds ?: Double.POSITIVE_INFINITY },
+    )
+}
+
 private enum class LyricWorkbenchStage { SEARCH, RESULTS }
 
 internal sealed interface LyricWorkbenchPreviewState {
@@ -161,16 +177,17 @@ internal fun LyricWorkbenchBar(
     }
     val batch = pendingBatch
     val candidates = if (lookup?.query == query) lookup.results.candidates else emptyList()
-    val ordered = remember(candidates, inspections.toMap()) {
-        val scored = candidates.mapNotNull { match ->
-            val checked = inspections[match]?.getOrNull()
-            checked?.takeIf { it.score != null }?.let { match to it }
-        }.toMap()
-        candidates.sortedWith(
-            compareByDescending<LyricCandidate> { scored[it]?.score }
-                .thenByDescending { scored[it]?.versionPoints }
-                .thenBy { scored[it]?.durationDeltaSeconds ?: Double.POSITIVE_INFINITY },
-        )
+    var frozenOrder by remember(lookup, searchRevision) { mutableStateOf<List<LyricCandidate>?>(null) }
+    var userScrolledResults by remember(lookup, searchRevision) { mutableStateOf(false) }
+    val ranked = remember(candidates, inspections.toMap()) {
+        rankLyricCandidates(candidates, inspections)
+    }
+    val ordered = frozenOrder ?: ranked
+    val automaticComplete = candidates.isNotEmpty() && automatic.all { it in inspections }
+    LaunchedEffect(lookup, searchRevision, automaticComplete, ranked) {
+        if (automaticComplete && frozenOrder == null) {
+            frozenOrder = ranked
+        }
     }
 
     val activeCandidate = if (stage == LyricWorkbenchStage.RESULTS) {
@@ -360,6 +377,7 @@ internal fun LyricWorkbenchBar(
                 WorkbenchResultsStage(
                     song = song,
                     lookup = lookup,
+                    searchRevision = searchRevision,
                     ordered = ordered,
                     inspections = inspections,
                     batch = batch,
@@ -371,15 +389,30 @@ internal fun LyricWorkbenchBar(
                     online = online,
                     playing = playing,
                     saving = saving,
+                    userInteracted = userSelected || userScrolledResults,
                     onTogglePlay = onTogglePlay,
                     onBackToSearch = ::back,
                     onDismiss = { if (!saving) onDismiss() },
                     onSelectCandidate = { match ->
+                        if (frozenOrder == null && ordered.isNotEmpty()) {
+                            frozenOrder = ordered
+                        }
                         applyError = null
                         userSelected = true
                         selected = match
                     },
-                    onCheckMore = { pendingBatch = nextBatch },
+                    onUserScroll = {
+                        userScrolledResults = true
+                        if (frozenOrder == null && ordered.isNotEmpty()) {
+                            frozenOrder = ordered
+                        }
+                    },
+                    onCheckMore = {
+                        if (frozenOrder == null && ordered.isNotEmpty()) {
+                            frozenOrder = ordered
+                        }
+                        pendingBatch = nextBatch
+                    },
                     onRetrySelected = { activeCandidate?.let(retryCandidate) },
                     onApply = ::apply,
                 )
@@ -557,6 +590,7 @@ private fun WorkbenchSearchStage(
 private fun WorkbenchResultsStage(
     song: Song,
     lookup: LyricCandidateSession?,
+    searchRevision: Int,
     ordered: List<LyricCandidate>,
     inspections: Map<LyricCandidate, Result<LyricCandidatePreview>>,
     batch: List<LyricCandidate>,
@@ -568,15 +602,31 @@ private fun WorkbenchResultsStage(
     online: Boolean,
     playing: Boolean,
     saving: Boolean,
+    userInteracted: Boolean,
     onTogglePlay: (() -> Unit)?,
     onBackToSearch: () -> Unit,
     onDismiss: () -> Unit,
     onSelectCandidate: (LyricCandidate) -> Unit,
+    onUserScroll: () -> Unit,
     onCheckMore: () -> Unit,
     onRetrySelected: () -> Unit,
     onApply: () -> Unit,
 ) {
     val rowState = rememberLazyListState()
+    LaunchedEffect(rowState) {
+        rowState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                onUserScroll()
+            }
+        }
+    }
+    // Keep the viewport anchored at index 0 while automatic ranking reorders candidates before user interaction,
+    // preventing LazyListState's key-anchor preservation from dragging the viewport into the middle of the row.
+    LaunchedEffect(lookup, searchRevision, ordered, userInteracted) {
+        if (!userInteracted && ordered.isNotEmpty()) {
+            rowState.scrollToItem(0)
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         // Row 1: Back to search + Play/Pause + compact title/caveat + white Check apply + Close

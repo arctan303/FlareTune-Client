@@ -55,6 +55,8 @@
     <string name="ft_notice_network">Could not reach the instance. Check your connection and try again.</string>
     <string name="ft_notice_invalid_login">The username or password is incorrect.</string>
     <string name="ft_notice_session_expired">Your session has ended. Sign in again to continue.</string>
+    <string name="ft_notice_account_disabled">This account has been disabled on the server. Switch accounts, remove it from this device, or sign in again after it is re-enabled.</string>
+    <string name="ft_notice_account_deleted">This account has been deleted on the server. Switch to another account or remove it from this device.</string>
     <string name="ft_notice_password_changed">Password updated. Sign in with your new password.</string>
     <string name="ft_notice_request_failed">The request could not be completed. Try again.</string>
     <string name="ft_notice_rate_limited">Too many attempts. Please wait before trying again.</string>
@@ -148,10 +150,12 @@
     <string name="ft_saved_accounts">Saved accounts</string>
     <string name="ft_account_current">Active</string>
     <string name="ft_account_reauth_required">Sign in again</string>
+    <string name="ft_account_disabled">Disabled</string>
+    <string name="ft_account_deleted">Deleted</string>
     <string name="ft_switch_account">Switch account</string>
     <string name="ft_remove_account">Remove account</string>
     <string name="ft_remove_account_confirm">Remove saved account?</string>
-    <string name="ft_remove_account_body">Local history and playback queue for %1$s will be removed from this device.</string>
+    <string name="ft_remove_account_body">Credentials, cached browsing data, playback queue, and local history for %1$s will be removed from this device. Your server account is not deleted.</string>
     <string name="ft_drawer_statistics">Listening stats</string>
     <string name="ft_drawer_recent_plays">Recents</string>
     <string name="ft_drawer_sleep_timer">Sleep timer</string>

@@ -55,6 +55,8 @@
     <string name="ft_notice_network">無法連線至執行個體，請檢查網路後重試。</string>
     <string name="ft_notice_invalid_login">使用者名稱或密碼不正確。</string>
     <string name="ft_notice_session_expired">登入狀態已失效，請重新登入。</string>
+    <string name="ft_notice_account_disabled">此帳號已被伺服器停用。您可以切換其他帳號、從此裝置移除，或在解除停用後重新登入。</string>
+    <string name="ft_notice_account_deleted">此帳號已在伺服器刪除。請切換其他帳號或從此裝置移除。</string>
     <string name="ft_notice_password_changed">密碼已更新，請使用新密碼重新登入。</string>
     <string name="ft_notice_request_failed">暫時無法完成請求，請重試。</string>
     <string name="ft_notice_rate_limited">嘗試次數較多，請稍後再試。</string>
@@ -147,10 +149,12 @@
     <string name="ft_saved_accounts">已儲存的帳號</string>
     <string name="ft_account_current">使用中</string>
     <string name="ft_account_reauth_required">需要重新登入</string>
+    <string name="ft_account_disabled">已停用</string>
+    <string name="ft_account_deleted">已刪除</string>
     <string name="ft_switch_account">切換帳號</string>
     <string name="ft_remove_account">移除帳號</string>
     <string name="ft_remove_account_confirm">移除已儲存的帳號？</string>
-    <string name="ft_remove_account_body">將從此裝置移除 %1$s 的本機歷史與播放佇列。</string>
+    <string name="ft_remove_account_body">將從此裝置移除 %1$s 的登入憑證、本機瀏覽快照、播放佇列與歷史記錄，不會刪除伺服器帳號。</string>
     <string name="ft_drawer_statistics">收聽統計</string>
     <string name="ft_drawer_recent_plays">最近播放</string>
     <string name="ft_drawer_sleep_timer">睡眠定時器</string>
