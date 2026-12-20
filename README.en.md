@@ -1,41 +1,65 @@
 <p align="center">
-  <img src="assets/flaretune-logo-rounded.svg" alt="FlareTune logo" width="96" height="96">
+  <img src="assets/flaretune-logo-rounded.svg" alt="FlareTune" width="88" height="88">
 </p>
 
 <h1 align="center">FlareTune Client</h1>
 
 <p align="center">
-  <strong>The native music client for your FlareTune instance.</strong>
+  <strong>Music, crafted for Android.</strong><br>
+  The native listening experience for your FlareTune hub — built with Jetpack Compose for Android phones and tablets.
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/arctan303/FlareTune-Client/releases">Download APK</a></strong> · <a href="#quick-start">Quick start</a> · <a href="#local-build">Local build</a> · <a href="https://github.com/arctan303/FlareTune">Server repository</a>
+  <a href="https://github.com/arctan303/FlareTune-Client/releases"><strong>Download APK</strong></a> ·
+  <a href="https://flaretune.arcinks.com/en/">Website</a> ·
+  <a href="https://github.com/arctan303/FlareTune">Server Repository</a> ·
+  <a href="#quick-start">Quick Start</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/arctan303/FlareTune-Client/releases"><img src="https://img.shields.io/github/v/release/arctan303/FlareTune-Client?style=flat-square&color=111113" alt="Latest Release"></a>
+  <img src="https://img.shields.io/badge/Android-6.0%2B-3ddc84?style=flat-square" alt="Android 6.0+">
+  <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285f4?style=flat-square" alt="Jetpack Compose">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111113?style=flat-square" alt="MIT License"></a>
 </p>
 
 <p align="center">
   <a href="README.md">简体中文</a> · English
 </p>
 
-FlareTune Client connects to your self-hosted HTTPS [FlareTune](https://github.com/arctan303/FlareTune) instance and focuses on everyday listening and library organization. It is currently available for Android phones and tablets running Android 6.0 or later.
+<br>
 
-## Built for listening
+<p align="center">
+  <img src="assets/preview-phone-player-en.jpg" alt="Android immersive player" width="260">&nbsp;&nbsp;&nbsp;&nbsp;
+  <img src="assets/preview-phone-lyrics-en.jpg" alt="Android word-by-word lyrics" width="260">
+</p>
 
-- **Search and organize.** Browse and search your library alongside enabled external sources. Mix tracks from multiple sources in a playlist, then search within it or filter by source. Favorites, playlists, pinned albums and artists, play history and queues stay private to each account.
-- **Background playback and handoff.** Listen in the background with notification and lock-screen controls, a sleep timer, loudness normalization and sound effects, and automatic resume after buffering runs out on a lost connection. The same account can pick up a recent queue on another device while paused. Manual downloads and offline browsing are not included: browsing, search, and playback require a connection to your instance.
-- **Follow synchronized lyrics.** View line- and word-timed lyrics, toggle translations, request on-demand translation, and search or adjust lyric timing when supported by your server. Fetched lyrics are cached locally per account.
-- **Multi-account and system integration.** Save and switch between accounts on the same or different instances, sign in with a password or Google (when enabled on the server), and optionally show lyrics over Bluetooth.
+<p align="center">
+  <img src="assets/preview-tablet-player-en.jpg" alt="Android tablet landscape player" width="760">
+</p>
 
-The app supports five interface languages and light, dark, and system themes. Available external sources and lyric capabilities depend on your server version and configuration.
+<p align="center">
+  <sub>Explore interactive Web, Tablet, and Phone previews at <a href="https://flaretune.arcinks.com/en/">flaretune.arcinks.com/en</a></sub>
+</p>
 
-## Quick start
+---
+
+## Built for Listening
+
+- **Unified library & mixed playlists.** Browse and search your self-hosted library alongside enabled external sources, mix tracks into the same playlist, and search or filter by source.
+- **Native playback & queue handoff.** Background playback, notification and lock-screen controls, sleep timer, loudness normalization, sound effects, and automatic resume after network drops. Pause on Web and pick up the same queue seamlessly on Android.
+- **Immersive synced lyrics.** Fluid artwork atmosphere with line- and word-timed lyrics, translation toggles, on-demand translation, candidate search, and timing calibration—cached locally per account.
+- **Multi-account & system integration.** Switch cleanly between accounts across one or more instances (password or self-hosted Google Sign-In), Bluetooth lyrics output, five interface languages, and light, dark, or system themes.
+
+## Quick Start
 
 1. Download and install the latest signed APK from [Releases](https://github.com/arctan303/FlareTune-Client/releases).
-2. Open the app, enter your FlareTune instance HTTPS root URL, and sign in with your account.
-3. Start listening. Browsing, search, and playback require a connection to your instance.
+2. Open the app, enter your FlareTune instance HTTPS root URL, and sign in.
+3. Start listening.
 
-This app ships no built-in music catalog and requires your own [FlareTune instance](https://github.com/arctan303/FlareTune/blob/main/README.en.md#quick-start). Instance setup, administration, uploads, and external source configuration remain on the web.
+> Connects to your own self-hosted [FlareTune instance](https://github.com/arctan303/FlareTune/blob/main/README.en.md#quick-start). Library uploads and source configuration are managed on the web.
 
-## Platform support
+## Platform Support
 
 | Platform | Status | Notes |
 | --- | --- | --- |
@@ -43,7 +67,7 @@ This app ships no built-in music catalog and requires your own [FlareTune instan
 | **Windows** | Planned | Future official desktop client; no project created yet |
 | **iOS** | Not planned | No official project or schedule; open to community efforts |
 
-## Local build
+## Local Build
 
 Requires JDK 17+ (JDK 21 recommended), Android SDK Platform 36, and Build Tools 36.0.0. Configure the SDK path via `ANDROID_HOME` or `android/local.properties`, then run inside `android/`:
 
@@ -53,10 +77,10 @@ Requires JDK 17+ (JDK 21 recommended), Android SDK Platform 36, and Build Tools 
 
 On Windows PowerShell, use `.\gradlew.bat` or run `.\scripts\build-android.ps1` from the repository root. The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. Release signing keys are not stored in this repository.
 
-## Contributions and license
+## Contributions & License
 
-[Server repository](https://github.com/arctan303/FlareTune) · [Host HTTP API](https://github.com/arctan303/FlareTune/blob/main/server/API.md) · [Issues](https://github.com/arctan303/FlareTune-Client/issues)
+[Website](https://flaretune.arcinks.com/en/) · [Server Repository](https://github.com/arctan303/FlareTune) · [Host HTTP API](https://github.com/arctan303/FlareTune/blob/main/server/API.md) · [Issues](https://github.com/arctan303/FlareTune-Client/issues)
 
-`main` is the only long-lived branch. Open pull requests from temporary branches and remove those branches after checks pass and the changes are merged. Never commit account credentials, session cookies, signing keystores, or local environment files when contributing or reporting issues.
+`main` is the only long-lived branch. Pull requests from topic branches are welcome.
 
-Original code and documentation use the [MIT license](LICENSE). See the server repository's [asset licensing](https://github.com/arctan303/FlareTune/blob/main/ASSETS.md) for brand artwork.
+Original code and documentation are licensed under [MIT](LICENSE). See the server repository's [asset licensing](https://github.com/arctan303/FlareTune/blob/main/ASSETS.md) for brand artwork.
