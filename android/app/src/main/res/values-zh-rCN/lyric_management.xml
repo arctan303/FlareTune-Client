@@ -2,8 +2,10 @@
 <resources>
     <string name="ft_lyric_management_title">歌词管理</string>
     <string name="ft_lyric_management_refresh">刷新歌词</string>
-    <string name="ft_lyric_management_rescrape">重新挂削</string>
+    <string name="ft_lyric_management_rescrape">重新刮削</string>
     <string name="ft_lyric_management_confirm">重新查找合适的歌词。找到后会替换服务器上所有人共用的歌词。</string>
+    <string name="ft_lyric_management_confirm_title">确认重新刮削？</string>
+    <string name="ft_lyric_management_confirm_short">将替换服务器共用歌词</string>
     <string name="ft_lyric_management_rescraping">正在重新查找歌词…</string>
     <string name="ft_lyric_management_refreshed">歌词已刷新</string>
     <string name="ft_lyric_management_replaced">新歌词已保存</string>

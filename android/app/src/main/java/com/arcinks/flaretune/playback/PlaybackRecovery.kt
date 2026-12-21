@@ -4,16 +4,19 @@ import android.net.Uri
 import androidx.core.net.toUri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.Loader
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.DiagnosticEvents
@@ -22,6 +25,7 @@ import com.arcinks.flaretune.data.DiagnosticResult
 import com.arcinks.flaretune.data.PLAYBACK_VERIFICATION_HEADER
 import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.Song
+import java.io.FileNotFoundException
 import java.io.IOException
 import org.json.JSONObject
 import kotlinx.coroutines.CancellationException
@@ -33,14 +37,42 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Count playback attempts in one place so loader retries cannot multiply the per-item budget. */
+/**
+ * Allows bounded silent Range reconnection when an already-flowing HTTP stream drops mid-track
+ * (e.g. idle upstream / proxy timeout while the memory buffer drains), while still delegating
+ * initial connection, HTTP status, and offline failures straight to [PlaybackRecovery].
+ */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
-internal object PlaybackLoadErrorPolicy : DefaultLoadErrorHandlingPolicy(0) {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo) = C.TIME_UNSET
+internal class PlaybackLoadErrorPolicy(
+    private val networkAvailable: () -> Boolean = { true },
+) : DefaultLoadErrorHandlingPolicy(MAX_MID_STREAM_RETRIES) {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        if (!networkAvailable()) return C.TIME_UNSET
+        if (loadErrorInfo.errorCount > MAX_MID_STREAM_RETRIES) return C.TIME_UNSET
+        if (loadErrorInfo.loadEventInfo.bytesLoaded <= 0L) return C.TIME_UNSET
+        if (loadErrorInfo.exception.hasNonTransientCause()) return C.TIME_UNSET
+        return MID_STREAM_RETRY_DELAY_MS
+    }
+
     override fun getFallbackSelectionFor(
         fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
         loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
     ): LoadErrorHandlingPolicy.FallbackSelection? = null
+
+    private fun Throwable.hasNonTransientCause(): Boolean =
+        generateSequence(this) { it.cause }.any { cause ->
+            cause is HttpDataSource.InvalidResponseCodeException ||
+                cause is PendingPlaybackSourceException ||
+                cause is ParserException ||
+                cause is Loader.UnexpectedLoaderException ||
+                cause is FileNotFoundException ||
+                (cause is DataSourceException && cause.reason == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+        }
+
+    companion object {
+        internal const val MAX_MID_STREAM_RETRIES = 2
+        internal const val MID_STREAM_RETRY_DELAY_MS = 200L
+    }
 }
 
 /** Service-owned playback intent. All state and player calls are confined to the application looper. */

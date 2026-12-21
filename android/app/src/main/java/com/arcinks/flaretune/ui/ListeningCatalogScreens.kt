@@ -1467,111 +1467,165 @@ internal fun ListeningSearchPage(
         topInset = topInset,
         modifier = Modifier.fillMaxSize().testTag("search_page"),
         headerContent = {
+            val topBarMode = when {
+                multiSelect.active -> "multiselect"
+                activeSearching && sectionDetail != "overview" -> "subview:$sectionDetail"
+                else -> "search"
+            }
             AnimatedContent(
-                targetState = multiSelect.active,
+                targetState = topBarMode,
                 transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
                 modifier = Modifier.weight(1f),
                 label = "search_topbar",
-            ) { inMultiSelect ->
-                if (inMultiSelect) {
-                    MultiSelectTopBar(
-                        selectedCount = multiSelect.selectedIds.size,
-                        allSelected = multiSelect.allSelected(state.songs.map { it.id }),
-                        tagPrefix = "search",
-                        onSelectAllToggle = { multiSelect.toggleSelectAll(state.songs.map { it.id }) },
-                        onExit = multiSelect::exit,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.weight(1f)
-                                .height(48.dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
-                                ) { searchFocusRequester.requestFocus() },
-                        ) {
-                Row(
-                    Modifier.fillMaxSize().padding(start = 2.dp, end = if (query.isEmpty()) 14.dp else 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(
-                        onClick = {
-                            if (query.isBlank()) {
-                                searchFocusRequester.requestFocus()
-                                keyboard?.show()
-                            } else {
-                                submitSearch()
-                            }
-                        },
-                        modifier = Modifier.size(48.dp).testTag("search_submit"),
-                    ) {
-                        Icon(
-                            ClientIcons.Search,
-                            stringResource(R.string.ft_search_action),
-                            Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            ) { mode ->
+                when {
+                    mode == "multiselect" -> {
+                        MultiSelectTopBar(
+                            selectedCount = multiSelect.selectedIds.size,
+                            allSelected = multiSelect.allSelected(state.songs.map { it.id }),
+                            tagPrefix = "search",
+                            onSelectAllToggle = { multiSelect.toggleSelectAll(state.songs.map { it.id }) },
+                            onExit = multiSelect::exit,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) {
+                    mode.startsWith("subview:") -> {
+                        val subview = mode.removePrefix("subview:")
+                        val titleRes = when (subview) {
+                            "artists" -> R.string.ft_listening_artists
+                            "songs" -> R.string.ft_songs
+                            else -> R.string.ft_albums
+                        }
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ActionIcon(
+                                icon = ClientIcons.ChevronLeft,
+                                description = stringResource(R.string.ft_back),
+                                onClick = { sectionDetail = "overview" },
+                                modifier = Modifier.testTag("search_subview_back"),
+                            )
                             Text(
-                                stringResource(R.string.ft_search_hint),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = stringResource(titleRes),
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
                             )
-                        }
-                        BasicTextField(
-                            value = query,
-                            onValueChange = { next ->
-                                query = next
-                                if (next.isEmpty() && submittedQuery.isNotEmpty()) {
-                                    submittedQuery = ""
-                                    sectionDetail = "overview"
-                                    actions.search("")
+                            if (subview == "songs" && state.songs.isNotEmpty()) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    ActionIcon(
+                                        icon = ClientIcons.MultiSelect,
+                                        description = stringResource(R.string.ft_multiselect),
+                                        onClick = { multiSelect.enter() },
+                                        modifier = Modifier.testTag("search_detail_multiselect"),
+                                    )
+                                    ActionIcon(
+                                        icon = ClientIcons.Play,
+                                        description = stringResource(R.string.ft_play_all),
+                                        onClick = { actions.playSongs(state.songs, 0) },
+                                        modifier = Modifier.testTag("search_detail_play_all"),
+                                    )
                                 }
-                            },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
-                            modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester).testTag("search_field"),
-                        )
+                            }
+                        }
                     }
-                    AnimatedVisibility(
-                        visible = query.isNotEmpty(),
-                        enter = fadeIn(FlareMotion.fastTween()) + scaleIn(FlareMotion.fastTween(), initialScale = 0.8f),
-                        exit = fadeOut(FlareMotion.fastTween()) + scaleOut(FlareMotion.fastTween(), targetScale = 0.8f),
+                    else -> {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.weight(1f)
+                                    .height(48.dp)
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                    ) { searchFocusRequester.requestFocus() },
+                            ) {
+                    Row(
+                        Modifier.fillMaxSize().padding(start = 2.dp, end = if (query.isEmpty()) 14.dp else 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(
                             onClick = {
-                                query = ""
-                                submittedQuery = ""
-                                sectionDetail = "overview"
-                                actions.search("")
+                                if (query.isBlank()) {
+                                    searchFocusRequester.requestFocus()
+                                    keyboard?.show()
+                                } else {
+                                    submitSearch()
+                                }
                             },
-                            modifier = Modifier.size(48.dp),
+                            modifier = Modifier.size(48.dp).testTag("search_submit"),
                         ) {
                             Icon(
-                                ClientIcons.Close,
-                                stringResource(R.string.ft_clear_search),
-                                Modifier.size(16.dp),
+                                ClientIcons.Search,
+                                stringResource(R.string.ft_search_action),
+                                Modifier.size(18.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.CenterStart) {
+                            if (query.isEmpty()) {
+                                Text(
+                                    stringResource(R.string.ft_search_hint),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            BasicTextField(
+                                value = query,
+                                onValueChange = { next ->
+                                    query = next
+                                    if (next.isEmpty() && submittedQuery.isNotEmpty()) {
+                                        submittedQuery = ""
+                                        sectionDetail = "overview"
+                                        actions.search("")
+                                    }
+                                },
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+                                modifier = Modifier.fillMaxWidth().focusRequester(searchFocusRequester).testTag("search_field"),
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = query.isNotEmpty(),
+                            enter = fadeIn(FlareMotion.fastTween()) + scaleIn(FlareMotion.fastTween(), initialScale = 0.8f),
+                            exit = fadeOut(FlareMotion.fastTween()) + scaleOut(FlareMotion.fastTween(), targetScale = 0.8f),
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    query = ""
+                                    submittedQuery = ""
+                                    sectionDetail = "overview"
+                                    actions.search("")
+                                },
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    ClientIcons.Close,
+                                    stringResource(R.string.ft_clear_search),
+                                    Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
                     }
                 }
-            }
+                        }
                     }
                 }
             }
@@ -1703,88 +1757,36 @@ internal fun ListeningSearchPage(
                 when (activeSectionDetail) {
                     "artists" -> {
                         BoxWithConstraints(Modifier.fillMaxSize().padding(top = topClearance)) {
-                            val splitPane = maxWidth >= 840.dp
-                            @Composable
-                            fun SearchArtistsList(listModifier: Modifier) {
-                                LazyColumn(
-                                    state = artistsDetailListState,
-                                    modifier = listModifier.testTag("catalog_list"),
-                                    contentPadding = PaddingValues(bottom = bottomInset),
-                                ) {
-                                    if (!state.artistsLoading && artistNotice == null && state.artists.isEmpty()) {
-                                        item {
-                                            EmptyContent(
-                                                message = stringResource(R.string.ft_listening_empty_artists),
-                                                retry = null,
-                                                modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                                            )
-                                        }
-                                    }
-                                    items(state.artists, key = { it.id ?: ("local:" + it.name) }) { artist ->
-                                        ListeningArtistTile(artist, loader) { actions.openArtist(artist) }
-                                    }
-                                    if (state.artistsHasMore) item {
-                                        LoadMore(
-                                            loading = state.artistsLoadingMore,
-                                            enabled = !state.artistsLoading,
-                                            load = actions::loadMoreArtists,
-                                        )
-                                    }
-                                }
-                            }
-                            if (splitPane) {
-                                Column(Modifier.fillMaxSize()) {
-                                    HorizontalDivider(
-                                        color = FlareTokens.dividerColor(),
-                                        thickness = 0.8.dp,
-                                    )
-                                    Row(Modifier.fillMaxSize()) {
-                                        Column(
-                                            Modifier.width(308.dp)
-                                                .fillMaxHeight()
-                                                .verticalScroll(rememberScrollState())
-                                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                                .testTag("search_split_left"),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            TextButton(
-                                                onClick = { sectionDetail = "overview" },
-                                                modifier = Modifier.heightIn(min = 48.dp),
-                                            ) {
-                                                Icon(ClientIcons.ChevronLeft, null, Modifier.size(18.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text(stringResource(R.string.ft_back))
+                            Column(Modifier.fillMaxSize()) {
+                                ListeningRetry(notice = artistNotice, retry = actions::retrySearchArtists, tag = "search_artists_retry")
+                                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                                    LazyColumn(
+                                        state = artistsDetailListState,
+                                        modifier = (
+                                            if (this@BoxWithConstraints.maxWidth >= 600.dp) Modifier.widthIn(max = 720.dp).fillMaxSize()
+                                            else Modifier.fillMaxSize()
+                                        ).testTag("catalog_list"),
+                                        contentPadding = PaddingValues(bottom = bottomInset),
+                                    ) {
+                                        if (!state.artistsLoading && artistNotice == null && state.artists.isEmpty()) {
+                                            item {
+                                                EmptyContent(
+                                                    message = stringResource(R.string.ft_listening_empty_artists),
+                                                    retry = null,
+                                                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                                )
                                             }
-                                            Text(
-                                                stringResource(R.string.ft_listening_artists),
-                                                style = MaterialTheme.typography.headlineSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp),
+                                        }
+                                        items(state.artists, key = { it.id ?: ("local:" + it.name) }) { artist ->
+                                            ListeningArtistTile(artist, loader) { actions.openArtist(artist) }
+                                        }
+                                        if (state.artistsHasMore) item {
+                                            LoadMore(
+                                                loading = state.artistsLoadingMore,
+                                                enabled = !state.artistsLoading,
+                                                load = actions::loadMoreArtists,
                                             )
-                                            ListeningRetry(notice = artistNotice, retry = actions::retrySearchArtists, tag = "search_artists_retry")
                                         }
-                                        VerticalDivider(
-                                            modifier = Modifier.fillMaxHeight(),
-                                            thickness = 0.8.dp,
-                                            color = FlareTokens.dividerColor(),
-                                        )
-                                        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
-                                            SearchArtistsList(Modifier.widthIn(max = 720.dp).fillMaxSize())
-                                        }
-                                    }
-                                }
-                            } else {
-                                Column(Modifier.fillMaxSize()) {
-                                    ListeningRetry(notice = artistNotice, retry = actions::retrySearchArtists, tag = "search_artists_retry")
-                                    SearchSubviewBackBar(
-                                        label = stringResource(R.string.ft_listening_artists),
-                                        onBack = { sectionDetail = "overview" },
-                                    )
-                                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                                        SearchArtistsList(
-                                            if (this@BoxWithConstraints.maxWidth >= 600.dp) Modifier.widthIn(max = 680.dp).fillMaxSize()
-                                            else Modifier.fillMaxSize(),
-                                        )
                                     }
                                 }
                             }
@@ -1792,145 +1794,45 @@ internal fun ListeningSearchPage(
                     }
                     "songs" -> {
                         BoxWithConstraints(Modifier.fillMaxSize().padding(top = topClearance)) {
-                            val splitPane = maxWidth >= 840.dp
-                            @Composable
-                            fun SearchSongsList(listModifier: Modifier) {
-                                LazyColumn(
-                                    state = songsDetailListState,
-                                    modifier = listModifier.testTag("catalog_list"),
-                                    contentPadding = PaddingValues(bottom = bottomInset),
-                                ) {
-                                    if (!state.loading && songNotice == null && state.songs.isEmpty()) {
-                                        item {
-                                            EmptyContent(
-                                                message = stringResource(R.string.ft_empty_search),
-                                                retry = null,
-                                                modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                                            )
+                            Column(Modifier.fillMaxSize()) {
+                                ListeningRetry(notice = songNotice, retry = actions::retrySearchSongs, tag = "search_songs_retry")
+                                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                                    LazyColumn(
+                                        state = songsDetailListState,
+                                        modifier = (
+                                            if (this@BoxWithConstraints.maxWidth >= 600.dp) Modifier.widthIn(max = 720.dp).fillMaxSize()
+                                            else Modifier.fillMaxSize()
+                                        ).testTag("catalog_list"),
+                                        contentPadding = PaddingValues(bottom = bottomInset),
+                                    ) {
+                                        if (!state.loading && songNotice == null && state.songs.isEmpty()) {
+                                            item {
+                                                EmptyContent(
+                                                    message = stringResource(R.string.ft_empty_search),
+                                                    retry = null,
+                                                    modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                                                )
+                                            }
                                         }
-                                    }
-                                    itemsIndexed(state.songs, key = { _, song -> song.id }) { _, song ->
-                                        SongRow(
-                                            song, loader, song.id == state.playback.current?.id, state.playback.playing, state.playback.buffering,
-                                            selectionActive = multiSelect.active,
-                                            selected = song.id in multiSelect.selectedIds,
-                                            onLongClick = { multiSelect.enter(song.id) },
-                                            modifier = Modifier.testTag("song_" + song.id),
-                                        ) {
-                                            if (multiSelect.active) multiSelect.toggle(song.id)
-                                            else actions.playFromDiscovery(song, state.songs, fromSearch = true)
-                                        }
-                                    }
-                                    if (state.hasMore) item {
-                                        LoadMore(
-                                            loading = state.loadingMore,
-                                            enabled = !state.loading,
-                                            load = actions::loadMore,
-                                        )
-                                    }
-                                }
-                            }
-                            if (splitPane) {
-                                Column(Modifier.fillMaxSize()) {
-                                    HorizontalDivider(
-                                        color = FlareTokens.dividerColor(),
-                                        thickness = 0.8.dp,
-                                    )
-                                    Row(Modifier.fillMaxSize()) {
-                                        Column(
-                                            Modifier.width(308.dp)
-                                                .fillMaxHeight()
-                                                .verticalScroll(rememberScrollState())
-                                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                                .testTag("search_split_left"),
-                                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                                        ) {
-                                            TextButton(
-                                                onClick = { sectionDetail = "overview" },
-                                                modifier = Modifier.heightIn(min = 48.dp),
+                                        itemsIndexed(state.songs, key = { _, song -> song.id }) { _, song ->
+                                            SongRow(
+                                                song, loader, song.id == state.playback.current?.id, state.playback.playing, state.playback.buffering,
+                                                selectionActive = multiSelect.active,
+                                                selected = song.id in multiSelect.selectedIds,
+                                                onLongClick = { multiSelect.enter(song.id) },
+                                                modifier = Modifier.testTag("song_" + song.id),
                                             ) {
-                                                Icon(ClientIcons.ChevronLeft, null, Modifier.size(18.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text(stringResource(R.string.ft_back))
+                                                if (multiSelect.active) multiSelect.toggle(song.id)
+                                                else actions.playFromDiscovery(song, state.songs, fromSearch = true)
                                             }
-                                            Text(
-                                                stringResource(R.string.ft_songs),
-                                                style = MaterialTheme.typography.headlineSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 8.dp),
+                                        }
+                                        if (state.hasMore) item {
+                                            LoadMore(
+                                                loading = state.loadingMore,
+                                                enabled = !state.loading,
+                                                load = actions::loadMore,
                                             )
-                                            if (state.songs.isNotEmpty()) {
-                                                FlowRow(
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                                ) {
-                                                    Button(
-                                                        onClick = { actions.playSongs(state.songs, 0) },
-                                                        shape = CircleShape,
-                                                        modifier = Modifier.heightIn(min = 48.dp).testTag("search_detail_play_all"),
-                                                    ) {
-                                                        Icon(ClientIcons.Play, null, Modifier.size(16.dp))
-                                                        Spacer(Modifier.width(4.dp))
-                                                        Text(stringResource(R.string.ft_play_all))
-                                                    }
-                                                    if (!multiSelect.active) {
-                                                        OutlinedButton(
-                                                            onClick = { multiSelect.enter() },
-                                                            shape = CircleShape,
-                                                            modifier = Modifier.heightIn(min = 48.dp).testTag("search_detail_multiselect"),
-                                                        ) {
-                                                            Text(stringResource(R.string.ft_multiselect))
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            ListeningRetry(notice = songNotice, retry = actions::retrySearchSongs, tag = "search_songs_retry")
                                         }
-                                        VerticalDivider(
-                                            modifier = Modifier.fillMaxHeight(),
-                                            thickness = 0.8.dp,
-                                            color = FlareTokens.dividerColor(),
-                                        )
-                                        Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
-                                            SearchSongsList(Modifier.widthIn(max = 720.dp).fillMaxSize())
-                                        }
-                                    }
-                                }
-                            } else {
-                                Column(Modifier.fillMaxSize()) {
-                                    ListeningRetry(notice = songNotice, retry = actions::retrySearchSongs, tag = "search_songs_retry")
-                                    SearchSubviewBackBar(
-                                        label = stringResource(R.string.ft_songs),
-                                        onBack = { sectionDetail = "overview" },
-                                        trailing = if (state.songs.isNotEmpty()) {
-                                            {
-                                                Row(
-                                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    if (!multiSelect.active) {
-                                                        ActionIcon(
-                                                            icon = ClientIcons.MultiSelect,
-                                                            description = stringResource(R.string.ft_multiselect),
-                                                            onClick = { multiSelect.enter() },
-                                                            modifier = Modifier.testTag("search_detail_multiselect"),
-                                                        )
-                                                    }
-                                                    ActionIcon(
-                                                        icon = ClientIcons.Play,
-                                                        description = stringResource(R.string.ft_play_all),
-                                                        onClick = { actions.playSongs(state.songs, 0) },
-                                                        modifier = Modifier.testTag("search_detail_play_all"),
-                                                    )
-                                                }
-                                            }
-                                        } else null,
-                                    )
-                                    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                                        SearchSongsList(
-                                            if (this@BoxWithConstraints.maxWidth >= 600.dp) Modifier.widthIn(max = 680.dp).fillMaxSize()
-                                            else Modifier.fillMaxSize(),
-                                        )
                                     }
                                 }
                             }
@@ -1939,10 +1841,6 @@ internal fun ListeningSearchPage(
                     "albums" -> {
                         Column(Modifier.fillMaxSize().padding(top = topClearance)) {
                             ListeningRetry(notice = albumNotice, retry = actions::retrySearchAlbums, tag = "search_albums_retry")
-                            SearchSubviewBackBar(
-                                label = stringResource(R.string.ft_albums),
-                                onBack = { sectionDetail = "overview" },
-                            )
                             LazyVerticalGrid(
                                 state = albumsDetailGridState,
                                 columns = GridCells.Adaptive(152.dp),
@@ -2120,61 +2018,6 @@ internal fun ListeningSearchPage(
             if (anyLoading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = topClearance))
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SearchSubviewBackBar(
-    label: String,
-    onBack: () -> Unit,
-    trailing: @Composable (() -> Unit)? = null,
-) {
-    val stack = LocalDensity.current.fontScale >= 1.35f && trailing != null
-    if (stack) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Icon(ClientIcons.ChevronLeft, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.ft_back))
-                }
-                Text(
-                    label,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(start = 6.dp),
-                )
-            }
-                FlowRow(
-                Modifier.fillMaxWidth().padding(start = 8.dp),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                trailing()
-            }
-        }
-    } else {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) {
-                Icon(ClientIcons.ChevronLeft, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(stringResource(R.string.ft_back))
-            }
-            Text(
-                label,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f).padding(start = 6.dp),
-            )
-            trailing?.invoke()
         }
     }
 }

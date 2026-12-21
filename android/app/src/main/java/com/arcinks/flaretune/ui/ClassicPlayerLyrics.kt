@@ -1430,9 +1430,11 @@ internal fun ClassicTranslationButton(
     onRequestOrRetry: () -> Unit,
     controlScale: Float = 1f,
     interactionEnabled: Boolean = true,
+    slotWidth: Dp = Dp.Unspecified,
 ) {
     if (mode == UnifiedTranslationButtonMode.HIDDEN) return
     val buttonSize = (48.dp * controlScale).coerceAtLeast(48.dp)
+    val resolvedSlotWidth = if (slotWidth == Dp.Unspecified) buttonSize else slotWidth
     val displayLocale = ConfigurationCompat.getLocales(LocalConfiguration.current)[0] ?: java.util.Locale.ROOT
     val targetName = remember(targetLanguage, displayLocale) {
         targetLanguage?.replace('_', '-')?.let(java.util.Locale::forLanguageTag)
@@ -1502,31 +1504,33 @@ internal fun ClassicTranslationButton(
         UnifiedTranslationButtonMode.HIDDEN -> ({})
     }
 
-    Box(Modifier.size(buttonSize), contentAlignment = Alignment.Center) {
-        ClassicGlyphButton(
-            icon = ClientIcons.Translate,
-            description = description,
-            onClick = onClick,
-            interactive = clickable,
-            selected = selected,
-            iconSize = 22.dp * controlScale,
-            buttonSize = buttonSize,
-            modifier = iconModifier,
-        )
-        AnimatedVisibility(
-            visible = mode == UnifiedTranslationButtonMode.FAILED_RETRY || mode == UnifiedTranslationButtonMode.FAILED_READONLY,
-            enter = fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
-                scaleIn(tween(200, easing = FlareMotion.StandardDecelerate), initialScale = 0.7f),
-            exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.7f),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 7.dp * controlScale, end = 7.dp * controlScale),
-            label = "translate_failed_badge_visibility",
-        ) {
-            TranslationFailedExclamationBadge(
-                badgeSize = 10.dp * controlScale,
-                modifier = Modifier.testTag("player_translate_failed_badge"),
+    Box(Modifier.size(width = resolvedSlotWidth, height = buttonSize), contentAlignment = Alignment.Center) {
+        Box(Modifier.requiredSize(buttonSize), contentAlignment = Alignment.Center) {
+            ClassicGlyphButton(
+                icon = ClientIcons.Translate,
+                description = description,
+                onClick = onClick,
+                interactive = clickable,
+                selected = selected,
+                iconSize = 22.dp * controlScale,
+                buttonSize = buttonSize,
+                modifier = iconModifier,
             )
+            AnimatedVisibility(
+                visible = mode == UnifiedTranslationButtonMode.FAILED_RETRY || mode == UnifiedTranslationButtonMode.FAILED_READONLY,
+                enter = fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
+                    scaleIn(tween(200, easing = FlareMotion.StandardDecelerate), initialScale = 0.7f),
+                exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.7f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 7.dp * controlScale, end = 7.dp * controlScale),
+                label = "translate_failed_badge_visibility",
+            ) {
+                TranslationFailedExclamationBadge(
+                    badgeSize = 10.dp * controlScale,
+                    modifier = Modifier.testTag("player_translate_failed_badge"),
+                )
+            }
         }
     }
 }

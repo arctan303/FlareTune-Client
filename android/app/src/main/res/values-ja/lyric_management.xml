@@ -4,6 +4,8 @@
     <string name="ft_lyric_management_refresh">歌詞を再読み込み</string>
     <string name="ft_lyric_management_rescrape">歌詞を再取得</string>
     <string name="ft_lyric_management_confirm">曲に合う歌詞を探し直します。見つかると、このサーバーで共有している歌詞を置き換えます。</string>
+    <string name="ft_lyric_management_confirm_title">歌詞を再取得しますか？</string>
+    <string name="ft_lyric_management_confirm_short">サーバーの共有歌詞を置き換えます</string>
     <string name="ft_lyric_management_rescraping">歌詞を探しています…</string>
     <string name="ft_lyric_management_refreshed">歌詞を再読み込みしました</string>
     <string name="ft_lyric_management_replaced">新しい歌詞を保存しました</string>

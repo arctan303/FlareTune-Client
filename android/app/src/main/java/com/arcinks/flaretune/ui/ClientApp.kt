@@ -28,6 +28,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -1235,18 +1237,7 @@ internal fun SongRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        AnimatedVisibility(
-            visible = selectionActive,
-            enter = expandHorizontally(FlareMotion.fastTween()) + fadeIn(FlareMotion.fastTween()),
-            exit = shrinkHorizontally(FlareMotion.fastTween()) + fadeOut(FlareMotion.fastTween()),
-        ) {
-            Checkbox(
-                checked = selected,
-                onCheckedChange = null,
-                modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("song_check_" + song.id),
-            )
-        }
-        if (!selectionActive && leadingRank != null) {
+        if (leadingRank != null) {
             Text(
                 text = leadingRank.toString(),
                 style = MaterialTheme.typography.titleSmall.copy(
@@ -1315,18 +1306,29 @@ internal fun SongRow(
                 maxLines = 1,
             )
         }
-        AnimatedVisibility(
-            visible = showMenu && !selectionActive && interaction != null,
-            enter = fadeIn(FlareMotion.fastTween()) + expandHorizontally(FlareMotion.fastTween()),
-            exit = fadeOut(FlareMotion.fastTween()) + shrinkHorizontally(FlareMotion.fastTween()),
-        ) {
-            if (interaction != null) {
-                ActionIcon(
-                    ClientIcons.More,
-                    stringResource(R.string.ft_listening_song_actions),
-                    { interaction.songInContext(song, menuSource) },
-                    modifier = Modifier.testTag("song_more_" + song.id),
-                )
+        if (selectionActive || (showMenu && interaction != null)) {
+            AnimatedContent(
+                targetState = selectionActive,
+                transitionSpec = {
+                    (fadeIn(FlareMotion.fastTween()) + scaleIn(FlareMotion.fastTween(), initialScale = 0.82f)) togetherWith
+                        (fadeOut(FlareMotion.fastTween()) + scaleOut(FlareMotion.fastTween(), targetScale = 0.82f))
+                },
+                label = "song_row_trailing_action",
+            ) { inSelection ->
+                if (inSelection) {
+                    Checkbox(
+                        checked = selected,
+                        onCheckedChange = null,
+                        modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("song_check_" + song.id),
+                    )
+                } else if (showMenu && interaction != null) {
+                    ActionIcon(
+                        ClientIcons.More,
+                        stringResource(R.string.ft_listening_song_actions),
+                        { interaction.songInContext(song, menuSource) },
+                        modifier = Modifier.testTag("song_more_" + song.id),
+                    )
+                }
             }
         }
     }
