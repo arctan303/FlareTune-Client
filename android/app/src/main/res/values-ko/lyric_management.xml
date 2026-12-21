@@ -4,6 +4,8 @@
     <string name="ft_lyric_management_refresh">가사 새로고침</string>
     <string name="ft_lyric_management_rescrape">가사 다시 가져오기</string>
     <string name="ft_lyric_management_confirm">곡에 맞는 가사를 다시 찾습니다. 알맞은 가사를 찾으면 서버에서 모두가 사용하는 가사가 바뀝니다.</string>
+    <string name="ft_lyric_management_confirm_title">가사를 다시 가져올까요?</string>
+    <string name="ft_lyric_management_confirm_short">서버의 공용 가사가 바뀝니다</string>
     <string name="ft_lyric_management_rescraping">가사를 다시 찾는 중…</string>
     <string name="ft_lyric_management_refreshed">가사를 새로고침했습니다</string>
     <string name="ft_lyric_management_replaced">새 가사를 저장했습니다</string>

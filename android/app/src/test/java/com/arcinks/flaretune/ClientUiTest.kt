@@ -1044,9 +1044,10 @@ class ClientUiTest {
         val backLabel = rule.activity.getString(R.string.ft_back)
         rule.onNodeWithTag("search_all_songs").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText(backLabel).assertExists()
+        rule.onNodeWithTag("search_field").assertDoesNotExist()
+        rule.onNodeWithContentDescription(backLabel).assertExists()
 
-        rule.onNodeWithText(backLabel).performClick()
+        rule.onNodeWithContentDescription(backLabel).performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("search_play_all").assertExists()
     }

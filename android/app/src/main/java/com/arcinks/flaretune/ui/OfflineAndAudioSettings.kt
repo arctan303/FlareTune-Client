@@ -80,7 +80,7 @@ internal fun AudioPlaybackSettingsRows(settings: AudioPlaybackSettings, actions:
     SettingsSwitchRow(
         icon = ClientIcons.VolumeHigh,
         title = stringResource(R.string.ft_audio_normalize),
-        subtitle = stringResource(R.string.ft_audio_normalize_description),
+        subtitle = null,
         checked = settings.normalizeVolume,
         onCheckedChange = { actions.setAudioSettings(settings.copy(normalizeVolume = it)) },
         tag = "settings_normalize_volume",
@@ -89,7 +89,7 @@ internal fun AudioPlaybackSettingsRows(settings: AudioPlaybackSettings, actions:
     SettingsSwitchRow(
         icon = ClientIcons.Crossfade,
         title = stringResource(R.string.ft_audio_crossfade),
-        subtitle = stringResource(R.string.ft_audio_crossfade_description),
+        subtitle = null,
         checked = settings.crossfadeEnabled,
         onCheckedChange = { actions.setAudioSettings(settings.copy(crossfadeEnabled = it)) },
         tag = "settings_crossfade_switch",

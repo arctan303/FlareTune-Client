@@ -23,6 +23,10 @@ import androidx.media3.common.util.Size
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.Loader
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.AccountApi
 import com.arcinks.flaretune.data.ApiFailure
@@ -45,6 +49,7 @@ import com.arcinks.flaretune.playback.PlaybackAudioParameters
 import com.arcinks.flaretune.playback.PlaybackAudioProcessor
 import com.arcinks.flaretune.playback.PlaybackCrossfade
 import com.arcinks.flaretune.playback.PlaybackLane
+import com.arcinks.flaretune.playback.PlaybackLoadErrorPolicy
 import com.arcinks.flaretune.playback.PlaybackRecovery
 import com.arcinks.flaretune.playback.PlaybackTrackNavigation
 import com.arcinks.flaretune.playback.PersistentTransportPlayer
@@ -695,7 +700,7 @@ class PlaybackRoadmapTest {
         processor.process(ShortArray(8_192) { 20_000 })
         assertFalse(processor.lastQueueInputBypassed)
         processor.parameters = PlaybackAudioParameters(preset = AudioEffectPreset.ORIGINAL, strength = 0f)
-        processor.process(ShortArray(20_000) { 0 })
+        processor.process(ShortArray(60_000) { 0 })
         assertArrayEquals(probe, processor.process(probe))
         assertTrue(processor.lastQueueInputBypassed)
         processor.parameters = PlaybackAudioParameters(preset = AudioEffectPreset.BASS, strength = 1f)
@@ -711,6 +716,151 @@ class PlaybackRoadmapTest {
         processor.process(ShortArray(20_000) { 0 })
         assertArrayEquals(probe, processor.process(probe))
         assertTrue(processor.lastQueueInputBypassed)
+    }
+
+    @Test fun biquadEffectsBoostTargetBandsAndSupportFloatAnd24BitPcm() {
+        val sampleRate = 48_000
+        val bassSine = ShortArray(sampleRate / 4) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 70.0 * i / sampleRate) * 6_000.0).toInt().toShort()
+        }
+        val bassProcessor = PlaybackAudioProcessor().apply {
+            parameters = PlaybackAudioParameters(normalizeVolume = false, preset = AudioEffectPreset.BASS, strength = 1f)
+            configure(AudioFormat(sampleRate, 1, C.ENCODING_PCM_16BIT))
+            flush(StreamMetadata.DEFAULT)
+        }
+        val bassOut = bassProcessor.process(bassSine)
+        val bassInRms = kotlin.math.sqrt(bassSine.drop(4_000).map { it.toDouble() * it }.average())
+        val bassOutRms = kotlin.math.sqrt(bassOut.drop(4_000).map { it.toDouble() * it }.average())
+        assertTrue("Expected audible BASS boost (>1.4x RMS), got ${bassOutRms / bassInRms}", bassOutRms / bassInRms > 1.4)
+
+        val vocalSine = ShortArray(sampleRate / 4) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 2_200.0 * i / sampleRate) * 6_000.0).toInt().toShort()
+        }
+        val vocalProcessor = PlaybackAudioProcessor().apply {
+            parameters = PlaybackAudioParameters(normalizeVolume = false, preset = AudioEffectPreset.VOCAL, strength = 1f)
+            configure(AudioFormat(sampleRate, 1, C.ENCODING_PCM_16BIT))
+            flush(StreamMetadata.DEFAULT)
+        }
+        val vocalOut = vocalProcessor.process(vocalSine)
+        val vocalInRms = kotlin.math.sqrt(vocalSine.drop(4_000).map { it.toDouble() * it }.average())
+        val vocalOutRms = kotlin.math.sqrt(vocalOut.drop(4_000).map { it.toDouble() * it }.average())
+        assertTrue("Expected audible VOCAL boost (>1.35x RMS), got ${vocalOutRms / vocalInRms}", vocalOutRms / vocalInRms > 1.35)
+
+        val floatProcessor = PlaybackAudioProcessor().apply {
+            parameters = PlaybackAudioParameters(normalizeVolume = true, preset = AudioEffectPreset.ORIGINAL)
+            adoptRenderedSong(track("rg-float").copy(trackGainDb = -6.020599913279624, trackPeak = 1.0))
+            assertEquals(C.ENCODING_PCM_FLOAT, configure(AudioFormat(48_000, 1, C.ENCODING_PCM_FLOAT)).encoding)
+            flush(StreamMetadata.DEFAULT)
+        }
+        val floatInput = ByteBuffer.allocateDirect(8).order(ByteOrder.nativeOrder()).apply {
+            putFloat(0.5f)
+            putFloat(Float.NaN)
+            flip()
+        }
+        floatProcessor.queueInput(floatInput)
+        val floatOut = floatProcessor.output.order(ByteOrder.nativeOrder())
+        assertEquals(0.25f, floatOut.float, 0.01f)
+        assertEquals(0f, floatOut.float, 0.0001f)
+
+        val pcm24Processor = PlaybackAudioProcessor().apply {
+            parameters = PlaybackAudioParameters(normalizeVolume = true, preset = AudioEffectPreset.ORIGINAL)
+            adoptRenderedSong(track("rg-24").copy(trackGainDb = -6.020599913279624, trackPeak = 1.0))
+            assertEquals(C.ENCODING_PCM_24BIT, configure(AudioFormat(48_000, 1, C.ENCODING_PCM_24BIT)).encoding)
+            flush(StreamMetadata.DEFAULT)
+        }
+        val pcm24Input = ByteBuffer.allocateDirect(3).order(ByteOrder.nativeOrder()).apply {
+            val s = 4_000_000
+            put((s and 0xFF).toByte())
+            put(((s shr 8) and 0xFF).toByte())
+            put(((s shr 16) and 0xFF).toByte())
+            flip()
+        }
+        pcm24Processor.queueInput(pcm24Input)
+        val pcm24Out = pcm24Processor.output.order(ByteOrder.nativeOrder())
+        val outSample24 = (pcm24Out.get().toInt() and 0xFF) or
+            ((pcm24Out.get().toInt() and 0xFF) shl 8) or
+            (pcm24Out.get().toInt() shl 16)
+        assertEquals(2_000_000.0, outSample24.toDouble(), 5_000.0)
+    }
+
+    @Test fun adaptiveLoudnessNormalizesTracksWithoutReplayGainAndBypassesWhenDisabled() {
+        val sampleRate = 48_000
+        val quietSine = ShortArray(sampleRate * 2) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 2_000.0).toInt().toShort()
+        }
+        val loudSine = ShortArray(sampleRate * 2) { i ->
+            (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 24_000.0).toInt().toShort()
+        }
+        val processor = PlaybackAudioProcessor().apply {
+            parameters = PlaybackAudioParameters(normalizeVolume = true, preset = AudioEffectPreset.ORIGINAL)
+            adoptRenderedSong(track("no-rg"))
+            configure(AudioFormat(sampleRate, 1, C.ENCODING_PCM_16BIT))
+            flush(StreamMetadata.DEFAULT)
+        }
+        val quietOut = processor.process(quietSine)
+        assertFalse(processor.lastQueueInputBypassed)
+        val quietTail = quietOut.takeLast(4_800).maxOf { abs(it.toInt()) }
+        assertTrue("Expected adaptive normalizer to boost quiet track, peak=$quietTail", quietTail > 3_000)
+
+        processor.adoptRenderedSong(track("no-rg-loud"))
+        val loudOut = processor.process(loudSine)
+        val loudTail = loudOut.takeLast(4_800).maxOf { abs(it.toInt()) }
+        assertTrue("Expected adaptive normalizer to attenuate loud track, peak=$loudTail", loudTail < 14_000)
+
+        processor.parameters = PlaybackAudioParameters(normalizeVolume = false, preset = AudioEffectPreset.ORIGINAL)
+        processor.process(ShortArray(20_000) { 0 })
+        val probe = shortArrayOf(Short.MIN_VALUE, Short.MAX_VALUE, 123, -123)
+        assertArrayEquals(probe, processor.process(probe))
+        assertTrue(processor.lastQueueInputBypassed)
+    }
+
+    @Test fun loadErrorPolicyRetriesOnlyMidStreamTransientDropsWhileOnline() {
+        var online = true
+        val policy = PlaybackLoadErrorPolicy(networkAvailable = { online })
+        fun errorInfo(bytesLoaded: Long, exception: IOException, errorCount: Int = 1) =
+            LoadErrorHandlingPolicy.LoadErrorInfo(
+                LoadEventInfo(1L, DataSpec(Uri.parse("https://flare.test/media/audio/a.mp3")), Uri.parse("https://flare.test/media/audio/a.mp3"), emptyMap(), 0L, 1_000L, bytesLoaded),
+                MediaLoadData(C.DATA_TYPE_MEDIA),
+                exception,
+                errorCount,
+            )
+
+        assertEquals(
+            PlaybackLoadErrorPolicy.MID_STREAM_RETRY_DELAY_MS,
+            policy.getRetryDelayMsFor(errorInfo(bytesLoaded = 512_000L, exception = IOException("connection reset"), errorCount = 1)),
+        )
+        assertEquals(
+            PlaybackLoadErrorPolicy.MID_STREAM_RETRY_DELAY_MS,
+            policy.getRetryDelayMsFor(errorInfo(bytesLoaded = 512_000L, exception = IOException("timeout"), errorCount = 2)),
+        )
+        assertEquals(
+            C.TIME_UNSET,
+            policy.getRetryDelayMsFor(errorInfo(bytesLoaded = 512_000L, exception = IOException("timeout"), errorCount = 3)),
+        )
+        assertEquals(
+            C.TIME_UNSET,
+            policy.getRetryDelayMsFor(errorInfo(bytesLoaded = 0L, exception = IOException("connect failed"), errorCount = 1)),
+        )
+        assertEquals(
+            C.TIME_UNSET,
+            policy.getRetryDelayMsFor(errorInfo(bytesLoaded = 512_000L, exception = PendingPlaybackSourceException(), errorCount = 1)),
+        )
+        val http403 = HttpDataSource.InvalidResponseCodeException(
+            403, "Forbidden", null, emptyMap(), DataSpec(Uri.parse("https://flare.test/media/audio/a.mp3")), ByteArray(0),
+        )
+        assertEquals(
+            C.TIME_UNSET,
+            policy.getRetryDelayMsFor(errorInfo(bytesLoaded = 512_000L, exception = http403, errorCount = 1)),
+        )
+        assertEquals(
+            C.TIME_UNSET,
+            policy.getRetryDelayMsFor(errorInfo(bytesLoaded = 512_000L, exception = Loader.UnexpectedLoaderException(RuntimeException("boom")), errorCount = 1)),
+        )
+        online = false
+        assertEquals(
+            C.TIME_UNSET,
+            policy.getRetryDelayMsFor(errorInfo(bytesLoaded = 512_000L, exception = IOException("offline"), errorCount = 1)),
+        )
     }
 
     @Test fun crossfadeSuspendsWhenDisabledOrPausedAndScalesWakeupIntervalByRemainingTime() {

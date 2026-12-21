@@ -1426,20 +1426,24 @@ private fun ClassicLyricsTopRow(
     } else {
         Modifier
     }
+    val buttonSize = (48.dp * controlScale).coerceAtLeast(48.dp)
+    val translateSlotWidth = 36.dp * controlScale
+    val moreSlotWidth = 24.dp * controlScale
+    val trailingButtonGap = (buttonSize - (translateSlotWidth + moreSlotWidth) / 2f).coerceAtLeast(10.dp * controlScale)
+    val leftActionGap = ((buttonSize - translateSlotWidth) / 2f).coerceAtLeast(6.dp * controlScale)
     Row(
         Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 6.dp * controlScale),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp * controlScale),
+        horizontalArrangement = Arrangement.spacedBy(leftActionGap),
     ) {
         Row(
             Modifier.weight(1f)
                 .heightIn(min = minRowHeight)
                 .clip(RoundedCornerShape(12.dp * controlScale))
                 .then(if (interactionEnabled) Modifier.clickable(onClick = onBackToArtwork) else Modifier)
-                .testTag("player_lyrics_top_row")
-                .padding(end = 4.dp),
+                .testTag("player_lyrics_top_row"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp * controlScale),
+            horizontalArrangement = Arrangement.spacedBy(10.dp * controlScale),
         ) {
             Box(
                 Modifier.size(thumbSize)
@@ -1545,36 +1549,41 @@ private fun ClassicLyricsTopRow(
         if (translationMode != UnifiedTranslationButtonMode.HIDDEN) {
             lastVisibleMode = translationMode
         }
-        AnimatedVisibility(
-            visible = translationMode != UnifiedTranslationButtonMode.HIDDEN,
-            enter = fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
-                scaleIn(tween(200, easing = FlareMotion.StandardDecelerate), initialScale = 0.85f),
-            exit = fadeOut(tween(150)) + scaleOut(tween(160), targetScale = 0.85f),
-            label = "lyrics_top_translate_visibility",
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(trailingButtonGap),
         ) {
-            val activeMode = if (translationMode != UnifiedTranslationButtonMode.HIDDEN) {
-                translationMode
-            } else {
-                lastVisibleMode ?: UnifiedTranslationButtonMode.HIDDEN
+            AnimatedVisibility(
+                visible = translationMode != UnifiedTranslationButtonMode.HIDDEN,
+                enter = fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
+                    scaleIn(tween(200, easing = FlareMotion.StandardDecelerate), initialScale = 0.85f),
+                exit = fadeOut(tween(150)) + scaleOut(tween(160), targetScale = 0.85f),
+                label = "lyrics_top_translate_visibility",
+            ) {
+                val activeMode = if (translationMode != UnifiedTranslationButtonMode.HIDDEN) {
+                    translationMode
+                } else {
+                    lastVisibleMode ?: UnifiedTranslationButtonMode.HIDDEN
+                }
+                Box(revealModifier) {
+                    ClassicTranslationButton(
+                        mode = activeMode,
+                        translationEnabled = translationEnabled,
+                        targetLanguage = targetLanguage,
+                        onToggleDisplay = { onSetTranslationEnabled(!translationEnabled) },
+                        onRequestOrRetry = {
+                            if (!translationEnabled) onSetTranslationEnabled(true)
+                            onTranslate()
+                        },
+                        controlScale = controlScale,
+                        interactionEnabled = interactionEnabled,
+                        slotWidth = translateSlotWidth,
+                    )
+                }
             }
             Box(revealModifier) {
-                ClassicTranslationButton(
-                    mode = activeMode,
-                    translationEnabled = translationEnabled,
-                    targetLanguage = targetLanguage,
-                    onToggleDisplay = { onSetTranslationEnabled(!translationEnabled) },
-                    onRequestOrRetry = {
-                        if (!translationEnabled) onSetTranslationEnabled(true)
-                        onTranslate()
-                    },
-                    controlScale = controlScale,
-                    interactionEnabled = interactionEnabled,
-                )
+                PlayerMoreMenu(song = song, controlScale = controlScale, interactionEnabled = interactionEnabled)
             }
-        }
-        Spacer(Modifier.width(4.dp * controlScale))
-        Box(revealModifier) {
-            PlayerMoreMenu(song = song, controlScale = controlScale, interactionEnabled = interactionEnabled)
         }
     }
 }

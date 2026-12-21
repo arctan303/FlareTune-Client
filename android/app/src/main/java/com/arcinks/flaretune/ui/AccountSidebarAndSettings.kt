@@ -1267,10 +1267,10 @@ private fun EditNicknameDialog(
 }
 
 @Composable
-private fun appUpdateStatusSubtitle(state: AppUpdateState): String {
+private fun appUpdateStatusSubtitle(state: AppUpdateState): String? {
     val latestVersion = state.availableRelease?.versionName.orEmpty()
     return when (state.status) {
-        AppUpdateStatus.IDLE -> stringResource(R.string.ft_settings_update_idle)
+        AppUpdateStatus.IDLE -> null
         AppUpdateStatus.CHECKING -> stringResource(R.string.ft_settings_update_checking)
         AppUpdateStatus.UP_TO_DATE -> stringResource(R.string.ft_settings_update_up_to_date)
         AppUpdateStatus.NO_RELEASE_FOUND -> stringResource(R.string.ft_settings_update_none)
@@ -2153,7 +2153,7 @@ private fun SettingsDetailPane(
                 SettingsSwitchRow(
                     icon = ClientIcons.Translate,
                     title = stringResource(R.string.ft_settings_translation_title),
-                    subtitle = stringResource(R.string.ft_settings_translation_desc),
+                    subtitle = null,
                     checked = state.translationEnabled,
                     onCheckedChange = actions::setTranslationEnabled,
                     tag = "settings_translation_switch",
@@ -2167,7 +2167,7 @@ private fun SettingsDetailPane(
                 SettingsSwitchRow(
                     icon = ClientIcons.Sun,
                     title = stringResource(R.string.ft_settings_keep_screen_on_title),
-                    subtitle = stringResource(R.string.ft_settings_keep_screen_on_desc),
+                    subtitle = null,
                     checked = state.keepScreenOnEnabled,
                     onCheckedChange = actions::setKeepScreenOnEnabled,
                     tag = "settings_keep_screen_on_switch",
@@ -2188,7 +2188,7 @@ private fun SettingsDetailPane(
                     ImageCacheClearResult.CLEARED -> stringResource(R.string.ft_settings_clear_cover_cache_done)
                     ImageCacheClearResult.FAILED -> stringResource(R.string.ft_settings_clear_cover_cache_failed)
                     ImageCacheClearResult.UNAVAILABLE -> stringResource(R.string.ft_settings_clear_cover_cache_unavailable)
-                    null -> stringResource(R.string.ft_settings_clear_cover_cache_desc)
+                    null -> null
                 }
                 SettingsActionRow(
                     icon = ClientIcons.Trash,
@@ -2275,7 +2275,7 @@ private fun SettingsDetailPane(
                 SettingsActionRow(
                     icon = ClientIcons.Copy,
                     title = stringResource(R.string.ft_crash_share),
-                    subtitle = stringResource(if (state.crashLogAvailable) R.string.ft_crash_share_desc else R.string.ft_crash_none),
+                    subtitle = if (state.crashLogAvailable) null else stringResource(R.string.ft_crash_none),
                     enabled = state.crashLogAvailable,
                     tag = "settings_export_crash_logs",
                     titleMaxLines = 2,
@@ -2599,7 +2599,6 @@ private fun SettingsLanguageSelectorRow(
     SettingsDropdownRow(
         icon = ClientIcons.Globe,
         title = stringResource(R.string.ft_settings_language_title),
-        subtitle = stringResource(R.string.ft_settings_language_desc),
         selected = selected,
         options = options,
         rowTag = "settings_language",

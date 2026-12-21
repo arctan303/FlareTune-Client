@@ -4,6 +4,8 @@
     <string name="ft_lyric_management_refresh">Refresh lyrics</string>
     <string name="ft_lyric_management_rescrape">Fetch new lyrics</string>
     <string name="ft_lyric_management_confirm">Search for a better match and replace the saved lyrics for everyone on this server if one is found.</string>
+    <string name="ft_lyric_management_confirm_title">Fetch new lyrics?</string>
+    <string name="ft_lyric_management_confirm_short">Replaces shared server lyrics</string>
     <string name="ft_lyric_management_rescraping">Looking for new lyrics…</string>
     <string name="ft_lyric_management_refreshed">Lyrics refreshed</string>
     <string name="ft_lyric_management_replaced">New lyrics saved</string>

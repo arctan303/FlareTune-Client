@@ -1440,31 +1440,134 @@ private fun SongLyricToolRows(
         loading = working == LyricManagementOperation.REFRESH,
         loadingLabel = R.string.ft_timeline_loading,
     )
-    LibraryActionRow(
-        R.string.ft_lyric_management_rescrape, ClientIcons.Sparkles, actionsEnabled,
-        "lyric_management_rescrape", onRequestRescrape,
-    )
-    if (confirmingRescrape) {
-        Text(stringResource(R.string.ft_lyric_management_confirm), style = MaterialTheme.typography.bodyMedium)
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceSm, Alignment.End),
-        ) {
-            TextButton(
-                enabled = !busy,
-                onClick = onCancelRescrape,
-                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
-            ) { Text(stringResource(R.string.ft_cancel)) }
-            Button(
-                enabled = online && !busy,
-                onClick = onConfirmRescrape,
-                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("lyric_management_confirm"),
+    AnimatedContent(
+        targetState = confirmingRescrape,
+        transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+        label = "lyric_rescrape_confirm_row",
+    ) { confirming ->
+        if (!confirming) {
+            LibraryActionRow(
+                R.string.ft_lyric_management_rescrape, ClientIcons.Sparkles, actionsEnabled,
+                "lyric_management_rescrape", onRequestRescrape,
+            )
+        } else {
+            val rescraping = working == LyricManagementOperation.RESCRAPE
+            val cancelEnabled = !busy
+            val confirmEnabled = online && !busy
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = FlareTokens.TouchTargetMin)
+                    .padding(vertical = FlareTokens.SpaceXs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceBase),
             ) {
-                InlineBusyButtonContent(
-                    busy = working == LyricManagementOperation.RESCRAPE,
-                    label = stringResource(R.string.ft_lyric_management_rescrape),
-                    busyLabel = stringResource(R.string.ft_lyric_management_rescraping),
+                Icon(
+                    imageVector = ClientIcons.Sparkles,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
                 )
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            if (rescraping) R.string.ft_lyric_management_rescraping
+                            else R.string.ft_lyric_management_confirm_title,
+                        ),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!rescraping) {
+                        Text(
+                            text = stringResource(R.string.ft_lyric_management_confirm_short),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(FlareTokens.TouchTargetMin)
+                            .clip(CircleShape)
+                            .clickable(
+                                enabled = cancelEnabled,
+                                role = Role.Button,
+                                onClickLabel = stringResource(R.string.ft_cancel),
+                                onClick = onCancelRescrape,
+                            )
+                            .testTag("lyric_management_cancel"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (cancelEnabled) 0.10f else 0.05f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = ClientIcons.Close,
+                                contentDescription = stringResource(R.string.ft_cancel),
+                                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (cancelEnabled) 0.85f else 0.35f),
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(FlareTokens.TouchTargetMin)
+                            .clip(CircleShape)
+                            .clickable(
+                                enabled = confirmEnabled,
+                                role = Role.Button,
+                                onClickLabel = stringResource(R.string.ft_lyric_management_rescrape),
+                                onClick = onConfirmRescrape,
+                            )
+                            .testTag("lyric_management_confirm"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        rescraping -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+                                        confirmEnabled -> MaterialTheme.colorScheme.onSurface
+                                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                                    },
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (rescraping) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = ClientIcons.Check,
+                                    contentDescription = stringResource(R.string.ft_lyric_management_rescrape),
+                                    tint = if (confirmEnabled) MaterialTheme.colorScheme.surface
+                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
