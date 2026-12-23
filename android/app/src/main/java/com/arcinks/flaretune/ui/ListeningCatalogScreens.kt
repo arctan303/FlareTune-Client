@@ -225,9 +225,7 @@ private fun ListeningAlbumCard(album: Album, loader: ImageLoader?, modifier: Mod
 @Composable
 internal fun rememberArtistPhoto(artist: Artist, detail: Boolean = false, skipLookup: Boolean = false): ArtistPhoto? {
     val lookup = LocalArtistPhotoLookup.current
-    val id = artist.localPhotoId() ?: artist.id?.takeIf {
-        !detail && (artist.source == null || artist.source == "youtube") && it.isYouTubeArtistId()
-    }
+    val id = artist.localPhotoId() ?: artist.id?.takeIf { !detail && it.isExternalArtistId() }
     val shouldFetch = !skipLookup && (detail || (artist.photoUrl.isNullOrBlank() && artist.coverUrl.isNullOrBlank()))
     var photo by remember(lookup?.owner, id) { mutableStateOf<ArtistPhoto?>(null) }
     LaunchedEffect(lookup, id, shouldFetch) {
@@ -341,18 +339,11 @@ private fun ArtistSourceLabel(artist: Artist) {
     )
 }
 
-private fun Song.normalizedSourceKey(): String? = source?.trim()?.takeIf(String::isNotEmpty) ?: when {
-    id.startsWith("trk_loc_") -> "local"
-    id.startsWith("trk_youtube_") || id.startsWith("yt:") -> "youtube"
-    else -> null
-}
+private fun Song.normalizedSourceKey(): String? =
+    source?.trim()?.takeIf(String::isNotEmpty) ?: sourceFromEntityId(id)
 
 private fun Album.normalizedSourceKey(songSourcesByAlbumId: Map<String, String>): String? =
-    source?.trim()?.takeIf(String::isNotEmpty) ?: when {
-        id.startsWith("alb_loc_") -> "local"
-        id.startsWith("alb_youtube_") || id.startsWith("yt:") -> "youtube"
-        else -> songSourcesByAlbumId[id]
-    }
+    source?.trim()?.takeIf(String::isNotEmpty) ?: sourceFromEntityId(id) ?: songSourcesByAlbumId[id]
 
 @Composable
 internal fun SubmittedCatalogSearchField(
@@ -501,7 +492,7 @@ internal fun ListeningAlbumSearchSheet(state: ClientUiState, actions: ClientActi
 @Composable
 internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, loader: ImageLoader?, topInset: Dp, bottomInset: Dp) {
     val artist = state.selectedArtist ?: return
-    val libraryRef = artist.libraryRef()
+    val libraryRef = artistPageLibraryRef(artist, state.artistGroup, state.artistSourceFilter)
     val saved = state.personalLibrary?.hasItem(libraryRef)
     val tracksNotice = state.artistNotice.browseNotice()
     val albumsNotice = state.artistAlbumsNotice.browseNotice()
@@ -510,11 +501,15 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
     val artistMenuDismiss = remember { FlareSheetDismissHandle() }
     var mergeDialogOpen by remember(artist.id) { mutableStateOf(false) }
     var editDisplayNameOpen by remember(artist.id) { mutableStateOf(false) }
+    val groupArtistId = state.artistGroup?.id?.takeIf(::isGroupArtistId)
+        ?: artist.id?.takeIf(::isGroupArtistId)
+        ?: artist.canonicalArtistId?.takeIf(::isGroupArtistId)
     val canMergeArtist = artist.id?.let(::validOpaqueEntityId) == true
-    val canEditArtistName = state.isAdmin && canMergeArtist
+    val canEditArtistName = (state.isAdmin || groupArtistId != null) && canMergeArtist
     val artistNameSavedFeedback = stringResource(R.string.ft_catalog_artist_name_saved)
     val interaction = LocalListeningInteractions.current
-    var selectedSource by remember(artist.id, artist.name) { mutableStateOf("") }
+    var selectedSource by remember(artist.id, artist.name) { mutableStateOf(state.artistSourceFilter) }
+    LaunchedEffect(state.artistSourceFilter, artist.id) { selectedSource = state.artistSourceFilter }
     var sourceFilterMenuOpen by remember(artist.id, artist.name) { mutableStateOf(false) }
     val songSourcesByAlbumId = remember(state.artistSongs) {
         buildMap<String, String> {
@@ -526,8 +521,9 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
             }
         }
     }
-    val availableSources = remember(state.artistSongs, state.artistAlbums, songSourcesByAlbumId) {
-        (state.artistSongs.mapNotNull { it.normalizedSourceKey() } +
+    val availableSources = remember(state.artistSongs, state.artistAlbums, songSourcesByAlbumId, artist.sources, state.artistAliases) {
+        (artist.sources + state.artistAliases.mapNotNull { it.source } +
+            state.artistSongs.mapNotNull { it.normalizedSourceKey() } +
             state.artistAlbums.mapNotNull { it.normalizedSourceKey(songSourcesByAlbumId) }).distinct()
     }
     val effectiveSource = if (availableSources.size >= 2 && selectedSource in availableSources) selectedSource else ""
@@ -541,12 +537,22 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
     }
     if (mergeDialogOpen) ArtistMergeDialog(artist, state.artistAliases, actions) { mergeDialogOpen = false }
     if (editDisplayNameOpen) {
-        EditArtistDisplayNameDialog(
-            artist = artist,
-            actions = actions,
-            onSaved = { interaction?.feedback?.invoke(artistNameSavedFeedback) },
-            onDismiss = { editDisplayNameOpen = false },
-        )
+        if (groupArtistId != null) {
+            EditArtistGroupDialog(
+                artist = artist,
+                groupHint = state.artistGroup,
+                actions = actions,
+                onSaved = { interaction?.feedback?.invoke(artistNameSavedFeedback) },
+                onDismiss = { editDisplayNameOpen = false },
+            )
+        } else {
+            EditArtistDisplayNameDialog(
+                artist = artist,
+                actions = actions,
+                onSaved = { interaction?.feedback?.invoke(artistNameSavedFeedback) },
+                onDismiss = { editDisplayNameOpen = false },
+            )
+        }
     }
     BackHandler(enabled = LocalSecondaryPageActive.current && subview != "overview") { subview = "overview" }
     val listState = rememberLazyListState()
@@ -943,6 +949,7 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                         } else null,
                                         onClick = {
                                             selectedSource = ""
+                                            actions.selectArtistSourceFilter("")
                                             sourceFilterMenuOpen = false
                                         },
                                         modifier = Modifier.testTag("artist_source_filter_all"),
@@ -955,6 +962,7 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                             } else null,
                                             onClick = {
                                                 selectedSource = src
+                                                actions.selectArtistSourceFilter(src)
                                                 sourceFilterMenuOpen = false
                                             },
                                             modifier = Modifier.testTag("artist_source_filter_$src"),

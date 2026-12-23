@@ -64,11 +64,13 @@ import coil.ImageLoader
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.model.Artist
+import com.arcinks.flaretune.model.ArtistGroup
 import com.arcinks.flaretune.model.CatalogArtistDetail
 import com.arcinks.flaretune.model.CatalogEntityCandidate
 import com.arcinks.flaretune.model.CatalogTrackDetail
 import com.arcinks.flaretune.model.CatalogTrackPatch
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.isGroupArtistId
 import com.arcinks.flaretune.ui.theme.FlareTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -194,6 +196,204 @@ internal fun EditArtistDisplayNameDialog(
                         enabled = !saving && !loading && detail != null,
                         modifier = Modifier.heightIn(min = 48.dp).testTag("catalog_edit_save"),
                     ) { Text(stringResource(R.string.ft_library_save)) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun EditArtistGroupDialog(
+    artist: Artist,
+    groupHint: ArtistGroup?,
+    actions: ClientActions,
+    onSaved: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val groupId = groupHint?.id?.takeIf(::isGroupArtistId)
+        ?: artist.id?.takeIf(::isGroupArtistId)
+        ?: artist.canonicalArtistId?.takeIf(::isGroupArtistId)
+        ?: return
+    var group by remember(groupId) { mutableStateOf(groupHint?.takeIf { it.id == groupId }) }
+    var revision by remember(groupId) { mutableStateOf<Long?>(null) }
+    var draft by remember(groupId) { mutableStateOf(group?.name?.ifBlank { artist.name } ?: artist.name) }
+    var loading by remember(groupId) { mutableStateOf(true) }
+    var saving by remember(groupId) { mutableStateOf(false) }
+    var error by remember(groupId) { mutableStateOf<Int?>(null) }
+    var confirmingDissolve by remember(groupId) { mutableStateOf(false) }
+    var readVersion by remember(groupId) { mutableIntStateOf(0) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(groupId, readVersion) {
+        loading = true
+        try {
+            val index = actions.loadArtistLinks("")
+            val loaded = index.groups[groupId]
+            if (loaded != null) {
+                group = loaded
+                revision = index.revision
+                if (readVersion == 0) draft = loaded.name.ifBlank { artist.name }
+            } else if (revision == null) {
+                error = R.string.ft_catalog_edit_error
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = R.string.ft_catalog_edit_error
+        } finally {
+            loading = false
+        }
+    }
+
+    fun runMutation(onSuccess: () -> Unit, block: suspend (Long) -> Unit) {
+        val currentRevision = revision ?: return
+        scope.launch {
+            saving = true
+            error = null
+            try {
+                block(currentRevision)
+                onSaved()
+                onSuccess()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: ApiFailure) {
+                error = if (failure.httpStatus == 409) {
+                    readVersion++
+                    R.string.ft_catalog_edit_conflict
+                } else {
+                    R.string.ft_catalog_edit_error
+                }
+            } catch (_: Exception) {
+                error = R.string.ft_catalog_edit_error
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    val maxHeight = (LocalConfiguration.current.screenHeightDp.dp - 48.dp).coerceAtLeast(200.dp)
+    FlareDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        dismissOnBackPress = !saving,
+        dismissOnClickOutside = !saving,
+    ) { dismissDialog ->
+        Surface(
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight).testTag("edit_artist_group_dialog"),
+        ) {
+            Column(
+                Modifier.padding(FlareTokens.SpaceXl).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
+            ) {
+                Text(stringResource(R.string.ft_artist_group_title), style = MaterialTheme.typography.headlineSmall)
+                if (loading && group == null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                        CircularProgressIndicator(Modifier.size(28.dp))
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = {
+                            if (it.length <= 256) {
+                                draft = it
+                                error = null
+                            }
+                        },
+                        label = { Text(stringResource(R.string.ft_catalog_display_name_label)) },
+                        singleLine = true,
+                        enabled = !saving && group != null,
+                        modifier = Modifier.fillMaxWidth().testTag("artist_group_name_input"),
+                    )
+                    val currentGroup = group
+                    if (currentGroup != null && currentGroup.members.isNotEmpty()) {
+                        Text(stringResource(R.string.ft_artist_group_cover), style = MaterialTheme.typography.titleSmall)
+                        currentGroup.members.forEach { member ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(member.name.ifBlank { member.id }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val sourceLabel = musicSourceName(member.source)
+                                    if (sourceLabel.isNotBlank()) {
+                                        Text(sourceLabel, style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                val selectedCover = currentGroup.coverSourceArtistId == member.id
+                                TextButton(
+                                    onClick = {
+                                        runMutation(onSuccess = {}) { expectedRevision ->
+                                            val updated = actions.saveArtistGroup(
+                                                groupId, expectedRevision, coverSourceArtistId = member.id,
+                                            )
+                                            group = updated.group ?: group
+                                            revision = updated.revision
+                                        }
+                                    },
+                                    enabled = !saving && !loading && !selectedCover,
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("artist_group_cover_${member.id}"),
+                                ) {
+                                    Text(stringResource(if (selectedCover) R.string.ft_catalog_cover_label else R.string.ft_artist_group_use_cover))
+                                }
+                            }
+                        }
+                    }
+                    error?.let { message ->
+                        Text(
+                            stringResource(message),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.testTag("artist_group_edit_error"),
+                        )
+                    }
+                    if (confirmingDissolve) {
+                        Text(
+                            stringResource(R.string.ft_artist_group_dissolve_confirm),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(
+                            onClick = { dismissDialog(onDismiss) },
+                            enabled = !saving,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) { Text(stringResource(R.string.ft_cancel)) }
+                        if (confirmingDissolve) {
+                            Button(
+                                onClick = {
+                                    runMutation(onSuccess = { dismissDialog(onDismiss) }) { expectedRevision ->
+                                        actions.dissolveArtistGroup(groupId, expectedRevision)
+                                    }
+                                },
+                                enabled = !saving && !loading && group != null,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("artist_group_dissolve_confirm"),
+                            ) { Text(stringResource(R.string.ft_artist_group_dissolve)) }
+                        } else {
+                            TextButton(
+                                onClick = { confirmingDissolve = true },
+                                enabled = !saving && !loading && group != null,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("artist_group_dissolve"),
+                            ) { Text(stringResource(R.string.ft_artist_group_dissolve)) }
+                        }
+                        Button(
+                            onClick = {
+                                runMutation(onSuccess = { dismissDialog(onDismiss) }) { expectedRevision ->
+                                    val updated = actions.saveArtistGroup(
+                                        groupId, expectedRevision, name = draft.trim(),
+                                    )
+                                    group = updated.group ?: group
+                                    revision = updated.revision
+                                }
+                            },
+                            enabled = !saving && !loading && group != null && draft.trim().isNotEmpty(),
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("artist_group_save"),
+                        ) { Text(stringResource(R.string.ft_library_save)) }
+                    }
                 }
             }
         }

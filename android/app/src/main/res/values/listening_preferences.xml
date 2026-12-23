@@ -5,4 +5,9 @@
     <string name="ft_settings_song_tap_replace">Play this list from the selected song</string>
     <string name="ft_settings_lyric_interludes">Show the lyric interlude indicator</string>
     <string name="ft_settings_listening_preferences_local">Using this device’s preferences</string>
+    <string name="ft_audio_quality_title">Online audio quality</string>
+    <string name="ft_audio_quality_description">Saved on this device only. Applies to online sources and falls back automatically when unavailable; changes take effect from the next track. Local files always play as-is.</string>
+    <string name="ft_audio_quality_standard">Standard</string>
+    <string name="ft_audio_quality_high">High quality</string>
+    <string name="ft_audio_quality_lossless">Lossless</string>
 </resources>

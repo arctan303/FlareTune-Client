@@ -5,4 +5,9 @@
     <string name="ft_settings_song_tap_replace">選択した曲からこのリストを再生</string>
     <string name="ft_settings_lyric_interludes">歌詞の間奏インジケーターを表示</string>
     <string name="ft_settings_listening_preferences_local">この端末の設定を使用中</string>
+    <string name="ft_audio_quality_title">オンライン音源の音質</string>
+    <string name="ft_audio_quality_description">この端末にのみ保存されます。オンライン音源に適用され、利用できない場合は自動的に下位へ切り替わります。変更は次の曲から有効で、ローカルファイルは常に元のまま再生されます。</string>
+    <string name="ft_audio_quality_standard">標準</string>
+    <string name="ft_audio_quality_high">高音質</string>
+    <string name="ft_audio_quality_lossless">ロスレス</string>
 </resources>

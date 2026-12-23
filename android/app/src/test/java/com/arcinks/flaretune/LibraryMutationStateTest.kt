@@ -251,6 +251,75 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
+    @Test fun groupArtistPageTracksTheGroupAndRefetchesWithTheSelectedSource() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            advanceUntilIdle()
+            val group = ArtistGroup(id = "art_grp_1", name = "周杰伦", sources = listOf("local", "kugou"),
+                members = listOf(
+                    ArtistGroupMember(id = "art_loc_1", source = "local", sourceId = "loc-1", name = "周杰伦"),
+                    ArtistGroupMember(id = "art_kugou_1", source = "kugou", sourceId = "kg-1", name = "周杰伦"),
+                ))
+            f.api.group = group
+            f.model.openArtist(Artist("周杰伦", id = "art_grp_1", canonicalArtistId = "art_grp_1", merged = true, sources = group.sources))
+            advanceUntilIdle()
+            assertEquals(Triple("art_grp_1", true, null), f.api.artistSourceRequests.last())
+            assertEquals("art_grp_1", f.model.state.value.selectedArtist?.id)
+            assertEquals(group, f.model.state.value.artistGroup)
+            assertEquals("", f.model.state.value.artistSourceFilter)
+            assertEquals(listOf("artist-0"), f.model.state.value.artistSongs.map { it.id })
+
+            f.model.selectArtistSourceFilter("kugou")
+            advanceUntilIdle()
+            assertEquals(Triple("art_grp_1", false, "kugou"), f.api.artistSourceRequests.last())
+            assertEquals("kugou", f.model.state.value.artistSourceFilter)
+            assertEquals(group, f.model.state.value.artistGroup)
+            assertEquals("art_grp_1", f.model.state.value.selectedArtist?.id)
+            assertEquals(listOf("artist-0"), f.model.state.value.artistSongs.map { it.id })
+
+            f.model.selectArtistSourceFilter("")
+            advanceUntilIdle()
+            assertEquals(Triple("art_grp_1", false, null), f.api.artistSourceRequests.last())
+            assertEquals("", f.model.state.value.artistSourceFilter)
+        } finally { f.close() }
+    }
+
+    @Test fun memberPinOpensTheGroupFilteredToItsOwnSource() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            advanceUntilIdle()
+            val group = ArtistGroup(id = "art_grp_1", name = "周杰伦", sources = listOf("local", "kugou"),
+                members = listOf(
+                    ArtistGroupMember(id = "art_loc_1", source = "local", sourceId = "loc-1", name = "周杰伦"),
+                    ArtistGroupMember(id = "art_kugou_1", source = "kugou", sourceId = "kg-1", name = "周杰伦"),
+                ))
+            f.api.group = group
+            f.model.openArtist(Artist("周杰伦", id = "art_kugou_1", source = "kugou"))
+            advanceUntilIdle()
+            assertEquals(Triple("art_kugou_1", true, "kugou"), f.api.artistSourceRequests.last())
+            assertEquals("kugou", f.model.state.value.artistSourceFilter)
+            assertEquals(group, f.model.state.value.artistGroup)
+            assertEquals("art_grp_1", f.model.state.value.selectedArtist?.id)
+            assertEquals("art_grp_1", f.model.state.value.selectedArtist?.canonicalArtistId)
+            assertNull(f.model.state.value.selectedArtist?.source)
+        } finally { f.close() }
+    }
+
+    @Test fun musicSourcesLoadFromTheServerAndRefreshOnRequest() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            advanceUntilIdle()
+            f.model.refreshMusicSources()
+            advanceUntilIdle()
+            assertEquals(listOf("local", "youtube", "kugou"), f.model.state.value.musicSources.map { it.id })
+            assertTrue(f.model.state.value.musicSources.any { it.id == "youtube" && it.isExternal && it.displayName == "YouTube Music" })
+            f.api.musicSources = listOf(MusicSource("local", "本机"), MusicSource("kugou", "酷狗音乐", isExternal = true))
+            f.model.refreshMusicSources()
+            advanceUntilIdle()
+            assertEquals(listOf("local", "kugou"), f.model.state.value.musicSources.map { it.id })
+        } finally { f.close() }
+    }
+
     @Test fun artistSongsAndAlbumsPageIndependentlyAndSearchUsesRealAlbumEndpoint() = runTest {
         val f = LibraryFixture(this)
         try {
@@ -711,16 +780,34 @@ private class LibraryApi : AccountApi {
     override fun album(id: String) = AlbumDetail(Album(id, "Album", "Singer"), listOf(librarySong("album-song")))
     override fun artists(query: String, offset: Int, language: String) = ArtistPage(listOf(Artist("Singer")), 50, false)
     val artistRequests = mutableListOf<String>()
-    override fun artist(name: String, offset: Int): ArtistDetail {
-        artistRequests += name
+    val artistSourceRequests = mutableListOf<Triple<String, Boolean, String?>>()
+    var group: ArtistGroup? = null
+    var musicSources = listOf(MusicSource("local", "本机"), MusicSource("youtube", "YouTube Music", isExternal = true),
+        MusicSource("kugou", "酷狗音乐", isExternal = true))
+    override fun sources() = musicSources
+    override fun artist(id: String, offset: Int, cursor: String?, visit: Boolean, source: String?): ArtistDetail {
+        artistRequests += id
+        artistSourceRequests += Triple(id, visit, source)
+        group?.let { g ->
+            val member = g.members.firstOrNull { it.id == id }
+            val aliases = g.members.map { Artist(it.name.ifBlank { it.id }, id = it.id, source = it.source) }
+            val artist = if (isGroupArtistId(id)) {
+                Artist(g.name, id = g.id, canonicalArtistId = g.id, merged = true, sources = g.sources)
+            } else {
+                Artist(g.name, id = id, source = member?.source ?: source, canonicalArtistId = g.id,
+                    merged = true, sources = g.sources)
+            }
+            return ArtistDetail(artist, listOf(librarySong("artist-$offset")), offset + 50, offset == 0,
+                artistAliases = aliases, group = g)
+        }
         val canonical = Artist("周杰伦", id = "main-artist", source = "local")
-        val artist = when (name) {
-            "old-channel" -> canonical.copy(id = name, source = "youtube", canonicalArtistId = canonical.id)
+        val artist = when (id) {
+            "old-channel" -> canonical.copy(id = id, source = "youtube", canonicalArtistId = canonical.id)
             canonical.id -> canonical
-            else -> Artist(name)
+            else -> Artist(id)
         }
         return ArtistDetail(artist, listOf(librarySong("artist-$offset")), offset + 50, offset == 0,
-            artistAliases = if (name == "old-channel") listOf(canonical) else emptyList())
+            artistAliases = if (id == "old-channel") listOf(canonical) else emptyList())
     }
     override fun song(id: String) = librarySong(id)
     override fun resolveSongs(ids: List<String>) = ids.filterNot(unavailableResolutionIds::contains).map(::librarySong)

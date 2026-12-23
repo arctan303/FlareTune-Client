@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.SavedAccountSummary
+import com.arcinks.flaretune.model.OnlineAudioQuality
 import com.arcinks.flaretune.playback.AudioEffectPreset
 import com.arcinks.flaretune.playback.AudioPlaybackSettings
 import kotlin.math.roundToInt
@@ -76,7 +77,26 @@ internal fun RemoveSavedAccountDialog(account: SavedAccountSummary, actions: Cli
 }
 
 @Composable
-internal fun AudioPlaybackSettingsRows(settings: AudioPlaybackSettings, actions: ClientActions) {
+internal fun AudioPlaybackSettingsRows(
+    settings: AudioPlaybackSettings,
+    actions: ClientActions,
+    showOnlineQuality: Boolean = false,
+) {
+    if (showOnlineQuality) {
+        SettingsDropdownRow(
+            icon = ClientIcons.Equalizer,
+            title = stringResource(R.string.ft_audio_quality_title),
+            subtitle = stringResource(R.string.ft_audio_quality_description),
+            selected = settings.onlineQuality,
+            options = OnlineAudioQuality.entries.map { tier ->
+                SettingsDropdownOption(tier, stringResource(audioQualityLabel(tier)), "settings_quality_${tier.wire}")
+            },
+            rowTag = "settings_online_quality",
+            triggerTag = "settings_online_quality_trigger",
+            onSelect = { actions.setAudioSettings(settings.copy(onlineQuality = it)) },
+        )
+        SettingsDivider()
+    }
     SettingsSwitchRow(
         icon = ClientIcons.VolumeHigh,
         title = stringResource(R.string.ft_audio_normalize),
@@ -186,4 +206,10 @@ private fun audioPresetLabel(preset: AudioEffectPreset): Int = when (preset) {
     AudioEffectPreset.VOCAL -> R.string.ft_audio_effect_vocal
     AudioEffectPreset.BASS -> R.string.ft_audio_effect_bass
     AudioEffectPreset.WIDE -> R.string.ft_audio_effect_wide
+}
+
+private fun audioQualityLabel(quality: OnlineAudioQuality): Int = when (quality) {
+    OnlineAudioQuality.STANDARD -> R.string.ft_audio_quality_standard
+    OnlineAudioQuality.HIGH -> R.string.ft_audio_quality_high
+    OnlineAudioQuality.LOSSLESS -> R.string.ft_audio_quality_lossless
 }

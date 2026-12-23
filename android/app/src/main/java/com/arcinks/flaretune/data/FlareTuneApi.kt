@@ -900,11 +900,14 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
 
     override fun artist(id: String, offset: Int, cursor: String?): ArtistDetail = artist(id, offset, cursor, visit = false)
 
-    override fun artist(id: String, offset: Int, cursor: String?, visit: Boolean): ArtistDetail {
+    override fun artist(id: String, offset: Int, cursor: String?, visit: Boolean): ArtistDetail =
+        artist(id, offset, cursor, visit, source = null)
+
+    override fun artist(id: String, offset: Int, cursor: String?, visit: Boolean, source: String?): ArtistDetail {
         checkOffset(offset)
         checkId(id, 256)
         val visitDetail = visit && offset == 0 && cursor == null
-        val data = envelopeData(request(artistDetailUrl(id, 50, cursor, visitDetail), markSameOriginAction = visitDetail))
+        val data = envelopeData(request(artistDetailUrl(id, 50, cursor, visitDetail, source), markSameOriginAction = visitDetail))
         val artist = parseArtist(data)
         if (artist.id != id) invalidResponse()
         val nextCursor = nullableString(data, "nextCursor")
@@ -924,12 +927,42 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             artistAliases = data.optJSONArray("artistAliases")?.let { items ->
                 (0 until items.length()).map { parseArtist(items.optJSONObject(it) ?: invalidResponse()) }
             }.orEmpty(),
+            group = data.optJSONObject("group")?.let(::parseArtistGroup),
         )
+    }
+
+    override fun sources(): List<MusicSource> {
+        val data = envelopeData(request("/api/sources"))
+        val rows = data.optJSONArray("sources") ?: invalidResponse()
+        return (0 until rows.length()).mapNotNull { index ->
+            val row = rows.optJSONObject(index) ?: return@mapNotNull null
+            val id = nullableString(row, "id")?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) } ?: return@mapNotNull null
+            MusicSource(
+                id = id,
+                displayName = nullableString(row, "displayName")?.takeIf(String::isNotBlank) ?: id,
+                isExternal = row.optBoolean("isExternal", false),
+                status = nullableString(row, "status").orEmpty(),
+                connected = row.optBoolean("connected", true),
+            )
+        }
+    }
+
+    override fun admitTrack(trackId: String): TrackAdmissionResult {
+        checkId(trackId, 256)
+        val body = JSONObject().put("trackId", trackId)
+        val data = envelopeData(mutation(address.endpoint("/api/tracks/admit"), "POST", body, 8 * 1024))
+        fun list(field: String): List<String> = data.optJSONArray(field)?.let { rows ->
+            (0 until rows.length()).mapNotNull { (rows.opt(it) as? String)?.takeIf(String::isNotBlank) }
+        }.orEmpty()
+        return TrackAdmissionResult(list("trackIds"), list("admitted"), list("alreadyAdmitted"))
     }
 
     override fun artistLinks(query: String): ArtistLinkIndex {
         val url = address.endpoint("/api/artists/links").newBuilder().apply {
-            catalogName(query)?.let { addQueryParameter("q", it) }
+            catalogName(query)?.let {
+                addQueryParameter("q", it)
+                addQueryParameter("online", "1")
+            }
         }.build()
         return parseArtistLinks(envelopeData(request(url)))
     }
@@ -944,6 +977,34 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         val body = JSONObject().put("artistId", artistId)
             .put("canonicalArtistId", canonicalArtistId ?: JSONObject.NULL).put("expectedRevision", expectedRevision)
         return parseArtistLinks(envelopeData(mutation(address.endpoint("/api/artists/links"), "PUT", body)))
+    }
+
+    override fun updateArtistGroup(
+        groupId: String,
+        expectedRevision: Long,
+        name: String?,
+        coverSourceArtistId: String?,
+        clearCover: Boolean,
+    ): ArtistGroupMutation {
+        if (!isGroupArtistId(groupId) || expectedRevision < 0L) throw ApiFailure(Failure.REQUEST)
+        val body = JSONObject().put("expectedRevision", expectedRevision)
+        name?.trim()?.takeIf(String::isNotEmpty)?.let { body.put("name", it) }
+        coverSourceArtistId?.trim()?.takeIf(String::isNotEmpty)?.let { body.put("coverSourceArtistId", it) }
+        if (clearCover) body.put("clearCover", true)
+        val url = address.endpoint("/api/artist-groups").newBuilder().addPathSegment(groupId).build()
+        val data = envelopeData(mutation(url, "PATCH", body))
+        val revision = data.optLong("revision", -1L)
+        if (revision < 0L) invalidResponse()
+        val group = data.optJSONObject("group")?.let(::parseArtistGroup) ?: invalidResponse()
+        if (group.id != groupId) invalidResponse()
+        return ArtistGroupMutation(revision, group)
+    }
+
+    override fun dissolveArtistGroup(groupId: String, expectedRevision: Long) {
+        if (!isGroupArtistId(groupId) || expectedRevision < 0L) throw ApiFailure(Failure.REQUEST)
+        val url = address.endpoint("/api/artist-groups").newBuilder().addPathSegment(groupId).build()
+        val data = envelopeData(mutation(url, "DELETE", JSONObject().put("expectedRevision", expectedRevision)))
+        if (data.optBoolean("dissolved") != true) invalidResponse()
     }
 
     override fun getCatalogArtist(artistId: String): CatalogArtistDetail {
@@ -1176,10 +1237,47 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     private fun parseArtistLinks(data: JSONObject): ArtistLinkIndex {
         val links = data.optJSONObject("links") ?: invalidResponse()
         val artists = data.optJSONArray("artists")
-        return ArtistLinkIndex(nonNegativeLong(data, "revision"), links.keys().asSequence()
-            .associateWith { requiredString(links, it) }, (0 until (artists?.length() ?: 0)).map {
-            parseArtist(artists?.optJSONObject(it) ?: invalidResponse())
-        })
+        val groups = data.optJSONObject("groups")
+        return ArtistLinkIndex(
+            nonNegativeLong(data, "revision"),
+            links.keys().asSequence().associateWith { requiredString(links, it) },
+            (0 until (artists?.length() ?: 0)).map {
+                parseArtist(artists?.optJSONObject(it) ?: invalidResponse())
+            },
+            groups?.keys()?.asSequence()?.associateWith { key ->
+                parseArtistGroup(groups.optJSONObject(key) ?: invalidResponse())
+            }.orEmpty(),
+        )
+    }
+
+    private fun parseArtistGroup(data: JSONObject): ArtistGroup {
+        val members = data.optJSONArray("members")
+        val aliases = data.optJSONArray("aliases")
+            ?: data.optJSONObject("metadata")?.optJSONArray("aliases")
+        return ArtistGroup(
+            id = requiredString(data, "id"),
+            name = nullableString(data, "name").orEmpty(),
+            aliases = stringArray(aliases),
+            coverUrl = nullableString(data, "coverUrl")?.let(address::media),
+            coverSourceArtistId = nullableString(data, "coverSourceArtistId"),
+            sources = stringArray(data.optJSONArray("sources")),
+            members = (0 until (members?.length() ?: 0)).mapNotNull { index ->
+                val row = members?.optJSONObject(index) ?: return@mapNotNull null
+                ArtistGroupMember(
+                    id = nullableString(row, "id") ?: return@mapNotNull null,
+                    source = nullableString(row, "source"),
+                    sourceId = nullableString(row, "sourceId"),
+                    name = nullableString(row, "name").orEmpty(),
+                    coverUrl = nullableString(row, "coverUrl")?.let(address::media),
+                    thumbnailUrl = nullableString(row, "thumbnailUrl")?.let(address::media),
+                    position = row.optInt("position", 0),
+                )
+            },
+        )
+    }
+
+    private fun stringArray(array: JSONArray?): List<String> = (0 until (array?.length() ?: 0)).mapNotNull { index ->
+        (array?.opt(index) as? String)?.trim()?.takeIf(String::isNotEmpty)
     }
 
     override fun browseAlbums(query: String, offset: Int, language: String, artist: String?): AlbumPage =
@@ -1225,22 +1323,29 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     }
 
     override fun artistCoverById(id: String): String? {
-        if (!id.isYouTubeArtistId()) throw ApiFailure(Failure.REQUEST)
+        if (!id.isExternalArtistId()) throw ApiFailure(Failure.REQUEST)
         val artist = parseArtist(envelopeData(request(artistDetailUrl(id, 1, null))))
         if (artist.id != id) invalidResponse()
         return artist.photoUrl ?: artist.coverUrl ?: artist.thumbnailUrl
     }
 
-    private fun artistDetailUrl(id: String, limit: Int, cursor: String?, visit: Boolean = false): HttpUrl =
+    private fun artistDetailUrl(
+        id: String,
+        limit: Int,
+        cursor: String?,
+        visit: Boolean = false,
+        source: String? = null,
+    ): HttpUrl =
         address.endpoint("/api/artists").newBuilder().addPathSegment(id)
             .addQueryParameter("limit", limit.toString())
             .apply {
                 cursor?.let { addQueryParameter("cursor", it) }
                 if (visit) addQueryParameter("visit", "1")
+                source?.trim()?.takeIf(String::isNotEmpty)?.let { addQueryParameter("source", it) }
             }.build()
 
     override fun artistPhotosById(id: String): ArtistPhotos {
-        if (!id.isLocalArtistPhotoId() && !id.isYouTubeArtistId()) throw ApiFailure(Failure.REQUEST)
+        if (!id.isLocalArtistPhotoId() && !id.isExternalArtistId()) throw ApiFailure(Failure.REQUEST)
         return readArtistPhotos("id", id)
     }
 
@@ -1586,7 +1691,8 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                 .forEach { songs[it.id] = it }
             val warnings = data.optJSONArray("sourceWarnings") ?: return false
             return (0 until warnings.length()).any { index ->
-                warnings.optJSONObject(index)?.opt("reason") == "YOUTUBE_RESOLVE_PARTIAL"
+                val reason = warnings.optJSONObject(index)?.opt("reason") as? String
+                reason?.endsWith("_RESOLVE_PARTIAL") == true
             }
         }
 

@@ -931,7 +931,6 @@ private fun PlaylistSongPickerSheet(
 
 internal fun ClientUiState.canAdminEditSong(song: Song): Boolean {
     if (song.canAdminEditCatalog) return true
-    if (!song.id.startsWith("trk_youtube_")) return false
     return sequenceOf(
         songs,
         homeLibrarySongs,

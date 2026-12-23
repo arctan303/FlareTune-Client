@@ -39,8 +39,7 @@ import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.ArtistLinkIndex
-import com.arcinks.flaretune.model.isLocalArtistPhotoId
-import com.arcinks.flaretune.model.isYouTubeArtistId
+import com.arcinks.flaretune.model.sourceFromEntityId
 import com.arcinks.flaretune.ui.theme.FlareTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -91,14 +90,23 @@ internal fun ArtistMergeDialog(artist: Artist, aliases: List<Artist>, actions: C
 
     val current = index
     val canonicalId = if (current == null) artist.canonicalArtistId ?: requestedId else current.links[requestedId] ?: requestedId
-    val knownArtists = (listOf(artist) + aliases + current?.artists.orEmpty()).associateBy { it.id }
-    val canonicalName = knownArtists[canonicalId]?.name ?: artist.name
+    val groupMembers = current?.groups.orEmpty().values.flatMap { group ->
+        group.members.map { member ->
+            Artist(member.name.ifBlank { member.id }, coverUrl = member.coverUrl, id = member.id,
+                source = member.source, knownSongCount = null, knownAlbumCount = null)
+        }
+    }
+    val knownArtists = (listOf(artist) + aliases + current?.artists.orEmpty() + groupMembers)
+        .filter { it.id != null }.associateBy { it.id!! }
+    val canonicalName = knownArtists[canonicalId]?.name
+        ?: current?.groups?.get(canonicalId)?.name ?: artist.name
     val currentLinks = current?.links.orEmpty()
     val linked = currentLinks.filterValues { it == canonicalId }.keys
     val candidates = current?.artists.orEmpty().filter { candidate ->
         val id = candidate.id ?: return@filter false
         // A group may merge into another root. A member must be unlinked first.
-        id != canonicalId && id !in currentLinks
+        id != canonicalId && id !in currentLinks &&
+            (candidate.canonicalArtistId == null || candidate.canonicalArtistId == id)
     }
 
     val maxHeight = (LocalConfiguration.current.screenHeightDp.dp - 48.dp).coerceAtLeast(200.dp)
@@ -214,14 +222,10 @@ internal fun ArtistMergeDialog(artist: Artist, aliases: List<Artist>, actions: C
 }
 
 @Composable
-private fun artistMergeSource(artist: Artist): String = when (val source = mergeSourceKey(artist.source, artist.id)) {
-    "youtube" -> musicSourceName(source)
-    "local" -> stringResource(R.string.ft_artist_merge_local)
-    else -> source.orEmpty()
-}
-
-private fun mergeSourceKey(source: String?, id: String?): String? = source?.takeIf(String::isNotBlank) ?: when {
-    id?.isLocalArtistPhotoId() == true -> "local"
-    id?.isYouTubeArtistId() == true -> "youtube"
-    else -> null
+private fun artistMergeSource(artist: Artist): String {
+    val source = artist.source?.takeIf(String::isNotBlank) ?: sourceFromEntityId(artist.id) ?: return ""
+    if (source == "local") return stringResource(R.string.ft_artist_merge_local)
+    LocalMusicSourceNames.current[source]?.takeIf(String::isNotBlank)?.let { return it }
+    val label = musicSourceName(source)
+    return label.takeUnless { it == source.uppercase() } ?: source
 }

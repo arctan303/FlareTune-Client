@@ -183,6 +183,8 @@ data class ClientUiState(
     val albumSearchNotice: ClientNotice? = null,
     val artistAlbums: List<Album> = emptyList(),
     val artistAliases: List<Artist> = emptyList(),
+    val artistGroup: ArtistGroup? = null,
+    val artistSourceFilter: String = "",
     val artistLinks: Map<String, String> = emptyMap(),
     val artistAlbumsLoading: Boolean = false,
     val artistAlbumsLoadingMore: Boolean = false,
@@ -221,6 +223,7 @@ data class ClientUiState(
     val googleAuthLaunchUrl: String? = null,
     val appUpdate: AppUpdateState = AppUpdateState(),
     val audioSettings: AudioPlaybackSettings = AudioPlaybackSettings(),
+    val musicSources: List<MusicSource> = emptyList(),
     val listeningPreferences: ListeningPreferences = ListeningPreferences(),
     val listeningPreferencesBusy: Boolean = false,
     val listeningPreferencesLocal: Boolean = false,
@@ -443,11 +446,22 @@ interface ClientActions {
     fun refreshArtists(query: String = "") {}
     fun loadMoreArtists() {}
     fun openArtist(artist: Artist) {}
+    fun selectArtistSourceFilter(source: String) {}
+    fun refreshMusicSources() {}
     suspend fun loadArtistPhoto(artistId: String): ArtistPhoto? = null
     suspend fun loadArtistLinks(query: String): ArtistLinkIndex = error("Artist links unavailable")
     suspend fun previewArtistLink(artistId: String): List<Song> = emptyList()
     suspend fun saveArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex =
         error("Artist links unavailable")
+    suspend fun saveArtistGroup(
+        groupId: String,
+        expectedRevision: Long,
+        name: String? = null,
+        coverSourceArtistId: String? = null,
+        clearCover: Boolean = false,
+    ): ArtistGroupMutation = error("Artist groups unavailable")
+    suspend fun dissolveArtistGroup(groupId: String, expectedRevision: Long): Unit =
+        error("Artist groups unavailable")
     suspend fun loadCatalogArtist(artistId: String): CatalogArtistDetail = error("Catalog admin unavailable")
     suspend fun saveCatalogArtistDisplayName(artistId: String, displayName: String, expectedUpdatedAt: String): CatalogArtistDetail =
         error("Catalog admin unavailable")

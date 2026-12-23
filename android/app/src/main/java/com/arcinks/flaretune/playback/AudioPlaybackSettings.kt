@@ -2,6 +2,7 @@ package com.arcinks.flaretune.playback
 
 import android.content.Context
 import androidx.core.content.edit
+import com.arcinks.flaretune.model.OnlineAudioQuality
 
 enum class AudioEffectPreset { ORIGINAL, VOCAL, BASS, WIDE }
 
@@ -11,6 +12,7 @@ data class AudioPlaybackSettings(
     val crossfadeSeconds: Int = 5,
     val effectPreset: AudioEffectPreset = AudioEffectPreset.ORIGINAL,
     val effectStrength: Float = 0.5f,
+    val onlineQuality: OnlineAudioQuality = OnlineAudioQuality.DEFAULT,
 ) {
     internal fun valid() = copy(
         crossfadeSeconds = crossfadeSeconds.coerceIn(1, 12),
@@ -30,6 +32,7 @@ internal class AudioPlaybackPreferences(context: Context) {
             crossfadeSeconds = storage.getInt("crossfade_seconds", 5),
             effectPreset = preset ?: AudioEffectPreset.ORIGINAL,
             effectStrength = storage.getFloat("strength", 0.5f),
+            onlineQuality = OnlineAudioQuality.fromWire(storage.getString("online_quality", null)),
         ).valid()
     }
 
@@ -40,6 +43,7 @@ internal class AudioPlaybackPreferences(context: Context) {
             putInt("crossfade_seconds", settings.crossfadeSeconds)
             putString("preset", settings.effectPreset.name)
             putFloat("strength", settings.effectStrength)
+            putString("online_quality", settings.onlineQuality.wire)
         }
     }
 }

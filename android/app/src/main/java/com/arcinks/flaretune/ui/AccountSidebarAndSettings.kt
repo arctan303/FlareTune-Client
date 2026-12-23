@@ -917,6 +917,7 @@ internal fun SettingsScreen(
     var activeCategory by rememberSaveable(state.navigationIdentity) {
         mutableStateOf(if (startInStorage) SettingsCategory.STORAGE else null)
     }
+    LaunchedEffect(Unit) { actions.refreshMusicSources() }
     var pendingRemove by remember { mutableStateOf<SavedAccountSummary?>(null) }
     var editingNickname by remember { mutableStateOf(false) }
     var changingPassword by remember(state.navigationIdentity) { mutableStateOf(false) }
@@ -2147,7 +2148,11 @@ private fun SettingsDetailPane(
                 SettingsDivider()
                 ListeningPreferenceRows(state, actions)
                 SettingsDivider()
-                AudioPlaybackSettingsRows(state.audioSettings, actions)
+                AudioPlaybackSettingsRows(
+                    state.audioSettings,
+                    actions,
+                    showOnlineQuality = state.musicSources.any { it.isExternal },
+                )
                 state.audioSettingsNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
                 SettingsDivider()
                 SettingsSwitchRow(

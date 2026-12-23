@@ -528,7 +528,7 @@ class ListeningFeaturesUiTest {
 
     @Test fun searchArtistAndSavedArtistUseTheSamePhotoLookupAsDetail() {
         val local = Artist("Phoenix Legend", id = "art_loc_phoenix", source = "local")
-        val remote = Artist("Provider Artist", id = "art_youtube_fixture", source = "youtube")
+        val remote = Artist("Provider Artist", id = "art_youtube_fixture", coverUrl = "https://fixture.invalid/media/covers/provider-fixture.webp", source = "youtube")
         val recentRemoteId = "art_youtube_UCphoenix"
         val attribution = ArtistPhotoAttribution("Portrait Author", "CC BY 4.0",
             "https://creativecommons.org/licenses/by/4.0/", "https://commons.wikimedia.org/wiki/File:Portrait.webp")

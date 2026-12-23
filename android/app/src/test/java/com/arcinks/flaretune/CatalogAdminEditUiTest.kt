@@ -2,6 +2,10 @@ package com.arcinks.flaretune
 
 import android.app.Application
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -15,14 +19,21 @@ import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.Artist
+import com.arcinks.flaretune.model.ArtistGroup
+import com.arcinks.flaretune.model.ArtistGroupMember
+import com.arcinks.flaretune.model.ArtistLinkIndex
 import com.arcinks.flaretune.model.CatalogArtistDetail
 import com.arcinks.flaretune.model.CatalogEntityCandidate
 import com.arcinks.flaretune.model.CatalogTrackDetail
 import com.arcinks.flaretune.model.CatalogTrackPatch
 import com.arcinks.flaretune.model.ListeningOrigin
+import com.arcinks.flaretune.model.MusicSource
+import com.arcinks.flaretune.model.OnlineAudioQuality
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SongArtist
+import com.arcinks.flaretune.playback.AudioPlaybackSettings
 import com.arcinks.flaretune.ui.ArtistActionsSheet
+import com.arcinks.flaretune.ui.ArtistMergeDialog
 import com.arcinks.flaretune.ui.ClientActions
 import com.arcinks.flaretune.ui.ClientScreen
 import com.arcinks.flaretune.ui.ClientUiState
@@ -31,8 +42,10 @@ import com.arcinks.flaretune.ui.EditSongInfoDialog
 import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.ListeningArtistCard
 import com.arcinks.flaretune.ui.ListeningArtistPage
+import com.arcinks.flaretune.ui.LocalMusicSourceNames
 import com.arcinks.flaretune.ui.MainDestination
 import com.arcinks.flaretune.ui.PendingCoverUpload
+import com.arcinks.flaretune.ui.SettingsScreen
 import com.arcinks.flaretune.ui.SongActionsSheet
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 import org.junit.Assert.*
@@ -385,6 +398,114 @@ class CatalogAdminEditUiTest {
             }
         }
         rule.onNodeWithTag("artist_source_filter").assertDoesNotExist()
+    }
+
+    @Test fun artistSourceFilterReportsSelectionAndUsesServerDisplayNames() {
+        val localSong = Song("trk_loc_1", "Local Hit", "Multi Star", audioUrl = "https://music.example/media/1.mp3", source = "local")
+        val kugouSong = Song("trk_kugou_1", "Kugou Hit", "Multi Star", audioUrl = "https://music.example/media/2.mp3", source = "kugou")
+        val selections = mutableListOf<String>()
+        val actions = object : StubClientActions() {
+            override fun selectArtistSourceFilter(source: String) { selections += source }
+        }
+        val group = ArtistGroup(id = "art_grp_1", name = "Multi Star", sources = listOf("local", "kugou"),
+            members = listOf(
+                ArtistGroupMember(id = "art_loc_1", source = "local", name = "Multi Star"),
+                ArtistGroupMember(id = "art_kugou_1", source = "kugou", name = "Multi Star"),
+            ))
+        val state = ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            selectedArtist = Artist("Multi Star", id = "art_grp_1", canonicalArtistId = "art_grp_1",
+                merged = true, sources = listOf("local", "kugou")),
+            artistGroup = group,
+            artistSongs = listOf(localSong, kugouSong),
+        )
+        rule.setContent {
+            FlareTuneTheme {
+                CompositionLocalProvider(LocalMusicSourceNames provides mapOf("kugou" to "酷狗音乐")) {
+                    ListeningArtistPage(state, actions, loader = null, topInset = 0.dp, bottomInset = 0.dp)
+                }
+            }
+        }
+        rule.onNodeWithTag("artist_source_filter").assertIsDisplayed().performClick()
+        rule.onNodeWithText("酷狗音乐").assertIsDisplayed()
+        rule.onNodeWithTag("artist_source_filter_kugou").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(listOf("kugou"), selections) }
+
+        rule.onNodeWithTag("artist_source_filter").performClick()
+        rule.onNodeWithTag("artist_source_filter_all").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(listOf("kugou", ""), selections) }
+    }
+
+    @Test fun onlineAudioQualitySettingAppearsOnlyWithExternalSourcesAndSavesSelection() {
+        var saved: AudioPlaybackSettings? = null
+        val actions = object : StubClientActions() {
+            override fun setAudioSettings(settings: AudioPlaybackSettings) { saved = settings }
+        }
+        var state by mutableStateOf(ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            instanceUrl = "https://music.example.com",
+            username = "alice",
+            audioSettings = AudioPlaybackSettings(),
+            musicSources = listOf(MusicSource("local", "本机"), MusicSource("kugou", "酷狗音乐", isExternal = true)),
+        ))
+        rule.setContent {
+            FlareTuneTheme {
+                SettingsScreen(state, actions, 0.dp, 0.dp, onBack = {}, onOpenSleepTimer = {})
+            }
+        }
+        rule.onNodeWithTag("settings_category_playback").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_online_quality").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("High quality").assertIsDisplayed()
+        rule.onNodeWithTag("settings_online_quality_trigger").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_quality_lossless").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals(OnlineAudioQuality.LOSSLESS, saved?.onlineQuality)
+            state = state.copy(audioSettings = state.audioSettings.copy(onlineQuality = OnlineAudioQuality.LOSSLESS))
+        }
+        rule.onNodeWithText("Lossless").assertIsDisplayed()
+        rule.runOnIdle { state = state.copy(musicSources = listOf(MusicSource("local", "本机"))) }
+        rule.onNodeWithTag("settings_online_quality").assertDoesNotExist()
+    }
+
+    @Test fun mergeDialogUsesGroupNamesAndHidesMembersOwnedByAnotherGroup() {
+        val group = ArtistGroup(id = "art_grp_1", name = "周杰伦 (总歌手)", sources = listOf("local", "kugou"),
+            members = listOf(ArtistGroupMember(id = "art_kugou_1", source = "kugou", sourceId = "kg-1", name = "周杰伦")))
+        val actions = object : StubClientActions() {
+            override suspend fun loadArtistLinks(query: String) = ArtistLinkIndex(
+                revision = 7L,
+                links = mapOf("art_kugou_1" to "art_grp_1"),
+                artists = listOf(
+                    Artist("Jay", id = "art_youtube_1", source = "youtube"),
+                    Artist("Kugou Duplicate", id = "art_kugou_2", source = "kugou", canonicalArtistId = "art_grp_2"),
+                    Artist("Own Member", id = "art_loc_1", source = "local", canonicalArtistId = "art_grp_1"),
+                ),
+                groups = mapOf("art_grp_1" to group),
+            )
+        }
+        rule.setContent {
+            FlareTuneTheme {
+                ArtistMergeDialog(
+                    artist = Artist("周杰伦", id = "art_kugou_1", source = "kugou",
+                        canonicalArtistId = "art_grp_1", merged = true),
+                    aliases = emptyList(),
+                    actions = actions,
+                    onDismiss = {},
+                )
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("artist_merge_linked_art_kugou_1").assertExists()
+        rule.onNodeWithTag("artist_merge_candidate_art_youtube_1").assertIsDisplayed()
+        rule.onNodeWithTag("artist_merge_candidate_art_kugou_2").assertDoesNotExist()
+        rule.onNodeWithTag("artist_merge_candidate_art_loc_1").assertDoesNotExist()
+        rule.onNodeWithTag("artist_merge_candidate_art_youtube_1").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithText("Merge Jay with 周杰伦 (总歌手)?").assertExists()
     }
 
     @Test fun unchangedSongEditClosesWithoutCallingTheServer() {

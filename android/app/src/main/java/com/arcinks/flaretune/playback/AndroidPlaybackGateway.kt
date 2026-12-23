@@ -19,11 +19,14 @@ import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.LyricsCoordinator
 import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.ListeningOrigin
+import com.arcinks.flaretune.model.OnlineAudioQuality
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SongRelations
 import com.arcinks.flaretune.model.TrackAvailability
 import com.arcinks.flaretune.model.TrackCapabilities
 import com.arcinks.flaretune.model.relations
+import com.arcinks.flaretune.model.stripOnlineAudioQuality
+import com.arcinks.flaretune.model.withOnlineAudioQuality
 import com.arcinks.flaretune.data.readSongRelations
 import com.arcinks.flaretune.data.putSongRelations
 import org.json.JSONObject
@@ -152,12 +155,15 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
     override fun playFromOrigin(songs: List<Song>, index: Int, shuffle: Boolean, origin: ListeningOrigin) =
         startQueue(songs, index, shuffle, origin)
 
+    private val onlineQuality: OnlineAudioQuality get() = runtime.audioSettings.value.onlineQuality
+
     private fun startQueue(songs: List<Song>, index: Int, shuffle: Boolean?, origin: ListeningOrigin?) {
         if (index !in songs.indices) return
         val request = ListeningRequest(origin)
+        val quality = onlineQuality
         controller?.run {
             if (shuffle != null) shuffleModeEnabled = shuffle
-            setMediaItems(songs.map { it.item().withListeningRequest(request) }, index, 0)
+            setMediaItems(songs.map { it.item(quality).withListeningRequest(request) }, index, 0)
             prepare()
             play()
         }
@@ -170,10 +176,11 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
             currentController.sendCustomCommand(command, song.toSingleNextBundle())
             return true
         }
-        return playSingleAsNext(currentController, song.item().withListeningRequest(ListeningRequest()))
+        return playSingleAsNext(currentController, song.item(onlineQuality).withListeningRequest(ListeningRequest()))
     }
     override fun enqueue(songs: List<Song>, next: Boolean) {
-        controller?.let { enqueuePlayerSongs(it, songs.filter { song -> song.canPlay }.map { song -> song.item() }, next) }
+        val quality = onlineQuality
+        controller?.let { enqueuePlayerSongs(it, songs.filter { song -> song.canPlay }.map { song -> song.item(quality) }, next) }
     }
     override fun clearQueue() {
         runtime.sleepTimer.cancel()
@@ -243,7 +250,8 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
 
     override fun restoreQueue(songs: List<Song>, currentIndex: Int, positionMs: Long, shuffle: Boolean, repeatMode: Int) {
         controller?.let {
-            restorePlayerQueue(it, songs.map(Song::item), currentIndex, positionMs, shuffle, repeatMode)
+            val quality = onlineQuality
+            restorePlayerQueue(it, songs.map { song -> song.item(quality) }, currentIndex, positionMs, shuffle, repeatMode)
             update(it)
         }
     }
@@ -278,18 +286,23 @@ internal const val EXTRA_ORIGINAL_TITLE = "original_title"
 internal const val EXTRA_ORIGINAL_ARTIST = "original_artist"
 
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
-internal fun Song.item(): MediaItem = MediaItem.Builder().setMediaId(id).setUri(audioUrl)
-    .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
-        .setArtworkUri(Uri.parse(coverUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_ALBUM_ARTWORK_URI))
-        .setExtras(Bundle().apply {
-            putString(EXTRA_ORIGINAL_TITLE, title)
-            putString(EXTRA_ORIGINAL_ARTIST, artist)
-            putString("audio_url", audioUrl); putDouble("duration_seconds", durationSeconds); putString("language", language)
-            putString("song_relations_v1", JSONObject().putSongRelations(id, relations).toString())
-            cataloged?.let { putBoolean("cataloged", it) }
-            putAudioFields(this@item)
-        })
-        .build()).build()
+internal fun Song.item(quality: OnlineAudioQuality = OnlineAudioQuality.DEFAULT): MediaItem {
+    val cleanUrl = stripOnlineAudioQuality(audioUrl)
+    val playbackUrl = withOnlineAudioQuality(cleanUrl, this, quality)
+    return MediaItem.Builder().setMediaId(id).setUri(playbackUrl)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(title).setArtist(artist).setAlbumTitle(album)
+            .setArtworkUri(Uri.parse(coverUrl?.takeIf { it.isNotBlank() } ?: DEFAULT_ALBUM_ARTWORK_URI))
+            .setExtras(Bundle().apply {
+                putString(EXTRA_ORIGINAL_TITLE, title)
+                putString(EXTRA_ORIGINAL_ARTIST, artist)
+                // Queue persistence, checkpoints and history keep the clean base URL only.
+                putString("audio_url", cleanUrl); putDouble("duration_seconds", durationSeconds); putString("language", language)
+                putString("song_relations_v1", JSONObject().putSongRelations(id, relations).toString())
+                cataloged?.let { putBoolean("cataloged", it) }
+                putAudioFields(this@item)
+            })
+            .build()).build()
+}
 
 internal fun MediaItem.song(): Song {
     val links = try {

@@ -337,6 +337,11 @@
     <string name="ft_artist_merge_local">Local library</string>
     <string name="ft_artist_merge_link_with">Merge %1$s with %2$s?</string>
     <string name="ft_artist_merge_unlink_from">Separate %1$s from %2$s?</string>
+    <string name="ft_artist_group_title">Manage group artist</string>
+    <string name="ft_artist_group_cover">Member cover</string>
+    <string name="ft_artist_group_use_cover">Use as cover</string>
+    <string name="ft_artist_group_dissolve">Dissolve group</string>
+    <string name="ft_artist_group_dissolve_confirm">Dissolve this group? Its members stay as separate artists.</string>
     <string name="ft_catalog_edit_artist_name">Edit artist display name</string>
     <string name="ft_catalog_original_name">Original name: %1$s</string>
     <string name="ft_catalog_display_name_label">Display name</string>

@@ -333,6 +333,11 @@
     <string name="ft_artist_merge_local">ローカルライブラリ</string>
     <string name="ft_artist_merge_link_with">%1$s を %2$s と統合しますか？</string>
     <string name="ft_artist_merge_unlink_from">%1$s を %2$s から分離しますか？</string>
+    <string name="ft_artist_group_title">グループアーティストを管理</string>
+    <string name="ft_artist_group_cover">メンバーの画像</string>
+    <string name="ft_artist_group_use_cover">カバーに設定</string>
+    <string name="ft_artist_group_dissolve">グループを解散</string>
+    <string name="ft_artist_group_dissolve_confirm">このグループを解散しますか？メンバーは個別のアーティストとして残ります。</string>
     <string name="ft_catalog_edit_artist_name">アーティスト表示名を変更</string>
     <string name="ft_catalog_original_name">元の名前: %1$s</string>
     <string name="ft_catalog_display_name_label">表示名</string>

@@ -19,6 +19,7 @@ import com.arcinks.flaretune.data.SystemMediaFavoriteApi
 import com.arcinks.flaretune.data.SystemMediaFavoriteChanges
 import com.arcinks.flaretune.data.SystemMediaFavoriteResult
 import com.arcinks.flaretune.data.SystemMediaFavorites
+import com.arcinks.flaretune.model.OnlineAudioQuality
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
@@ -63,6 +64,7 @@ internal class SystemMediaControls(
     private val scope: CoroutineScope,
     private val changes: SystemMediaFavoriteChanges,
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val quality: () -> OnlineAudioQuality = { OnlineAudioQuality.DEFAULT },
     private val isCurrent: () -> Boolean,
 ) : MediaSession.Callback {
     private val orderCommand = SessionCommand(SYSTEM_MEDIA_CYCLE_ORDER, Bundle.EMPTY)
@@ -119,7 +121,7 @@ internal class SystemMediaControls(
         val songs = mediaItems.map { it.song() }
         if (songs.any { !it.canPlay }) return Futures.immediateFailedFuture(IllegalArgumentException("Missing media source"))
         return Futures.immediateFuture(songs.mapIndexed { index, song ->
-            song.item().withListeningRequest(mediaItems[index].listeningRequest())
+            song.item(quality()).withListeningRequest(mediaItems[index].listeningRequest())
         })
     }
 
@@ -152,7 +154,7 @@ internal class SystemMediaControls(
             if (!song.canPlay) {
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_BAD_VALUE))
             }
-            val played = playSingleAsNext(session.player, song.item().withListeningRequest(ListeningRequest()))
+            val played = playSingleAsNext(session.player, song.item(quality()).withListeningRequest(ListeningRequest()))
             return Futures.immediateFuture(
                 SessionResult(if (played) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE),
             )

@@ -333,6 +333,11 @@
     <string name="ft_artist_merge_local">本站曲庫</string>
     <string name="ft_artist_merge_link_with">將 %1$s 合併到 %2$s？</string>
     <string name="ft_artist_merge_unlink_from">將 %1$s 與 %2$s 分開？</string>
+    <string name="ft_artist_group_title">管理總歌手</string>
+    <string name="ft_artist_group_cover">成員頭像</string>
+    <string name="ft_artist_group_use_cover">設為頭像</string>
+    <string name="ft_artist_group_dissolve">解散總歌手</string>
+    <string name="ft_artist_group_dissolve_confirm">確定解散這個總歌手？成員會保留為獨立歌手。</string>
     <string name="ft_catalog_edit_artist_name">修改歌手顯示名稱</string>
     <string name="ft_catalog_original_name">原始名稱：%1$s</string>
     <string name="ft_catalog_display_name_label">顯示名稱</string>

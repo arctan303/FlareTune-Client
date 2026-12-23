@@ -26,7 +26,11 @@ data class PersonalLibrary(val revision: Long, val items: List<LibraryItem>) {
 
 internal fun Album.libraryRef() = LibraryItemRef(LibraryItemKind.ALBUM, id, source)
 
-internal fun Artist.libraryRef() = LibraryItemRef(LibraryItemKind.ARTIST, canonicalArtistId ?: id ?: name, canonicalSource ?: source)
+internal fun Artist.libraryRef(): LibraryItemRef {
+    val target = canonicalArtistId ?: id ?: name
+    val resolvedSource = if (isGroupArtistId(target)) null else canonicalSource ?: source
+    return LibraryItemRef(LibraryItemKind.ARTIST, target, resolvedSource)
+}
 data class PlaylistTarget(val playlistId: String, val expectedRevision: Long)
 data class PlaylistMutationResult(
     val playlist: PlaylistSummary,
@@ -78,18 +82,19 @@ data class Artist(
 internal fun Artist.canonicalDisplay(aliases: List<Artist> = emptyList()): Artist {
     val target = canonicalArtistId?.takeIf(::validOpaqueEntityId) ?: return this
     val resolvedSource = canonicalSource ?: aliases.firstOrNull { it.id == target }?.source
-    return copy(id = target, source = resolvedSource ?: source)
+    return copy(id = target, source = if (isGroupArtistId(target)) null else resolvedSource ?: source)
 }
 
 private val localArtistPhotoIdPattern = Regex("art_loc_[A-Za-z0-9_-]{1,120}")
-private val youtubeArtistIdPattern = Regex("art_youtube_UC[A-Za-z0-9_-]{1,126}")
+private val opaqueArtistIdPattern = Regex("art_[A-Za-z0-9_-]{1,252}")
 
 internal fun String.isLocalArtistPhotoId(): Boolean = localArtistPhotoIdPattern.matches(this)
-internal fun String.isYouTubeArtistId(): Boolean = youtubeArtistIdPattern.matches(this)
 
-internal fun Artist.localPhotoId(): String? = id?.takeIf {
-    (source == null || source == "local") && it.isLocalArtistPhotoId()
-}
+/** Any registered non-local, non-group artist ID (`art_<source>_...`). */
+internal fun String.isExternalArtistId(): Boolean =
+    opaqueArtistIdPattern.matches(this) && !startsWith("art_loc_") && !isGroupArtistId(this)
+
+internal fun Artist.localPhotoId(): String? = id?.takeIf { it.isLocalArtistPhotoId() }
 
 internal fun Artist.preferredArtistCover(): String? =
     photoUrl?.takeIf(String::isNotBlank) ?: coverUrl?.takeIf(String::isNotBlank) ?: thumbnailUrl?.takeIf(String::isNotBlank)
@@ -111,8 +116,14 @@ data class ArtistDetail(
     val albums: List<Album> = emptyList(),
     val nextCursor: String? = null,
     val artistAliases: List<Artist> = emptyList(),
+    val group: ArtistGroup? = null,
 )
-data class ArtistLinkIndex(val revision: Long, val links: Map<String, String>, val artists: List<Artist> = emptyList())
+data class ArtistLinkIndex(
+    val revision: Long,
+    val links: Map<String, String>,
+    val artists: List<Artist> = emptyList(),
+    val groups: Map<String, ArtistGroup> = emptyMap(),
+)
 data class SpotlightArtist(val artist: String, val songCount: Int, val songs: List<Song>, val photoUrl: String? = null, val coverUrl: String? = null)
 data class RankedSong(val song: Song, val playCount: Long, val lastPlayedAt: Long)
 data class PlayStatsWindow(val days: Int, val fromMs: Long, val toMs: Long)

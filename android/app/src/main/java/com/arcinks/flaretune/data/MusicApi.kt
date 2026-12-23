@@ -9,6 +9,12 @@ data class AccountSyncState(
     val historyRevision: Long? = null,
 )
 
+data class TrackAdmissionResult(
+    val trackIds: List<String> = emptyList(),
+    val admitted: List<String> = emptyList(),
+    val alreadyAdmitted: List<String> = emptyList(),
+)
+
 interface MusicApi {
     fun songs(query: String, offset: Int): SongPage
     fun songs(query: String, offset: Int, language: String): SongPage = songs(query, offset)
@@ -66,10 +72,22 @@ interface MusicApi {
     fun artist(name: String, offset: Int = 0): ArtistDetail = throw ApiFailure(Failure.REQUEST)
     fun artist(id: String, offset: Int, cursor: String?): ArtistDetail = artist(id, offset)
     fun artist(id: String, offset: Int, cursor: String?, visit: Boolean): ArtistDetail = artist(id, offset, cursor)
+    fun artist(id: String, offset: Int, cursor: String?, visit: Boolean, source: String?): ArtistDetail =
+        artist(id, offset, cursor, visit)
+    fun sources(): List<MusicSource> = emptyList()
+    fun admitTrack(trackId: String): TrackAdmissionResult = TrackAdmissionResult()
     fun artistLinks(query: String = ""): ArtistLinkIndex = throw ApiFailure(Failure.REQUEST)
     fun artistLinkMap(): ArtistLinkIndex = artistLinks()
     fun updateArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex =
         throw ApiFailure(Failure.REQUEST)
+    fun updateArtistGroup(
+        groupId: String,
+        expectedRevision: Long,
+        name: String? = null,
+        coverSourceArtistId: String? = null,
+        clearCover: Boolean = false,
+    ): ArtistGroupMutation = throw ApiFailure(Failure.REQUEST)
+    fun dissolveArtistGroup(groupId: String, expectedRevision: Long): Unit = throw ApiFailure(Failure.REQUEST)
     fun getCatalogArtist(artistId: String): CatalogArtistDetail = throw ApiFailure(Failure.REQUEST)
     fun updateCatalogArtistDisplayName(artistId: String, displayName: String, expectedUpdatedAt: String): CatalogArtistDetail =
         throw ApiFailure(Failure.REQUEST)

@@ -29,7 +29,9 @@ import com.arcinks.flaretune.MainActivity
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ActiveConnection
 import com.arcinks.flaretune.data.BluetoothLyricsMode
+import com.arcinks.flaretune.model.OnlineAudioQuality
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.isLocalSource
 import com.arcinks.flaretune.ui.PlaybackSnapshot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
@@ -134,6 +137,7 @@ class PlaybackService : MediaSessionService() {
                 mediaSession?.sendError(SessionError(SessionError.ERROR_IO, getString(R.string.ft_playback_track_skipped)))
             },
             refreshSource = playbackSources::refresh,
+            quality = { runtime.audioSettings.value.onlineQuality },
         ).also {
             this.recovery = it
             it.attach(engine)
@@ -201,17 +205,31 @@ class PlaybackService : MediaSessionService() {
                 acquireWakeLock = { timeoutMs -> timerWakeLock.acquire(timeoutMs) },
                 releaseWakeLock = { if (timerWakeLock.isHeld) timerWakeLock.release() })
         }
-        systemControls = SystemMediaControls(this, connection, persistenceScope, app.systemMediaFavorites) {
+        systemControls = SystemMediaControls(this, connection, persistenceScope, app.systemMediaFavorites, isCurrent = {
             runtime.connection?.network === connection.network
-        }
+        }, quality = { runtime.audioSettings.value.onlineQuality })
         val attribution = ListeningAttribution()
-        qualifiedListening = QualifiedListeningTracker { song ->
-            if (isCurrent() && player.currentMediaItem?.mediaId == song.id) {
-                val request = player.currentMediaItem?.listeningRequest()
-                runtime.history?.record(song)
-                runtime.playEvents?.record(song, attribution.qualified(request), request?.origin)
-            }
-        }
+        val admittedTracks = mutableSetOf<String>()
+        qualifiedListening = QualifiedListeningTracker(
+            onQualified = { song ->
+                if (isCurrent() && player.currentMediaItem?.mediaId == song.id) {
+                    val request = player.currentMediaItem?.listeningRequest()
+                    runtime.history?.record(song)
+                    runtime.playEvents?.record(song, attribution.qualified(request), request?.origin)
+                }
+            },
+            onAdmitted = { song ->
+                // Ten audible seconds admit an external track into the shared catalog. This is
+                // independent from the 30-second history rule and never blocks playback.
+                if (!song.isLocalSource() && isCurrent() && player.currentMediaItem?.mediaId == song.id &&
+                    admittedTracks.add(song.id)) {
+                    persistenceScope.launch {
+                        runCatching { withContext(Dispatchers.IO) { connection.api.admitTrack(song.id) } }
+                            .onFailure { admittedTracks.remove(song.id) }
+                    }
+                }
+            },
+        )
         val prewarmer = CoverArtworkPrewarmer(this, { runtime.imageLoader }, bitmapScope).also {
             coverPrewarmer = it
         }
@@ -318,7 +336,18 @@ class PlaybackService : MediaSessionService() {
                 refreshBluetoothLyricsMetadata(player)
             }
         }
-        persistenceScope.launch { runtime.audioSettings.collect(crossfade::adopt) }
+        persistenceScope.launch {
+            var appliedQuality: OnlineAudioQuality? = null
+            runtime.audioSettings.collect { settings ->
+                crossfade.adopt(settings)
+                val quality = settings.onlineQuality
+                if (appliedQuality != quality) {
+                    appliedQuality = quality
+                    // Only unplayed entries change; the current track and its seek stay untouched.
+                    player.delegateExoPlayer?.let { engine -> rewriteQueuedMediaItems(engine, quality) }
+                }
+            }
+        }
         persistenceScope.launch {
             runtime.uiBackgroundEvents.collect {
                 mediaSession?.player?.let { current -> saveQueue(current, immediate = true) }

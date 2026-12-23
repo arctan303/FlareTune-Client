@@ -230,10 +230,14 @@ fun ClientApp(
     systemSplashRemoved: Boolean = true,
     onSplashFirstFrameDrawn: (Boolean) -> Unit = {},
 ) {
+    val sourceNames = remember(state.musicSources) {
+        state.musicSources.associate { it.id to it.displayName }
+    }
     CompositionLocalProvider(
         LocalPlaybackPositionMs provides positionMsFlow,
         LocalSleepTimer provides sleepTimerFlow,
         LocalLyricState provides lyricStateFlow,
+        LocalMusicSourceNames provides sourceNames,
     ) {
         ClientAppContent(
             state = state,
