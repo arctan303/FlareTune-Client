@@ -575,4 +575,10 @@ object ClientIcons {
         moveTo(18.5f, 14.5f); lineTo(18.5f, 20.5f)
         moveTo(15.5f, 17.5f); lineTo(21.5f, 17.5f)
     }
+    val Hash = lines("Hash") {
+        moveTo(4f, 9f); lineTo(20f, 9f)
+        moveTo(4f, 15f); lineTo(20f, 15f)
+        moveTo(10f, 3f); lineTo(8f, 21f)
+        moveTo(16f, 3f); lineTo(14f, 21f)
+    }
 }

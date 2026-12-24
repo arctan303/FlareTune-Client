@@ -26,6 +26,7 @@ interface MusicApi {
     fun albums(offset: Int = 0): AlbumPage = throw ApiFailure(Failure.REQUEST)
     fun albums(offset: Int, language: String): AlbumPage = albums(offset)
     fun albums(offset: Int, language: String, cursor: String?): AlbumPage = albums(offset, language)
+    fun albums(offset: Int, language: String, cursor: String?, source: String?): AlbumPage = albums(offset, language, cursor)
     fun album(id: String): AlbumDetail = throw ApiFailure(Failure.REQUEST)
     fun playlists(): List<PlaylistSummary> = throw ApiFailure(Failure.REQUEST)
     fun playlist(id: String): PlaylistDetail = throw ApiFailure(Failure.REQUEST)
@@ -69,6 +70,8 @@ interface MusicApi {
 
     fun artists(query: String = "", offset: Int = 0, language: String = "all"): ArtistPage = throw ApiFailure(Failure.REQUEST)
     fun artists(query: String, offset: Int, language: String, cursor: String?): ArtistPage = artists(query, offset, language)
+    fun artists(query: String, offset: Int, language: String, cursor: String?, source: String?): ArtistPage =
+        artists(query, offset, language, cursor)
     fun artist(name: String, offset: Int = 0): ArtistDetail = throw ApiFailure(Failure.REQUEST)
     fun artist(id: String, offset: Int, cursor: String?): ArtistDetail = artist(id, offset)
     fun artist(id: String, offset: Int, cursor: String?, visit: Boolean): ArtistDetail = artist(id, offset, cursor)
@@ -101,6 +104,8 @@ interface MusicApi {
     fun browseAlbums(query: String = "", offset: Int = 0, language: String = "all", artist: String? = null): AlbumPage = throw ApiFailure(Failure.REQUEST)
     fun browseAlbums(query: String, offset: Int, language: String, artist: String?, cursor: String?): AlbumPage =
         browseAlbums(query, offset, language, artist)
+    fun browseAlbums(query: String, offset: Int, language: String, artist: String?, cursor: String?, source: String?): AlbumPage =
+        browseAlbums(query, offset, language, artist, cursor)
     fun artistPhotos(name: String): ArtistPhotos = throw ApiFailure(Failure.REQUEST)
     fun artistPhotosById(id: String): ArtistPhotos = throw ApiFailure(Failure.REQUEST)
     fun artistCoverById(id: String): String? = artist(id, 0, null).artist.coverUrl

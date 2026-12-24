@@ -86,7 +86,7 @@ internal fun AudioPlaybackSettingsRows(
         SettingsDropdownRow(
             icon = ClientIcons.Equalizer,
             title = stringResource(R.string.ft_audio_quality_title),
-            subtitle = stringResource(R.string.ft_audio_quality_description),
+            subtitle = null,
             selected = settings.onlineQuality,
             options = OnlineAudioQuality.entries.map { tier ->
                 SettingsDropdownOption(tier, stringResource(audioQualityLabel(tier)), "settings_quality_${tier.wire}")

@@ -95,6 +95,7 @@ internal fun copySongIdToClipboard(context: Context, song: Song): Boolean {
 
 private enum class SongActionPage(val title: Int) {
     INFORMATION(R.string.ft_song_action_information),
+    ARTISTS(R.string.ft_choose_artist),
     LYRICS(R.string.ft_song_action_lyric_tools),
 }
 
@@ -133,6 +134,7 @@ internal fun SongActionsSheet(
     onCopyId: (() -> Unit)? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
     onEditSongInfo: (() -> Unit)? = null,
+    onSelectArtist: ((Artist) -> Unit)? = null,
 ) {
     var showFavoriteGuidance by remember(song.id) { mutableStateOf(false) }
     var pendingAction by remember(song.id) { mutableStateOf<String?>(null) }
@@ -149,7 +151,11 @@ internal fun SongActionsSheet(
     fun navigateBack() {
         if (sheetBusy) return
         lyricError = null
-        if (confirmingRescrape) confirmingRescrape = false else page = null
+        when {
+            confirmingRescrape -> confirmingRescrape = false
+            page == SongActionPage.ARTISTS -> page = SongActionPage.INFORMATION
+            else -> page = null
+        }
     }
     fun executeLyricAction(operation: LyricManagementOperation) {
         val tools = lyricTools ?: return
@@ -235,24 +241,104 @@ internal fun SongActionsSheet(
         val context = LocalContext.current
         when (shownPage) {
             SongActionPage.INFORMATION -> {
-                if (artistAvailable) LibraryActionRow(R.string.ft_library_view_artist, ClientIcons.Artist, !busy && online, "song_action_artist", onArtist)
-                if (albumAvailable) LibraryActionRow(R.string.ft_library_view_album, ClientIcons.Disc, !busy && online, "song_action_album", onAlbum)
+                val songArtists = remember(song.artists, song.artist, song.artistId, song.source) {
+                    val structured = song.artists.filter { it.name.isNotBlank() }.map {
+                        Artist(id = it.id, name = it.name.trim(), source = it.source ?: song.source)
+                    }
+                    if (structured.isNotEmpty()) structured
+                    else if (song.artist.isNotBlank()) listOf(Artist(id = song.artistId, name = song.artist.trim(), source = song.source))
+                    else emptyList()
+                }
+                val artistTrailing = when {
+                    songArtists.size == 1 -> songArtists[0].name
+                    songArtists.size == 2 -> "${songArtists[0].name} / ${songArtists[1].name}"
+                    songArtists.size > 2 -> stringResource(R.string.ft_artists_count_summary, songArtists[0].name, songArtists.size)
+                    else -> song.artist
+                }
+                val infoSource = musicSourceName(song.source)
+                val infoDuration = if (song.durationSeconds > 0) {
+                    val total = song.durationSeconds.toLong()
+                    String.format(java.util.Locale.US, "%d:%02d", total / 60, total % 60)
+                } else ""
+                val infoSize = song.audioSizeBytes?.takeIf { it > 0 }?.let { bytes ->
+                    if (bytes >= 1024L * 1024L) {
+                        String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+                    } else {
+                        "${maxOf(1L, (bytes + 512L) / 1024L)} KB"
+                    }
+                }.orEmpty()
+                val infoAudio = listOf(infoDuration, infoSize).filter(String::isNotBlank).joinToString(" · ")
+                val infoGain = song.trackGainDb?.let { db ->
+                    val sign = if (db > 0) "+" else ""
+                    String.format(java.util.Locale.US, "%s%.1f dB", sign, db)
+                }.orEmpty()
+                if (artistAvailable) {
+                    LibraryActionRow(
+                        label = R.string.ft_song_info_artist_label,
+                        icon = ClientIcons.Artist,
+                        enabled = !busy && online,
+                        tag = "song_action_artist",
+                        onClick = {
+                            if (songArtists.size > 1) page = SongActionPage.ARTISTS
+                            else onArtist()
+                        },
+                        opensPage = true,
+                        trailingText = artistTrailing.takeIf(String::isNotBlank),
+                    )
+                }
+                if (albumAvailable) {
+                    LibraryActionRow(
+                        label = R.string.ft_album,
+                        icon = ClientIcons.Disc,
+                        enabled = !busy && online,
+                        tag = "song_action_album",
+                        onClick = onAlbum,
+                        opensPage = true,
+                        trailingText = song.album.takeIf(String::isNotBlank),
+                    )
+                }
+                if (infoSource.isNotBlank()) {
+                    SongInfoDetailRow(R.string.ft_song_info_source, ClientIcons.Globe, infoSource)
+                }
+                if (infoAudio.isNotBlank()) {
+                    SongInfoDetailRow(R.string.ft_song_info_audio, ClientIcons.Storage, infoAudio)
+                }
+                if (infoGain.isNotBlank()) {
+                    SongInfoDetailRowText("ReplayGain", ClientIcons.Equalizer, infoGain)
+                }
+                HorizontalDivider(color = FlareTokens.dividerColor())
                 LibraryActionRow(R.string.ft_library_copy_song_info, ClientIcons.Copy, !busy, "song_action_copy_info", {
                     if (onCopyInfo != null) onCopyInfo() else copySongInfoToClipboard(context, song)
                 })
                 if (SongIdSearch.reference(song.id) != null) {
-                    LibraryActionRow(R.string.ft_song_action_copy_id, ClientIcons.Copy, !busy, "song_action_copy_id", {
+                    LibraryActionRow(R.string.ft_song_action_copy_id, ClientIcons.Hash, !busy, "song_action_copy_id", {
                         if (onCopyId != null) onCopyId() else copySongIdToClipboard(context, song)
                     })
                 }
                 onEditSongInfo?.let {
-                    HorizontalDivider(color = FlareTokens.dividerColor())
                     LibraryActionRow(
                         R.string.ft_catalog_edit_song_info,
                         ClientIcons.Edit,
                         !busy && online,
                         "song_action_edit_info",
                         it,
+                    )
+                }
+                return@SongActionSheetFrame
+            }
+            SongActionPage.ARTISTS -> {
+                val songArtists = remember(song.artists, song.artist, song.artistId, song.source) {
+                    song.artists.filter { it.name.isNotBlank() }.map {
+                        Artist(id = it.id, name = it.name.trim(), source = it.source ?: song.source)
+                    }
+                }
+                songArtists.forEach { artist ->
+                    SongInfoSelectableRow(
+                        label = artist.name,
+                        icon = ClientIcons.Artist,
+                        enabled = !busy && online,
+                        tag = "artist_chooser_${artist.id ?: artist.name}",
+                        onClick = { onSelectArtist?.invoke(artist) ?: onArtist() },
                     )
                 }
                 return@SongActionSheetFrame
@@ -1692,9 +1778,72 @@ private fun LibraryActionRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 190.dp),
             )
         }
         if (opensPage) Icon(ClientIcons.ChevronRight, null, Modifier.size(18.dp), tint = if (trailingText != null) MaterialTheme.colorScheme.onSurfaceVariant else color)
+    }
+}
+
+@Composable
+private fun SongInfoDetailRow(label: Int, icon: ImageVector, value: String) =
+    SongInfoDetailRowText(stringResource(label), icon, value)
+
+@Composable
+private fun SongInfoDetailRowText(label: String, icon: ImageVector, value: String) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin).padding(vertical = FlareTokens.SpaceMd),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceBase),
+    ) {
+        Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+        Text(
+            value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 200.dp),
+        )
+    }
+}
+
+@Composable
+private fun SongInfoSelectableRow(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    val rowInteraction = remember { MutableInteractionSource() }
+    val color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .38f)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = FlareTokens.TouchTargetMin)
+            .flarePressScale(enabled = enabled, pressedScale = 0.98f, interactionSource = rowInteraction)
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .testTag(tag)
+            .padding(vertical = FlareTokens.SpaceMd),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceBase),
+    ) {
+        Icon(icon, null, Modifier.size(24.dp), tint = color)
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = color,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(ClientIcons.ChevronRight, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

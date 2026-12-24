@@ -460,8 +460,9 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         val data = envelopeData(request("/api/tracks?sort=recently_added&limit=16"))
         val tracks = parseTracks(data.optJSONArray("tracks") ?: invalidResponse())
         val cursor = nullableString(data, "nextCursor")
+        val warnings = parseSourceWarnings(data.optJSONArray("sourceWarnings"))
         return SongPage(tracks, tracks.size, cursor != null,
-            partialSources = (data.optJSONArray("sourceWarnings")?.length() ?: 0) > 0, nextCursor = cursor)
+            partialSources = warnings.isNotEmpty(), nextCursor = cursor, sourceWarnings = warnings)
     }
 
     override fun songs(query: String, offset: Int): SongPage = songs(query, offset, "all")
@@ -511,6 +512,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         val capped = data.opt("capped") as? Boolean ?: false
         val hasMore = serverHasMore && next <= 2000 && !capped
         val sourceWarnings = data.optJSONArray("sourceWarnings")
+        val parsedWarnings = parseSourceWarnings(sourceWarnings)
         val warningCount = sourceWarnings?.length() ?: 0
         val retryContinuation = searching && hasMore && (0 until warningCount).any { index ->
             val warning = sourceWarnings?.optJSONObject(index) ?: return@any false
@@ -526,6 +528,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             capped = capped || (serverHasMore && next > 2000),
             retryContinuation = retryContinuation,
             nextCursor = nextCursor,
+            sourceWarnings = parsedWarnings,
         )
     }
 
@@ -538,13 +541,17 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
 
     override fun albums(offset: Int, language: String): AlbumPage = albums(offset, language, null)
 
-    override fun albums(offset: Int, language: String, cursor: String?): AlbumPage {
+    override fun albums(offset: Int, language: String, cursor: String?): AlbumPage =
+        albums(offset, language, cursor, source = null)
+
+    override fun albums(offset: Int, language: String, cursor: String?, source: String?): AlbumPage {
         if (offset !in 0..2000) throw ApiFailure(Failure.REQUEST)
         val filter = languageFilter(language)
         val url = address.endpoint("/api/albums").newBuilder().addQueryParameter("limit", "20")
             .apply {
                 cursor?.let { addQueryParameter("cursor", it) }
                 filter?.let { addQueryParameter("language", it) }
+                source?.takeIf(String::isNotBlank)?.let { addQueryParameter("source", it) }
             }.build()
         val data = envelopeData(request(url))
         val rows = data.optJSONArray("albums") ?: invalidResponse()
@@ -552,7 +559,8 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         val next = offset + 20
         val nextCursor = nullableString(data, "nextCursor")
         val serverHasMore = nextCursor != null
-        return AlbumPage(albums, next, serverHasMore && next <= 2000, serverHasMore && next > 2000, nextCursor)
+        val warnings = parseSourceWarnings(data.optJSONArray("sourceWarnings"))
+        return AlbumPage(albums, next, serverHasMore && next <= 2000, serverHasMore && next > 2000, nextCursor, warnings)
     }
 
     override fun album(id: String): AlbumDetail {
@@ -865,7 +873,10 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
 
     override fun artists(query: String, offset: Int, language: String): ArtistPage = artists(query, offset, language, null)
 
-    override fun artists(query: String, offset: Int, language: String, cursor: String?): ArtistPage {
+    override fun artists(query: String, offset: Int, language: String, cursor: String?): ArtistPage =
+        artists(query, offset, language, cursor, source = null)
+
+    override fun artists(query: String, offset: Int, language: String, cursor: String?, source: String?): ArtistPage {
         checkOffset(offset)
         val filter = languageFilter(language)
         val searching = catalogName(query) != null
@@ -877,6 +888,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                 .apply {
                     cursor?.let { addQueryParameter("cursor", it) }
                     filter?.let { addQueryParameter("language", it) }
+                    source?.takeIf(String::isNotBlank)?.let { addQueryParameter("source", it) }
                 }
                 .build()
         } else {
@@ -885,6 +897,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                 .apply {
                     cursor?.let { addQueryParameter("cursor", it) }
                     filter?.let { addQueryParameter("language", it) }
+                    source?.takeIf(String::isNotBlank)?.let { addQueryParameter("source", it) }
                 }
                 .build()
         }
@@ -893,7 +906,8 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         val artists = (0 until rows.length()).map { parseArtist(rows.optJSONObject(it) ?: invalidResponse()) }
         val nextCursor = nullableString(data, "nextCursor")
         val more = nextCursor != null
-        return ArtistPage(artists, offset + 20, more && offset + 20 <= 2000, artists.size, more && offset + 20 > 2000, nextCursor)
+        val warnings = parseSourceWarnings(data.optJSONArray("sourceWarnings"))
+        return ArtistPage(artists, offset + 20, more && offset + 20 <= 2000, artists.size, more && offset + 20 > 2000, nextCursor, warnings)
     }
 
     override fun artist(name: String, offset: Int): ArtistDetail = artist(name, offset, null)
@@ -1283,7 +1297,10 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     override fun browseAlbums(query: String, offset: Int, language: String, artist: String?): AlbumPage =
         browseAlbums(query, offset, language, artist, null)
 
-    override fun browseAlbums(query: String, offset: Int, language: String, artist: String?, cursor: String?): AlbumPage {
+    override fun browseAlbums(query: String, offset: Int, language: String, artist: String?, cursor: String?): AlbumPage =
+        browseAlbums(query, offset, language, artist, cursor, source = null)
+
+    override fun browseAlbums(query: String, offset: Int, language: String, artist: String?, cursor: String?, source: String?): AlbumPage {
         checkOffset(offset)
         val filter = languageFilter(language)
         val cleanQuery = catalogName(query)
@@ -1296,6 +1313,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                 .apply {
                     cursor?.let { addQueryParameter("cursor", it) }
                     filter?.let { addQueryParameter("language", it) }
+                    source?.takeIf(String::isNotBlank)?.let { addQueryParameter("source", it) }
                 }
                 .build()
         } else {
@@ -1306,6 +1324,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                     cleanQuery?.let { addQueryParameter("q", it) }
                     filter?.let { addQueryParameter("language", it) }
                     cleanArtist?.let { addQueryParameter("artist", it) }
+                    source?.takeIf(String::isNotBlank)?.let { addQueryParameter("source", it) }
                 }.build()
         }
         val data = envelopeData(request(url))
@@ -1313,7 +1332,27 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         val albums = (0 until rows.length()).map { parseAlbum(rows.optJSONObject(it) ?: invalidResponse()) }
         val nextCursor = nullableString(data, "nextCursor")
         val more = nextCursor != null
-        return AlbumPage(albums, offset + 20, more && offset + 20 <= 2000, more && offset + 20 > 2000, nextCursor)
+        val warnings = parseSourceWarnings(data.optJSONArray("sourceWarnings"))
+        return AlbumPage(albums, offset + 20, more && offset + 20 <= 2000, more && offset + 20 > 2000, nextCursor, warnings)
+    }
+
+    private fun parseSourceWarnings(array: JSONArray?): List<SourceWarning> {
+        if (array == null || array.length() == 0) return emptyList()
+        return buildList {
+            for (index in 0 until array.length()) {
+                val obj = array.optJSONObject(index) ?: continue
+                val source = (obj.optString("source").takeIf(String::isNotBlank) ?: continue).trim()
+                if (source == "local") continue
+                add(
+                    SourceWarning(
+                        source = source,
+                        code = nullableString(obj, "code"),
+                        reason = nullableString(obj, "reason"),
+                        message = nullableString(obj, "message"),
+                    ),
+                )
+            }
+        }.distinctBy { it.source }
     }
 
     override fun artistPhotos(name: String): ArtistPhotos {

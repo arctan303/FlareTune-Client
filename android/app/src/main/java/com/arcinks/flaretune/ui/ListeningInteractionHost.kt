@@ -465,6 +465,13 @@ internal fun ListeningInteractionHost(
                     }
                 }
             },
+            onSelectArtist = { chosen ->
+                songActionsDismiss.dismiss {
+                    song = null
+                    onNavigateToContent()
+                    actions.openArtist(chosen)
+                }
+            },
             onAlbum = {
                 songActionsDismiss.dismiss {
                     song = null

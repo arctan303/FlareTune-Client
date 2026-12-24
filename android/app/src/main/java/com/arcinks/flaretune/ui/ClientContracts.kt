@@ -138,6 +138,9 @@ data class ClientUiState(
     val songLanguage: String = "all",
     val albumLanguage: String = "all",
     val discoverLanguage: String = "all",
+    val discoverSourceFilter: String = "",
+    val discoverSourceWarnings: List<SourceWarning> = emptyList(),
+    val searchSourceWarnings: List<SourceWarning> = emptyList(),
     val favoriteSongIds: Set<String> = emptySet(),
     val selectedPlaylistEntries: List<PlaylistSong> = emptyList(),
     val playlistShelf: PlaylistShelf? = null,
@@ -185,6 +188,7 @@ data class ClientUiState(
     val artistAliases: List<Artist> = emptyList(),
     val artistGroup: ArtistGroup? = null,
     val artistSourceFilter: String = "",
+    val searchSourceFilter: String = "",
     val artistLinks: Map<String, String> = emptyMap(),
     val artistAlbumsLoading: Boolean = false,
     val artistAlbumsLoadingMore: Boolean = false,
@@ -478,6 +482,7 @@ interface ClientActions {
     fun refreshPlayStats() {}
     fun searchAlbums(query: String) {}
     fun loadMoreSearchAlbums() {}
+    fun selectSearchSourceFilter(source: String) {}
     fun loadMoreArtistAlbums() {}
     fun selectSongSort(sort: String) {}
     fun refreshDiscovery() {}
@@ -530,6 +535,7 @@ interface ClientActions {
     fun selectSongLanguage(language: String) {}
     fun selectAlbumLanguage(language: String) {}
     fun selectDiscoverLanguage(language: String) {}
+    fun selectDiscoverSourceFilter(source: String) {}
 }
 
 internal val LocalPlaybackPositionMs = staticCompositionLocalOf<StateFlow<Long>?> { null }

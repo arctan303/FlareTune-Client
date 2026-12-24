@@ -67,6 +67,20 @@ data class Song(
     val canAdminEditCatalog: Boolean get() = id.startsWith("trk_loc_") || (cataloged == true && id.startsWith("trk_"))
 }
 
+data class SourceWarning(
+    val source: String,
+    val code: String? = null,
+    val reason: String? = null,
+    val message: String? = null,
+) {
+    val isTimeout: Boolean
+        get() = listOfNotNull(code, reason, message).any {
+            it.contains("timeout", ignoreCase = true) ||
+                it.contains("timed out", ignoreCase = true) ||
+                it.contains("超时")
+        }
+}
+
 data class SongPage(
     val songs: List<Song>,
     val nextOffset: Int,
@@ -75,6 +89,7 @@ data class SongPage(
     val capped: Boolean = false,
     val retryContinuation: Boolean = false,
     val nextCursor: String? = null,
+    val sourceWarnings: List<SourceWarning> = emptyList(),
 )
 data class Account(
     val id: String,
@@ -161,6 +176,7 @@ data class AlbumPage(
     val hasMore: Boolean,
     val capped: Boolean = false,
     val nextCursor: String? = null,
+    val sourceWarnings: List<SourceWarning> = emptyList(),
 )
 
 data class AlbumDetail(val album: Album, val songs: List<Song>)

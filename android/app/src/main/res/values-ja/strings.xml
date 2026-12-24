@@ -80,11 +80,11 @@
     <string name="ft_personal_library">マイプレイリスト</string>
     <string name="ft_all">すべて</string>
     <string name="ft_lang_zh">中国語</string>
-    <string name="ft_lang_en">洋楽</string>
+    <string name="ft_lang_en">英語</string>
     <string name="ft_lang_ja">日本語</string>
     <string name="ft_lang_ko">韓国語</string>
     <string name="ft_lang_instrumental">インスト</string>
-    <string name="ft_lang_other">その他</string>
+    <string name="ft_lang_other">その他の言語</string>
     <string name="ft_lang_count_label">%1$s（%2$d）</string>
     <string name="ft_music">音楽</string>
     <string name="ft_albums">アルバム</string>
@@ -373,4 +373,14 @@
     <string name="ft_catalog_pick_local_album">ローカルアルバムを選択</string>
     <string name="ft_catalog_create_local_artist">ローカルアーティスト「%1$s」を作成して選択</string>
     <string name="ft_catalog_create_local_album">ローカルアルバム「%1$s」を作成して選択</string>
+    <string name="ft_source_kugou">酷狗音楽</string>
+    <string name="ft_source_status_timeout">タイムアウト</string>
+    <string name="ft_source_status_unavailable">利用不可</string>
+    <string name="ft_retry_source">%1$s を再試行</string>
+    <string name="ft_retry_failed_sources">エラーのソースを再試行</string>
+    <string name="ft_song_info_artist_label">アーティスト</string>
+    <string name="ft_song_info_source">ソース</string>
+    <string name="ft_song_info_audio">オーディオ</string>
+    <string name="ft_choose_artist">アーティストを選択</string>
+    <string name="ft_artists_count_summary">%1$s ほか %2$d 組</string>
 </resources>

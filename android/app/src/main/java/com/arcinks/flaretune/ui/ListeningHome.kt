@@ -636,7 +636,21 @@ internal fun DiscoverScreen(
     val songNotice = state.notice.browseNotice()
     val artistNotice = state.artistsNotice.browseNotice()
     val albumNotice = state.albumsNotice.browseNotice()
-    val hasFailure = songNotice != null || artistNotice != null || albumNotice != null
+    val enabledSources = remember(state.musicSources) { state.musicSources.filter { it.status != "disabled" }.map { it.id } }
+    LaunchedEffect(state.musicSources.isEmpty()) {
+        if (state.musicSources.isEmpty()) actions.refreshMusicSources()
+    }
+    LaunchedEffect(enabledSources, state.discoverSourceFilter) {
+        if (enabledSources.size >= 2 && state.discoverSourceFilter.isNotEmpty() && state.discoverSourceFilter !in enabledSources) {
+            actions.selectDiscoverSourceFilter("")
+        }
+    }
+    val hasDiscoverContent = state.artists.isNotEmpty() || state.albums.isNotEmpty() || state.songs.isNotEmpty()
+    val suppressPartialBanner = state.discoverSourceFilter.isEmpty() && hasDiscoverContent
+    val visibleSongNotice = songNotice.takeUnless { suppressPartialBanner && it == ClientNotice.SOME_SOURCES_UNAVAILABLE }
+    val visibleArtistNotice = artistNotice.takeUnless { suppressPartialBanner && it == ClientNotice.SOME_SOURCES_UNAVAILABLE }
+    val visibleAlbumNotice = albumNotice.takeUnless { suppressPartialBanner && it == ClientNotice.SOME_SOURCES_UNAVAILABLE }
+    val hasFailure = visibleSongNotice != null || visibleArtistNotice != null || visibleAlbumNotice != null
     LaunchedEffect(scrollToTopNonce) {
         if (scrollToTopNonce > 0) {
             if (listState.firstVisibleItemIndex > 4) {
@@ -664,15 +678,27 @@ internal fun DiscoverScreen(
                         contentPadding = PaddingValues(horizontal = 2.dp),
                         primaryHighlight = false,
                     )
+                    if (enabledSources.size >= 2) {
+                        SourceFilterMenuButton(
+                            sourceIds = enabledSources,
+                            selectedSource = state.discoverSourceFilter,
+                            onSelect = actions::selectDiscoverSourceFilter,
+                            warnings = state.discoverSourceWarnings,
+                            onRetry = actions::refresh,
+                            testTag = "discover_source_filter",
+                            compact = true,
+                            modifier = Modifier.padding(start = 6.dp),
+                        )
+                    }
                 }
             }
-            songNotice?.let { notice ->
+            visibleSongNotice?.let { notice ->
                 item(key = "discover-song-notice") { InlineNotice(notice, actions::refresh) }
             }
-            artistNotice?.let { notice ->
+            visibleArtistNotice?.let { notice ->
                 item(key = "discover-artist-notice") { InlineNotice(notice, actions::refresh) }
             }
-            albumNotice?.let { notice ->
+            visibleAlbumNotice?.let { notice ->
                 item(key = "discover-album-notice") { InlineNotice(notice, actions::refresh) }
             }
             if (state.artists.isNotEmpty() || state.artistsLoading) {

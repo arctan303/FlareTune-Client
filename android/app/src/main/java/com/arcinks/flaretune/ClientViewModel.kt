@@ -152,6 +152,14 @@ class ClientViewModel(
     private var songsNextCursor: String? = null
     private var retrySongContinuation = false
     private var songSourceGap = false
+    private var searchSongWarnings: List<SourceWarning> = emptyList()
+    private var searchArtistWarnings: List<SourceWarning> = emptyList()
+    private var searchAlbumWarnings: List<SourceWarning> = emptyList()
+    private var discoverSongWarnings: List<SourceWarning> = emptyList()
+    private var discoverArtistWarnings: List<SourceWarning> = emptyList()
+    private var discoverAlbumWarnings: List<SourceWarning> = emptyList()
+    private fun mergeSourceWarnings(vararg lists: List<SourceWarning>): List<SourceWarning> =
+        lists.flatMap { it }.distinctBy { it.source }
     private val songPages = BrowsePages(Song::id)
     private val albumPages = BrowsePages(Album::id)
     private val albumSearchPages = BrowsePages(Album::id)
@@ -373,6 +381,7 @@ class ClientViewModel(
         mutable.value = mutable.value.copy(
             syncedQueueSourceLabel = null,
             musicSources = emptyList(),
+            searchSourceFilter = "",
         )
         personalLibraryRequest++
         personalLibraryJob?.cancel()
@@ -2226,9 +2235,12 @@ class ClientViewModel(
             songsNextCursor = null
             songSourceGap = false
             mutable.value = mutable.value.copy(query = normalized, songs = emptyList(), hasMore = false, loadingMore = false,
-                searchPlaylists = emptyList(), notice = null, loading = false,
+                searchPlaylists = emptyList(), notice = null, loading = false, searchSourceWarnings = emptyList(),
                 artistsLoading = false, artistsLoadingMore = false, artistsHasMore = false, artistsNotice = null,
                 albumSearchLoading = false, albumSearchLoadingMore = false, albumSearchHasMore = false, albumSearchNotice = null)
+            searchSongWarnings = emptyList()
+            searchArtistWarnings = emptyList()
+            searchAlbumWarnings = emptyList()
             if (exact) {
                 mutable.value = mutable.value.copy(
                     artistQuery = "", artists = emptyList(), albumSearchQuery = "", searchAlbums = emptyList(),
@@ -2244,9 +2256,44 @@ class ClientViewModel(
             return
         }
         load(true)
+        if (mutable.value.musicSources.isEmpty()) loadMusicSources()
         if (!exact) {
             refreshArtists(normalized)
             searchAlbums(normalized)
+        }
+    }
+
+    override fun selectSearchSourceFilter(source: String) {
+        val normalized = source.trim()
+        if (mutable.value.searchSourceFilter == normalized) return
+        mutable.value = mutable.value.copy(searchSourceFilter = normalized)
+        val q = mutable.value.query
+        if (mutable.value.destination == MainDestination.SEARCH && q.isNotBlank()) {
+            val exact = SongIdSearch.isExact(q)
+            browseDetailJob?.cancel()
+            requestRevision++; requestJob?.cancel()
+            artistsRevision++; artistsJob?.cancel()
+            albumSearchRevision++; albumSearchJob?.cancel()
+            offset = 0
+            songsNextCursor = null
+            songSourceGap = false
+            artistsOffset = 0
+            artistsCursor = null
+            albumSearchOffset = 0
+            albumSearchCursor = null
+            searchSongWarnings = emptyList()
+            searchArtistWarnings = emptyList()
+            searchAlbumWarnings = emptyList()
+            mutable.value = mutable.value.copy(
+                songs = emptyList(), hasMore = false, loadingMore = false, notice = null, searchSourceWarnings = emptyList(),
+                artists = emptyList(), artistsHasMore = false, artistsLoadingMore = false, artistsNotice = null,
+                searchAlbums = emptyList(), albumSearchHasMore = false, albumSearchLoadingMore = false, albumSearchNotice = null,
+            )
+            load(true)
+            if (!exact) {
+                refreshArtists(q)
+                searchAlbums(q)
+            }
         }
     }
 
@@ -2910,43 +2957,58 @@ class ClientViewModel(
     private fun prepareSongCatalog(loadIfStale: Boolean) {
         val ui = mutable.value
         if (ui.query.isNotBlank() || ui.tab != LibraryTab.CATALOG || requestJob?.isActive == true) return
+        val sourceFilter = ui.discoverSourceFilter
         val key = songCatalogSlice(ui.songLanguage, ui.songSort)
-        val saved = browsing.catalogSlices[key]
-        if (saved != null) {
-            offset = saved.nextOffset
-            songsNextCursor = saved.nextCursor
-            mutable.value = ui.copy(songs = ui.songs.ifEmpty { browsing.songsByLanguage[ui.songLanguage].orEmpty() },
-                hasMore = songsNextCursor != null)
+        if (sourceFilter.isEmpty()) {
+            val saved = browsing.catalogSlices[key]
+            if (saved != null) {
+                offset = saved.nextOffset
+                songsNextCursor = saved.nextCursor
+                mutable.value = ui.copy(songs = ui.songs.ifEmpty { browsing.songsByLanguage[ui.songLanguage].orEmpty() },
+                    hasMore = songsNextCursor != null)
+            }
+            if (loadIfStale && startCatalogSlice(key)) load(true)
+        } else if (loadIfStale) {
+            load(true)
         }
-        if (loadIfStale && startCatalogSlice(key)) load(true)
     }
 
     private fun prepareAlbumCatalog(loadIfStale: Boolean = true) {
         if (albumJob?.isActive == true) return
         val ui = mutable.value
+        val sourceFilter = ui.discoverSourceFilter
         val key = "album:${ui.albumLanguage}"
-        val saved = browsing.catalogSlices[key]
-        if (saved != null) {
-            albumOffset = saved.nextOffset
-            albumCursor = saved.nextCursor
-            mutable.value = ui.copy(albums = ui.albums.ifEmpty { browsing.albumsByLanguage[ui.albumLanguage].orEmpty() },
-                albumsHasMore = albumCursor != null)
+        if (sourceFilter.isEmpty()) {
+            val saved = browsing.catalogSlices[key]
+            if (saved != null) {
+                albumOffset = saved.nextOffset
+                albumCursor = saved.nextCursor
+                mutable.value = ui.copy(albums = ui.albums.ifEmpty { browsing.albumsByLanguage[ui.albumLanguage].orEmpty() },
+                    albumsHasMore = albumCursor != null)
+            }
+            if (loadIfStale && startCatalogSlice(key)) loadAlbums(true)
+        } else if (loadIfStale) {
+            loadAlbums(true)
         }
-        if (loadIfStale && startCatalogSlice(key)) loadAlbums(true)
     }
 
     private fun prepareArtistCatalog(loadIfStale: Boolean = true) {
         if (artistsJob?.isActive == true) return
         val ui = mutable.value
+        val sourceFilter = ui.discoverSourceFilter
         val key = "artist:${ui.discoverLanguage}"
-        val saved = browsing.catalogSlices[key]
-        if (saved != null) {
-            artistsOffset = saved.nextOffset
-            artistsCursor = saved.nextCursor
-            mutable.value = ui.copy(artists = ui.artists.ifEmpty { browsing.artistsByLanguage[ui.discoverLanguage].orEmpty() },
-                artistsHasMore = artistsCursor != null)
+        if (sourceFilter.isEmpty()) {
+            val saved = browsing.catalogSlices[key]
+            if (saved != null) {
+                artistsOffset = saved.nextOffset
+                artistsCursor = saved.nextCursor
+                mutable.value = ui.copy(artists = ui.artists.ifEmpty { browsing.artistsByLanguage[ui.discoverLanguage].orEmpty() },
+                    artistsHasMore = artistsCursor != null)
+            }
+            if (loadIfStale && startCatalogSlice(key)) loadArtists(true)
+        } else if (loadIfStale) {
+            loadArtists(true)
         }
-        if (loadIfStale && startCatalogSlice(key)) loadArtists(true)
     }
 
     private fun songCatalogSlice(language: String, sort: String) = "song:$language:$sort"
@@ -2962,10 +3024,14 @@ class ClientViewModel(
         requestRevision++; requestJob?.cancel(); offset = 0; songsNextCursor = null
         albumRevision++; albumJob?.cancel(); albumOffset = 0
         artistsRevision++; artistsJob?.cancel(); artistsOffset = 0
+        discoverSongWarnings = emptyList()
+        discoverArtistWarnings = emptyList()
+        discoverAlbumWarnings = emptyList()
         mutable.value = mutable.value.copy(
             discoverLanguage = language,
             songLanguage = language,
             albumLanguage = language,
+            discoverSourceWarnings = emptyList(),
             songs = emptyList(), hasMore = false, loading = false, loadingMore = false, notice = null,
             albums = emptyList(), albumsHasMore = false, albumsLoading = false, albumsLoadingMore = false, albumsNotice = null,
             artists = emptyList(), artistsHasMore = false, artistsLoading = false, artistsLoadingMore = false, artistsNotice = null,
@@ -2977,6 +3043,30 @@ class ClientViewModel(
         prepareAlbumCatalog()
         prepareArtistCatalog()
         checkAccountSync()
+    }
+
+    override fun selectDiscoverSourceFilter(source: String) {
+        val normalized = source.trim()
+        if (mutable.value.discoverSourceFilter == normalized) return
+        requestRevision++; requestJob?.cancel(); offset = 0; songsNextCursor = null; songSourceGap = false
+        albumRevision++; albumJob?.cancel(); albumOffset = 0; albumCursor = null
+        artistsRevision++; artistsJob?.cancel(); artistsOffset = 0; artistsCursor = null
+        discoverSongWarnings = emptyList()
+        discoverArtistWarnings = emptyList()
+        discoverAlbumWarnings = emptyList()
+        mutable.value = mutable.value.copy(
+            discoverSourceFilter = normalized,
+            discoverSourceWarnings = emptyList(),
+            songs = emptyList(), hasMore = false, loading = false, loadingMore = false, notice = null,
+            albums = emptyList(), albumsHasMore = false, albumsLoading = false, albumsLoadingMore = false, albumsNotice = null,
+            artists = emptyList(), artistsHasMore = false, artistsLoading = false, artistsLoadingMore = false, artistsNotice = null,
+        )
+        requestJob = null
+        albumJob = null
+        artistsJob = null
+        load(true)
+        loadAlbums(true)
+        loadArtists(true)
     }
 
     override fun selectSongLanguage(language: String) {
@@ -3016,22 +3106,25 @@ class ClientViewModel(
         val requestedOffset = if (reset) 0 else albumOffset
         val cursor = albumCursor.takeUnless { reset }
         val language = mutable.value.albumLanguage
+        val sourceFilter = mutable.value.discoverSourceFilter.takeIf(String::isNotBlank)
         val key = "album:$language"
         val catalogRevision = if (reset) browsing.observedSync?.catalogRevision else browsing.catalogSlices[key]?.revision
         albumJob?.cancel()
         mutable.value = mutable.value.copy(albumsLoading = reset, albumsLoadingMore = !reset, albumsNotice = null)
         albumJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val page = withContext(ioDispatcher) { connection.api.albums(requestedOffset, language, cursor) }
+                val page = withContext(ioDispatcher) { connection.api.albums(requestedOffset, language, cursor, sourceFilter) }
                 if (!valid(ticket, connection) || revision != albumRevision) return@launchRefreshWork
                 albumOffset = page.nextOffset
                 albumCursor = page.nextCursor
+                discoverAlbumWarnings = page.sourceWarnings
                 val albums = albumPages.merge(mutable.value.albums, page.albums, reset, preserveCached = false)
                 mutable.value = mutable.value.copy(
                     albums = albums,
                     albumsLoading = false, albumsLoadingMore = false, albumsHasMore = page.hasMore,
+                    discoverSourceWarnings = mergeSourceWarnings(discoverSongWarnings, discoverArtistWarnings, discoverAlbumWarnings),
                     albumsNotice = if (page.capped) ClientNotice.PAGE_LIMIT else null)
-                cacheBrowsing(connection) { saved ->
+                if (sourceFilter == null) cacheBrowsing(connection) { saved ->
                     val retained = saved.albumsByLanguage[language].orEmpty().takeIf { page.hasMore || page.capped }.orEmpty()
                     saved.copy(albumsByLanguage = saved.albumsByLanguage + (language to (albums + retained).distinctBy { it.id }),
                         catalogSlices = saved.catalogSlices + (key to CatalogSlice(catalogRevision, page.nextCursor, page.nextOffset)))
@@ -3156,6 +3249,12 @@ class ClientViewModel(
         retrySongContinuation = false
         mutable.value = snapshot.copy(loading = reset, loadingMore = !reset,
             notice = ClientNotice.SOME_SOURCES_UNAVAILABLE.takeIf { songSourceGap })
+        val activeSource = if (snapshot.destination == MainDestination.SEARCH) {
+            snapshot.searchSourceFilter.takeIf(String::isNotBlank)
+        } else {
+            snapshot.discoverSourceFilter.takeIf(String::isNotBlank)
+        }
+        val isSearchRequest = snapshot.destination == MainDestination.SEARCH && query.isNotBlank()
         requestJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
                 val page = withContext(ioDispatcher) {
@@ -3176,21 +3275,33 @@ class ClientViewModel(
                         }
                         SongPage(songs, 0, false)
                     } else if (requestedCursor != null) {
-                        connection.api.songs(query, requestedOffset, language, snapshot.songSort, cursor = requestedCursor)
+                        connection.api.songs(query, requestedOffset, language, snapshot.songSort, cursor = requestedCursor, source = activeSource)
                     } else {
-                        connection.api.songs(query, requestedOffset, language, snapshot.songSort)
+                        connection.api.songs(query, requestedOffset, language, snapshot.songSort, cursor = null, source = activeSource)
                     }
                 }
                 if (!valid(ticket, connection) || revision != requestRevision) return@launchRefreshWork
+                if (isSearchRequest) {
+                    searchSongWarnings = page.sourceWarnings
+                } else if (query.isBlank() && tab == LibraryTab.CATALOG) {
+                    discoverSongWarnings = page.sourceWarnings
+                }
                 // A short continuation can finish on the next page. An unavailable source can
                 // leave a hole behind the shared offset, which only a fresh search can fill.
                 val newSourceGap = query.isNotBlank() && page.partialSources && !page.retryContinuation
                 if (page.partialSources) {
-                    if (reset && query.isBlank() && tab == LibraryTab.CATALOG) attemptedCatalogSlices[key] = accountSyncEpoch
+                    if (reset && query.isBlank() && tab == LibraryTab.CATALOG && activeSource == null) {
+                        attemptedCatalogSlices[key] = accountSyncEpoch
+                    }
                     LibraryRefresh.fail()
                     if (reset && LibraryRefresh.run.get() != null && mutable.value.songs.isNotEmpty()) {
                         songSourceGap = songSourceGap || newSourceGap
-                        mutable.value = mutable.value.copy(loading = false, notice = ClientNotice.SOME_SOURCES_UNAVAILABLE)
+                        mutable.value = mutable.value.copy(
+                            loading = false,
+                            notice = ClientNotice.SOME_SOURCES_UNAVAILABLE,
+                            searchSourceWarnings = if (isSearchRequest) mergeSourceWarnings(searchSongWarnings, searchArtistWarnings, searchAlbumWarnings) else mutable.value.searchSourceWarnings,
+                            discoverSourceWarnings = if (!isSearchRequest && query.isBlank()) mergeSourceWarnings(discoverSongWarnings, discoverArtistWarnings, discoverAlbumWarnings) else mutable.value.discoverSourceWarnings,
+                        )
                         return@launchRefreshWork
                     }
                 }
@@ -3203,10 +3314,12 @@ class ClientViewModel(
                 mutable.value = mutable.value.copy(
                     songs = songs,
                     loading = false, loadingMore = false, hasMore = page.hasMore,
+                    searchSourceWarnings = if (isSearchRequest) mergeSourceWarnings(searchSongWarnings, searchArtistWarnings, searchAlbumWarnings) else mutable.value.searchSourceWarnings,
+                    discoverSourceWarnings = if (!isSearchRequest && query.isBlank()) mergeSourceWarnings(discoverSongWarnings, discoverArtistWarnings, discoverAlbumWarnings) else mutable.value.discoverSourceWarnings,
                     notice = when { page.partialSources || songSourceGap -> ClientNotice.SOME_SOURCES_UNAVAILABLE
                         page.capped -> ClientNotice.PAGE_LIMIT
                         else -> null })
-                if (tab == LibraryTab.CATALOG && query.isBlank()) cacheBrowsing(connection) { saved ->
+                if (tab == LibraryTab.CATALOG && query.isBlank() && activeSource == null) cacheBrowsing(connection) { saved ->
                     val retained = saved.songsByLanguage[language].orEmpty().takeIf { incomplete }.orEmpty()
                     val slices = saved.catalogSlices.filterKeys { it == key || !it.startsWith("song:$language:") }
                     saved.copy(songsByLanguage = saved.songsByLanguage + (language to (songs + retained).distinctBy { it.id }),
@@ -4248,15 +4361,21 @@ class ClientViewModel(
         val cursor = albumSearchCursor.takeUnless { reset }
         albumSearchJob?.cancel()
         mutable.value = mutable.value.copy(albumSearchLoading = reset, albumSearchLoadingMore = !reset, albumSearchNotice = null)
+        val searchSource = if (mutable.value.destination == MainDestination.SEARCH && query.isNotBlank()) {
+            mutable.value.searchSourceFilter.takeIf(String::isNotBlank)
+        } else null
         albumSearchJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val page = withContext(ioDispatcher) { connection.api.browseAlbums(query, nextOffset, "all", null, cursor) }
+                val page = withContext(ioDispatcher) { connection.api.browseAlbums(query, nextOffset, "all", null, cursor, searchSource) }
                 if (!valid(ticket, connection) || revision != albumSearchRevision) return@launchRefreshWork
                 albumSearchOffset = page.nextOffset
                 albumSearchCursor = page.nextCursor
                 val albums = albumSearchPages.merge(mutable.value.searchAlbums, page.albums, reset, preserveCached = false)
+                val isSearchAlbum = query.isNotBlank()
+                if (isSearchAlbum) searchAlbumWarnings = page.sourceWarnings
                 mutable.value = mutable.value.copy(searchAlbums = albums,
                     albumSearchLoading = false, albumSearchLoadingMore = false, albumSearchHasMore = page.hasMore,
+                    searchSourceWarnings = if (isSearchAlbum) mergeSourceWarnings(searchSongWarnings, searchArtistWarnings, searchAlbumWarnings) else mutable.value.searchSourceWarnings,
                     albumSearchNotice = if (page.capped) ClientNotice.PAGE_LIMIT else null)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -4296,19 +4415,29 @@ class ClientViewModel(
         val cursor = artistsCursor.takeUnless { reset }
         artistsJob?.cancel()
         mutable.value = mutable.value.copy(artistsLoading = reset, artistsLoadingMore = !reset, artistsNotice = null)
+        val isSearchArtist = mutable.value.destination == MainDestination.SEARCH && query.isNotBlank()
+        val activeSource = if (isSearchArtist) {
+            mutable.value.searchSourceFilter.takeIf(String::isNotBlank)
+        } else {
+            mutable.value.discoverSourceFilter.takeIf(String::isNotBlank)
+        }
         artistsJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val page = withContext(ioDispatcher) { connection.api.artists(query, nextOffset, language, cursor) }
+                val page = withContext(ioDispatcher) { connection.api.artists(query, nextOffset, language, cursor, activeSource) }
                 if (!valid(ticket, connection) || revision != artistsRevision) return@launchRefreshWork
                 artistsOffset = page.nextOffset
                 artistsCursor = page.nextCursor
+                if (isSearchArtist) searchArtistWarnings = page.sourceWarnings
+                else if (query.isBlank()) discoverArtistWarnings = page.sourceWarnings
                 val pageArtists = page.artists.map { it.canonicalDisplay() }
                 val artists = artistPages.merge(mutable.value.artists, pageArtists, reset, preserveCached = false)
                     .distinctBy { it.canonicalArtistId ?: it.id ?: it.libraryRef().key }
                 mutable.value = mutable.value.copy(artists = artists,
                     artistsLoading = false, artistsLoadingMore = false, artistsHasMore = page.hasMore,
+                    searchSourceWarnings = if (isSearchArtist) mergeSourceWarnings(searchSongWarnings, searchArtistWarnings, searchAlbumWarnings) else mutable.value.searchSourceWarnings,
+                    discoverSourceWarnings = if (!isSearchArtist && query.isBlank()) mergeSourceWarnings(discoverSongWarnings, discoverArtistWarnings, discoverAlbumWarnings) else mutable.value.discoverSourceWarnings,
                     artistsNotice = if (page.capped) ClientNotice.PAGE_LIMIT else null)
-                if (query.isBlank()) cacheBrowsing(connection) { saved ->
+                if (query.isBlank() && activeSource == null) cacheBrowsing(connection) { saved ->
                     val retained = saved.artistsByLanguage[language].orEmpty().takeIf { page.hasMore || page.capped }.orEmpty()
                     saved.copy(artistsByLanguage = saved.artistsByLanguage + (language to (artists + retained).distinctBy { it.libraryRef().key }),
                         catalogSlices = saved.catalogSlices + (key to CatalogSlice(catalogRevision, page.nextCursor, page.nextOffset)))
@@ -4650,6 +4779,12 @@ class ClientViewModel(
                 mutable.value = mutable.value.copy(selectedArtist = artist, artistSourceFilter = sourceFilter)
             }
             var recordedVisit = false
+            var prepared = false
+            if (!same && browsing.artistDetails[key] == null && online(connection)) {
+                prepare()
+                mutable.value = mutable.value.copy(artistLoading = true)
+                prepared = true
+            }
             val job = openBrowsingDetail(connection, browsing.artistDetails[key].takeUnless { same }, same, explicit = true,
                 fetch = {
                     connection.api.artist(artistId, 0, null, visit = artistId == visitId,
@@ -4659,7 +4794,7 @@ class ClientViewModel(
                 },
                 show = { detail, cached ->
                     if (reopenRevision != null && reopenRevision != artistRevision) return@openBrowsingDetail
-                    if (!recordedVisit) prepare()
+                    if (!prepared && !recordedVisit) { prepare(); prepared = true }
                     applyArtistPage(detail, reset = true, cached = cached)
                     if (!recordedVisit && searchOrigin) rememberSearchEntity(SearchEntity.fromArtist(detail.artist.name, detail.artist.canonicalArtistId ?: detail.artist.id), allowed = true)
                     recordedVisit = true
@@ -4671,7 +4806,7 @@ class ClientViewModel(
                 },
                 fail = { warning ->
                     if (reopenRevision != null && reopenRevision != artistRevision) return@openBrowsingDetail
-                    if (warning != null && !recordedVisit) prepare()
+                    if (warning != null && !prepared && !recordedVisit) { prepare(); prepared = true }
                     mutable.value = mutable.value.copy(artistLoading = false, artistNotice = warning)
                 },
             )

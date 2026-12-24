@@ -106,6 +106,7 @@ data class ArtistPage(
     val total: Int = 0,
     val capped: Boolean = false,
     val nextCursor: String? = null,
+    val sourceWarnings: List<SourceWarning> = emptyList(),
 )
 data class ArtistDetail(
     val artist: Artist,
