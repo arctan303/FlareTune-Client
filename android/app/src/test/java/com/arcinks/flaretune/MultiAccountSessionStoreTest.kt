@@ -115,7 +115,7 @@ class MultiAccountSessionStoreTest {
             assertEquals("other.example", request.url.host)
             calls += request.url.encodedPath
             val body = when (request.url.encodedPath) {
-                "/api/instance/status" -> """{"ok":true,"data":{"state":"ready"}}"""
+                "/api/instance/status" -> """{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""
                 "/api/auth/session" -> """{"ok":true,"data":{"authenticated":true,"csrfToken":"fixture","user":{"accountId":"one","username":"user-one","displayName":"Listener one"}}}"""
                 else -> error("Unexpected request path")
             }

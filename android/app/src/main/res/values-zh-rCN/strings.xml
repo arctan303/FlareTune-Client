@@ -52,6 +52,9 @@
     <string name="ft_playback_error">播放暂时中断，请重试这首歌曲。</string>
     <string name="ft_notice_invalid_url">请输入 FlareTune 实例的 HTTPS 根地址。</string>
     <string name="ft_notice_not_ready">实例尚未就绪，请先在网页完成初始化或维护，再重试。</string>
+    <string name="ft_notice_server_upgrade_required">服务端正在升级或需要完成数据库升级，请由管理员完成升级后再连接。</string>
+    <string name="ft_notice_server_incompatible">服务端版本不兼容。当前客户端 v1.1.0 需搭配 FlareTune 服务端 v1.1.x 使用，请先将服务端升级至 v1.1.x。</string>
+    <string name="ft_notice_client_update_required">当前服务端需要更新版本的 FlareTune 客户端，请升级应用后再连接。</string>
     <string name="ft_notice_network">暂时无法连接实例，请检查网络后重试。</string>
     <string name="ft_notice_invalid_login">用户名或密码不正确。</string>
     <string name="ft_notice_session_expired">登录状态已失效，请重新登录。</string>

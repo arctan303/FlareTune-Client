@@ -22,6 +22,8 @@ data class InstanceProbeResult(
     val origin: String,
     val googleEnabled: Boolean = false,
     val googleNativeEnabled: Boolean = false,
+    val serverVersion: String? = null,
+    val minClientVersion: String? = null,
 )
 
 interface Connections {
@@ -222,6 +224,8 @@ class ConnectionManager(
                     origin = normalized.origin,
                     googleEnabled = status.googleEnabled,
                     googleNativeEnabled = status.googleNativeEnabled,
+                    serverVersion = status.serverVersion,
+                    minClientVersion = status.minClientVersion,
                 )
             } finally {
                 network.retire()

@@ -112,7 +112,7 @@ class AndroidNetworkRecoveryTest {
 
         // After deadline expires: next attempt succeeds
         clock.addAndGet(4_000L)
-        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""))
         api.checkReady()
         assertEquals(2, server.requestCount)
 
@@ -130,7 +130,7 @@ class AndroidNetworkRecoveryTest {
 
         // Advance past quota deadline -> retry succeeds
         clock.addAndGet(4_000L)
-        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""))
         api.checkReady()
         assertEquals(4, server.requestCount)
     }
@@ -499,7 +499,7 @@ class AndroidNetworkRecoveryTest {
     fun net03_untrustedNonJson401PreservesCredentialsAndDoesNotInferDeletion() = runBlocking {
         val store = MemorySessions()
         val manager = ConnectionManager(store, base)
-        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""))
         server.enqueue(
             jsonResponse(sessionJson()).setHeader(
                 "Set-Cookie",
@@ -559,7 +559,7 @@ class AndroidNetworkRecoveryTest {
         val store = MemorySessions()
         val manager = ConnectionManager(store, base)
         val origin = InstanceAddress.parse(server.url("/").toString()).origin
-        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""))
         server.enqueue(
             jsonResponse(sessionJson("acc-a", "listener", "Listener A")).setHeader(
                 "Set-Cookie",
@@ -570,7 +570,7 @@ class AndroidNetworkRecoveryTest {
         repeat(2) { server.takeRequest(5, TimeUnit.SECONDS) }
 
         val second = ConnectionManager(store, base)
-        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""))
         server.enqueue(jsonResponse("""{"ok":true,"data":{"authenticated":false}}"""))
         assertNull(second.restore())
         server.takeRequest(5, TimeUnit.SECONDS)
