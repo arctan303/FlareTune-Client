@@ -3267,7 +3267,7 @@ class ClientViewModel(
                                 null
                             }
                         }
-                        SongPage(listOfNotNull(song), 0, false)
+                        SongPage(listOfNotNull(song).filter { activeSource == null || it.source == activeSource }, 0, false)
                     } else if (tab == LibraryTab.FAVORITES) {
                         val songs = connection.api.favorites().filter {
                             (language == "all" || it.language == language) &&
@@ -5032,8 +5032,11 @@ class ClientViewModel(
                 if (pendingArtistVisitId == visitId) pendingArtistVisitId = null
                 applyArtistPage(detail, reset)
                 rememberArtistDetail(connection, key, detail)
-                cacheBrowsing(connection) { it.copy(catalogSlices = it.catalogSlices + (detailKey to CatalogSlice(catalogRevision)) +
-                    ("artist-detail:${detail.artist.libraryRef().key}" to CatalogSlice(catalogRevision))) }
+                cacheBrowsing(connection) {
+                    val slices = it.catalogSlices + (detailKey to CatalogSlice(catalogRevision))
+                    it.copy(catalogSlices = if (sourceFilter.isEmpty()) slices +
+                        ("artist-detail:${detail.artist.libraryRef().key}" to CatalogSlice(catalogRevision)) else slices)
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == artistRevision) {
@@ -5121,7 +5124,8 @@ class ClientViewModel(
                 songs = (ui.artistSongs + retained).distinctBy { it.id },
                 albums = if (detail.artist.id != null) ui.artistAlbums else ui.artistAlbums.ifEmpty { previous?.albums.orEmpty() },
             )
-            saved.copy(artistDetails = saved.artistDetails + (key to complete) + (complete.artist.libraryRef().key to complete))
+            // Keyed views with a source filter must not overwrite the unfiltered group cache entry.
+            saved.copy(artistDetails = saved.artistDetails + (key to complete))
         }
     }
     override fun loadMoreArtistAlbums() {
