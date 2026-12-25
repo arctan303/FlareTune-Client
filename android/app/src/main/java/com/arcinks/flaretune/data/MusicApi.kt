@@ -79,18 +79,26 @@ interface MusicApi {
         artist(id, offset, cursor, visit)
     fun sources(): List<MusicSource> = emptyList()
     fun admitTrack(trackId: String): TrackAdmissionResult = TrackAdmissionResult()
-    fun artistLinks(query: String = ""): ArtistLinkIndex = throw ApiFailure(Failure.REQUEST)
-    fun artistLinkMap(): ArtistLinkIndex = artistLinks()
-    fun updateArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex =
-        throw ApiFailure(Failure.REQUEST)
+    fun artistGroups(): ArtistGroupList = throw ApiFailure(Failure.REQUEST)
+    fun artistGroupCandidates(query: String = ""): ArtistGroupCandidates = throw ApiFailure(Failure.REQUEST)
+    fun createArtistGroup(
+        expectedRevision: Long,
+        memberIds: List<String>,
+        name: String? = null,
+        aliases: List<String> = emptyList(),
+    ): ArtistGroupMutation = throw ApiFailure(Failure.REQUEST)
     fun updateArtistGroup(
         groupId: String,
         expectedRevision: Long,
         name: String? = null,
-        coverSourceArtistId: String? = null,
-        clearCover: Boolean = false,
+        aliases: List<String>? = null,
     ): ArtistGroupMutation = throw ApiFailure(Failure.REQUEST)
-    fun dissolveArtistGroup(groupId: String, expectedRevision: Long): Unit = throw ApiFailure(Failure.REQUEST)
+    fun dissolveArtistGroup(groupId: String, expectedRevision: Long): ArtistGroupDissolveResult =
+        throw ApiFailure(Failure.REQUEST)
+    fun addArtistGroupMember(groupId: String, expectedRevision: Long, artistId: String): ArtistGroupMutation =
+        throw ApiFailure(Failure.REQUEST)
+    fun removeArtistGroupMember(groupId: String, expectedRevision: Long, artistId: String): ArtistGroupMutation =
+        throw ApiFailure(Failure.REQUEST)
     fun getCatalogArtist(artistId: String): CatalogArtistDetail = throw ApiFailure(Failure.REQUEST)
     fun updateCatalogArtistDisplayName(artistId: String, displayName: String, expectedUpdatedAt: String): CatalogArtistDetail =
         throw ApiFailure(Failure.REQUEST)
@@ -106,8 +114,13 @@ interface MusicApi {
         browseAlbums(query, offset, language, artist)
     fun browseAlbums(query: String, offset: Int, language: String, artist: String?, cursor: String?, source: String?): AlbumPage =
         browseAlbums(query, offset, language, artist, cursor)
-    fun artistPhotos(name: String): ArtistPhotos = throw ApiFailure(Failure.REQUEST)
-    fun artistPhotosById(id: String): ArtistPhotos = throw ApiFailure(Failure.REQUEST)
+    fun artistPhotoWorkspace(artistId: String): ArtistPhotoWorkspace = throw ApiFailure(Failure.REQUEST)
+    fun artistPhotoCandidates(artistId: String, query: String? = null): List<ArtistPhotoCandidate> =
+        throw ApiFailure(Failure.REQUEST)
+    fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult =
+        throw ApiFailure(Failure.REQUEST)
+    fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace =
+        throw ApiFailure(Failure.REQUEST)
     fun artistCoverById(id: String): String? = artist(id, 0, null).artist.coverUrl
     fun languageCounts(): Map<String, Int> = throw ApiFailure(Failure.REQUEST)
     fun languageCounts(includeUntagged: Boolean): Map<String, Int> = languageCounts()

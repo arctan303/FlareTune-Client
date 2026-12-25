@@ -100,9 +100,9 @@ class HostMusicApiContractsTest {
         assertEquals("/api/account/sync-state", sync.path)
         assertEquals("host-account", sync.getHeader("X-FlareTune-Expected-Account"))
 
-        enqueue(member(JSONObject().put("revision", 1).put("links", JSONObject().put("art_a", "art_b"))))
-        assertEquals(mapOf("art_a" to "art_b"), api.artistLinkMap().links)
-        assertEquals("/api/artists/links?includeCandidates=0", take().path)
+        enqueue(member(JSONObject().put("revision", 1).put("groups", JSONArray())))
+        assertEquals(ArtistGroupList(1, emptyList()), api.artistGroups())
+        assertEquals("/api/artist-groups", take().path)
     }
 
     @Test fun d1QuotaDefersFurtherRequestsWithoutRetiringTheSession() {
@@ -508,67 +508,197 @@ class HostMusicApiContractsTest {
         assertEquals(before, server.requestCount)
     }
 
-    @Test fun artistPhotoGalleryUsesUnifiedEnvelopeAndReturnsSafeActualMetadata() {
-        enqueue(member(JSONObject().put("artist", "Singer").put("artistNames", JSONArray().put("Singer"))
-            .put("primary", "/images/portrait.jpg").put("photos", JSONArray().put(JSONObject().put("url", "/images/portrait.jpg")
-                .put("artistName", "Singer").put("width", 1024).put("height", 768).put("isRealArtist", true)))))
-        val result = api.artistPhotos("Singer")
-        assertEquals(server.url("/images/portrait.jpg").toString(), result.primary)
-        assertEquals(1024, result.photos.single().width)
-        assertEquals("Singer", take().requestUrl!!.queryParameter("name"))
-    }
-
-    @Test fun localArtistPhotoUsesTheWebIdRouteAndCatalogRetainsThumbnailFallback() {
+    @Test fun artistPhotoWorkspaceReadsSingleFixedPhotoAndAttributionWithoutSideEffects() {
         val id = "art_loc_phoenix"
-        val portrait = "/media/artist-photos/$id/abcd.webp"
-        val thumbnail = "/media/covers/0123456789abcdef.webp"
-        enqueue(catalog(JSONObject().put("artists", JSONArray().put(JSONObject().put("id", id).put("name", "凤凰传奇")
-            .put("source", "local").put("coverUrl", JSONObject.NULL).put("thumbnailUrl", thumbnail)))))
-        val artist = api.artists("凤凰传奇").artists.single()
-        assertNull(artist.coverUrl)
-        assertEquals(server.url(thumbnail).toString(), artist.thumbnailUrl)
-        take()
+        val attribution = JSONObject().put("source", "commons").put("credit", "Example Author")
+            .put("license", "CC BY-SA 4.0").put("licenseUrl", "https://creativecommons.org/licenses/by-sa/4.0/")
+            .put("pageUrl", "https://commons.wikimedia.org/wiki/File:Portrait.webp")
+        val photo = JSONObject(attribution.toString()).put("url", "/media/artist-photos/$id?v=4")
+            .put("width", 1024).put("height", 768).put("temporary", false)
+        enqueue(member(JSONObject().put("revision", 4).put("managed", true).put("photo", photo).put("mode", "automatic")))
+        val workspace = api.artistPhotoWorkspace(id)
+        assertEquals(4L, workspace.revision)
+        assertTrue(workspace.managed)
+        assertEquals("automatic", workspace.mode)
+        val read = workspace.photo!!
+        assertEquals(server.url("/media/artist-photos/$id?v=4").toString(), read.url)
+        assertEquals("commons", read.source)
+        assertEquals(1024, read.width)
+        assertEquals("Example Author", read.attribution?.credit)
+        assertEquals("CC BY-SA 4.0", read.attribution?.license)
+        val request = take()
+        assertEquals("GET", request.method)
+        assertEquals("/api/artists/$id/photos", request.requestUrl!!.encodedPath)
 
-        enqueue(member(JSONObject().put("artist", "凤凰传奇").put("artistNames", JSONArray().put("凤凰传奇"))
-            .put("primary", portrait).put("photos", JSONArray().put(JSONObject().put("url", portrait)
-                .put("width", JSONObject.NULL).put("source", "commons").put("credit", "Example Author")
-                .put("license", "CC BY 4.0").put("licenseUrl", "https://creativecommons.org/licenses/by/4.0/")
-                .put("pageUrl", "https://commons.wikimedia.org/wiki/File:Portrait.webp")))))
-        val result = api.artistPhotosById(id)
-        assertEquals(server.url(portrait).toString(), result.primary)
-        assertEquals("Example Author", result.photos.single().attribution?.credit)
-        val url = take().requestUrl!!
-        assertEquals("/api/artist-photo", url.encodedPath)
-        assertEquals(setOf("id"), url.queryParameterNames)
-        assertEquals(id, url.queryParameter("id"))
-        assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.artistPhotosById("unregistered-name") }.failure)
+        enqueue(member(JSONObject().put("revision", 0).put("managed", false).put("photo", JSONObject.NULL).put("mode", JSONObject.NULL)))
+        val unregistered = api.artistPhotoWorkspace("art_youtube_UCnew")
+        assertEquals(0L, unregistered.revision)
+        assertFalse(unregistered.managed)
+        assertNull(unregistered.photo)
+        assertNull(unregistered.mode)
+        assertEquals("/api/artists/art_youtube_UCnew/photos", take().requestUrl!!.encodedPath)
     }
 
-    @Test fun sharedArtistLinksUseExpectedRevisionAndExplicitNullForDetach() {
-        val local = "art_loc_phoenix"
-        val remote = "art_youtube_UCphoenix"
-        fun index(revision: Long, links: JSONObject, artists: JSONArray = JSONArray()) =
-            member(JSONObject().put("revision", revision).put("links", links).put("artists", artists))
-        val candidate = JSONObject().put("id", remote).put("source", "youtube").put("name", "Phoenix Legend")
-            .put("canonicalArtistId", local)
-        enqueue(index(7L, JSONObject().put(remote, local), JSONArray().put(candidate)))
-        val initial = api.artistLinks("Phoenix Legend")
-        assertEquals(7L, initial.revision)
-        assertEquals(mapOf(remote to local), initial.links)
-        assertEquals(local, initial.artists.single().canonicalArtistId)
-        val read = take()
-        assertEquals("/api/artists/links", read.requestUrl!!.encodedPath)
-        assertEquals("Phoenix Legend", read.requestUrl!!.queryParameter("q"))
-        assertNull(read.requestUrl!!.queryParameter("visit"))
+    @Test fun artistPhotoGroupIdsAreValidAndInvalidHostedUrlsAreRejected() {
+        val groupId = "art_grp_01234567-89ab-cdef-0123-456789abcdef"
+        enqueue(member(JSONObject().put("revision", 2).put("managed", true)
+            .put("photo", JSONObject().put("url", "/media/artist-photos/$groupId?v=2").put("source", "local_album"))
+            .put("mode", "manual")))
+        val workspace = api.artistPhotoWorkspace(groupId)
+        assertEquals(server.url("/media/artist-photos/$groupId?v=2").toString(), workspace.photo?.url)
+        assertEquals("/api/artists/$groupId/photos", take().requestUrl!!.encodedPath)
 
-        enqueue(index(8L, JSONObject()))
-        assertEquals(emptyMap<String, String>(), api.updateArtistLink(remote, null, 7L).links)
-        val request = take()
-        assertWrite(request, "PUT", "/api/artists/links")
-        val body = JSONObject(request.body.readUtf8())
-        assertEquals(remote, body.getString("artistId"))
+        val before = server.requestCount
+        for (invalid in listOf("../escape", "a".repeat(161), "bad/id")) {
+            assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.artistPhotoWorkspace(invalid) }.failure)
+        }
+        assertEquals(before, server.requestCount)
+
+        enqueue(member(JSONObject().put("revision", 1).put("managed", true)
+            .put("photo", JSONObject().put("url", "/media/covers/not-artist-photo.jpg")).put("mode", "manual")))
+        assertEquals(Failure.INVALID_RESPONSE, assertThrows(ApiFailure::class.java) { api.artistPhotoWorkspace("art_loc_1") }.failure)
+        take()
+    }
+
+    @Test fun artistPhotoCandidatesAutomaticAndSelectMatchTheNewWriteContracts() {
+        val id = "art_loc_1"
+        val token = "cGF5bG9hZA.c2lnbmF0dXJl"
+        enqueue(member(JSONObject().put("candidates", JSONArray().put(JSONObject().put("id", token)
+            .put("url", "https://upload.wikimedia.org/portrait.jpg").put("source", "commons")
+            .put("width", 1280).put("height", 720).put("credit", "Author")
+            .put("pageUrl", "https://commons.wikimedia.org/wiki/File:Portrait.jpg")))))
+        val candidates = api.artistPhotoCandidates(id, "  Phoenix  ")
+        assertEquals(1, candidates.size)
+        assertEquals(token, candidates.single().id)
+        assertEquals("https://upload.wikimedia.org/portrait.jpg", candidates.single().url)
+        assertEquals("commons", candidates.single().source)
+        var request = take()
+        assertWrite(request, "POST", "/api/artists/$id/photos/candidates")
+        assertEquals("Phoenix", JSONObject(request.body.readUtf8()).getString("query"))
+
+        enqueue(member(JSONObject().put("revision", 5).put("managed", true)
+            .put("photo", JSONObject().put("url", "/media/artist-photos/$id?v=5").put("source", "commons"))
+            .put("mode", "automatic").put("outcome", "updated")))
+        val automatic = api.automaticArtistPhoto(id, 4L)
+        assertEquals(5L, automatic.revision)
+        assertEquals("updated", automatic.outcome)
+        assertEquals(server.url("/media/artist-photos/$id?v=5").toString(), automatic.photo?.url)
+        request = take()
+        assertWrite(request, "POST", "/api/artists/$id/photos/automatic")
+        val automaticBody = JSONObject(request.body.readUtf8())
+        assertEquals(setOf("expectedRevision"), automaticBody.keys().asSequence().toSet())
+        assertEquals(4L, automaticBody.getLong("expectedRevision"))
+
+        enqueue(member(JSONObject().put("revision", 6).put("managed", true)
+            .put("photo", JSONObject().put("url", "/media/artist-photos/$id?v=6").put("source", "commons"))
+            .put("mode", "manual")))
+        val selected = api.selectArtistPhoto(id, token, 5L)
+        assertEquals(6L, selected.revision)
+        assertEquals("manual", selected.mode)
+        assertEquals(server.url("/media/artist-photos/$id?v=6").toString(), selected.photo?.url)
+        request = take()
+        assertWrite(request, "PUT", "/api/artists/$id/photos")
+        val selectBody = JSONObject(request.body.readUtf8())
+        assertEquals(setOf("candidateId", "expectedRevision"), selectBody.keys().asSequence().toSet())
+        assertEquals(token, selectBody.getString("candidateId"))
+        assertEquals(5L, selectBody.getLong("expectedRevision"))
+
+        val before = server.requestCount
+        assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.selectArtistPhoto(id, "bad token", 5L) }.failure)
+        assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.automaticArtistPhoto(id, -1L) }.failure)
+        assertEquals(before, server.requestCount)
+    }
+
+    @Test fun artistGroupCandidatesCreateUpdateMembersAndDissolveUseExpectedRevisionContracts() {
+        val groupId = "art_grp_01234567-89ab-cdef-0123-456789abcdef"
+        val groupJson = JSONObject().put("id", groupId).put("name", "周杰伦")
+            .put("aliases", JSONArray().put("Jay Chou")).put("coverUrl", "/media/covers/group.jpg")
+            .put("sources", JSONArray().put("local").put("kugou"))
+            .put("members", JSONArray()
+                .put(JSONObject().put("id", "art_loc_1").put("source", "local").put("name", "周杰伦").put("position", 0))
+                .put(JSONObject().put("id", "art_kugou_1").put("source", "kugou").put("name", "周杰伦").put("position", 1)))
+        enqueue(member(JSONObject().put("revision", 7L).put("groups", JSONArray().put(groupJson))))
+        val listed = api.artistGroups()
+        assertEquals(7L, listed.revision)
+        assertEquals(groupId, listed.groups.single().id)
+        assertEquals(listOf("Jay Chou"), listed.groups.single().aliases)
+        assertEquals(listOf("art_loc_1", "art_kugou_1"), listed.groups.single().members.map { it.id })
+        val read = take()
+        assertEquals("GET", read.method)
+        assertEquals("/api/artist-groups", read.requestUrl!!.encodedPath)
+
+        enqueue(member(JSONObject().put("revision", 7L).put("candidates", JSONArray().put(JSONObject()
+            .put("id", "art_youtube_1").put("source", "youtube").put("name", "Jay")
+            .put("coverUrl", "/media/covers/yt.jpg").put("registered", false).put("groupId", JSONObject.NULL)))))
+        val candidates = api.artistGroupCandidates("周杰伦")
+        assertEquals(7L, candidates.revision)
+        assertEquals("art_youtube_1", candidates.candidates.single().id)
+        assertFalse(candidates.candidates.single().registered)
+        assertNull(candidates.candidates.single().groupId)
+        val candidateRequest = take()
+        assertEquals("/api/artist-groups/candidates", candidateRequest.requestUrl!!.encodedPath)
+        assertEquals("周杰伦", candidateRequest.requestUrl!!.queryParameter("q"))
+        assertEquals("1", candidateRequest.requestUrl!!.queryParameter("online"))
+
+        enqueue(member(JSONObject().put("revision", 8L).put("group", groupJson)), 201)
+        val created = api.createArtistGroup(7L, listOf("art_loc_1", "art_kugou_1"), "周杰伦", listOf("Jay Chou"))
+        assertEquals(8L, created.revision)
+        var request = take()
+        assertWrite(request, "POST", "/api/artist-groups")
+        var body = JSONObject(request.body.readUtf8())
+        assertEquals(setOf("expectedRevision", "memberIds", "name", "aliases"), body.keys().asSequence().toSet())
         assertEquals(7L, body.getLong("expectedRevision"))
-        assertTrue(body.has("canonicalArtistId") && body.isNull("canonicalArtistId"))
+        assertEquals(listOf("art_loc_1", "art_kugou_1"), body.getJSONArray("memberIds").strings())
+        assertEquals(listOf("Jay Chou"), body.getJSONArray("aliases").strings())
+        assertEquals("周杰伦", body.getString("name"))
+
+        enqueue(member(JSONObject().put("revision", 9L).put("group", JSONObject(groupJson.toString()).put("name", "Jay Chou"))))
+        val updated = api.updateArtistGroup(groupId, 8L, name = "Jay Chou", aliases = listOf("周杰伦"))
+        assertEquals(9L, updated.revision)
+        request = take()
+        assertWrite(request, "PATCH", "/api/artist-groups/$groupId")
+        body = JSONObject(request.body.readUtf8())
+        assertEquals(setOf("expectedRevision", "name", "aliases"), body.keys().asSequence().toSet())
+        assertFalse(body.has("coverSourceArtistId")); assertFalse(body.has("clearCover"))
+        assertEquals(listOf("周杰伦"), body.getJSONArray("aliases").strings())
+
+        enqueue(member(JSONObject().put("revision", 10L).put("group", groupJson)), 201)
+        val added = api.addArtistGroupMember(groupId, 9L, "art_youtube_1")
+        assertEquals(10L, added.revision)
+        request = take()
+        assertWrite(request, "POST", "/api/artist-groups/$groupId/members")
+        body = JSONObject(request.body.readUtf8())
+        assertEquals(setOf("expectedRevision", "artistId"), body.keys().asSequence().toSet())
+        assertEquals("art_youtube_1", body.getString("artistId"))
+
+        enqueue(member(JSONObject().put("revision", 11L).put("group", groupJson).put("dissolved", false)))
+        val removed = api.removeArtistGroupMember(groupId, 10L, "art_kugou_1")
+        assertEquals(11L, removed.revision)
+        assertFalse(removed.dissolved)
+        assertNotNull(removed.group)
+        request = take()
+        assertWrite(request, "DELETE", "/api/artist-groups/$groupId/members/art_kugou_1")
+        body = JSONObject(request.body.readUtf8())
+        assertEquals(setOf("expectedRevision"), body.keys().asSequence().toSet())
+        assertEquals(10L, body.getLong("expectedRevision"))
+
+        enqueue(member(JSONObject().put("revision", 12L).put("group", JSONObject.NULL).put("dissolved", true)))
+        val lastRemoved = api.removeArtistGroupMember(groupId, 11L, "art_loc_1")
+        assertTrue(lastRemoved.dissolved); assertNull(lastRemoved.group)
+        assertEquals("/api/artist-groups/$groupId/members/art_loc_1", take().requestUrl!!.encodedPath)
+
+        enqueue(member(JSONObject().put("revision", 12L).put("dissolved", true).put("groupId", groupId).put("group", JSONObject.NULL)))
+        val dissolved = api.dissolveArtistGroup(groupId, 11L)
+        assertEquals(12L, dissolved.revision); assertEquals(groupId, dissolved.groupId)
+        request = take()
+        assertWrite(request, "DELETE", "/api/artist-groups/$groupId")
+        assertEquals(11L, JSONObject(request.body.readUtf8()).getLong("expectedRevision"))
+
+        val before = server.requestCount
+        assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.updateArtistGroup("art_loc_1", 1L, name = "x") }.failure)
+        assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.addArtistGroupMember(groupId, 1L, groupId) }.failure)
+        assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.createArtistGroup(1L, emptyList()) }.failure)
+        assertEquals(before, server.requestCount)
     }
 
     @Test fun artistDetailAcceptsTheOldIdAndResolvesTheCanonicalDisplayWithoutAnotherRead() {
@@ -657,7 +787,7 @@ class HostMusicApiContractsTest {
         assertEquals("desc", songUrl.queryParameter("sort"))
     }
 
-    @Test fun multiSourceSourcesArtistDetailAndGroupPayloadsUseTheirRealContracts() {
+    @Test fun multiSourceSourcesArtistDetailCarriesTopLevelGroupFields() {
         enqueue(catalog(JSONObject().put("sources", JSONArray()
             .put(JSONObject().put("id", "local").put("displayName", "本机").put("isExternal", false)
                 .put("status", "ready").put("connected", true))
@@ -669,19 +799,17 @@ class HostMusicApiContractsTest {
         assertTrue(sources.last().isExternal)
         assertEquals("/api/sources", take().path)
 
-        val groupJson = JSONObject().put("id", "art_grp_1").put("name", "周杰伦")
-            .put("aliases", JSONArray().put("Jay Chou")).put("coverUrl", "/media/covers/group.jpg")
-            .put("coverSourceArtistId", "art_loc_1").put("sources", JSONArray().put("local").put("kugou"))
+        val groupPhoto = JSONObject().put("url", "/media/artist-photos/art_grp_1?v=9").put("source", "local_album")
+        enqueue(catalog(JSONObject().put("id", "art_kugou_1").put("name", "周杰伦").put("source", "kugou")
+            .put("canonicalArtistId", "art_grp_1").put("canonicalSource", JSONObject.NULL).put("merged", true)
+            .put("coverUrl", "/media/artist-photos/art_grp_1?v=9")
+            .put("aliases", JSONArray().put("Jay Chou")).put("sources", JSONArray().put("local").put("kugou"))
+            .put("photo", groupPhoto).put("tracks", JSONArray())
             .put("members", JSONArray()
                 .put(JSONObject().put("id", "art_loc_1").put("source", "local").put("sourceId", "loc-1")
                     .put("name", "周杰伦").put("position", 0))
                 .put(JSONObject().put("id", "art_kugou_1").put("source", "kugou").put("sourceId", "kg-1")
-                    .put("name", "周杰伦").put("position", 1)))
-        enqueue(catalog(JSONObject().put("id", "art_kugou_1").put("name", "周杰伦").put("source", "kugou")
-            .put("canonicalArtistId", "art_grp_1").put("canonicalSource", JSONObject.NULL).put("merged", true)
-            .put("sources", JSONArray().put("local").put("kugou")).put("tracks", JSONArray())
-            .put("artistAliases", JSONArray().put(JSONObject().put("id", "art_loc_1").put("name", "周杰伦").put("source", "local")))
-            .put("group", groupJson)))
+                    .put("name", "周杰伦").put("coverUrl", "/media/covers/kg.jpg").put("position", 1)))))
         val detail = api.artist("art_kugou_1", 0, null, visit = false, source = "kugou")
         val request = take()
         assertEquals("/api/artists/art_kugou_1", request.requestUrl!!.encodedPath)
@@ -689,30 +817,17 @@ class HostMusicApiContractsTest {
         assertEquals("50", request.requestUrl!!.queryParameter("limit"))
         assertNull(request.requestUrl!!.queryParameter("visit"))
         assertEquals("art_grp_1", detail.artist.canonicalArtistId)
-        assertEquals("art_grp_1", detail.group!!.id)
-        assertEquals("周杰伦", detail.group!!.name)
-        assertEquals(listOf("Jay Chou"), detail.group!!.aliases)
-        assertEquals(server.url("/media/covers/group.jpg").toString(), detail.group!!.coverUrl)
-        assertEquals("art_loc_1", detail.group!!.coverSourceArtistId)
-        assertEquals(listOf("local", "kugou"), detail.group!!.sources)
-        assertEquals(listOf("art_loc_1", "art_kugou_1"), detail.group!!.members.map { it.id })
-        assertEquals("kg-1", detail.group!!.members.last().sourceId)
-        assertEquals(1, detail.group!!.members.last().position)
+        assertEquals("周杰伦", detail.artist.name)
+        assertEquals(server.url("/media/artist-photos/art_grp_1?v=9").toString(), detail.artist.coverUrl)
+        assertEquals("local_album", detail.artist.photo?.source)
+        assertEquals(listOf("Jay Chou"), detail.aliases)
+        assertEquals(listOf("local", "kugou"), detail.sources)
+        assertEquals(listOf("art_loc_1", "art_kugou_1"), detail.members.map { it.id })
+        assertEquals("kg-1", detail.members.last().sourceId)
+        assertEquals(1, detail.members.last().position)
     }
 
-    @Test fun artistLinkIndexParsesGroupsAndAdmitPostsTheTrackId() {
-        val group = JSONObject().put("id", "art_grp_1").put("name", "周杰伦")
-            .put("metadata", JSONObject().put("aliases", JSONArray().put("Jay")))
-            .put("sources", JSONArray().put("local"))
-            .put("members", JSONArray().put(JSONObject().put("id", "art_loc_1").put("source", "local").put("name", "周杰伦")))
-        enqueue(member(JSONObject().put("revision", 3L).put("links", JSONObject()).put("artists", JSONArray())
-            .put("groups", JSONObject().put("art_grp_1", group))))
-        val index = api.artistLinks("周杰伦")
-        assertEquals("周杰伦", index.groups["art_grp_1"]!!.name)
-        assertEquals(listOf("Jay"), index.groups["art_grp_1"]!!.aliases)
-        assertEquals(listOf("art_loc_1"), index.groups["art_grp_1"]!!.members.map { it.id })
-        assertEquals("周杰伦", take().requestUrl!!.queryParameter("q"))
-
+    @Test fun admitTrackPostsOnlyTheTrackId() {
         enqueue(member(JSONObject().put("trackIds", JSONArray().put("trk_kugou_1"))
             .put("admitted", JSONArray().put("trk_kugou_1")).put("alreadyAdmitted", JSONArray())))
         val admitted = api.admitTrack("trk_kugou_1")

@@ -185,11 +185,11 @@ data class ClientUiState(
     val albumSearchHasMore: Boolean = false,
     val albumSearchNotice: ClientNotice? = null,
     val artistAlbums: List<Album> = emptyList(),
-    val artistAliases: List<Artist> = emptyList(),
     val artistGroup: ArtistGroup? = null,
     val artistSourceFilter: String = "",
     val searchSourceFilter: String = "",
-    val artistLinks: Map<String, String> = emptyMap(),
+    val artistGroups: List<ArtistGroup> = emptyList(),
+    val artistGroupsRevision: Long = 0L,
     val artistAlbumsLoading: Boolean = false,
     val artistAlbumsLoadingMore: Boolean = false,
     val artistAlbumsHasMore: Boolean = false,
@@ -240,6 +240,10 @@ data class ClientUiState(
 
 internal fun ClientNotice?.browseNotice(): ClientNotice? =
     takeUnless { it == ClientNotice.NETWORK || it == ClientNotice.NOT_READY }
+
+/** 自动加载遇到硬失败时停止触发，改由列表尾部原位重试；部分来源告警与分页上限不算失败。 */
+internal fun ClientNotice?.blocksAutoLoadMore(): Boolean =
+    this != null && this != ClientNotice.SOME_SOURCES_UNAVAILABLE && this != ClientNotice.PAGE_LIMIT
 
 enum class PlaylistSortMode { CUSTOM, RECENTLY_UPDATED, NAME, TRACK_COUNT }
 
@@ -453,19 +457,33 @@ interface ClientActions {
     fun selectArtistSourceFilter(source: String) {}
     fun refreshMusicSources() {}
     suspend fun loadArtistPhoto(artistId: String): ArtistPhoto? = null
-    suspend fun loadArtistLinks(query: String): ArtistLinkIndex = error("Artist links unavailable")
-    suspend fun previewArtistLink(artistId: String): List<Song> = emptyList()
-    suspend fun saveArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex =
-        error("Artist links unavailable")
-    suspend fun saveArtistGroup(
+    suspend fun loadArtistGroups(): ArtistGroupList = error("Artist groups unavailable")
+    suspend fun loadArtistGroupCandidates(query: String): ArtistGroupCandidates = error("Artist groups unavailable")
+    suspend fun createArtistGroup(
+        expectedRevision: Long,
+        memberIds: List<String>,
+        name: String? = null,
+        aliases: List<String> = emptyList(),
+    ): ArtistGroupMutation = error("Artist groups unavailable")
+    suspend fun updateArtistGroup(
         groupId: String,
         expectedRevision: Long,
         name: String? = null,
-        coverSourceArtistId: String? = null,
-        clearCover: Boolean = false,
+        aliases: List<String>? = null,
     ): ArtistGroupMutation = error("Artist groups unavailable")
     suspend fun dissolveArtistGroup(groupId: String, expectedRevision: Long): Unit =
         error("Artist groups unavailable")
+    suspend fun addArtistGroupMember(groupId: String, expectedRevision: Long, artistId: String): ArtistGroupMutation =
+        error("Artist groups unavailable")
+    suspend fun removeArtistGroupMember(groupId: String, expectedRevision: Long, artistId: String): ArtistGroupMutation =
+        error("Artist groups unavailable")
+    suspend fun loadArtistPhotoWorkspace(artistId: String): ArtistPhotoWorkspace = error("Artist photos unavailable")
+    suspend fun loadArtistPhotoCandidates(artistId: String, query: String? = null): List<ArtistPhotoCandidate> =
+        error("Artist photos unavailable")
+    suspend fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult =
+        error("Artist photos unavailable")
+    suspend fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace =
+        error("Artist photos unavailable")
     suspend fun loadCatalogArtist(artistId: String): CatalogArtistDetail = error("Catalog admin unavailable")
     suspend fun saveCatalogArtistDisplayName(artistId: String, displayName: String, expectedUpdatedAt: String): CatalogArtistDetail =
         error("Catalog admin unavailable")

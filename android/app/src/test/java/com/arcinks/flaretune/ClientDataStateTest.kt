@@ -852,7 +852,7 @@ private class DataApi : AccountApi {
             Artist(
                 name = if (name == "artist-1") "Artist One" else name,
                 id = if (name.startsWith("artist-")) name else null,
-                photoUrl = "https://music.example/media/artist.jpg",
+                coverUrl = "https://music.example/media/artist.jpg",
             ),
             listOf(dataSong("artist-track-1")),
             50,

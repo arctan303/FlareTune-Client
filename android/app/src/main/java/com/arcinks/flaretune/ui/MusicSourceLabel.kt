@@ -35,7 +35,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.arcinks.flaretune.R
+import com.arcinks.flaretune.model.Album
+import com.arcinks.flaretune.model.Artist
+import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SourceWarning
+import com.arcinks.flaretune.model.sourceFromEntityId
 import com.arcinks.flaretune.ui.theme.FlareTokens
 
 /** Display names reported by `GET /api/sources`; unknown providers fall back to their ID. */
@@ -76,6 +80,40 @@ internal fun withMusicSource(text: String, source: String?): String {
         text.isBlank() -> label
         else -> "$text · $label"
     }
+}
+
+/** Source key for catalog rows; falls back to unified ID prefixes when the server omits `source`. */
+internal fun Song.catalogSourceKey(): String? =
+    source?.trim()?.takeIf(String::isNotEmpty) ?: sourceFromEntityId(id)
+
+internal fun Album.catalogSourceKey(): String? =
+    source?.trim()?.takeIf(String::isNotEmpty) ?: sourceFromEntityId(id)
+
+internal fun Artist.catalogSourceKeys(): List<String> = buildList {
+    sources.forEach { raw -> raw.trim().takeIf(String::isNotEmpty)?.let(::add) }
+    (source?.trim()?.takeIf(String::isNotEmpty) ?: sourceFromEntityId(id))?.let(::add)
+    canonicalSource?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+}
+
+/**
+ * Sources offered by catalog filters: enabled providers plus every source visible in the loaded
+ * catalog data, and the active selection. Disabling a source only stops online search and
+ * playback; tracks already ingested from it stay browsable, searchable, and filterable, so the
+ * filter list must not depend on `/api/sources` (enabled providers) alone.
+ */
+internal fun catalogFilterSourceIds(
+    enabledIds: List<String>,
+    selected: String,
+    present: Iterable<String?>,
+): List<String> = buildList {
+    val seen = HashSet<String>()
+    fun include(raw: String?) {
+        val id = raw?.trim().orEmpty()
+        if (id.isNotEmpty() && seen.add(id)) add(id)
+    }
+    enabledIds.forEach(::include)
+    present.forEach(::include)
+    include(selected)
 }
 
 private val SourceWarningAmber = Color(0xFFF59E0B)

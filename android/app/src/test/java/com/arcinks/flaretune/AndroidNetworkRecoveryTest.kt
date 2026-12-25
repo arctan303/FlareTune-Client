@@ -139,6 +139,20 @@ class AndroidNetworkRecoveryTest {
     }
 
     @Test
+    fun fixedArtistPhotoUrlsKeepTheirRevisionQueryInBrowsingSnapshots() {
+        val storage = MemoryHistoryStorage()
+        val store = BrowsingSnapshotStore(storage)
+        val origin = "https://music.example"
+        val identity = HistoryIdentity(origin, "acc-photo")
+        val fixed = Artist("Singer", id = "art_loc_1", coverUrl = "$origin/media/artist-photos/art_loc_1?v=7")
+        val signed = fixed.copy(id = "art_loc_2", coverUrl = "$origin/media/artist-photos/art_loc_2?token=secret")
+        store.save(identity, BrowsingSnapshot(updatedAtMs = 1L, continueListeningArtists = listOf(fixed, signed)))
+        val loaded = requireNotNull(store.load(identity))
+        assertEquals(fixed.coverUrl, loaded.continueListeningArtists.first().coverUrl)
+        assertNull(loaded.continueListeningArtists.last().coverUrl)
+    }
+
+    @Test
     fun net01_timeoutThenSingleManualRefreshRecoversAndLoadsContent() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
@@ -770,7 +784,7 @@ class AndroidNetworkRecoveryTest {
         override fun song(id: String): Song = songs.firstOrNull { it.id == id } ?: throw ApiFailure(Failure.REQUEST)
         override fun resolveSongs(ids: List<String>): List<Song> = ids.mapNotNull { id -> songs.firstOrNull { it.id == id } }
         override fun artists(query: String, offset: Int, language: String): ArtistPage = ArtistPage(emptyList(), 0, false, 0)
-        override fun artistLinkMap(): ArtistLinkIndex = ArtistLinkIndex(0, emptyMap())
+        override fun artistGroups(): ArtistGroupList = ArtistGroupList(0)
         override fun randomSongs(limit: Int, exclude: List<String>): List<Song> = songs.filterNot { it.id in exclude }.take(limit)
         override fun favorites(): List<Song> = emptyList()
         override fun playlists(): List<PlaylistSummary> = emptyList()

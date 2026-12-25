@@ -21,6 +21,7 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -70,6 +71,14 @@ class BatchCUiTest {
         Song("s2", "Apple Glow", "Alice", "Blue Hour", 300.0, "https://fixture.invalid/2.mp3", "https://fixture.invalid/art/1", language = "en"),
         Song("s3", "Mango Mist", "Charlie", "Blue Hour", 200.0, "https://fixture.invalid/3.mp3", "https://fixture.invalid/art/2", language = ""),
         Song("s4", "Offline Track", "Bob", "Blue Hour", 150.0, "", language = "zh"),
+    )
+    private val greyYtSong = Song(
+        id = "trk_youtube_abc123",
+        title = "Grey YT",
+        artist = "Channel",
+        audioUrl = "https://fixture.invalid/yt.mp3",
+        source = "youtube",
+        availability = TrackAvailability(AvailabilityStatus.SOURCE_DISABLED, "SOURCE_DISABLED"),
     )
     private val favPlaylist = PlaylistSummary("fav-1", "Favorites", "favorite", songCount = 1, revision = 1, createdAt = 100, updatedAt = 100)
     private val commute = PlaylistSummary("p-commute", "Commute", "regular", "Daily mix", songCount = 4, revision = 5, customCoverUrl = "https://fixture.invalid/art/custom.webp", createdAt = 200, updatedAt = 400)
@@ -391,7 +400,10 @@ class BatchCUiTest {
         rule.onNodeWithTag("discover_feed").performScrollToNode(hasTestTag("discover_all_songs"))
         rule.onNodeWithTag("discover_all_songs").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("all_songs_multiselect").performClick()
+        rule.onNodeWithTag("all_songs_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_menu_multiselect").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("batch_action_remove").assertDoesNotExist()
         rule.onNodeWithTag("all_songs_multiselect_select_all").performClick()
         rule.onNodeWithTag("batch_action_enqueue").performClick()
@@ -445,7 +457,10 @@ class BatchCUiTest {
         rule.onNodeWithTag("discover_feed").performScrollToNode(hasTestTag("discover_all_songs"))
         rule.onNodeWithTag("discover_all_songs").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("all_songs_multiselect").performClick()
+        rule.onNodeWithTag("all_songs_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_menu_multiselect").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("all_songs_multiselect_bar").assertIsDisplayed()
         rule.onNodeWithTag("all_songs_multiselect_select_all").performClick()
         rule.onNodeWithTag("batch_action_play").performClick()
@@ -716,6 +731,198 @@ class BatchCUiTest {
     }
 
     @Test
+    fun allSongsMenuAlignsWithPlaylistActionsForSortFilterQuickActionsAndMultiSelect() {
+        render(
+            baseState(MainDestination.DISCOVER).copy(
+                musicSources = listOf(
+                    MusicSource("local", "Local"),
+                    MusicSource("youtube", "YouTube", isExternal = true),
+                ),
+            ),
+        )
+        rule.onNodeWithTag("discover_feed").performScrollToNode(hasTestTag("discover_all_songs"))
+        rule.onNodeWithTag("discover_all_songs").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_more").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_multiselect").assertDoesNotExist()
+        rule.onNodeWithTag("all_songs_play_all").assertDoesNotExist()
+        rule.onNodeWithTag("song_sort_desc").assertDoesNotExist()
+        rule.onNodeWithTag("song_sort_asc").assertDoesNotExist()
+
+        rule.onNodeWithTag("all_songs_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_actions_sheet").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_menu_play").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_menu_shuffle").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_menu_sort").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_menu_filter").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_menu_enqueue").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_menu_multiselect").assertIsDisplayed()
+
+        rule.onNodeWithTag("all_songs_menu_play").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals(listOf("s1", "s2", "s3"), actions.playedList?.first?.map { it.id })
+            assertEquals(0, actions.playedList?.second)
+            assertEquals(false, actions.playShuffle)
+        }
+        rule.onNodeWithTag("all_songs_actions_sheet").assertDoesNotExist()
+
+        rule.onNodeWithTag("all_songs_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_menu_shuffle").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(true, actions.playShuffle) }
+
+        rule.onNodeWithTag("all_songs_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_menu_sort").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_sort_option_desc").assertIsSelected()
+        rule.onNodeWithTag("all_songs_submenu_back").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_menu_play").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_menu_sort").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_sort_option_asc").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals("asc", actions.state.value.songSort) }
+        rule.onNodeWithTag("all_songs_actions_sheet").assertDoesNotExist()
+
+        rule.onNodeWithTag("all_songs_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_menu_filter").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_source_all").assertIsSelected()
+        rule.onNodeWithTag("all_songs_source_youtube").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals("youtube", actions.state.value.discoverSourceFilter) }
+        rule.onNodeWithTag("all_songs_actions_sheet").assertDoesNotExist()
+
+        rule.onNodeWithTag("all_songs_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_menu_enqueue").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(listOf("s1", "s2", "s3"), actions.enqueued) }
+        rule.onNodeWithTag("all_songs_actions_sheet").assertDoesNotExist()
+
+        rule.onNodeWithTag("all_songs_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_menu_multiselect").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_multiselect_bar").assertIsDisplayed()
+    }
+
+    @Test
+    fun allSongsFilterOffersDisabledSourcePresentInCatalog() {
+        render(
+            baseState(MainDestination.DISCOVER).copy(
+                musicSources = listOf(
+                    MusicSource("local", "Local"),
+                    MusicSource("kugou", "酷狗音乐", isExternal = true),
+                ),
+                songs = listOf(songs[0], greyYtSong),
+            ),
+        )
+        rule.onNodeWithTag("discover_feed").performScrollToNode(hasTestTag("discover_all_songs"))
+        rule.onNodeWithTag("discover_all_songs").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_menu_filter").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_source_local").assertExists()
+        rule.onNodeWithTag("all_songs_source_kugou").assertExists()
+        rule.onNodeWithTag("all_songs_source_youtube").assertExists()
+        rule.onNodeWithTag("all_songs_source_youtube").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals("youtube", actions.state.value.discoverSourceFilter) }
+
+        // Even with an empty filtered page, the selected disabled source stays listed and selectable.
+        rule.runOnIdle { actions.state.value = actions.state.value.copy(songs = emptyList()) }
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_more").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_menu_filter").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_source_youtube").assertIsSelected()
+        rule.onNodeWithTag("all_songs_source_all").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals("", actions.state.value.discoverSourceFilter) }
+    }
+
+    @Test
+    fun discoverSourceFilterOffersDisabledSourceVisibleInCatalog() {
+        render(
+            baseState(MainDestination.DISCOVER).copy(
+                musicSources = listOf(
+                    MusicSource("local", "Local"),
+                    MusicSource("kugou", "酷狗音乐", isExternal = true),
+                ),
+                songs = listOf(songs[0], greyYtSong),
+            ),
+        )
+        rule.onNodeWithTag("discover_source_filter").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("discover_source_filter_kugou").assertExists()
+        rule.onNodeWithTag("discover_source_filter_youtube").assertExists()
+    }
+
+    @Test
+    fun searchSourceFilterOffersDisabledSourcePresentInResults() {
+        render(
+            baseState(MainDestination.SEARCH).copy(
+                query = "grey",
+                musicSources = listOf(
+                    MusicSource("local", "Local"),
+                    MusicSource("kugou", "酷狗音乐", isExternal = true),
+                ),
+                songs = listOf(greyYtSong),
+            ),
+        )
+        rule.onNodeWithTag("search_source_filter").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("search_source_filter_youtube").assertExists()
+        rule.onNodeWithTag("search_source_filter_youtube").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals("youtube", actions.state.value.searchSourceFilter) }
+    }
+
+    @Test
+    @Config(qualifiers = "w840dp-h1000dp-mdpi")
+    fun allSongsSplitLeftPaneKeepsCoverAndCountWhileSwitchingReloads() {
+        render(baseState(MainDestination.DISCOVER))
+        rule.onNodeWithTag("discover_feed").performScrollToNode(hasTestTag("discover_all_songs"))
+        rule.onNodeWithTag("discover_all_songs").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_split_left").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_split_cover").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_play_all").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_shuffle").assertIsDisplayed()
+        val countText = rule.activity.resources.getQuantityString(com.arcinks.flaretune.R.plurals.ft_listening_tracks_count, 3, 3)
+        rule.onNodeWithText(countText).assertExists()
+
+        rule.runOnIdle {
+            actions.state.value = actions.state.value.copy(songs = emptyList(), loading = true)
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_split_left").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_split_cover").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_play_all").assertIsDisplayed()
+        rule.onNodeWithTag("all_songs_shuffle").assertIsDisplayed()
+        rule.onNodeWithText(countText).assertExists()
+        rule.onNodeWithTag("all_songs_more").assertIsDisplayed()
+
+        rule.runOnIdle {
+            actions.state.value = actions.state.value.copy(songs = listOf(songs[1], songs[0]), loading = false)
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("all_songs_split_cover").assertIsDisplayed()
+        val updatedCount = rule.activity.resources.getQuantityString(com.arcinks.flaretune.R.plurals.ft_listening_tracks_count, 2, 2)
+        rule.onNodeWithText(updatedCount).assertExists()
+    }
+
+    @Test
     @Config(qualifiers = "w840dp-h1000dp-mdpi")
     fun tabletWideLayoutRendersSplitPaneAndReplacesLeftNavIslandWhileKeepingMiniPlayer() {
         val entries = songs.mapIndexed { i, s -> PlaylistSong(s, i) }
@@ -791,6 +998,7 @@ private class BatchCTestActions(
 ) : ClientActions {
     var insertedNext: Song? = null
     var playedList: Pair<List<Song>, Int>? = null
+    var playShuffle: Boolean? = null
     var playedPlaylist: Pair<String, Boolean>? = null
     var enqueuedPlaylistId: String? = null
     var playedNextBatch: List<String>? = null
@@ -872,7 +1080,13 @@ private class BatchCTestActions(
     override fun openAlbum(album: Album) { state.value = state.value.copy(selectedAlbum = album, albumSongs = catalogSongs.filter { it.canPlay }) }
     override fun closeAlbum() { state.value = state.value.copy(selectedAlbum = null) }
     override fun playSingleAsNext(song: Song, fromSearch: Boolean) { insertedNext = song }
-    override fun playSongs(songs: List<Song>, startIndex: Int, shuffle: Boolean) { playedList = songs to startIndex }
+    override fun playSongs(songs: List<Song>, startIndex: Int, shuffle: Boolean) {
+        playedList = songs to startIndex
+        playShuffle = shuffle
+    }
+    override fun selectSongSort(sort: String) { state.value = state.value.copy(songSort = sort) }
+    override fun selectDiscoverSourceFilter(source: String) { state.value = state.value.copy(discoverSourceFilter = source) }
+    override fun selectSearchSourceFilter(source: String) { state.value = state.value.copy(searchSourceFilter = source) }
     override fun playPlaylist(playlist: PlaylistSummary, shuffle: Boolean) { playedPlaylist = playlist.id to shuffle }
     override fun playPlaylistView(playlist: PlaylistSummary, songs: List<Song>, shuffle: Boolean) {
         viewShuffle = shuffle

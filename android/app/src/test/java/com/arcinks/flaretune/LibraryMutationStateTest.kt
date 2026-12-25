@@ -305,6 +305,87 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
+    @Test fun groupMutationsRefreshStateCachesAndPropagateRevisionConflicts() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            advanceUntilIdle()
+            val group = ArtistGroup(id = "art_grp_1", name = "Old Group", aliases = listOf("Old Alias"),
+                coverUrl = "https://music.example/media/covers/old.jpg", sources = listOf("local", "kugou"),
+                members = listOf(
+                    ArtistGroupMember(id = "art_loc_1", source = "local", sourceId = "loc-1", name = "周杰伦"),
+                    ArtistGroupMember(id = "art_kugou_1", source = "kugou", sourceId = "kg-1", name = "周杰伦"),
+                ))
+            f.api.groups = listOf(group)
+            f.api.groupsRevision = 3L
+            f.api.group = group
+            f.model.loadArtistGroups()
+            advanceUntilIdle()
+            assertEquals(listOf("Old Group"), f.model.state.value.artistGroups.map { it.name })
+            assertEquals(3L, f.model.state.value.artistGroupsRevision)
+
+            f.model.openArtist(Artist("Old Group", id = "art_grp_1", canonicalArtistId = "art_grp_1", merged = true, sources = group.sources))
+            advanceUntilIdle()
+            assertEquals(group, f.model.state.value.artistGroup)
+
+            val renamed = group.copy(name = "New Group", aliases = listOf("New Alias"))
+            f.api.groups = listOf(renamed)
+            f.api.group = renamed
+            f.api.groupsRevision = 4L
+            f.model.updateArtistGroup("art_grp_1", 3L, name = "New Group", aliases = listOf("New Alias"))
+            advanceUntilIdle()
+            assertEquals(4L, f.model.state.value.artistGroupsRevision)
+            assertEquals("New Group", f.model.state.value.artistGroups.single().name)
+            assertEquals("New Group", f.model.state.value.selectedArtist?.name)
+            assertEquals("New Group", f.model.state.value.artistGroup?.name)
+
+            f.api.groupConflict = true
+            val failed = runCatching { f.model.addArtistGroupMember("art_grp_1", 4L, "art_youtube_1") }.exceptionOrNull()
+            assertTrue(failed is ApiFailure)
+            assertEquals(409, (failed as ApiFailure).httpStatus)
+            // A rejected mutation never partially edits the visible group.
+            assertEquals(4L, f.model.state.value.artistGroupsRevision)
+            assertEquals(listOf("art_loc_1", "art_kugou_1"), f.model.state.value.artistGroups.single().members.map { it.id })
+        } finally { f.close() }
+    }
+
+    @Test fun photoSelectAndAutomaticUpdateCoverCachesAndSurface409() = runTest {
+        val f = LibraryFixture(this)
+        try {
+            advanceUntilIdle()
+            val id = "art_loc_phoenix"
+            val oldGroup = ArtistGroup(id = "art_grp_1", name = "凤凰传奇", coverUrl = "https://music.example/media/covers/old.jpg",
+                sources = listOf("local"), members = listOf(ArtistGroupMember(id = id, source = "local", name = "凤凰传奇")))
+            f.api.groups = listOf(oldGroup)
+            f.api.groupsRevision = 2L
+            f.api.group = oldGroup
+            f.model.loadArtistGroups()
+            advanceUntilIdle()
+            f.model.openArtist(Artist("凤凰传奇", id = "art_grp_1", canonicalArtistId = "art_grp_1", merged = true, sources = listOf("local")))
+            advanceUntilIdle()
+            val attribution = ArtistPhotoAttribution("Author", "CC BY 4.0",
+                "https://creativecommons.org/licenses/by/4.0/", "https://commons.wikimedia.org/wiki/File:Photo.jpg")
+            val photo = ArtistPhoto("https://music.example/media/artist-photos/art_grp_1?v=5", source = "commons",
+                credit = "Author", license = "CC BY 4.0",
+                licenseUrl = "https://creativecommons.org/licenses/by/4.0/",
+                pageUrl = "https://commons.wikimedia.org/wiki/File:Photo.jpg", attribution = attribution)
+            val workspace = ArtistPhotoWorkspace(5L, managed = true, photo = photo, mode = "manual")
+            f.api.photoWorkspace = workspace
+            f.api.group = oldGroup.copy(coverUrl = photo.url, photo = photo)
+            assertEquals(workspace, f.model.selectArtistPhoto("art_grp_1", "cGF5bG9hZA.c2ln", 4L))
+            advanceUntilIdle()
+            assertEquals(photo.url, f.model.state.value.selectedArtist?.coverUrl)
+            assertEquals(attribution, f.model.state.value.selectedArtist?.photoAttribution)
+            assertEquals(photo.url, f.model.state.value.artistGroup?.coverUrl)
+            assertEquals(photo.url, f.model.state.value.artistGroups.single().coverUrl)
+
+            f.api.photoConflict = true
+            val failed = runCatching { f.model.automaticArtistPhoto("art_grp_1", 5L) }.exceptionOrNull()
+            assertTrue(failed is ApiFailure)
+            assertEquals("ARTIST_PHOTO_CHANGED", (failed as ApiFailure).code)
+            assertEquals(photo.url, f.model.state.value.selectedArtist?.coverUrl)
+        } finally { f.close() }
+    }
+
     @Test fun musicSourcesLoadFromTheServerAndRefreshOnRequest() = runTest {
         val f = LibraryFixture(this)
         try {
@@ -782,6 +863,40 @@ private class LibraryApi : AccountApi {
     val artistRequests = mutableListOf<String>()
     val artistSourceRequests = mutableListOf<Triple<String, Boolean, String?>>()
     var group: ArtistGroup? = null
+    var groups: List<ArtistGroup> = emptyList()
+    var groupsRevision = 0L
+    var groupConflict = false
+    var photoWorkspace = ArtistPhotoWorkspace(0L, managed = true)
+    var photoConflict = false
+    override fun artistGroups(): ArtistGroupList = ArtistGroupList(groupsRevision, groups)
+    override fun addArtistGroupMember(groupId: String, expectedRevision: Long, artistId: String): ArtistGroupMutation {
+        if (groupConflict) throw ApiFailure(Failure.REQUEST, 409, "REVISION_CONFLICT")
+        val current = groups.first { it.id == groupId }
+        val updated = current.copy(members = current.members + ArtistGroupMember(id = artistId, source = "youtube", name = "New"))
+        groups = groups.map { if (it.id == groupId) updated else it }
+        groupsRevision = expectedRevision + 1L
+        group = updated
+        return ArtistGroupMutation(groupsRevision, updated)
+    }
+    override fun updateArtistGroup(groupId: String, expectedRevision: Long, name: String?, aliases: List<String>?): ArtistGroupMutation {
+        if (groupConflict) throw ApiFailure(Failure.REQUEST, 409, "REVISION_CONFLICT")
+        val current = groups.first { it.id == groupId }
+        val updated = current.copy(name = name ?: current.name, aliases = aliases ?: current.aliases)
+        groups = groups.map { if (it.id == groupId) updated else it }
+        groupsRevision = expectedRevision + 1L
+        group = updated
+        return ArtistGroupMutation(groupsRevision, updated)
+    }
+    override fun artistPhotoWorkspace(artistId: String): ArtistPhotoWorkspace = photoWorkspace
+    override fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace {
+        if (photoConflict) throw ApiFailure(Failure.REQUEST, 409, "ARTIST_PHOTO_CHANGED")
+        return photoWorkspace
+    }
+    override fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult {
+        if (photoConflict) throw ApiFailure(Failure.REQUEST, 409, "ARTIST_PHOTO_CHANGED")
+        val photo = photoWorkspace.photo
+        return ArtistPhotoAutomaticResult(expectedRevision + 1L, true, photo, "automatic", "updated")
+    }
     var musicSources = listOf(MusicSource("local", "本机"), MusicSource("youtube", "YouTube Music", isExternal = true),
         MusicSource("kugou", "酷狗音乐", isExternal = true))
     override fun sources() = musicSources
@@ -790,24 +905,25 @@ private class LibraryApi : AccountApi {
         artistSourceRequests += Triple(id, visit, source)
         group?.let { g ->
             val member = g.members.firstOrNull { it.id == id }
-            val aliases = g.members.map { Artist(it.name.ifBlank { it.id }, id = it.id, source = it.source) }
             val artist = if (isGroupArtistId(id)) {
-                Artist(g.name, id = g.id, canonicalArtistId = g.id, merged = true, sources = g.sources)
+                Artist(g.name, id = g.id, canonicalArtistId = g.id, merged = true, sources = g.sources,
+                    coverUrl = g.coverUrl, photo = g.photo, photoAttribution = g.photo?.attribution, aliases = g.aliases)
             } else {
                 Artist(g.name, id = id, source = member?.source ?: source, canonicalArtistId = g.id,
-                    merged = true, sources = g.sources)
+                    merged = true, sources = g.sources, coverUrl = g.coverUrl, photo = g.photo,
+                    photoAttribution = g.photo?.attribution, aliases = g.aliases)
             }
             return ArtistDetail(artist, listOf(librarySong("artist-$offset")), offset + 50, offset == 0,
-                artistAliases = aliases, group = g)
+                members = g.members, aliases = g.aliases, sources = g.sources)
         }
         val canonical = Artist("周杰伦", id = "main-artist", source = "local")
         val artist = when (id) {
-            "old-channel" -> canonical.copy(id = id, source = "youtube", canonicalArtistId = canonical.id)
+            "old-channel" -> canonical.copy(id = id, source = "youtube", canonicalArtistId = canonical.id,
+                canonicalSource = "local")
             canonical.id -> canonical
             else -> Artist(id)
         }
-        return ArtistDetail(artist, listOf(librarySong("artist-$offset")), offset + 50, offset == 0,
-            artistAliases = if (id == "old-channel") listOf(canonical) else emptyList())
+        return ArtistDetail(artist, listOf(librarySong("artist-$offset")), offset + 50, offset == 0)
     }
     override fun song(id: String) = librarySong(id)
     override fun resolveSongs(ids: List<String>) = ids.filterNot(unavailableResolutionIds::contains).map(::librarySong)

@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -862,8 +863,10 @@ private fun PlaylistSongPickerSheet(
                 state.libraryMutationNotice?.let { Notice(it) }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                val pickerListState = rememberLazyListState()
                 LazyColumn(
                     Modifier.fillMaxSize(),
+                    state = pickerListState,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 ) {
                     if (!state.pickerLoading && state.pickerSongs.isEmpty()) {
@@ -907,9 +910,12 @@ private fun PlaylistSongPickerSheet(
                         }
                     }
                     if (state.pickerHasMore) item {
-                        LoadMore(
-                            loading = state.pickerLoadingMore,
-                            enabled = !state.pickerLoading,
+                        AutoLoadMore(
+                            listState = pickerListState,
+                            hasMore = state.pickerHasMore,
+                            loading = state.pickerLoading,
+                            loadingMore = state.pickerLoadingMore,
+                            failed = state.pickerNotice.blocksAutoLoadMore(),
                             load = actions::loadMorePlaylistSongs,
                             tag = "playlist_picker_more",
                         )

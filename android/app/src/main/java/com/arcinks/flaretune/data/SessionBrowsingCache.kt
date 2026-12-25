@@ -5,6 +5,7 @@ import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.AlbumDetail
 import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.ArtistDetail
+import com.arcinks.flaretune.model.ArtistGroup
 import com.arcinks.flaretune.model.PersonalLibrary
 import com.arcinks.flaretune.model.PlayStats
 import com.arcinks.flaretune.model.PlaylistDetail
@@ -47,7 +48,8 @@ internal data class SessionBrowsingCache(
     val observedSync: AccountSyncState? = null,
     val syncCheckedAtMs: Long? = null,
     val appliedLibraryRevision: Long? = null,
-    val artistLinksRevision: Long? = null,
+    val artistGroups: List<ArtistGroup> = emptyList(),
+    val artistGroupsRevision: Long? = null,
     val catalogSlices: Map<String, CatalogSlice> = emptyMap(),
 ) {
     fun hasRecentContinueListening(nowMs: Long, ttlMs: Long = 24L * 60 * 60 * 1000L): Boolean {

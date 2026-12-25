@@ -90,6 +90,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -637,13 +638,17 @@ internal fun DiscoverScreen(
     val artistNotice = state.artistsNotice.browseNotice()
     val albumNotice = state.albumsNotice.browseNotice()
     val enabledSources = remember(state.musicSources) { state.musicSources.filter { it.status != "disabled" }.map { it.id } }
+    val filterSources = remember(enabledSources, state.songs, state.artists, state.albums, state.discoverSourceFilter) {
+        catalogFilterSourceIds(
+            enabledIds = enabledSources,
+            selected = state.discoverSourceFilter,
+            present = state.songs.mapNotNull { it.catalogSourceKey() } +
+                state.artists.flatMap { it.catalogSourceKeys() } +
+                state.albums.mapNotNull { it.catalogSourceKey() },
+        )
+    }
     LaunchedEffect(state.musicSources.isEmpty()) {
         if (state.musicSources.isEmpty()) actions.refreshMusicSources()
-    }
-    LaunchedEffect(enabledSources, state.discoverSourceFilter) {
-        if (enabledSources.size >= 2 && state.discoverSourceFilter.isNotEmpty() && state.discoverSourceFilter !in enabledSources) {
-            actions.selectDiscoverSourceFilter("")
-        }
     }
     val hasDiscoverContent = state.artists.isNotEmpty() || state.albums.isNotEmpty() || state.songs.isNotEmpty()
     val suppressPartialBanner = state.discoverSourceFilter.isEmpty() && hasDiscoverContent
@@ -678,9 +683,9 @@ internal fun DiscoverScreen(
                         contentPadding = PaddingValues(horizontal = 2.dp),
                         primaryHighlight = false,
                     )
-                    if (enabledSources.size >= 2) {
+                    if (filterSources.size >= 2) {
                         SourceFilterMenuButton(
-                            sourceIds = enabledSources,
+                            sourceIds = filterSources,
                             selectedSource = state.discoverSourceFilter,
                             onSelect = actions::selectDiscoverSourceFilter,
                             warnings = state.discoverSourceWarnings,
@@ -871,6 +876,8 @@ internal fun HomeAllSongsScreen(
     onBack: () -> Unit,
 ) {
     val multiSelect = rememberSongMultiSelectState()
+    var actionsSheetOpen by rememberSaveable { mutableStateOf(false) }
+    val actionsSheetDismiss = remember { FlareSheetDismissHandle() }
     LaunchedEffect(state.songs) { multiSelect.prune(state.songs.map { it.id }.toSet()) }
     BackHandler(enabled = LocalSecondaryPageActive.current && multiSelect.active) { multiSelect.exit() }
     BindBatchSongActions(
@@ -883,7 +890,33 @@ internal fun HomeAllSongsScreen(
         onExitMultiSelect = multiSelect::exit,
     )
 
-    val leadSong = state.songs.firstOrNull { !it.coverUrl.isNullOrBlank() } ?: state.songs.firstOrNull()
+    val enabledSources = remember(state.musicSources) {
+        state.musicSources.filter { it.status != "disabled" }.map { it.id }
+    }
+    val filterSources = remember(enabledSources, state.songs, state.discoverSourceFilter) {
+        catalogFilterSourceIds(
+            enabledIds = enabledSources,
+            selected = state.discoverSourceFilter,
+            present = state.songs.mapNotNull { it.catalogSourceKey() },
+        )
+    }
+    LaunchedEffect(state.musicSources.isEmpty()) {
+        if (state.musicSources.isEmpty()) actions.refreshMusicSources()
+    }
+
+    val currentLead = state.songs.firstOrNull { !it.coverUrl.isNullOrBlank() } ?: state.songs.firstOrNull()
+    var lastLeadSong by remember { mutableStateOf<Song?>(null) }
+    var lastTrackCount by remember { mutableIntStateOf(0) }
+    LaunchedEffect(currentLead, state.songs.size) {
+        if (currentLead != null) lastLeadSong = currentLead
+        if (state.songs.isNotEmpty()) lastTrackCount = state.songs.size
+    }
+    // Keep the previous cover and count mounted while a language/sort/source switch reloads.
+    val keepPrevious = state.loading && state.songs.isEmpty()
+    val leadSong = currentLead ?: lastLeadSong.takeIf { keepPrevious }
+    val trackCount = state.songs.size.takeIf { it > 0 } ?: lastTrackCount.takeIf { keepPrevious } ?: 0
+    val canPlay = state.songs.any { it.canPlay }
+
     BoxWithConstraints(
         Modifier.fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -917,22 +950,12 @@ internal fun HomeAllSongsScreen(
                         } else {
                             Text(stringResource(R.string.ft_all_songs), Modifier.weight(1f), style = MaterialTheme.typography.headlineMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (state.songs.isNotEmpty()) {
-                            ActionIcon(
-                                icon = ClientIcons.MultiSelect,
-                                description = stringResource(R.string.ft_multiselect),
-                                onClick = { multiSelect.enter() },
-                                modifier = Modifier.testTag("all_songs_multiselect"),
-                            )
-                            if (!splitPane) {
-                                ActionIcon(
-                                    icon = ClientIcons.Play,
-                                    description = stringResource(R.string.ft_play_all),
-                                    onClick = { actions.playSongs(state.songs, 0) },
-                                    modifier = Modifier.testTag("all_songs_play_all"),
-                                )
-                            }
-                        }
+                        ActionIcon(
+                            icon = ClientIcons.More,
+                            description = stringResource(R.string.ft_more_options),
+                            onClick = { actionsSheetOpen = true },
+                            modifier = Modifier.testTag("all_songs_more"),
+                        )
                     }
                 }
             }
@@ -947,26 +970,39 @@ internal fun HomeAllSongsScreen(
                             .testTag("all_songs_split_left"),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        if (leadSong != null) {
-                            Artwork(
-                                song = leadSong,
-                                loader = loader,
-                                modifier = Modifier.widthIn(max = 248.dp).fillMaxWidth().aspectRatio(1f),
-                                radius = 16.dp,
-                                placeholderSize = 48.dp,
-                                decodeSize = 248.dp,
-                            )
-                            Spacer(Modifier.height(18.dp))
+                        Box(
+                            Modifier.widthIn(max = 248.dp).fillMaxWidth().aspectRatio(1f)
+                                .testTag("all_songs_split_cover"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (leadSong != null) {
+                                Artwork(
+                                    song = leadSong,
+                                    loader = loader,
+                                    modifier = Modifier.fillMaxSize(),
+                                    radius = 16.dp,
+                                    placeholderSize = 48.dp,
+                                    decodeSize = 248.dp,
+                                )
+                            } else {
+                                Box(
+                                    Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                ) {
+                                    DefaultAlbumCover(Modifier.fillMaxSize())
+                                }
+                            }
                         }
+                        Spacer(Modifier.height(18.dp))
                         Text(
                             stringResource(R.string.ft_all_songs),
                             style = MaterialTheme.typography.headlineMedium,
                             fontWeight = FontWeight.Bold,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         )
-                        if (state.songs.isNotEmpty()) {
+                        if (trackCount > 0) {
                             Text(
-                                pluralStringResource(R.plurals.ft_listening_tracks_count, state.songs.size, state.songs.size),
+                                pluralStringResource(R.plurals.ft_listening_tracks_count, trackCount, trackCount),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(top = 6.dp),
@@ -978,6 +1014,7 @@ internal fun HomeAllSongsScreen(
                             ) {
                                 FilledIconButton(
                                     onClick = { actions.playSongs(state.songs, 0) },
+                                    enabled = state.songs.isNotEmpty() && !state.loading,
                                     shape = CircleShape,
                                     colors = FlareTokens.primaryActionIconColors(),
                                     modifier = Modifier.size(64.dp).testTag("all_songs_play_all"),
@@ -986,7 +1023,7 @@ internal fun HomeAllSongsScreen(
                                 }
                                 androidx.compose.material3.FilledTonalIconButton(
                                     onClick = { actions.playSongs(state.songs, 0, shuffle = true) },
-                                    enabled = state.songs.size > 1,
+                                    enabled = state.songs.size > 1 && !state.loading,
                                     shape = CircleShape,
                                     modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("all_songs_shuffle"),
                                 ) {
@@ -1010,7 +1047,6 @@ internal fun HomeAllSongsScreen(
                                 onSelect = actions::selectSongLanguage,
                                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 4.dp),
                             )
-                            ListeningSongSortRow(state, actions)
                         }
                         SongFeed(
                             state = state,
@@ -1032,7 +1068,6 @@ internal fun HomeAllSongsScreen(
                     tagPrefix = "all_songs_lang",
                     onSelect = actions::selectSongLanguage,
                 )
-                ListeningSongSortRow(state, actions)
                 state.notice.browseNotice()?.let { InlineNotice(it, actions::refresh, "list_retry") }
                 SongFeed(
                     state = state,
@@ -1048,6 +1083,50 @@ internal fun HomeAllSongsScreen(
                 )
             }
         }
+    }
+    if (actionsSheetOpen) {
+        AllSongsActionsSheet(
+            leadSong = leadSong,
+            trackCount = trackCount,
+            canPlay = canPlay,
+            loading = state.loading,
+            loader = loader,
+            sort = state.songSort,
+            onSelectSort = { sort ->
+                actions.selectSongSort(sort)
+                actionsSheetDismiss.dismiss { actionsSheetOpen = false }
+            },
+            sources = filterSources,
+            selectedSource = state.discoverSourceFilter,
+            onSelectSource = { source ->
+                actions.selectDiscoverSourceFilter(source)
+                actionsSheetDismiss.dismiss { actionsSheetOpen = false }
+            },
+            onPlayAll = {
+                actionsSheetDismiss.dismiss {
+                    actionsSheetOpen = false
+                    actions.playSongs(state.songs, 0)
+                }
+            },
+            onShuffle = {
+                actionsSheetDismiss.dismiss {
+                    actionsSheetOpen = false
+                    actions.playSongs(state.songs, 0, shuffle = true)
+                }
+            },
+            onEnqueue = {
+                actions.enqueue(state.songs)
+                actionsSheetDismiss.dismiss { actionsSheetOpen = false }
+            },
+            onMultiSelect = {
+                actionsSheetDismiss.dismiss {
+                    actionsSheetOpen = false
+                    multiSelect.enter()
+                }
+            },
+            onDismiss = { actionsSheetOpen = false },
+            dismissHandle = actionsSheetDismiss,
+        )
     }
 }
 
@@ -1962,8 +2041,8 @@ private fun ContinueListeningMixedShelf(
                                 is ContinueListeningCardItem.ArtistCard -> {
                                     val artist = item.artist.copy(coverUrl = item.artist.id?.let(artistCovers::get)
                                         ?: item.artist.coverUrl)
-                                    val artistCover = rememberArtistPhoto(artist)?.url ?: artist.photoUrl?.takeIf(String::isNotBlank)
-                                        ?: artist.coverUrl?.takeIf(String::isNotBlank) ?: artist.thumbnailUrl?.takeIf(String::isNotBlank)
+                                    val artistCover = artist.coverUrl?.takeIf(String::isNotBlank)
+                                        ?: rememberArtistPhoto(artist)?.url ?: artist.thumbnailUrl?.takeIf(String::isNotBlank)
                                     ContinueListeningGridTile(
                                         title = item.artist.name,
                                         showChevron = true,

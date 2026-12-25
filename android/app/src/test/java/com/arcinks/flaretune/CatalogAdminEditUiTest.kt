@@ -21,7 +21,14 @@ import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.ArtistGroup
 import com.arcinks.flaretune.model.ArtistGroupMember
-import com.arcinks.flaretune.model.ArtistLinkIndex
+import com.arcinks.flaretune.model.ArtistPhoto
+import com.arcinks.flaretune.model.ArtistPhotoAutomaticResult
+import com.arcinks.flaretune.model.ArtistPhotoCandidate
+import com.arcinks.flaretune.model.ArtistGroupCandidate
+import com.arcinks.flaretune.model.ArtistGroupCandidates
+import com.arcinks.flaretune.model.ArtistGroupList
+import com.arcinks.flaretune.model.ArtistGroupMutation
+import com.arcinks.flaretune.model.ArtistPhotoWorkspace
 import com.arcinks.flaretune.model.CatalogArtistDetail
 import com.arcinks.flaretune.model.CatalogEntityCandidate
 import com.arcinks.flaretune.model.CatalogTrackDetail
@@ -33,11 +40,10 @@ import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SongArtist
 import com.arcinks.flaretune.playback.AudioPlaybackSettings
 import com.arcinks.flaretune.ui.ArtistActionsSheet
-import com.arcinks.flaretune.ui.ArtistMergeDialog
+import com.arcinks.flaretune.ui.ArtistManagerDialog
 import com.arcinks.flaretune.ui.ClientActions
 import com.arcinks.flaretune.ui.ClientScreen
 import com.arcinks.flaretune.ui.ClientUiState
-import com.arcinks.flaretune.ui.EditArtistDisplayNameDialog
 import com.arcinks.flaretune.ui.EditSongInfoDialog
 import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.ListeningArtistCard
@@ -79,7 +85,6 @@ class CatalogAdminEditUiTest {
                     onAddToPlaylist = null,
                     onDismiss = {},
                     onMergeArtist = {},
-                    onEditDisplayName = null,
                 )
             }
         }
@@ -286,9 +291,21 @@ class CatalogAdminEditUiTest {
         assertTrue(capturedPatch?.updateLanguage == true)
     }
 
-    @Test fun editArtistDisplayNameDialogShowsConflictMessageAndReloadsOn409() {
+    @Test fun artistManagerDialogEditsUngroupedDisplayNameAndReloadsOn409() {
         var loadCalls = 0
+        var groupListCalls = 0
         val actions = object : StubClientActions() {
+            override suspend fun loadArtistGroups(): ArtistGroupList {
+                groupListCalls++
+                return ArtistGroupList(3L, emptyList())
+            }
+
+            override suspend fun loadArtistPhotoWorkspace(artistId: String) =
+                ArtistPhotoWorkspace(0L, managed = true)
+
+            override suspend fun loadArtistGroupCandidates(query: String) =
+                ArtistGroupCandidates(3L, emptyList())
+
             override suspend fun loadCatalogArtist(artistId: String): CatalogArtistDetail {
                 loadCalls++
                 return CatalogArtistDetail(
@@ -310,8 +327,10 @@ class CatalogAdminEditUiTest {
 
         rule.setContent {
             FlareTuneTheme {
-                EditArtistDisplayNameDialog(
+                ArtistManagerDialog(
                     artist = Artist("Old Name", id = "art_loc_1"),
+                    groupHint = null,
+                    isAdmin = true,
                     actions = actions,
                     onSaved = {},
                     onDismiss = {},
@@ -325,6 +344,7 @@ class CatalogAdminEditUiTest {
 
         rule.onNodeWithTag("catalog_edit_error").assertIsDisplayed()
         assertEquals(2, loadCalls)
+        assertTrue(groupListCalls >= 2)
     }
 
     @Test fun mergedArtistCardHidesSingleSourceLabel() {
@@ -472,28 +492,41 @@ class CatalogAdminEditUiTest {
         rule.onNodeWithTag("settings_online_quality").assertDoesNotExist()
     }
 
-    @Test fun mergeDialogUsesGroupNamesAndHidesMembersOwnedByAnotherGroup() {
+    @Test fun artistManagerDialogAddsCandidatesAndHidesMembersOwnedByAnotherGroup() {
         val group = ArtistGroup(id = "art_grp_1", name = "周杰伦 (总歌手)", sources = listOf("local", "kugou"),
-            members = listOf(ArtistGroupMember(id = "art_kugou_1", source = "kugou", sourceId = "kg-1", name = "周杰伦")))
+            aliases = listOf("Jay"), members = listOf(
+                ArtistGroupMember(id = "art_kugou_1", source = "kugou", sourceId = "kg-1", name = "周杰伦")))
+        var addedMember: String? = null
+        var updatedName: String? = null
         val actions = object : StubClientActions() {
-            override suspend fun loadArtistLinks(query: String) = ArtistLinkIndex(
+            override suspend fun loadArtistGroups() = ArtistGroupList(7L, listOf(group))
+            override suspend fun loadArtistPhotoWorkspace(artistId: String) =
+                ArtistPhotoWorkspace(2L, managed = true, photo = ArtistPhoto("https://music.example/media/artist-photos/art_grp_1?v=2"))
+            override suspend fun loadArtistGroupCandidates(query: String) = ArtistGroupCandidates(
                 revision = 7L,
-                links = mapOf("art_kugou_1" to "art_grp_1"),
-                artists = listOf(
-                    Artist("Jay", id = "art_youtube_1", source = "youtube"),
-                    Artist("Kugou Duplicate", id = "art_kugou_2", source = "kugou", canonicalArtistId = "art_grp_2"),
-                    Artist("Own Member", id = "art_loc_1", source = "local", canonicalArtistId = "art_grp_1"),
+                candidates = listOf(
+                    ArtistGroupCandidate("art_youtube_1", "youtube", "Jay", null, registered = true),
+                    ArtistGroupCandidate("art_kugou_2", "kugou", "Kugou Duplicate", null, registered = true, groupId = "art_grp_2"),
+                    ArtistGroupCandidate("art_loc_1", "local", "Own Member", null, registered = true, groupId = "art_grp_1"),
                 ),
-                groups = mapOf("art_grp_1" to group),
             )
+            override suspend fun addArtistGroupMember(groupId: String, expectedRevision: Long, artistId: String): ArtistGroupMutation {
+                addedMember = artistId
+                return ArtistGroupMutation(expectedRevision + 1L, group.copy(members = group.members + ArtistGroupMember(artistId, "youtube", null, "Jay", position = 1)))
+            }
+            override suspend fun updateArtistGroup(groupId: String, expectedRevision: Long, name: String?, aliases: List<String>?): ArtistGroupMutation {
+                updatedName = name
+                return ArtistGroupMutation(expectedRevision + 1L, group.copy(name = name ?: group.name, aliases = aliases ?: group.aliases))
+            }
         }
         rule.setContent {
             FlareTuneTheme {
-                ArtistMergeDialog(
-                    artist = Artist("周杰伦", id = "art_kugou_1", source = "kugou",
-                        canonicalArtistId = "art_grp_1", merged = true),
-                    aliases = emptyList(),
+                ArtistManagerDialog(
+                    artist = Artist("周杰伦", id = "art_kugou_1", source = "kugou", canonicalArtistId = "art_grp_1", merged = true),
+                    groupHint = group,
+                    isAdmin = false,
                     actions = actions,
+                    onSaved = {},
                     onDismiss = {},
                 )
             }
@@ -505,7 +538,113 @@ class CatalogAdminEditUiTest {
         rule.onNodeWithTag("artist_merge_candidate_art_loc_1").assertDoesNotExist()
         rule.onNodeWithTag("artist_merge_candidate_art_youtube_1").performClick()
         rule.waitForIdle()
-        rule.onNodeWithText("Merge Jay with 周杰伦 (总歌手)?").assertExists()
+        rule.onNodeWithText("Add Jay to 周杰伦 (总歌手)?").assertExists()
+        rule.onNodeWithTag("artist_merge_confirm").performClick()
+        rule.waitForIdle()
+        assertEquals("art_youtube_1", addedMember)
+        rule.onNodeWithTag("artist_group_aliases_input").performTextReplacement("Jay Chou")
+        rule.onNodeWithTag("artist_group_save").performClick()
+        rule.waitForIdle()
+        assertEquals("周杰伦 (总歌手)", updatedName)
+    }
+
+    @Test fun artistManagerDialogAutoMatchesAndSelectsPhotoWithoutUpload() {
+        val id = "art_loc_1"
+        var autoRevision: Long? = null
+        var selectedCandidate: String? = null
+        val actions = object : StubClientActions() {
+            override suspend fun loadArtistGroups() = ArtistGroupList(1L, emptyList())
+            override suspend fun loadArtistPhotoWorkspace(artistId: String) = ArtistPhotoWorkspace(0L, managed = true)
+            override suspend fun loadArtistGroupCandidates(query: String) = ArtistGroupCandidates(1L, emptyList())
+            override suspend fun loadArtistPhotoCandidates(artistId: String, query: String?) = listOf(
+                ArtistPhotoCandidate("cGF5bG9hZA.c2ln", "https://upload.wikimedia.org/portrait.jpg", "commons", 1280, 720),
+            )
+            override suspend fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult {
+                autoRevision = expectedRevision
+                return ArtistPhotoAutomaticResult(expectedRevision + 1L, true,
+                    ArtistPhoto("https://music.example/media/artist-photos/$id?v=1", source = "commons"), "automatic", "updated")
+            }
+            override suspend fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace {
+                selectedCandidate = candidateId
+                return ArtistPhotoWorkspace(expectedRevision + 1L, true,
+                    ArtistPhoto("https://music.example/media/artist-photos/$id?v=2", source = "commons"), "manual")
+            }
+        }
+        rule.setContent {
+            FlareTuneTheme {
+                ArtistManagerDialog(
+                    artist = Artist("Slow Hours", id = id),
+                    groupHint = null,
+                    isAdmin = false,
+                    actions = actions,
+                    onSaved = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("artist_photo_preview").assertExists()
+        rule.onNodeWithTag("artist_photo_auto").performClick()
+        rule.waitForIdle()
+        assertEquals(0L, autoRevision)
+        rule.onNodeWithText("Photo updated").assertExists()
+        rule.onNodeWithTag("artist_photo_search").performTextReplacement("Slow")
+        rule.onNodeWithTag("artist_photo_search_submit").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("artist_photo_candidate_0").performClick()
+        rule.waitForIdle()
+        assertEquals("cGF5bG9hZA.c2ln", selectedCandidate)
+    }
+
+    @Test fun artistManagerDialogReloadsGroupAndPhotoAfterRevisionConflicts() {
+        val group = ArtistGroup(id = "art_grp_1", name = "First Group", sources = listOf("local"),
+            members = listOf(ArtistGroupMember(id = "art_loc_1", source = "local", name = "First Group")))
+        var groupLoads = 0
+        var workspaceLoads = 0
+        var autoAttempts = 0
+        val actions = object : StubClientActions() {
+            override suspend fun loadArtistGroups(): ArtistGroupList {
+                groupLoads++
+                return ArtistGroupList(if (groupLoads == 1) 5L else 6L,
+                    listOf(if (groupLoads == 1) group else group.copy(name = "Server Renamed")))
+            }
+            override suspend fun loadArtistPhotoWorkspace(artistId: String): ArtistPhotoWorkspace {
+                workspaceLoads++
+                return ArtistPhotoWorkspace((workspaceLoads - 1).toLong(), managed = true)
+            }
+            override suspend fun loadArtistGroupCandidates(query: String) = ArtistGroupCandidates(6L, emptyList())
+            override suspend fun updateArtistGroup(groupId: String, expectedRevision: Long, name: String?, aliases: List<String>?): ArtistGroupMutation {
+                throw ApiFailure(Failure.REQUEST, httpStatus = 409, code = "REVISION_CONFLICT")
+            }
+            override suspend fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult {
+                autoAttempts++
+                throw ApiFailure(Failure.REQUEST, httpStatus = 409, code = "ARTIST_PHOTO_CHANGED")
+            }
+        }
+        rule.setContent {
+            FlareTuneTheme {
+                ArtistManagerDialog(
+                    artist = Artist("First Group", id = "art_grp_1", canonicalArtistId = "art_grp_1", merged = true),
+                    groupHint = group,
+                    isAdmin = false,
+                    actions = actions,
+                    onSaved = {},
+                    onDismiss = {},
+                )
+            }
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("artist_group_name_input").performTextReplacement("Client Rename")
+        rule.onNodeWithTag("artist_group_save").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("artist_group_edit_error").assertExists()
+        assertEquals(2, groupLoads)
+
+        rule.onNodeWithTag("artist_photo_auto").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertEquals(1, autoAttempts)
+        assertEquals(3, workspaceLoads)
+        rule.onNodeWithTag("artist_group_edit_error").assertExists()
     }
 
     @Test fun unchangedSongEditClosesWithoutCallingTheServer() {
