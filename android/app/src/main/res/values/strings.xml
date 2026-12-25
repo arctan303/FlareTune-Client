@@ -52,6 +52,9 @@
     <string name="ft_playback_error">Playback could not continue. Try this song again.</string>
     <string name="ft_notice_invalid_url">Enter the HTTPS root address of your FlareTune instance.</string>
     <string name="ft_notice_not_ready">This instance is not ready. Finish setup or maintenance on the web, then try again.</string>
+    <string name="ft_notice_server_upgrade_required">This server is upgrading or needs a database upgrade. Ask your administrator to finish the upgrade, then try again.</string>
+    <string name="ft_notice_server_incompatible">Incompatible server version. FlareTune v1.1.0 requires a FlareTune v1.1.x server. Ask your administrator to upgrade the server.</string>
+    <string name="ft_notice_client_update_required">This server requires a newer FlareTune app. Update the app to the latest version and try again.</string>
     <string name="ft_notice_network">Could not reach the instance. Check your connection and try again.</string>
     <string name="ft_notice_invalid_login">The username or password is incorrect.</string>
     <string name="ft_notice_session_expired">Your session has ended. Sign in again to continue.</string>

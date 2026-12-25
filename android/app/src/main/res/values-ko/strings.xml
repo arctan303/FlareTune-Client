@@ -52,6 +52,9 @@
     <string name="ft_playback_error">재생을 계속할 수 없습니다. 이 곡을 다시 재생해 보세요.</string>
     <string name="ft_notice_invalid_url">FlareTune 인스턴스의 HTTPS 루트 주소를 입력하세요.</string>
     <string name="ft_notice_not_ready">인스턴스가 아직 준비되지 않았습니다. 웹에서 초기 설정이나 점검을 마친 후 다시 시도하세요.</string>
+    <string name="ft_notice_server_upgrade_required">서버가 업그레이드 중이거나 데이터베이스 업그레이드가 필요합니다. 관리자가 업그레이드를 완료한 후 다시 연결하세요.</string>
+    <string name="ft_notice_server_incompatible">서버 버전이 호환되지 않습니다. 현재 클라이언트 v1.1.0은 FlareTune 서버 v1.1.x가 필요합니다. 서버를 v1.1.x로 업그레이드한 후 다시 시도하세요.</string>
+    <string name="ft_notice_client_update_required">이 서버를 사용하려면 더 최신 버전의 FlareTune 앱이 필요합니다. 앱을 최신 버전으로 업데이트한 후 다시 시도하세요.</string>
     <string name="ft_notice_network">인스턴스에 연결할 수 없습니다. 네트워크 연결을 확인하고 다시 시도하세요.</string>
     <string name="ft_notice_invalid_login">사용자 이름 또는 비밀번호가 올바르지 않습니다.</string>
     <string name="ft_notice_session_expired">세션이 만료되었습니다. 계속하려면 다시 로그인하세요.</string>

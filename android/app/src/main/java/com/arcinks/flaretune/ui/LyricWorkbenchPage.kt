@@ -1074,6 +1074,9 @@ private fun lyricWorkbenchError(error: Throwable, fallback: Int): Int {
         failure.code.equals("LYRIC_CANDIDATE_NOT_FOUND", ignoreCase = true) ||
             failure.code.equals("candidate_not_found", ignoreCase = true) -> R.string.ft_lyric_workbench_gone
         failure.code.equals("LYRIC_ONLINE_DISABLED", ignoreCase = true) -> R.string.ft_lyric_management_lookup_disabled
+        failure.failure == Failure.SERVER_UPGRADE_REQUIRED -> R.string.ft_notice_server_upgrade_required
+        failure.failure == Failure.SERVER_INCOMPATIBLE -> R.string.ft_notice_server_incompatible
+        failure.failure == Failure.CLIENT_UPDATE_REQUIRED -> R.string.ft_notice_client_update_required
         failure.failure == Failure.NETWORK -> R.string.ft_notice_network
         else -> fallback
     }

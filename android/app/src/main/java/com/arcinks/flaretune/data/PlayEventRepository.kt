@@ -340,6 +340,9 @@ class PlayEventRepository(
         val notice = when ((command.error as? ApiFailure)?.failure) {
             Failure.RATE_LIMITED -> ClientNotice.RATE_LIMITED
             Failure.SESSION_EXPIRED, Failure.RETIRED -> ClientNotice.SESSION_EXPIRED
+            Failure.SERVER_UPGRADE_REQUIRED -> ClientNotice.SERVER_UPGRADE_REQUIRED
+            Failure.SERVER_INCOMPATIBLE -> ClientNotice.SERVER_INCOMPATIBLE
+            Failure.CLIENT_UPDATE_REQUIRED -> ClientNotice.CLIENT_UPDATE_REQUIRED
             Failure.FORBIDDEN -> ClientNotice.FORBIDDEN
             else -> ClientNotice.NETWORK
         }

@@ -2096,6 +2096,9 @@ internal fun ActionIcon(
 internal fun clientNoticeMessageRes(notice: ClientNotice): Int = when (notice) {
     ClientNotice.INVALID_URL -> R.string.ft_notice_invalid_url
     ClientNotice.NOT_READY -> R.string.ft_notice_not_ready
+    ClientNotice.SERVER_UPGRADE_REQUIRED -> R.string.ft_notice_server_upgrade_required
+    ClientNotice.SERVER_INCOMPATIBLE -> R.string.ft_notice_server_incompatible
+    ClientNotice.CLIENT_UPDATE_REQUIRED -> R.string.ft_notice_client_update_required
     ClientNotice.NETWORK -> R.string.ft_notice_network
     ClientNotice.INVALID_LOGIN -> R.string.ft_notice_invalid_login
     ClientNotice.SESSION_EXPIRED -> R.string.ft_notice_session_expired

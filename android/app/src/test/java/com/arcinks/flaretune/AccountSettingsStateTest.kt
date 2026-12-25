@@ -314,7 +314,7 @@ class AccountSettingsStateTest {
             val url = chain.request().url
             val path = url.encodedPath
             val body = when {
-                path == "/api/instance/status" -> """{"ok":true,"data":{"state":"ready"}}"""
+                path == "/api/instance/status" -> """{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""
                 path == "/api/auth/session" -> """{"ok":true,"data":{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-1","user":{"accountId":"acct-1","username":"alice","displayName":"Alice","avatar":{"imageId":"avatar-1","url":"/api/account/images/avatar-1?v=5","revision":5}}}}"""
                 path == "/api/account/profile" -> """{"ok":true,"data":{"user":{"accountId":"acct-1","username":"alice","displayName":"Alice Renamed","avatar":null}}}"""
                 path == "/api/account/playlists" -> """{"ok":true,"data":{"playlists":[{"id":"fav-1","name":"Favorites","kind":"favorite","songCount":1,"revision":1}]}}"""

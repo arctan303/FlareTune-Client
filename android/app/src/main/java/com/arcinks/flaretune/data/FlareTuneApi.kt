@@ -1,5 +1,6 @@
 package com.arcinks.flaretune.data
 
+import com.arcinks.flaretune.BuildConfig
 import com.arcinks.flaretune.model.*
 import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -8,10 +9,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.util.Locale
 
 // Machine-readable server details are retained without exposing arbitrary upstream messages.
 enum class Failure {
-    INVALID_URL, NOT_READY, NETWORK, INVALID_LOGIN, SESSION_EXPIRED, RATE_LIMITED,
+    INVALID_URL, NOT_READY, SERVER_UPGRADE_REQUIRED, SERVER_INCOMPATIBLE, CLIENT_UPDATE_REQUIRED,
+    NETWORK, INVALID_LOGIN, SESSION_EXPIRED, RATE_LIMITED,
     INVALID_RESPONSE, STORAGE, REQUEST, FORBIDDEN, RETIRED,
     GOOGLE_UNAVAILABLE, GOOGLE_FAILED,
 }
@@ -19,6 +22,8 @@ enum class Failure {
 data class InstanceStatusResult(
     val googleEnabled: Boolean = false,
     val googleNativeEnabled: Boolean = false,
+    val serverVersion: String? = null,
+    val minClientVersion: String? = null,
 )
 
 class ApiFailure(
@@ -49,7 +54,10 @@ internal fun JSONObject.readLyricInterludes(): List<LyricInterlude> {
     }
 }
 
-class FlareTuneApi(val network: SessionNetwork) : AccountApi {
+class FlareTuneApi(
+    val network: SessionNetwork,
+    private val clientVersion: String = BuildConfig.VERSION_NAME,
+) : AccountApi {
     private val canonicalTrackId = Regex("trk_[A-Za-z0-9_-]+")
     private val playEventTrackId = Regex("[A-Za-z0-9_-]{1,256}")
 
@@ -111,12 +119,17 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                     val error = if (rawErrorBody.isNotEmpty()) {
                         try { JSONObject(rawErrorBody) } catch (_: Exception) { null }
                     } else null
-                    val code = machineField(error, "error") ?: machineField(error, "code")
+                    val errorObj = error?.optJSONObject("error")
+                    val code = machineField(error, "error")
+                        ?: machineField(errorObj, "code")
+                        ?: machineField(error, "code")
                     val detailsObj = error?.optJSONObject("details")
                     val instanceState = if (url.encodedPath == "/api/instance/status") {
-                        machineField(error, "state") ?: machineField(detailsObj, "state")
+                        machineField(error, "state") ?: machineField(detailsObj, "state") ?: machineField(errorObj, "state")
                     } else null
-                    val reason = machineField(error, "reason") ?: machineField(detailsObj, "reason")
+                    val reason = machineField(error, "reason")
+                        ?: machineField(detailsObj, "reason")
+                        ?: machineField(errorObj, "reason")
                     val accountChanged = response.code == 409 && code in setOf("ACCOUNT_MISMATCH", "account_changed")
                     if (accountChanged) network.retire()
                     val htmlChallenge = response.code == 401 && error == null &&
@@ -136,9 +149,15 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                             htmlChallenge -> Failure.NETWORK
                             else -> Failure.SESSION_EXPIRED
                         }
+                        response.code == 403 && isLegacyCsrfMismatch(request, error, errorObj, code) ->
+                            Failure.SERVER_INCOMPATIBLE
                         response.code == 403 || code == "FORBIDDEN" -> Failure.FORBIDDEN
                         response.code == 429 || code == "RATE_LIMITED" ||
                             response.code == 503 && code == D1_READ_QUOTA_EXCEEDED -> Failure.RATE_LIMITED
+                        response.code == 503 && (
+                            (instanceState ?: code).equals("upgrade_required", ignoreCase = true) ||
+                            code == "UPGRADE_REQUIRED"
+                        ) -> Failure.SERVER_UPGRADE_REQUIRED
                         response.code == 503 && (instanceState ?: code) in setOf("setup_required", "maintenance", "recovery_required") ->
                             Failure.NOT_READY
                         else -> Failure.REQUEST
@@ -187,23 +206,68 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     private fun machineField(json: JSONObject?, field: String): String? = (json?.opt(field) as? String)
         ?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,100}")) }
 
+    private fun isLegacyCsrfMismatch(
+        request: Request,
+        error: JSONObject?,
+        errorObj: JSONObject?,
+        code: String?,
+    ): Boolean {
+        if (request.method.equals("GET", ignoreCase = true) || request.method.equals("HEAD", ignoreCase = true)) {
+            return false
+        }
+        if (code?.uppercase(Locale.ROOT) in setOf("INVALID_CSRF_TOKEN", "CSRF_INVALID", "CSRF_MISMATCH")) {
+            return true
+        }
+        val msg = (error?.opt("message") as? String) ?: (errorObj?.opt("message") as? String)
+        return msg != null && msg.trim().equals("Invalid CSRF token", ignoreCase = true)
+    }
+
+    private fun currentClientCoreVersion(): AppVersion =
+        AppVersion.parse(clientVersion)?.copy(prerelease = emptyList())
+            ?: AppVersion(1, 1, 0)
+
     fun checkReady() {
         checkReadyResponse(request("/api/instance/status"))
     }
 
-    private fun checkReadyResponse(json: JSONObject) {
+    private fun checkReadyResponse(json: JSONObject): InstanceStatusResult {
         val data = envelopeData(json)
-        when (data.opt("state")) {
-            "ready" -> Unit
+        return when (data.opt("state")) {
+            "ready" -> verifyInstanceCompatibility(data)
+            "upgrade_required" -> throw ApiFailure(Failure.SERVER_UPGRADE_REQUIRED, httpStatus = 200, code = "UPGRADE_REQUIRED")
             "setup_required", "maintenance", "recovery_required" -> throw ApiFailure(Failure.NOT_READY)
             else -> invalidResponse()
         }
     }
 
-    fun checkInstance(): InstanceStatusResult {
-        checkReady()
-        return InstanceStatusResult()
+    private fun verifyInstanceCompatibility(data: JSONObject): InstanceStatusResult {
+        val clientCore = currentClientCoreVersion()
+        val minClientRaw = nullableString(data, "minClientVersion")?.trim()?.takeIf(String::isNotEmpty)
+        val minClient = minClientRaw?.let { AppVersion.parse(it)?.copy(prerelease = emptyList()) ?: invalidResponse() }
+        if (minClient != null && minClient > clientCore) {
+            throw ApiFailure(Failure.CLIENT_UPDATE_REQUIRED, code = "CLIENT_UPDATE_REQUIRED")
+        }
+        val serverVersionRaw = nullableString(data, "serverVersion")?.trim()?.takeIf(String::isNotEmpty)
+            ?: throw ApiFailure(Failure.SERVER_INCOMPATIBLE, code = "SERVER_INCOMPATIBLE")
+        val serverVersion = AppVersion.parse(serverVersionRaw)?.copy(prerelease = emptyList())
+            ?: invalidResponse()
+        if (serverVersion.major < clientCore.major ||
+            (serverVersion.major == clientCore.major && serverVersion.minor < clientCore.minor)
+        ) {
+            throw ApiFailure(Failure.SERVER_INCOMPATIBLE, code = "SERVER_INCOMPATIBLE")
+        }
+        if (serverVersion.major > clientCore.major ||
+            (serverVersion.major == clientCore.major && serverVersion.minor > clientCore.minor)
+        ) {
+            throw ApiFailure(Failure.CLIENT_UPDATE_REQUIRED, code = "CLIENT_UPDATE_REQUIRED")
+        }
+        return InstanceStatusResult(
+            serverVersion = serverVersionRaw,
+            minClientVersion = minClientRaw,
+        )
     }
+
+    fun checkInstance(): InstanceStatusResult = checkReadyResponse(request("/api/instance/status"))
 
     fun probeGoogleStatus(): InstanceStatusResult {
         return try {
@@ -612,7 +676,10 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                     ?: if (data.has("revision")) nonNegativeLong(data, "revision") else null
                 PlaylistTargetResult(target.playlistId, outcome, added, noop, revision, machineField(data, "error"))
             } catch (error: ApiFailure) {
-                if (error.failure in setOf(Failure.NETWORK, Failure.RETIRED, Failure.SESSION_EXPIRED, Failure.NOT_READY)) throw error
+                if (error.failure in setOf(
+                    Failure.NETWORK, Failure.RETIRED, Failure.SESSION_EXPIRED, Failure.NOT_READY,
+                    Failure.SERVER_UPGRADE_REQUIRED, Failure.SERVER_INCOMPATIBLE, Failure.CLIENT_UPDATE_REQUIRED,
+                )) throw error
                 PlaylistTargetResult(target.playlistId, "failed", emptyList(), emptyList(), error.details?.playlist?.revision, error.code ?: error.failure.name)
             }
         }
@@ -2054,6 +2121,11 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                     401 -> Failure.SESSION_EXPIRED
                     403 -> Failure.FORBIDDEN
                     429 -> Failure.RATE_LIMITED
+                    503 -> if (code.equals("UPGRADE_REQUIRED", ignoreCase = true)) {
+                        Failure.SERVER_UPGRADE_REQUIRED
+                    } else {
+                        Failure.REQUEST
+                    }
                     else -> Failure.REQUEST
                 }
                 LyricsDiagnostics.http(operation, status, code)

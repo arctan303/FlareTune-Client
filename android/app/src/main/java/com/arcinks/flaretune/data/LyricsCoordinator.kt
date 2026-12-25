@@ -528,6 +528,9 @@ class LyricsCoordinator(
     private fun safeNotice(error: Exception): ClientNotice = when ((error as? ApiFailure)?.failure) {
         Failure.INVALID_URL -> ClientNotice.INVALID_URL
         Failure.NOT_READY -> ClientNotice.NOT_READY
+        Failure.SERVER_UPGRADE_REQUIRED -> ClientNotice.SERVER_UPGRADE_REQUIRED
+        Failure.SERVER_INCOMPATIBLE -> ClientNotice.SERVER_INCOMPATIBLE
+        Failure.CLIENT_UPDATE_REQUIRED -> ClientNotice.CLIENT_UPDATE_REQUIRED
         Failure.NETWORK -> ClientNotice.NETWORK
         Failure.INVALID_LOGIN -> ClientNotice.INVALID_LOGIN
         Failure.SESSION_EXPIRED, Failure.RETIRED -> ClientNotice.SESSION_EXPIRED

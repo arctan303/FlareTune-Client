@@ -84,7 +84,10 @@ class LyricRequestLane internal constructor(
         try {
             readHeld(connection, held, current)
         } catch (error: ApiFailure) {
-            if (error.failure in setOf(Failure.NETWORK, Failure.NOT_READY, Failure.SESSION_EXPIRED, Failure.RETIRED)) {
+            if (error.failure in setOf(
+                Failure.NETWORK, Failure.NOT_READY, Failure.SESSION_EXPIRED, Failure.RETIRED,
+                Failure.SERVER_UPGRADE_REQUIRED, Failure.SERVER_INCOMPATIBLE, Failure.CLIENT_UPDATE_REQUIRED,
+            )) {
                 throw error
             } else {
                 checkCurrent(connection, current)

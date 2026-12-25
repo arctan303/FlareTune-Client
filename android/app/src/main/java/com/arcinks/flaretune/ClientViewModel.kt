@@ -991,7 +991,17 @@ class ClientViewModel(
                 }
             } catch (error: CancellationException) {
                 throw error
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                val failure = (error as? ApiFailure)?.failure
+                if (failure in setOf(
+                    Failure.SERVER_UPGRADE_REQUIRED,
+                    Failure.SERVER_INCOMPATIBLE,
+                    Failure.CLIENT_UPDATE_REQUIRED,
+                )) {
+                    if (explicitTicket == identity && activeLocalAccount?.accountKey == local.accountKey) {
+                        mutable.value = mutable.value.copy(notice = notice(error))
+                    }
+                }
                 // Transient network/timeout/5xx failure: stay in local-cached LIBRARY silently without wiping state.
             } finally {
                 if (recoveryTicket == explicitTicket && recoveryAccountKey == local.accountKey) {
@@ -1108,7 +1118,12 @@ class ClientViewModel(
                     val failure = notice(error)
                     refreshSavedAccounts()
                     mutable.value = mutable.value.copy(busy = false, notice = failure)
-                    if (!keepGoogleEnabled && failure != ClientNotice.NOT_READY) {
+                    if (!keepGoogleEnabled && failure !in setOf(
+                        ClientNotice.NOT_READY,
+                        ClientNotice.SERVER_UPGRADE_REQUIRED,
+                        ClientNotice.SERVER_INCOMPATIBLE,
+                        ClientNotice.CLIENT_UPDATE_REQUIRED,
+                    )) {
                         probeGoogleStatusQuietly(mutable.value.instanceUrl)
                     }
                 }
@@ -6023,6 +6038,9 @@ private fun notice(error: Exception): ClientNotice {
     return when ((error as? ApiFailure)?.failure) {
         Failure.INVALID_URL -> ClientNotice.INVALID_URL
         Failure.NOT_READY -> ClientNotice.NOT_READY
+        Failure.SERVER_UPGRADE_REQUIRED -> ClientNotice.SERVER_UPGRADE_REQUIRED
+        Failure.SERVER_INCOMPATIBLE -> ClientNotice.SERVER_INCOMPATIBLE
+        Failure.CLIENT_UPDATE_REQUIRED -> ClientNotice.CLIENT_UPDATE_REQUIRED
         Failure.NETWORK -> ClientNotice.NETWORK
         Failure.INVALID_LOGIN -> ClientNotice.INVALID_LOGIN
         Failure.SESSION_EXPIRED, Failure.RETIRED -> ClientNotice.SESSION_EXPIRED

@@ -114,7 +114,7 @@ class GoogleLoginContractsTest {
 
     @Test
     fun connectionManagerCheckInstanceAndGoogleExchangeSendExpectedProtocolAndSession() = runBlocking<Unit> {
-        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""))
         server.enqueue(response("""{"ok":true,"data":{"enabled":true,"nativeEnabled":true}}"""))
         val store = MemorySessions()
         val manager = ConnectionManager(store, base)
@@ -131,7 +131,7 @@ class GoogleLoginContractsTest {
         val expectedClient = if (BuildConfig.APPLICATION_ID.endsWith(".debug")) "android-debug" else "android"
         assertEquals("/api/auth/google/status?client=$expectedClient", googleReq.path)
 
-        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""))
         server.enqueue(
             response(sessionBody).setHeader(
                 "Set-Cookie",
@@ -169,7 +169,7 @@ class GoogleLoginContractsTest {
         assertTrue(legacyHost.googleEnabled)
         assertFalse(legacyHost.googleNativeEnabled)
 
-        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""))
         server.enqueue(response("""{"ok":false,"error":"GOOGLE_FAILED","message":"google failed"}""", code = 401))
         val failure = try {
             manager.loginWithGoogle(server.url("/").toString(), "C".repeat(43), "V".repeat(43))
@@ -185,14 +185,14 @@ class GoogleLoginContractsTest {
     fun optionalGoogleFailureDoesNotChangeReadinessAndPasswordStillAuthenticates() = runBlocking<Unit> {
         val manager = ConnectionManager(MemorySessions(), base)
         val address = server.url("/").toString()
-        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""))
         manager.checkInstance(address)
         assertEquals(1, server.requestCount)
         server.enqueue(response("""{"ok":false,"error":"service_unavailable","message":"unavailable"}""", 503))
         assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) {
             runBlocking { manager.probeGoogleStatus(address) }
         }.failure)
-        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.0","minClientVersion":"1.1.0"}}"""))
         server.enqueue(response(sessionBody).setHeader(
             "Set-Cookie", "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly; Secure; Max-Age=3600",
         ))

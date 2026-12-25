@@ -52,6 +52,9 @@
     <string name="ft_playback_error">再生を続けられませんでした。もう一度再生してください。</string>
     <string name="ft_notice_invalid_url">FlareTune インスタンスの HTTPS ルートアドレスを入力してください。</string>
     <string name="ft_notice_not_ready">このインスタンスは準備できていません。ウェブでセットアップまたはメンテナンスを完了してから再試行してください。</string>
+    <string name="ft_notice_server_upgrade_required">サーバーはアップグレード中、またはデータベースのアップグレードが必要です。管理者がアップグレードを完了してから再試行してください。</string>
+    <string name="ft_notice_server_incompatible">サーバーのバージョンに互換性がありません。このクライアント v1.1.0 には FlareTune サーバー v1.1.x が必要です。サーバーを v1.1.x にアップグレードしてください。</string>
+    <string name="ft_notice_client_update_required">このサーバーにはより新しい FlareTune アプリが必要です。アプリを最新バージョンに更新してから再試行してください。</string>
     <string name="ft_notice_network">インスタンスに接続できませんでした。接続を確認して再試行してください。</string>
     <string name="ft_notice_invalid_login">ユーザー名またはパスワードが正しくありません。</string>
     <string name="ft_notice_session_expired">セッションが切れました。続行するには再度ログインしてください。</string>
