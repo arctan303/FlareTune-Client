@@ -2042,7 +2042,8 @@ private fun ContinueListeningMixedShelf(
                                     val artist = item.artist.copy(coverUrl = item.artist.id?.let(artistCovers::get)
                                         ?: item.artist.coverUrl)
                                     val artistCover = artist.coverUrl?.takeIf(String::isNotBlank)
-                                        ?: rememberArtistPhoto(artist)?.url ?: artist.thumbnailUrl?.takeIf(String::isNotBlank)
+                                        ?: artist.photo?.url?.takeIf(String::isNotBlank)
+                                        ?: artist.thumbnailUrl?.takeIf(String::isNotBlank)
                                     ContinueListeningGridTile(
                                         title = item.artist.name,
                                         showChevron = true,

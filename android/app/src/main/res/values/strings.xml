@@ -348,6 +348,8 @@
     <string name="ft_artist_group_add_member_confirm">Add %1$s to %2$s?</string>
     <string name="ft_artist_group_aliases_label">Aliases (comma separated)</string>
     <string name="ft_artist_photo_section">Artist photo</string>
+    <string name="ft_artist_manage_tab_info">Info</string>
+    <string name="ft_artist_photo_pick_toggle">Pick photo</string>
     <string name="ft_artist_photo_auto">Auto match</string>
     <string name="ft_artist_photo_auto_updated">Photo updated</string>
     <string name="ft_artist_photo_auto_unchanged">Photo already up to date</string>
@@ -357,6 +359,9 @@
     <string name="ft_artist_photo_empty">No photo candidates.</string>
     <string name="ft_artist_photo_error">Could not load or update the artist photo.</string>
     <string name="ft_artist_photo_conflict">Artist photo changed. Reloaded the latest version.</string>
+    <string name="ft_artist_photo_unmanaged">Not yet in library. Catalog or merge this artist to pin a photo.</string>
+    <string name="ft_artist_photo_expired">Photo candidates expired. Please search again.</string>
+    <string name="ft_artist_photo_original_kugou">Source on KuGou</string>
     <string name="ft_catalog_edit_artist_name">Edit artist display name</string>
     <string name="ft_catalog_original_name">Original name: %1$s</string>
     <string name="ft_catalog_display_name_label">Display name</string>

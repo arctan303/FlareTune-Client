@@ -256,7 +256,7 @@ class AccountSettingsStateTest {
 
             f.model.setAccountAvatar("content://media/external/images/1")
             advanceUntilIdle()
-            val expectedAvatarUrl = "https://music.example/api/account/images/avatar-1"
+            val expectedAvatarUrl = "https://music.example/api/account/images/avatar-1?v=1"
             assertEquals(expectedAvatarUrl, f.model.state.value.avatarUrl)
             assertEquals(1L, f.model.state.value.avatarRevision)
             assertEquals(expectedAvatarUrl, f.model.state.value.savedAccounts.first { it.active }.avatarUrl)
@@ -264,7 +264,7 @@ class AccountSettingsStateTest {
             f.model.clearAccountAvatar()
             advanceUntilIdle()
             assertNull(f.model.state.value.avatarUrl)
-            assertEquals(2L, f.model.state.value.avatarRevision)
+            assertEquals(0L, f.model.state.value.avatarRevision)
             assertNull(f.model.state.value.savedAccounts.first { it.active }.avatarUrl)
         } finally { f.close() }
     }
@@ -315,8 +315,7 @@ class AccountSettingsStateTest {
             val path = url.encodedPath
             val body = when {
                 path == "/api/instance/status" -> """{"ok":true,"data":{"state":"ready"}}"""
-                path == "/api/auth/session" -> """{"ok":true,"data":{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-1","user":{"accountId":"acct-1","username":"alice","displayName":"Alice"}}}"""
-                path == "/api/account/images/slots/avatar/avatar" -> """{"ok":true,"data":{"imageId":"avatar-1","url":"/api/account/images/avatar-1","revision":5}}"""
+                path == "/api/auth/session" -> """{"ok":true,"data":{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-1","user":{"accountId":"acct-1","username":"alice","displayName":"Alice","avatar":{"imageId":"avatar-1","url":"/api/account/images/avatar-1?v=5","revision":5}}}}"""
                 path == "/api/account/profile" -> """{"ok":true,"data":{"user":{"accountId":"acct-1","username":"alice","displayName":"Alice Renamed","avatar":null}}}"""
                 path == "/api/account/playlists" -> """{"ok":true,"data":{"playlists":[{"id":"fav-1","name":"Favorites","kind":"favorite","songCount":1,"revision":1}]}}"""
                 path == "/api/account/playlists/fav-1" -> """{"ok":true,"data":{"playlist":{"id":"fav-1","name":"Favorites","kind":"favorite","songCount":1,"revision":1,"tracks":[{"id":"song-1","title":"Song One","artist":"Artist","album":"Album","duration":180,"mediaUrl":"/media/tracks/song-1","sortOrder":0,"addedAt":1}]}}}"""
@@ -360,7 +359,7 @@ class AccountSettingsStateTest {
             assertEquals(listOf("song-1"), model.state.value.homeLibrarySongs.map { it.id })
             assertEquals(listOf("fav-1"), model.state.value.playlists.map { it.id })
             assertEquals(listOf("song-1"), model.state.value.favoriteSongs.map { it.id })
-            assertEquals("$origin/api/account/images/avatar-1", model.state.value.avatarUrl)
+            assertEquals("$origin/api/account/images/avatar-1?v=5", model.state.value.avatarUrl)
             assertEquals(5L, model.state.value.avatarRevision)
 
             model.updateDisplayName("Alice Renamed")
@@ -589,20 +588,16 @@ private class AccountConnections : Connections {
                 val resolved = displayName.trim().ifBlank { id.lowercase() }
                 return Account(id, id.lowercase(), resolved, avatars[key], avatarRevisions[key] ?: 0L)
             }
-            override fun imageSlot(purpose: String, targetId: String): ImageSlot =
-                ImageSlot(if (avatars[key] != null) "avatar-1" else null, avatars[key], avatarRevisions[key] ?: 0L)
-            override fun uploadAvatar(bytes: ByteArray): UserImage =
-                UserImage("avatar-1", "$lastOriginValue/api/account/images/avatar-1", 512, 512, bytes.size)
-            override fun setAvatar(imageId: String?, revision: Long): ImageSlot {
-                val url = imageId?.let { "$lastOriginValue/api/account/images/$it" }
-                return ImageSlot(imageId, url, revision + 1L)
-            }
+            override fun uploadAvatar(bytes: ByteArray): ImageSlot =
+                ImageSlot("avatar-1", "$lastOriginValue/api/account/images/avatar-1?v=1", (avatarRevisions[key] ?: 0L) + 1L)
+            override fun clearAvatar(): ImageSlot =
+                ImageSlot(null, null, 0L)
             override fun changePassword(current: String, replacement: String) {}
             override fun logout() {}
         }
         val name = available[key] ?: id
         return ActiveConnection(SessionNetwork(InstanceAddress.parse(lastOriginValue)), api,
-            AuthSession(Account(id, id.lowercase(), name, avatars[key], avatarRevisions[key] ?: 0L), "csrf", false))
+            AuthSession(Account(id, id.lowercase(), name, avatars[key], avatarRevisions[key] ?: 0L), false))
     }
     private companion object { const val lastOriginValue = "https://music.example" }
 }

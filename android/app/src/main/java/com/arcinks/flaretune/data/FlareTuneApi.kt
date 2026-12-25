@@ -36,10 +36,6 @@ internal fun String.validRecordingVersion(): String? = trim().takeIf {
     it.length in 1..256 && it.none { ch -> ch.code < 0x20 || ch.code == 0x7f }
 }
 
-internal fun String.isOfflineDeviceToken() = length in 24..1024 && all {
-    it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '_' || it == '-' || it == '.'
-}
-
 private fun lyricTime(raw: Any?): Double? = (raw as? Number)?.toDouble()?.takeIf { it.isFinite() && it in 0.0..86400.0 }
 
 internal fun JSONObject.readLyricInterludes(): List<LyricInterlude> {
@@ -53,22 +49,15 @@ internal fun JSONObject.readLyricInterludes(): List<LyricInterlude> {
     }
 }
 
-internal data class SessionObservation(val auth: AuthSession?, val token: String?, val accountState: String?, val anonymous: Boolean = false)
-
-private val legacyYouTubeSongId = Regex("yt:([A-Za-z0-9_-]{11})")
-
-internal fun migratedYouTubeSongId(id: String): String? =
-    legacyYouTubeSongId.matchEntire(id)?.groupValues?.get(1)?.let { "trk_youtube_$it" }
-
 class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     private val canonicalTrackId = Regex("trk_[A-Za-z0-9_-]+")
     private val playEventTrackId = Regex("[A-Za-z0-9_-]{1,256}")
 
     override fun storedTrackIdForResolve(id: String): String? =
-        migratedYouTubeSongId(id) ?: id.takeIf(canonicalTrackId::matches)
+        id.takeIf(canonicalTrackId::matches)
 
     override fun storedTrackIdForPlayEvent(id: String): String? =
-        migratedYouTubeSongId(id) ?: id.takeIf(playEventTrackId::matches)
+        id.takeIf(playEventTrackId::matches)
     private val address get() = network.address
     var session: AuthSession? = null
         private set
@@ -94,7 +83,6 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             builder.header("Origin", address.origin).header("X-Requested-With", "FlareTune")
         }
         if (body != null) {
-            session?.let { builder.header("X-CSRF-Token", it.csrfToken) }
             builder.method(method, body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
         }
         return execute(builder.build(), lyricOperation)
@@ -117,8 +105,11 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                     // Error text is untrusted. Only bounded identifiers and typed current-state facts cross this boundary.
                     val source = response.body?.source()
                     source?.request(64L * 1024 + 1)
-                    val error = if (source != null && source.buffer.size <= 64L * 1024) {
-                        try { JSONObject(source.buffer.readUtf8()) } catch (_: Exception) { null }
+                    val rawErrorBody = if (source != null && source.buffer.size <= 64L * 1024) {
+                        source.buffer.readUtf8()
+                    } else ""
+                    val error = if (rawErrorBody.isNotEmpty()) {
+                        try { JSONObject(rawErrorBody) } catch (_: Exception) { null }
                     } else null
                     val code = machineField(error, "error") ?: machineField(error, "code")
                     val detailsObj = error?.optJSONObject("details")
@@ -127,7 +118,9 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                     } else null
                     val reason = machineField(error, "reason") ?: machineField(detailsObj, "reason")
                     val accountChanged = response.code == 409 && code in setOf("ACCOUNT_MISMATCH", "account_changed")
-                    if (accountChanged && request.header("X-FlareTune-Offline-Device") == null) network.retire()
+                    if (accountChanged) network.retire()
+                    val htmlChallenge = response.code == 401 && error == null &&
+                        isHtmlChallengeBody(response.header("Content-Type"), rawErrorBody)
                     val failure = when {
                         accountChanged -> Failure.SESSION_EXPIRED
                         url.encodedPath == "/api/auth/google/exchange" &&
@@ -140,7 +133,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                             Failure.REQUEST
                         response.code == 401 || code == "UNAUTHORIZED" -> when {
                             url.encodedPath == "/api/auth/login" -> Failure.INVALID_LOGIN
-                            response.code == 401 && error == null -> Failure.NETWORK
+                            htmlChallenge -> Failure.NETWORK
                             else -> Failure.SESSION_EXPIRED
                         }
                         response.code == 403 || code == "FORBIDDEN" -> Failure.FORBIDDEN
@@ -244,17 +237,13 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
 
     fun restore(): AuthSession = parseSession(envelopeData(request("/api/auth/session"))).also { session = it }
 
-    internal fun observeSession(accountId: String, proof: String?): SessionObservation {
+    internal fun observeSession(accountId: String): AuthSession? {
         val request = Request.Builder().url(address.endpoint("/api/auth/session"))
-            .header("Accept", "application/json").header("X-FlareTune-Expected-Account", accountId)
-            .header("X-FlareTune-Offline-Device", proof ?: "1").build()
+            .header("Accept", "application/json")
+            .header("X-FlareTune-Expected-Account", accountId)
+            .build()
         val json = envelopeData(execute(request))
-        val auth = if (json.opt("authenticated") == false) null else parseSession(json)
-        val state = json.optJSONObject("offlineAccountState")
-            ?.takeIf { proof != null && it.opt("accountId") == accountId }
-            ?.opt("state") as? String
-        val token = (json.opt("offlineDeviceToken") as? String)?.takeIf { auth?.account?.id == accountId && it.isOfflineDeviceToken() }
-        return SessionObservation(auth, token, state, anonymous = auth == null)
+        return if (json.opt("authenticated") == false) null else parseSession(json)
     }
 
     internal fun installObservedSession(auth: AuthSession) { session = auth }
@@ -265,9 +254,8 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         if (!authenticated) throw ApiFailure(Failure.SESSION_EXPIRED)
         val user = data.optJSONObject("user") ?: invalidResponse()
         val id = user.optString("accountId")
-        val csrf = data.optString("csrfToken")
         val username = user.optString("username")
-        if (id.isBlank() || csrf.isBlank() || username.isBlank()) invalidResponse()
+        if (id.isBlank() || username.isBlank()) invalidResponse()
         val avatarSlot = if (user.has("avatar") && !user.isNull("avatar")) {
             (user.optJSONObject("avatar") ?: invalidResponse()).let(::parseImageSlot)
         } else null
@@ -281,7 +269,6 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                 avatarRevision = avatarSlot?.revision ?: 0L,
                 role = (user.opt("role") as? String)?.trim()?.ifBlank { null } ?: "member",
             ),
-            csrf,
             data.optBoolean("mustChangePassword"),
         )
     }
@@ -308,32 +295,6 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     override fun changePassword(current: String, replacement: String) {
         nullableEnvelopeData(request("/api/auth/change-password", JSONObject().put("currentPassword", current).put("newPassword", replacement)))
     }
-
-    override fun canManageSiteSettings(): Boolean {
-        val expectedAccount = session?.account?.id ?: return false
-        val data = envelopeData(request("/api/auth/session"))
-        val user = data.optJSONObject("user") ?: return false
-        return data.opt("authenticated") == true && data.opt("mustChangePassword") == false &&
-            user.opt("accountId") == expectedAccount && user.opt("role") == "admin"
-    }
-
-    override fun readSiteSettings(): SiteSettingsStatus {
-        val settings = envelopeData(request("/api/admin/settings")).optJSONObject("settings") ?: invalidResponse()
-        val youtube = envelopeData(request("/api/admin/extensions/youtube"))
-        val lyrics = envelopeData(request("/api/admin/lyrics/settings")).optJSONObject("value") ?: invalidResponse()
-        return SiteSettingsStatus(
-            name = settings.optJSONObject("instance.name")?.let { nullableString(it, "value") },
-            youtubeEnabled = requiredSettingsBoolean(youtube, "enabled"),
-            youtubeConnected = requiredSettingsBoolean(youtube, "connected"),
-            youtubeNeedsReconnect = youtube.opt("authExpired") == true || youtube.opt("needsReconnect") == true,
-            onlineLyricsEnabled = requiredSettingsBoolean(lyrics, "onlineEnabled"),
-            automaticTranslationEnabled = requiredSettingsBoolean(lyrics, "completionEnabled") &&
-                requiredSettingsBoolean(lyrics, "automaticCompletionEnabled"),
-        )
-    }
-
-    private fun requiredSettingsBoolean(json: JSONObject, key: String): Boolean =
-        json.opt(key) as? Boolean ?: invalidResponse()
 
     override fun logout() {
         nullableEnvelopeData(request("/api/auth/logout", JSONObject()))
@@ -608,9 +569,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         if (outcome != "applied") invalidResponse()
         val deletedId = nullableString(data, "deletedPlaylistId") ?: id
         if (deletedId != id) invalidResponse()
-        val shelf = data.optJSONObject("shelf")?.let(::parseShelf)
-            ?: PlaylistShelf(0L, 0L, emptyList())
-        return PlaylistDeleteResult("applied", id, shelf)
+        return PlaylistDeleteResult("applied", id)
     }
 
     override fun replacePlaylistSongs(id: String, songIds: List<String>, expectedRevision: Long, name: String?, description: String?): PlaylistMutationResult {
@@ -644,9 +603,9 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                 )
                 val outcome = nullableString(data, "outcome") ?: "applied"
                 if (outcome !in setOf("applied", "noop", "failed")) invalidResponse()
-                val added = (data.optJSONArray("addedTrackIds") ?: data.optJSONArray("addedSongIds"))?.let(::stringIds)
+                val added = data.optJSONArray("addedTrackIds")?.let(::stringIds)
                     ?: if (outcome == "applied") ids else emptyList()
-                val noop = (data.optJSONArray("noopTrackIds") ?: data.optJSONArray("noopSongIds"))?.let(::stringIds)
+                val noop = data.optJSONArray("noopTrackIds")?.let(::stringIds)
                     ?: if (outcome == "noop") ids else emptyList()
                 if ((added + noop).any { it !in ids } || added.any { it in noop }) invalidResponse()
                 val revision = data.optJSONObject("playlist")?.let { nonNegativeLong(it, "revision") }
@@ -664,29 +623,6 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             else -> "applied"
         }
         return PlaylistAddResult(overall, results, affected)
-    }
-
-    override fun playlistShelf(): PlaylistShelf {
-        val library = parsePersonalLibrary(envelopeData(request("/api/account/library")))
-        return PlaylistShelf(
-            revision = library.revision,
-            items = library.items.filter { it.ref.kind == LibraryItemKind.PLAYLIST }.map { ShelfItem(it.ref.id) },
-        )
-    }
-
-    override fun updatePlaylistShelf(items: List<ShelfItem>, expectedRevision: Long): ShelfMutationResult {
-        if (items.size !in 1..51 || items.map { it.id }.distinct().size != items.size || items.any { it.kind != "member" }) {
-            throw ApiFailure(Failure.REQUEST)
-        }
-        val library = parsePersonalLibrary(envelopeData(request("/api/account/library")))
-        val nonPlaylists = library.items.filter { it.ref.kind != LibraryItemKind.PLAYLIST }.map { it.ref }
-        val playlistRefs = items.map { LibraryItemRef(LibraryItemKind.PLAYLIST, it.id.also { id -> checkId(id, 240) }) }
-        val updated = updatePersonalLibraryOrder(playlistRefs + nonPlaylists, expectedRevision)
-        val resultingShelf = PlaylistShelf(
-            updated.revision,
-            items = updated.items.filter { it.ref.kind == LibraryItemKind.PLAYLIST }.map { ShelfItem(it.ref.id) },
-        )
-        return ShelfMutationResult("applied", resultingShelf)
     }
 
     override fun personalLibrary(): PersonalLibrary? = try {
@@ -750,6 +686,8 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                 nullableString(row, "subtitle"),
                 nullableString(row, "coverUrl")?.let(address::media),
                 if (row.isNull("addedAt") || !row.has("addedAt")) null else nonNegativeLong(row, "addedAt"),
+                canonicalArtistId = nullableString(row, "canonicalArtistId")?.takeIf(::validOpaqueEntityId),
+                merged = row.optBoolean("merged", false),
             )
         }
         if (items.map { it.ref.key }.toSet().size != items.size) invalidResponse()
@@ -813,8 +751,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         if (expectedId != null && summary.id != expectedId) invalidResponse()
         val detail = if (raw.has("tracks")) parsePlaylistDetail(raw) else null
         if (requireDetail && detail == null) invalidResponse()
-        val shelf = if (data.has("shelf") && !data.isNull("shelf")) parseShelf(data.optJSONObject("shelf") ?: invalidResponse()) else null
-        return PlaylistMutationResult(summary, detail, shelf, outcome)
+        return PlaylistMutationResult(summary, detail, outcome)
     }
 
     private fun parsePlaylistDetail(data: JSONObject): PlaylistDetail {
@@ -839,18 +776,6 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         row.readSongRelations(id)
     } catch (_: IllegalArgumentException) { invalidResponse() }
 
-    private fun parseShelf(data: JSONObject): PlaylistShelf {
-        completeLibraryPayload(data)
-        val rows = data.optJSONArray("items") ?: invalidResponse()
-        if (rows.length() > 51) invalidResponse()
-        val items = (0 until rows.length()).map { index ->
-            val row = rows.optJSONObject(index) ?: invalidResponse()
-            ShelfItem(requiredString(row, "id"), nullableString(row, "kind") ?: "member")
-        }
-        if (items.map { it.id }.distinct().size != items.size) invalidResponse()
-        return PlaylistShelf(nonNegativeLong(data, "revision"), nonNegativeLong(data, "updatedAt", 0), items)
-    }
-
     private fun completeLibraryPayload(data: JSONObject): JSONObject {
         if (data.optBoolean("hasMore") || data.optBoolean("partial") || data.optBoolean("partialSources")) invalidResponse()
         return data
@@ -864,11 +789,10 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         val data = error?.optJSONObject("details") ?: error?.optJSONObject("data") ?: return null
         // Malformed optional details never replace the original HTTP status/code.
         val playlist = try { data.optJSONObject("playlist")?.let(::parsePlaylist) } catch (_: ApiFailure) { null }
-        val shelf = try { data.optJSONObject("shelf")?.let(::parseShelf) } catch (_: ApiFailure) { null }
         val missing = try {
-            (data.optJSONArray("missingTrackIds") ?: data.optJSONArray("missingSongIds"))?.let(::stringIds).orEmpty()
+            data.optJSONArray("missingTrackIds")?.let(::stringIds).orEmpty()
         } catch (_: ApiFailure) { emptyList() }
-        return if (playlist == null && shelf == null && missing.isEmpty()) null else MusicFailureDetails(playlist, shelf, missing)
+        return if (playlist == null && missing.isEmpty()) null else MusicFailureDetails(playlist, missing)
     }
 
     override fun artists(query: String, offset: Int, language: String): ArtistPage = artists(query, offset, language, null)
@@ -941,6 +865,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             members = parseGroupMembers(data.optJSONArray("members")),
             aliases = stringArray(data.optJSONArray("aliases")),
             sources = stringArray(data.optJSONArray("sources")),
+            sourceWarnings = parseSourceWarnings(data.optJSONArray("sourceWarnings")),
         )
     }
 
@@ -1014,7 +939,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         aliases: List<String>,
     ): ArtistGroupMutation {
         val revision = revisionBody(expectedRevision)
-        if (memberIds.isEmpty() || memberIds.size > 64 || memberIds.distinct().size != memberIds.size ||
+        if (memberIds.size < 2 || memberIds.size > 64 || memberIds.distinct().size != memberIds.size ||
             memberIds.any { !it.isRegisteredArtistId() }) throw ApiFailure(Failure.REQUEST)
         val body = revision
             .put("memberIds", JSONArray(memberIds))
@@ -1133,35 +1058,48 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             val cover = patch.coverRef?.trim()?.takeIf { it.isNotEmpty() }
             body.put("coverRef", cover ?: JSONObject.NULL)
         }
-        // Only local tracks (`trk_loc_*`) allow artist/album edits; third-party tracks strictly omit them.
-        if (trackId.startsWith("trk_loc_")) {
-            if (patch.artistIds != null) {
-                val ids = JSONArray()
-                patch.artistIds.forEach { artistId ->
-                    checkId(artistId, 256)
-                    ids.put(artistId)
-                }
-                body.put("artistIds", ids)
-            } else {
-                patch.artist?.let { raw ->
-                    val trimmed = raw.trim()
-                    if (trimmed.length > 256 || trimmed.any { it.code < 32 || it.code == 127 }) {
-                        throw ApiFailure(Failure.REQUEST)
+        // Local and admitted third-party tracks both support artist/album edits per catalogArchiveEdits.js.
+        if (patch.artistCredits != null) {
+            val credits = JSONArray()
+            patch.artistCredits.forEach { credit ->
+                when {
+                    credit.id != null -> {
+                        checkId(credit.id, 256)
+                        credits.put(JSONObject().put("id", credit.id))
                     }
-                    body.put("artist", trimmed.ifEmpty { JSONObject.NULL })
+                    credit.keepIndex != null && credit.keepIndex >= 0 -> {
+                        credits.put(JSONObject().put("keepIndex", credit.keepIndex))
+                    }
+                    else -> throw ApiFailure(Failure.REQUEST)
                 }
             }
-            if (patch.updateAlbumId) {
-                patch.albumId?.let { checkId(it, 256) }
-                body.put("albumId", patch.albumId ?: JSONObject.NULL)
-            } else {
-                patch.album?.let { raw ->
-                    val trimmed = raw.trim()
-                    if (trimmed.length > 256 || trimmed.any { it.code < 32 || it.code == 127 }) {
-                        throw ApiFailure(Failure.REQUEST)
-                    }
-                    body.put("album", trimmed.ifEmpty { JSONObject.NULL })
+            body.put("artistCredits", credits)
+        } else if (patch.artistIds != null) {
+            val ids = JSONArray()
+            patch.artistIds.forEach { artistId ->
+                checkId(artistId, 256)
+                ids.put(artistId)
+            }
+            body.put("artistIds", ids)
+        } else {
+            patch.artist?.let { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.length > 256 || trimmed.any { it.code < 32 || it.code == 127 }) {
+                    throw ApiFailure(Failure.REQUEST)
                 }
+                body.put("artist", trimmed.ifEmpty { JSONObject.NULL })
+            }
+        }
+        if (patch.updateAlbumId) {
+            patch.albumId?.let { checkId(it, 256) }
+            body.put("albumId", patch.albumId ?: JSONObject.NULL)
+        } else {
+            patch.album?.let { raw ->
+                val trimmed = raw.trim()
+                if (trimmed.length > 256 || trimmed.any { it.code < 32 || it.code == 127 }) {
+                    throw ApiFailure(Failure.REQUEST)
+                }
+                body.put("album", trimmed.ifEmpty { JSONObject.NULL })
             }
         }
         val data = envelopeData(mutation(url, "PUT", body))
@@ -1266,7 +1204,6 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             .header("Origin", address.origin)
             .header("X-Requested-With", "FlareTune")
             .header("X-FlareTune-Expected-Account", auth.account.id)
-            .header("X-CSRF-Token", auth.csrfToken)
             .header("X-FlareTune-Media-Size", bytes.size.toString())
             .put(bytes.copyOf().toRequestBody(contentType.toMediaType()))
         val data = envelopeData(execute(builder.build()))
@@ -1408,13 +1345,6 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         }.distinctBy { it.source }
     }
 
-    override fun artistCoverById(id: String): String? {
-        if (!id.isArtistPhotoEntityId() || !id.isExternalArtistId()) throw ApiFailure(Failure.REQUEST)
-        val artist = parseArtist(envelopeData(request(artistDetailUrl(id, 1, null))))
-        if (artist.id != id) invalidResponse()
-        return artist.coverUrl ?: artist.photo?.url ?: artist.thumbnailUrl
-    }
-
     private fun artistDetailUrl(
         id: String,
         limit: Int,
@@ -1447,17 +1377,17 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             throw ApiFailure(Failure.REQUEST)
         }
         val body = JSONObject().apply { if (clean != null) put("query", clean) }
-        val data = envelopeData(request(artistPhotosUrl(artistId, "candidates"), body, method = "POST"))
+        val data = envelopeData(mutation(artistPhotosUrl(artistId, "candidates"), "POST", body))
         val rows = data.optJSONArray("candidates") ?: invalidResponse()
         if (rows.length() > 64) invalidResponse()
         return (0 until rows.length()).map { index ->
             val row = rows.optJSONObject(index) ?: invalidResponse()
-            val id = requiredString(row, "id")
-            if (id.length > 6500 || !Regex("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+").matches(id)) invalidResponse()
+            val url = candidatePhotoUrl(requiredString(row, "url"))
+            val id = nullableString(row, "id")?.takeIf { it.isNotBlank() && it.length <= 6500 } ?: url
             fun dimension(field: String): Int? = nullableCount(row, field)?.also { if (it > 100_000) invalidResponse() }
             ArtistPhotoCandidate(
                 id = id,
-                url = candidatePhotoUrl(requiredString(row, "url")),
+                url = url,
                 source = nullableString(row, "source"),
                 width = dimension("width"),
                 height = dimension("height"),
@@ -1466,25 +1396,44 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
                 licenseUrl = nullableString(row, "licenseUrl"),
                 pageUrl = nullableString(row, "pageUrl"),
                 albumTitle = nullableString(row, "albumTitle"),
+                entityId = nullableString(row, "entityId"),
+                entityName = nullableString(row, "entityName"),
+                albumRef = nullableString(row, "albumRef"),
                 attribution = row.readArtistPhotoAttribution(),
             )
         }
     }
 
     override fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult {
-        val data = envelopeData(request(artistPhotosUrl(artistId, "automatic"), revisionBody(expectedRevision), method = "POST"))
+        val data = envelopeData(mutation(artistPhotosUrl(artistId, "automatic"), "POST", revisionBody(expectedRevision)))
         val state = parseArtistPhotoWorkspace(data)
         val outcome = requiredString(data, "outcome")
         if (outcome !in setOf("updated", "unchanged", "no_match")) invalidResponse()
         return ArtistPhotoAutomaticResult(state.revision, state.managed, state.photo, state.mode, outcome)
     }
 
-    override fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace {
-        if (candidateId.length > 6500 || !Regex("[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+").matches(candidateId)) {
-            throw ApiFailure(Failure.REQUEST)
-        }
-        val body = revisionBody(expectedRevision).put("candidateId", candidateId)
-        val data = envelopeData(request(artistPhotosUrl(artistId), body, method = "PUT"))
+    override fun selectArtistPhoto(
+        artistId: String,
+        candidate: ArtistPhotoCandidate,
+        expectedRevision: Long,
+    ): ArtistPhotoWorkspace {
+        val candidateJson = JSONObject()
+            .put("url", candidate.url)
+            .apply {
+                candidate.source?.let { put("source", it) }
+                candidate.pageUrl?.let { put("pageUrl", it) }
+                candidate.credit?.let { put("credit", it) }
+                candidate.license?.let { put("license", it) }
+                candidate.licenseUrl?.let { put("licenseUrl", it) }
+                candidate.entityId?.let { put("entityId", it) }
+                candidate.entityName?.let { put("entityName", it) }
+                candidate.albumTitle?.let { put("albumTitle", it) }
+                candidate.albumRef?.let { put("albumRef", it) }
+                candidate.width?.let { put("width", it) }
+                candidate.height?.let { put("height", it) }
+            }
+        val body = revisionBody(expectedRevision).put("candidate", candidateJson)
+        val data = envelopeData(mutation(artistPhotosUrl(artistId), "PUT", body))
         return parseArtistPhotoWorkspace(data)
     }
 
@@ -1500,11 +1449,6 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     private fun parseArtistPhoto(data: JSONObject): ArtistPhoto {
         val url = hostedArtistPhotoUrl(requiredString(data, "url"))
         fun dimension(field: String): Int? = nullableCount(data, field)?.also { if (it > 100_000) invalidResponse() }
-        val temporary = when (val value = data.opt("temporary")) {
-            null, JSONObject.NULL -> false
-            is Boolean -> value
-            else -> invalidResponse()
-        }
         return ArtistPhoto(
             url = url,
             source = nullableString(data, "source"),
@@ -1514,7 +1458,6 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             pageUrl = nullableString(data, "pageUrl"),
             width = dimension("width"),
             height = dimension("height"),
-            temporary = temporary,
             attribution = data.readArtistPhotoAttribution(),
         )
     }
@@ -1695,55 +1638,31 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         return PlayEventReceipt(recorded, accepted, deferred, rejected, data.optionalHistoryRevision())
     }
 
-    override fun imageSlot(purpose: String, targetId: String): ImageSlot {
-        if (purpose !in setOf("avatar", "playlist") || (purpose == "avatar" && targetId != "avatar")) throw ApiFailure(Failure.REQUEST)
-        checkImageId(targetId)
-        val url = address.endpoint("/api/account/images/slots").newBuilder().addPathSegment(purpose).addPathSegment(targetId).build()
-        return parseImageSlot(envelopeData(request(url)))
+    override fun uploadPlaylistCover(id: String, bytes: ByteArray): ImageSlot {
+        checkImageId(id)
+        return putDirectUserImage(playlistUrl(id, "cover"), bytes)
     }
 
-    override fun uploadPlaylistCover(bytes: ByteArray): UserImage = uploadUserImage("playlist", 1024, bytes)
+    override fun clearPlaylistCover(id: String): ImageSlot {
+        checkImageId(id)
+        return parseImageSlot(envelopeData(mutation(playlistUrl(id, "cover"), "DELETE", JSONObject())))
+    }
 
-    override fun setPlaylistCover(id: String, imageId: String?, revision: Long): ImageSlot =
-        setImageSlot("playlist", id, imageId, revision)
+    override fun uploadAvatar(bytes: ByteArray): ImageSlot =
+        putDirectUserImage(address.endpoint("/api/account/avatar"), bytes)
 
-    override fun uploadAvatar(bytes: ByteArray): UserImage = uploadUserImage("avatar", 512, bytes)
+    override fun clearAvatar(): ImageSlot =
+        parseImageSlot(envelopeData(mutation(address.endpoint("/api/account/avatar"), "DELETE", JSONObject())))
 
-    override fun setAvatar(imageId: String?, revision: Long): ImageSlot =
-        setImageSlot("avatar", "avatar", imageId, revision)
-
-    private fun uploadUserImage(purpose: String, expectedDimension: Int, bytes: ByteArray): UserImage {
+    private fun putDirectUserImage(url: HttpUrl, bytes: ByteArray): ImageSlot {
         requireMutationSession()
         if (bytes.isEmpty() || bytes.size > 5 * 1024 * 1024) throw ApiFailure(Failure.REQUEST)
         val auth = session ?: throw ApiFailure(Failure.SESSION_EXPIRED)
-        val url = address.endpoint("/api/account/images/upload").newBuilder().addPathSegment(purpose).build()
         val builder = Request.Builder().url(url)
             .header("Accept", "application/json").header("Origin", address.origin).header("X-Requested-With", "FlareTune")
-            .header("X-FlareTune-Expected-Account", auth.account.id).header("X-CSRF-Token", auth.csrfToken)
-            .post(bytes.copyOf().toRequestBody("image/webp".toMediaType()))
-        val data = envelopeData(execute(builder.build()))
-        val id = requiredString(data, "id").also { if (!it.matches(Regex("[A-Za-z0-9_-]{1,160}"))) invalidResponse() }
-        val width = requiredInt(data, "width")
-        val height = requiredInt(data, "height")
-        val size = requiredInt(data, "byteSize")
-        if (width != expectedDimension || height != expectedDimension || size !in 1..5 * 1024 * 1024 || size != bytes.size) invalidResponse()
-        return UserImage(id, privateImageUrl(nullableString(data, "url"), id) ?: invalidResponse(), width, height, size)
-    }
-
-    private fun setImageSlot(purpose: String, targetId: String, imageId: String?, revision: Long): ImageSlot {
-        checkImageId(targetId)
-        imageId?.let(::checkImageId)
-        revisionBody(revision)
-        val url = address.endpoint("/api/account/images/slots").newBuilder()
-            .addPathSegment(purpose).addPathSegment(targetId).build()
-        val data = envelopeData(mutation(url, "PUT", JSONObject().put("imageId", imageId ?: JSONObject.NULL).put("revision", revision)))
-        return parseImageSlot(data).also { if (it.imageId != imageId) invalidResponse() }
-    }
-
-    override fun discardUserImage(id: String) {
-        checkImageId(id)
-        val url = address.endpoint("/api/account/images").newBuilder().addPathSegment(id).build()
-        nullableEnvelopeData(mutation(url, "DELETE", JSONObject()))
+            .header("X-FlareTune-Expected-Account", auth.account.id)
+            .put(bytes.copyOf().toRequestBody("image/webp".toMediaType()))
+        return parseImageSlot(envelopeData(execute(builder.build())))
     }
 
     private fun checkImageId(id: String) {
@@ -1763,7 +1682,9 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         }
         if (raw.isNullOrBlank()) invalidResponse()
         val url = try { address.endpoint(raw) } catch (_: IllegalArgumentException) { invalidResponse() }
-        if (!address.sameOrigin(url) || url.encodedPath != "/api/account/images/$id" || url.query != null || url.fragment != null ||
+        if (!address.sameOrigin(url) || url.encodedPath != "/api/account/images/$id" || url.fragment != null ||
+            url.queryParameterNames.any { it != "v" } ||
+            (url.queryParameter("v")?.matches(Regex("\\d{1,18}")) == false) ||
             url.username.isNotEmpty() || url.password.isNotEmpty()) invalidResponse()
         return url.toString()
     }
@@ -1885,13 +1806,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     }
 
     override fun lyrics(songId: String, resultRef: String?): LyricDocument {
-        val url = trackLyricsUrl(songId).newBuilder()
-            .also { if (resultRef != null) { checkRef(resultRef); it.addQueryParameter("resultRef", resultRef) } }.build()
-        return lyricPayload("read") { request(url, lyricOperation = "read") }
-    }
-
-    override fun translateLyrics(resultRef: String): LyricDocument {
-        throw ApiFailure(Failure.REQUEST)
+        return lyricPayload("read") { request(trackLyricsUrl(songId), lyricOperation = "read") }
     }
 
     override fun translateLyrics(songId: String, resultRef: String): LyricDocument {
@@ -1900,8 +1815,22 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         return lyricPayload("translation") { request(url, JSONObject().put("resultRef", resultRef), "translation") }
     }
 
-    override fun lyricTimeline(songId: String): LyricTimeline =
-        parseLyricTimeline(envelopeData(request(trackLyricsUrl(songId))))
+    override fun lyricTimeline(songId: String): LyricTimeline {
+        val data = envelopeData(request(trackLyricsUrl(songId, "workspace")))
+        val status = data.optString("status")
+        if (status == "missing" || status == "instrumental") {
+            throw ApiFailure(Failure.REQUEST, 422, "LYRIC_TIMELINE_UNSUPPORTED", status)
+        }
+        if (status != "ready") invalidResponse()
+        val etag = requiredString(data, "etag").also { if (!validTimelineTag(it)) invalidResponse() }
+        val lyrics = data.optJSONObject("lyrics") ?: invalidResponse()
+        val rows = lyrics.optJSONArray("lines") ?: invalidResponse()
+        if (rows.length() == 0) {
+            throw ApiFailure(Failure.REQUEST, 422, "LYRIC_TIMELINE_UNSUPPORTED", "missing")
+        }
+        val payload = JSONObject(lyrics.toString()).put("etag", etag)
+        return parseLyricTimeline(payload)
+    }
 
     override fun lyricWorkspace(songId: String): LyricWorkspace {
         val data = envelopeData(request(trackLyricsUrl(songId, "workspace")))
@@ -1952,14 +1881,17 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
         val customSources = candidates.map { it.source }.toSet() - builtInLyricSources
         return LyricCandidateSearchResult(
             candidates,
-            if (customSources.isEmpty()) emptyMap() else lyricSourceNames(customSources),
+            if (customSources.isEmpty()) emptyMap() else lyricSourceNames(songId, customSources),
             data.opt("truncated") == true || (data.optJSONArray("warnings")?.length() ?: 0) > 0 || rows.length() != candidates.size,
         )
     }
 
-    private fun lyricSourceNames(sources: Set<String>): Map<String, String> {
+    private fun lyricSourceNames(songId: String, sources: Set<String>): Map<String, String> {
+        val url = address.endpoint("/api/lyrics/sources").newBuilder()
+            .addQueryParameter("trackId", songId)
+            .build()
         val data = try {
-            envelopeData(request("/api/lyrics/sources"))
+            envelopeData(request(url))
         } catch (error: ApiFailure) {
             if (error.failure in setOf(Failure.SESSION_EXPIRED, Failure.RETIRED)) throw error
             return emptyMap()
@@ -2095,7 +2027,9 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             if ((rawWords?.length() ?: 0) != words.size) invalidResponse()
             LyricLine(text, nullableString(row, "tlyric"), start, end, words)
         }
-        if (lines.none { it.timeSeconds != null }) invalidResponse()
+        if (lines.none { it.timeSeconds != null }) {
+            throw ApiFailure(Failure.REQUEST, 422, "LYRIC_TIMELINE_UNSUPPORTED", "plain_text")
+        }
         val translated = lines.any { !it.translation.isNullOrBlank() }
         return LyricTimeline(
             etag,
@@ -2203,11 +2137,9 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
             TrackCapabilities(
                 stream = capabilitiesObj.optBoolean("stream", mediaUrl.isNotBlank()),
                 seek = capabilitiesObj.optBoolean("seek", true),
-                cacheable = capabilitiesObj.optBoolean("cacheable", false),
-                offline = capabilitiesObj.optBoolean("offline", false),
             )
         } else {
-            TrackCapabilities(stream = mediaUrl.isNotBlank(), seek = true, cacheable = false, offline = false)
+            TrackCapabilities(stream = mediaUrl.isNotBlank(), seek = true)
         }
         val availabilityObj = row.optJSONObject("availability")
         val availability = when {
@@ -2412,7 +2344,7 @@ class FlareTuneApi(val network: SessionNetwork) : AccountApi {
     private companion object {
         val lyricSourceId = Regex("[a-z0-9][a-z0-9_]{0,63}")
         val lyricProviderId = Regex("[A-Za-z0-9][A-Za-z0-9._:-]{0,255}")
-        val builtInLyricSources = setOf("lrclib", "youtube")
+        val builtInLyricSources = setOf("lrclib", "youtube", "kugou")
         val lyricFormats = setOf("krc", "lyricsfile", "lrc", "plain")
         val lyricSyncModes = setOf("word", "line", "none")
         const val ALL_LANGUAGES = "zh,en,ja,ko,instrumental,ru,es,fr,de,sv,vi,yue,it,th,pt,other"

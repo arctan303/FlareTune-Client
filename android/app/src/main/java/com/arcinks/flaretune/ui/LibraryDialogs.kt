@@ -100,10 +100,10 @@ private enum class SongActionPage(val title: Int) {
 }
 
 internal data class SongLyricTools(
-    val refresh: suspend () -> Boolean,
-    val rescrape: suspend () -> Boolean,
+    val refresh: suspend () -> Unit,
+    val rescrape: suspend () -> Unit,
     val onOpenWorkbench: (() -> Unit)?,
-    val onComplete: (replaced: Boolean, offlineCopyUpdated: Boolean) -> Unit,
+    val onComplete: (replaced: Boolean) -> Unit,
 )
 
 /** Pure UI: the owner performs mutations, supplies busy/errors, and closes on success. */
@@ -163,8 +163,9 @@ internal fun SongActionsSheet(
         lyricWorking = operation
         lyricError = null
         scope.launch {
-            val result = try {
-                if (operation == LyricManagementOperation.RESCRAPE) tools.rescrape() else tools.refresh()
+            val isRescrape = operation == LyricManagementOperation.RESCRAPE
+            try {
+                if (isRescrape) tools.rescrape() else tools.refresh()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -178,7 +179,7 @@ internal fun SongActionsSheet(
                 lyricWorking = null
                 return@launch
             }
-            tools.onComplete(operation == LyricManagementOperation.RESCRAPE, result)
+            tools.onComplete(operation == LyricManagementOperation.RESCRAPE)
         }
     }
     val subtitle = remember(song.artist, song.durationSeconds) {
@@ -392,35 +393,6 @@ internal fun SongActionsSheet(
                 },
                 modifier = Modifier.weight(1f),
             )
-        }
-        if (!online) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        ClientIcons.Offline,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        text = stringResource(
-                            if (showFavoriteGuidance) R.string.ft_offline_favorite_needs_network
-                            else R.string.ft_offline_online_actions_unavailable,
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                }
-            }
         }
         LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && localPlayable, "song_action_enqueue", onEnqueue)
         LibraryActionRow(R.string.ft_library_quick_playlist, ClientIcons.PlaylistAdd, !busy && online, "song_action_playlist", onAddToPlaylist)

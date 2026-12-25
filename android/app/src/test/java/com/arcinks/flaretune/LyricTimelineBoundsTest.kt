@@ -10,13 +10,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricTimelineBoundsTest {
-    @Test fun successiveOffsetsCanBringTheFirstLineExactlyToZero() {
-        val afterFirstOffset = 0.300 - 0.100
+    @Test fun negativeOffsetsAreAllowedNearZeroForServerClamping() {
         val timeline = LyricTimeline("revision", LyricDocument(lines = listOf(
-            LyricLine("First line", timeSeconds = afterFirstOffset),
+            LyricLine("First line", timeSeconds = 0.0),
         )))
-        assertTrue(timeline.allows(-200))
-        assertFalse(timeline.allows(-201))
+        assertTrue(timeline.allows(-50))
+        assertTrue(timeline.allows(-5000))
+        assertFalse(timeline.allows(-5001))
     }
 
     @Test fun upperBoundaryIncludesWordTimingAndOnlyToleratesFloatingPointError() {
@@ -29,14 +29,10 @@ class LyricTimelineBoundsTest {
         assertFalse(timeline.allows(201))
     }
 
-    @Test fun realSubMillisecondOverflowIsStillOutOfBounds() {
-        val early = LyricTimeline("revision", LyricDocument(lines = listOf(
-            LyricLine("First line", timeSeconds = 0.1999999),
-        )))
+    @Test fun realSubMillisecondUpperOverflowIsStillOutOfBounds() {
         val late = LyricTimeline("revision", LyricDocument(lines = listOf(
             LyricLine("Last line", timeSeconds = 86399.8000001),
         )))
-        assertFalse(early.allows(-200))
         assertFalse(late.allows(200))
     }
 
@@ -48,6 +44,7 @@ class LyricTimelineBoundsTest {
         assertTrue(timeline.allows(-500))
         assertTrue(timeline.allows(-2000))
         assertTrue(timeline.allows(3000))
-        assertFalse(timeline.allows(-2001))
+        assertTrue(timeline.allows(-5000))
+        assertFalse(timeline.allows(-5001))
     }
 }

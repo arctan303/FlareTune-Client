@@ -102,6 +102,7 @@ import kotlinx.coroutines.isActive
 import java.text.DateFormat
 import java.text.Collator
 import java.util.Date
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
 internal fun ListeningPageTitle(
@@ -221,30 +222,10 @@ private fun ListeningAlbumCard(album: Album, loader: ImageLoader?, modifier: Mod
 }
 
 @Composable
-internal fun rememberArtistPhoto(artist: Artist, detail: Boolean = false, skipLookup: Boolean = false): ArtistPhoto? {
-    val lookup = LocalArtistPhotoLookup.current
-    val embedded = artist.photo
-    val rawId = artist.id
-    val id = rawId?.takeIf { it.isArtistPhotoEntityId() &&
-        (it.isLocalArtistPhotoId() || it.isExternalArtistId() || isGroupArtistId(it)) }
-    // Detail responses already include the server-resolved photo/coverUrl (and visit=1 auto-match);
-    // cards lazily read the read-only workspace only when they still have no artwork.
-    val shouldFetch = !skipLookup && !detail && embedded == null && id != null &&
-        artist.coverUrl.isNullOrBlank() && artist.thumbnailUrl.isNullOrBlank()
-    var loaded by remember(lookup?.owner, id) { mutableStateOf<ArtistPhoto?>(null) }
-    LaunchedEffect(lookup, id, shouldFetch) {
-        if (id != null && lookup?.online == true && shouldFetch) loaded = lookup.actions.loadArtistPhoto(id)
-    }
-    return embedded ?: loaded.takeIf { shouldFetch }
-}
-
-@Composable
 private fun ArtistAvatar(artist: Artist, loader: ImageLoader?, modifier: Modifier, size: Dp, iconSize: Dp) {
-    val photo = rememberArtistPhoto(artist)
-    val lookup = LocalArtistPhotoLookup.current
-    val artwork = listOfNotNull(photo?.url, artist.coverUrl, artist.photo?.url, artist.thumbnailUrl)
+    val artwork = listOfNotNull(artist.coverUrl, artist.photo?.url, artist.thumbnailUrl)
         .filter(String::isNotBlank).distinct()
-    var failed by remember(artwork, loader, lookup?.owner) { mutableStateOf(emptySet<String>()) }
+    var failed by remember(artwork, loader) { mutableStateOf(emptySet<String>()) }
     val url = artwork.firstOrNull { it !in failed }
     val request = rememberCoverImageRequest(url, loader, size)
     Box(
@@ -504,14 +485,14 @@ internal fun ListeningAlbumSearchSheet(state: ClientUiState, actions: ClientActi
 @Composable
 internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, loader: ImageLoader?, topInset: Dp, bottomInset: Dp) {
     val artist = state.selectedArtist ?: return
-    val libraryRef = artistPageLibraryRef(artist, state.artistGroup, state.artistSourceFilter)
+    val libraryRef = artistPageLibraryRef(artist, state.artistGroup, state.artistSourceFilter, state.personalLibrary)
     val saved = state.personalLibrary?.hasItem(libraryRef)
     val tracksNotice = state.artistNotice.browseNotice()
     val albumsNotice = state.artistAlbumsNotice.browseNotice()
     var subview by rememberSaveable(artist.name, artist.id) { mutableStateOf("overview") }
     var artistMenuOpen by remember(artist.id, artist.name) { mutableStateOf(false) }
     val artistMenuDismiss = remember { FlareSheetDismissHandle() }
-    var manageArtistOpen by remember(artist.id) { mutableStateOf(false) }
+    var manageArtistOpen by remember(state.navigationIdentity) { mutableStateOf(false) }
     val canManageArtist = artist.id?.let(::validOpaqueEntityId) == true
     val artistNameSavedFeedback = stringResource(R.string.ft_catalog_artist_name_saved)
     val interaction = LocalListeningInteractions.current
@@ -548,6 +529,7 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
             groupHint = state.artistGroup,
             isAdmin = state.isAdmin,
             actions = actions,
+            loader = loader,
             onSaved = { interaction?.feedback?.invoke(artistNameSavedFeedback) },
             onDismiss = { manageArtistOpen = false },
         )
@@ -563,10 +545,9 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
         label = "artist_bar_alpha",
     )
     val bgColor = MaterialTheme.colorScheme.background
-    val photo = rememberArtistPhoto(artist, detail = true)
     val heroArtwork = listOfNotNull(
         artist.coverUrl,
-        photo?.url,
+        artist.photo?.url,
         artist.thumbnailUrl,
         state.artistSongs.firstNotNullOfOrNull { it.coverUrl?.takeIf(String::isNotBlank) },
         state.artistAlbums.firstNotNullOfOrNull { it.coverUrl?.takeIf(String::isNotBlank) },
@@ -575,12 +556,6 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
         mutableStateOf(emptySet<String>())
     }
     val heroImageUrl = heroArtwork.firstOrNull { it !in failedHero }
-    val photoAttribution = when (heroImageUrl) {
-        null -> null
-        artist.coverUrl, artist.photo?.url ->
-            artist.photo?.attribution ?: artist.photoAttribution
-        else -> null
-    }
 
     val density = LocalDensity.current
     val forwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
@@ -815,8 +790,13 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                 }
                             }
                         }
-                        if (photoAttribution != null) item(key = "artist-photo-credit") {
-                            ArtistPhotoCredit(photoAttribution, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                        if (state.artistSourceWarnings.isNotEmpty()) item(key = "artist-source-warnings") {
+                            SourceWarningsBanner(
+                                warnings = state.artistSourceWarnings,
+                                musicSources = state.musicSources,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                onRetry = { actions.openArtist(artist) },
+                            )
                         }
                         if (state.libraryItemMutationRef?.key == libraryRef.key && state.libraryMutationNotice != null) {
                             item(key = "artist_library_notice") { Notice(state.libraryMutationNotice, Modifier.padding(horizontal = 16.dp)) }
@@ -1008,31 +988,92 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ArtistPhotoCredit(attribution: ArtistPhotoAttribution, modifier: Modifier = Modifier) {
-    val uriHandler = LocalUriHandler.current
-    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
-    Column(modifier.fillMaxWidth()) {
-        attribution.credit?.let { credit ->
-            Text(stringResource(R.string.ft_artist_photo_credit, credit), style = MaterialTheme.typography.labelMedium, color = labelColor)
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
-            TextButton(
-                onClick = { runCatching { uriHandler.openUri(attribution.pageUrl) } },
-                modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("artist_photo_original"),
-            ) { Text(stringResource(R.string.ft_artist_photo_original)) }
-            val license = stringResource(R.string.ft_artist_photo_license, attribution.license)
-            if (attribution.licenseUrl != null) {
-                TextButton(
-                    onClick = { runCatching { uriHandler.openUri(attribution.licenseUrl) } },
-                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("artist_photo_license"),
-                ) { Text(license) }
-            } else {
-                Text(license, style = MaterialTheme.typography.labelMedium, color = labelColor)
+private fun SourceWarningsBanner(
+    warnings: List<SourceWarning>,
+    musicSources: List<MusicSource>,
+    modifier: Modifier = Modifier,
+    onRetry: () -> Unit,
+) {
+    val namesById = remember(musicSources) { musicSources.associate { it.id to it.displayName } }
+    val sourceLabels = warnings.map { namesById[it.source]?.takeIf(String::isNotBlank) ?: musicSourceName(it.source) }.distinct()
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        modifier = modifier.fillMaxWidth().testTag("artist_source_warnings"),
+    ) {
+        Row(
+            Modifier.padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = listOf(stringResource(R.string.ft_notice_partial_sources), sourceLabels.joinToString(" · "))
+                    .filter(String::isNotBlank)
+                    .joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin)) {
+                Text(stringResource(R.string.ft_retry))
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun ArtistPhotoCredit(attribution: ArtistPhotoAttribution, modifier: Modifier = Modifier) {
+    val uriHandler = LocalUriHandler.current
+    val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val safePageUrl = safeExternalHttpsUrl(attribution.pageUrl)
+    val safeLicenseUrl = safeExternalHttpsUrl(attribution.licenseUrl)
+    val hasPageUrl = safePageUrl != null
+    val hasLicense = attribution.license.isNotBlank()
+    val isKugou = safePageUrl?.contains("kugou", ignoreCase = true) == true ||
+        attribution.credit?.equals("KuGou", ignoreCase = true) == true
+    if (attribution.credit.isNullOrBlank() && !hasPageUrl && !hasLicense) return
+    Column(modifier.fillMaxWidth()) {
+        attribution.credit?.takeIf(String::isNotBlank)?.let { credit ->
+            Text(stringResource(R.string.ft_artist_photo_credit, credit), style = MaterialTheme.typography.labelMedium, color = labelColor)
+        }
+        if (hasPageUrl || hasLicense) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
+                if (safePageUrl != null) {
+                    TextButton(
+                        onClick = { runCatching { uriHandler.openUri(safePageUrl) } },
+                        modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("artist_photo_original"),
+                    ) {
+                        Text(
+                            stringResource(
+                                if (isKugou) R.string.ft_artist_photo_original_kugou
+                                else R.string.ft_artist_photo_original,
+                            ),
+                        )
+                    }
+                }
+                if (hasLicense) {
+                    val license = stringResource(R.string.ft_artist_photo_license, attribution.license)
+                    if (safeLicenseUrl != null) {
+                        TextButton(
+                            onClick = { runCatching { uriHandler.openUri(safeLicenseUrl) } },
+                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("artist_photo_license"),
+                        ) { Text(license) }
+                    } else {
+                        Text(license, style = MaterialTheme.typography.labelMedium, color = labelColor)
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun safeExternalHttpsUrl(raw: String?): String? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= 1200 } ?: return null
+    val parsed = trimmed.toHttpUrlOrNull() ?: return null
+    if (!parsed.isHttps || parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return null
+    return parsed.toString()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -2244,8 +2285,8 @@ internal fun ListeningLibraryOverview(
         listState.animateScrollToItem(0)
         gridState.animateScrollToItem(0)
     }
-    val customPlaylists = remember(state.playlists, state.playlistShelf) {
-        sortPlaylists(state.playlists, PlaylistSortMode.CUSTOM, state.playlistShelf)
+    val customPlaylists = remember(state.playlists, state.personalLibrary) {
+        sortPlaylists(state.playlists, PlaylistSortMode.CUSTOM, state.personalLibrary)
     }
     val playlists = customPlaylists
     val mixed = state.personalLibrary
@@ -2377,8 +2418,7 @@ internal fun ListeningLibraryOverview(
             listOf(null to R.string.ft_all)
         }
     }
-    val orderEnabled = (mixed?.items?.isNotEmpty() ?: (state.playlistShelf != null && playlists.isNotEmpty())) &&
-        !state.libraryMutationBusy
+    val orderEnabled = (mixed?.items?.isNotEmpty() == true) && !state.libraryMutationBusy
 
     val showCreatePlaylistCard = filter == null || filter == LibraryItemKind.PLAYLIST
     val onCreatePlaylist: () -> Unit = {
@@ -2523,11 +2563,7 @@ internal fun ListeningLibraryOverview(
                 },
                 close = { editShelf = false },
             )
-        } else ListeningShelfOrderSheet(
-            state, customPlaylists.map { LibraryOrderRow(it.id, it.displayName(), playlist = it) }, state.playlistShelf?.revision,
-            onSave = { keys, _ -> actions.replacePlaylistShelfOrder(keys) },
-            close = { editShelf = false },
-        )
+        }
     }
 }
 
@@ -2901,7 +2937,7 @@ private fun ListeningShelfOrderSheet(
                         }
                     } else {
                         val currentItems = draft.mapNotNull { rowsByKey[it]?.playlist }
-                        draft = sortPlaylists(currentItems, mode, state.playlistShelf).map { it.id }
+                        draft = sortPlaylists(currentItems, mode, state.personalLibrary).map { it.id }
                     }
                 }
                 OutlinedButton(
@@ -3115,9 +3151,8 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
     }
     val sortedEntries = view.visible
     val selectedSongs = multiSelect.selectedSongs(sortedEntries.map { it.song })
-    val checkAudioOnPlay = false
-    val sortedSongs = remember(sortedEntries, checkAudioOnPlay) {
-        sortedEntries.mapNotNull { entry -> entry.song.takeIf { checkAudioOnPlay || entry.canPlay } }
+    val sortedSongs = remember(sortedEntries) {
+        sortedEntries.mapNotNull { entry -> entry.song.takeIf { entry.canPlay } }
     }
     LaunchedEffect(playlist.id) { multiSelect.exit() }
     LaunchedEffect(sortedEntries) { multiSelect.prune(sortedEntries.map { it.song.id }.toSet()) }
@@ -3217,7 +3252,7 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
                     onClick = {
                         if (filtered) {
                             actions.playPlaylistView(playlist, sortedSongs)
-                        } else if (checkAudioOnPlay || state.playlistSongSort == PlaylistSongSortMode.DEFAULT) {
+                        } else if (state.playlistSongSort == PlaylistSongSortMode.DEFAULT) {
                             actions.playPlaylist(playlist)
                         } else {
                             actions.playPlaylistSongs(playlist.id, sortedSongs)
@@ -3282,7 +3317,7 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
         listTestTag = "playlist_detail_tracks",
     ) {
         itemsIndexed(sortedEntries, key = { index, entry -> "${index}:${entry.song.id}" }) { _, entry ->
-            val canClick = entry.canPlay || checkAudioOnPlay
+            val canClick = entry.canPlay
             val unavailableReason = if (canClick) null else entry.song.unavailableReason()
             SongRow(
                 entry.song, loader, entry.song.id == state.playback.current?.id, state.playback.playing, state.playback.buffering,

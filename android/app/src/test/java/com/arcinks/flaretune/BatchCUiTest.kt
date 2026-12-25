@@ -100,7 +100,12 @@ class BatchCUiTest {
         searchAlbums = listOf(album),
         artists = listOf(artist),
         playlists = listOf(favPlaylist, commute, alpha),
-        playlistShelf = PlaylistShelf(1, items = listOf(ShelfItem(favPlaylist.id), ShelfItem(commute.id), ShelfItem(alpha.id))),
+        personalLibrary = PersonalLibrary(
+            1,
+            listOf(favPlaylist, commute, alpha).map {
+                LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, it.id), it.name, null, null, 0L)
+            },
+        ),
         favoriteSongIds = setOf("s1"),
         favoriteSongs = listOf(songs[0]),
         playback = PlaybackSnapshot(songs[0], listOf(songs[0], songs[1]), 0, true, positionMs = 20_000, durationMs = 120_000),
@@ -1054,8 +1059,8 @@ private class BatchCTestActions(
         bumpMutation()
     }
 
-    override fun replacePlaylistShelfOrder(ids: List<String>) {
-        shelfSaved = ids
+    override fun replacePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long) {
+        shelfSaved = items.map { it.id }
         bumpMutation()
     }
 

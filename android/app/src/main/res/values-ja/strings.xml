@@ -344,6 +344,8 @@
     <string name="ft_artist_group_add_member_confirm">%1$s を %2$s に追加しますか？</string>
     <string name="ft_artist_group_aliases_label">別名（カンマ区切り）</string>
     <string name="ft_artist_photo_section">アーティスト写真</string>
+    <string name="ft_artist_manage_tab_info">基本情報</string>
+    <string name="ft_artist_photo_pick_toggle">写真を選択</string>
     <string name="ft_artist_photo_auto">自動マッチ</string>
     <string name="ft_artist_photo_auto_updated">写真を更新しました</string>
     <string name="ft_artist_photo_auto_unchanged">写真は最新です</string>
@@ -353,6 +355,9 @@
     <string name="ft_artist_photo_empty">写真候補がありません。</string>
     <string name="ft_artist_photo_error">アーティスト写真を取得または変更できませんでした。</string>
     <string name="ft_artist_photo_conflict">アーティスト写真が変更されました。最新の状態を読み込みました。</string>
+    <string name="ft_artist_photo_unmanaged">未登録です。登録または統合すると写真を固定できます。</string>
+    <string name="ft_artist_photo_expired">候補の有効期限が切れました。もう一度検索してください。</string>
+    <string name="ft_artist_photo_original_kugou">KuGou の画像ソース</string>
     <string name="ft_catalog_edit_artist_name">アーティスト表示名を変更</string>
     <string name="ft_catalog_original_name">元の名前: %1$s</string>
     <string name="ft_catalog_display_name_label">表示名</string>

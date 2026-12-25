@@ -56,7 +56,7 @@ class LyricTimelineDialogTest {
                     save = { deltaMs, etag ->
                         mutations += deltaMs to etag
                         if (conflictOnce && mutations.size == 1) throw ApiFailure(Failure.REQUEST, 409)
-                        LyricTimelineSave(offlineCopyUpdated = true)
+                        LyricTimelineSave
                     },
                     onPreviewDeltaChange = { previewDeltas += it },
                     onDismiss = { closes++ },

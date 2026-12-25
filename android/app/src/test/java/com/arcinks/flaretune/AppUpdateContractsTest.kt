@@ -566,7 +566,7 @@ class AppUpdateContractsTest {
             override fun changePassword(current: String, replacement: String) {}
             override fun logout() {}
         }
-        return ActiveConnection(network, api, AuthSession(Account("acc-$username", username, username), "csrf", false))
+        return ActiveConnection(network, api, AuthSession(Account("acc-$username", username, username), false))
     }
 
     private class FakeUpdateConnections : Connections {

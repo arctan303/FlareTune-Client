@@ -213,10 +213,10 @@ class CatalogAdminEditTest {
         assertEquals("Cleaned YT Title", ytBody.getString("title"))
         assertEquals("ja", ytBody.getString("language"))
         assertEquals("2026-12-16T12:00:00Z", ytBody.getString("expectedUpdatedAt"))
-        assertFalse(ytBody.has("artist"))
+        assertEquals("Should Be Dropped", ytBody.getString("artist"))
+        assertEquals("Should Be Dropped", ytBody.getString("album"))
         assertFalse(ytBody.has("artistIds"))
         assertFalse(ytBody.has("artistCredits"))
-        assertFalse(ytBody.has("album"))
         assertFalse(ytBody.has("albumId"))
         assertEquals("Cleaned YT Title", ytUpdated.title)
         assertEquals(true, ytUpdated.cataloged)
@@ -373,8 +373,8 @@ class CatalogAdminEditTest {
         )
         val ytBody = JSONObject(take().body.readUtf8())
         assertTrue(ytBody.has("coverRef") && ytBody.isNull("coverRef"))
-        assertFalse(ytBody.has("artistIds"))
-        assertFalse(ytBody.has("albumId"))
+        assertEquals("art_loc_1", ytBody.getJSONArray("artistIds").getString(0))
+        assertEquals("alb_loc_1", ytBody.getString("albumId"))
     }
 
     @Test fun artistsSearchParsesMergedFlag() {

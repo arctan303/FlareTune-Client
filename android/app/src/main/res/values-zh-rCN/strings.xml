@@ -344,6 +344,8 @@
     <string name="ft_artist_group_add_member_confirm">将 %1$s 加入 %2$s？</string>
     <string name="ft_artist_group_aliases_label">别名（用逗号分隔）</string>
     <string name="ft_artist_photo_section">歌手照片</string>
+    <string name="ft_artist_manage_tab_info">资料</string>
+    <string name="ft_artist_photo_pick_toggle">挑选写真</string>
     <string name="ft_artist_photo_auto">自动匹配</string>
     <string name="ft_artist_photo_auto_updated">已更新照片</string>
     <string name="ft_artist_photo_auto_unchanged">照片已是最新</string>
@@ -353,6 +355,9 @@
     <string name="ft_artist_photo_empty">没有照片候选。</string>
     <string name="ft_artist_photo_error">暂时无法读取或修改歌手照片。</string>
     <string name="ft_artist_photo_conflict">歌手照片已变化，已重新加载最新版本。</string>
+    <string name="ft_artist_photo_unmanaged">未入库，需入库或合并后可固定写真。</string>
+    <string name="ft_artist_photo_expired">候选已过期，请重新搜索。</string>
+    <string name="ft_artist_photo_original_kugou">酷狗音乐图片来源</string>
     <string name="ft_catalog_edit_artist_name">修改歌手展示名</string>
     <string name="ft_catalog_original_name">原始名称：%1$s</string>
     <string name="ft_catalog_display_name_label">展示名</string>

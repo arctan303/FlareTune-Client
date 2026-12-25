@@ -128,7 +128,7 @@ class MultiAccountSessionStoreTest {
         assertNull(manager.current)
         assertNull(manager.activeAccountKey)
         assertNull(manager.selectedAccountKey)
-        assertEquals(legacy.origin, manager.lastOrigin)
+        assertEquals("https://last.example", manager.lastOrigin)
         assertEquals("https://last.example", store.lastOrigin)
         assertEquals(setOf(first.accountKey, second.accountKey), manager.savedAccounts.map { it.accountKey }.toSet())
         assertTrue(calls.isEmpty())

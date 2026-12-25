@@ -15,24 +15,6 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ClientDataStateTest {
-    @Test fun reusedApplicationHistoryIsVisibleImmediatelyInASecondViewModel() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val historyScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val store = InMemoryPlaybackHistoryStore()
-        val key = HistoryIdentity("https://music.example", "data-account")
-        store.write(key, listOf(HistoryEntry("historic", "Old title", "", "", 10.0, null, 100)))
-        val repository = PlaybackHistoryRepository(store, historyScope, dispatcher)
-        val first = DataFixture(this, repository)
-        advanceUntilIdle()
-        assertEquals(1, first.model.state.value.playHistory.size)
-        first.close()
-        val second = DataFixture(this, repository)
-        try {
-            advanceUntilIdle()
-            assertEquals(listOf("historic"), second.model.state.value.playHistory.map { it.id })
-        } finally { second.close(); historyScope.cancel() }
-    }
-
     @Test fun passivePlaylistRefreshCannotCancelAnExplicitCompleteFavoritesPlay() = runTest {
         val fixture = DataFixture(this)
         try {
@@ -46,94 +28,6 @@ class ClientDataStateTest {
             assertEquals(80, fixture.player.state.value.queue.size)
             assertTrue(fixture.player.state.value.playing)
         } finally { fixture.close() }
-    }
-
-    @Test fun mixedLongAndShortHistoryIdsAreResolvedThroughTheirSupportedEndpoints() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val historyScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val store = InMemoryPlaybackHistoryStore()
-        val key = HistoryIdentity("https://music.example", "data-account")
-        val longId = "x".repeat(81)
-        store.write(key, listOf(HistoryEntry("short", "Short", "", "", 1.0, null, 100),
-            HistoryEntry(longId, "Long", "", "", 1.0, null, 99)))
-        val fixture = DataFixture(this, PlaybackHistoryRepository(store, historyScope, dispatcher))
-        try {
-            advanceUntilIdle()
-            assertEquals(listOf("short"), fixture.api.lastResolveIds)
-            assertEquals(listOf(longId), fixture.api.singleSongIds)
-            assertEquals(2, fixture.model.state.value.playHistory.size)
-            assertTrue(fixture.model.state.value.playHistory.all { it.audioUrl.isNotBlank() })
-            fixture.model.playHistorySong(fixture.model.state.value.playHistory.last())
-            advanceUntilIdle()
-            assertEquals(listOf(longId, longId), fixture.api.singleSongIds)
-        } finally { fixture.close(); historyScope.cancel() }
-    }
-
-    @Test fun historyRemainsVisibleOnMetadataFailureAndClearsThatErrorAfterRecovery() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val historyScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val repository = PlaybackHistoryRepository(InMemoryPlaybackHistoryStore(), historyScope, dispatcher)
-        val fixture = DataFixture(this, history = repository)
-        try {
-            advanceUntilIdle()
-            fixture.api.onResolve = { throw ApiFailure(Failure.REQUEST, 400, "INVALID_REQUEST") }
-            repository.record(dataSong("historic"), 100)
-            advanceUntilIdle()
-            assertEquals(listOf("historic"), fixture.model.state.value.playHistory.map { it.id })
-            assertEquals(ClientNotice.REQUEST_FAILED, fixture.model.state.value.historyNotice)
-
-            fixture.api.onResolve = null
-            repository.record(dataSong("newer"), 200)
-            advanceUntilIdle()
-            assertEquals(setOf("historic", "newer"), fixture.api.lastResolveIds.toSet())
-            assertTrue(fixture.model.state.value.playHistory.all { it.audioUrl.isNotBlank() })
-            assertNull(fixture.model.state.value.historyNotice)
-        } finally { fixture.close(); historyScope.cancel() }
-    }
-
-    @Test fun historyMetadataRecoveryDoesNotClearAnExplicitPlayFailure() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val historyScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val repository = PlaybackHistoryRepository(InMemoryPlaybackHistoryStore(), historyScope, dispatcher)
-        val fixture = DataFixture(this, history = repository)
-        try {
-            advanceUntilIdle()
-            val missing = dataSong("missing")
-            fixture.api.onResolve = { throw ApiFailure(Failure.REQUEST, 400, "INVALID_REQUEST") }
-            repository.record(missing, 100)
-            advanceUntilIdle()
-            fixture.api.missingIds += missing.id
-            fixture.model.playHistorySong(missing)
-            advanceUntilIdle()
-            assertEquals(ClientNotice.PLAYBACK_FAILED, fixture.model.state.value.historyNotice)
-
-            fixture.api.onResolve = null
-            repository.record(dataSong("newer"), 200)
-            advanceUntilIdle()
-            assertEquals(ClientNotice.PLAYBACK_FAILED, fixture.model.state.value.historyNotice)
-        } finally { fixture.close(); historyScope.cancel() }
-    }
-
-    @Test fun aFullQueueAndOnlyOneActuallyPlayedTrackProduceOneHistoryEntry() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val historyScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val repository = PlaybackHistoryRepository(InMemoryPlaybackHistoryStore(), historyScope, dispatcher)
-        val fixture = DataFixture(this, repository)
-        try {
-            advanceUntilIdle()
-            val queue = (0 until 30).map { dataSong("queue-" + it) }
-            val tracker = com.arcinks.flaretune.playback.PlayedTrackTracker { repository.record(it, 100) }
-            fixture.player.play(queue, 0)
-            tracker.observe(queue[0], true)
-            repeat(3) {
-                tracker.observe(queue[0], false)
-                tracker.observe(queue[0], true)
-            }
-            advanceUntilIdle()
-            assertEquals(30, fixture.model.state.value.playback.queue.size)
-            assertEquals(listOf("queue-0"), fixture.model.state.value.playHistory.map { it.id })
-            assertEquals(listOf("queue-0"), repository.state.value.map { it.id })
-        } finally { fixture.close(); historyScope.cancel() }
     }
 
     @Test fun queueSaveFailureReachesUiAndRecoveryPreservesOnlyPartialRestoreWarning() = runTest {
@@ -472,31 +366,6 @@ class ClientDataStateTest {
         } finally { fixture.close() }
     }
 
-    @Test fun deviceHistoryIsHydratedOnceAndReplayUsesFreshMediaAndLogoutDetachesPersistentAccountData() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val historyScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val store = InMemoryPlaybackHistoryStore()
-        val key = HistoryIdentity("https://music.example", "data-account")
-        store.write(key, listOf(HistoryEntry("historic", "Old title", "", "", 10.0, null, 100)))
-        val repository = PlaybackHistoryRepository(store, historyScope, dispatcher)
-        val fixture = DataFixture(this, repository)
-        try {
-            advanceUntilIdle()
-            assertEquals(listOf("historic"), fixture.model.state.value.playHistory.map { it.id })
-            assertEquals(1, fixture.api.resolveRequests)
-            assertEquals("https://music.example/media/resolved.mp3", fixture.model.state.value.playHistory.single().audioUrl)
-            fixture.model.playHistorySong(fixture.model.state.value.playHistory.single())
-            advanceUntilIdle()
-            assertEquals(1, fixture.api.singleSongRequests)
-            assertEquals("https://music.example/media/fresh.mp3", fixture.player.state.value.current!!.audioUrl)
-            fixture.model.logout()
-            advanceUntilIdle()
-            assertTrue(fixture.model.state.value.playHistory.isEmpty())
-            assertTrue(repository.state.value.isEmpty())
-            assertEquals(listOf("historic"), store.read(key).map { it.id })
-        } finally { fixture.close(); historyScope.cancel() }
-    }
-
     @Test fun playSingleAsNextAndRecentSearchSongInsertAfterCurrentWithoutReplacingQueue() = runTest {
         val fixture = DataFixture(this)
         try {
@@ -685,25 +554,13 @@ class ClientDataStateTest {
     @Test fun unavailableHistoryTrackAndPartialOrEmptySnapshotRestoreEmitAccurateFeedback() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val extraScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val historyRepo = PlaybackHistoryRepository(InMemoryPlaybackHistoryStore(), extraScope, dispatcher)
         val store = JsonListeningHistoryExtrasStore(TestExtrasStorage())
         val repo = ListeningHistoryExtrasRepository(store, extraScope, dispatcher)
-        val fixture = DataFixture(this, history = historyRepo, historyExtras = repo)
+        val fixture = DataFixture(this, historyExtras = repo)
         try {
             advanceUntilIdle()
             val missingSong = dataSong("dead-track")
-            // Seed missingSong into playback history repository, then mark it unavailable on server.
-            historyRepo.record(missingSong, 100)
-            advanceUntilIdle()
             fixture.api.missingIds += "dead-track"
-
-            // Unplayable history track emits TRACK_UNAVAILABLE + PLAYBACK_FAILED without invoking gateway.
-            fixture.model.playHistorySong(missingSong)
-            advanceUntilIdle()
-            assertTrue(fixture.player.singleAsNextCalls.isEmpty())
-            assertEquals(PlaybackFeedbackKind.TRACK_UNAVAILABLE, fixture.model.state.value.playbackFeedback?.kind)
-            assertEquals(ClientNotice.PLAYBACK_FAILED, fixture.model.state.value.historyNotice)
-            fixture.model.dismissPlaybackFeedback(fixture.model.state.value.playbackFeedback!!.id)
 
             // Prepare a 3-track snapshot by replacing an active 3-track queue.
             val q1 = dataSong("q1")
@@ -758,7 +615,6 @@ private fun dataSong(id: String) = Song(id, id, audioUrl = "https://music.exampl
 @OptIn(ExperimentalCoroutinesApi::class)
 private class DataFixture(
     scope: TestScope,
-    history: PlaybackHistoryRepository? = null,
     queue: PlaybackQueueRepository? = null,
     historyExtras: ListeningHistoryExtrasRepository? = null,
     searchHistoryStore: SearchHistoryStore? = null,
@@ -768,7 +624,7 @@ private class DataFixture(
     val player = DataPlayer()
     private val connections = DataConnections(ActiveConnection(
         SessionNetwork(InstanceAddress.parse("https://music.example")), api,
-        AuthSession(Account("data-account", "listener", "Listener"), "csrf-data", false)))
+        AuthSession(Account("data-account", "listener", "Listener"), false)))
     val model: ClientViewModel
     init {
         Dispatchers.setMain(dispatcher)
@@ -776,7 +632,6 @@ private class DataFixture(
             connections = connections,
             player = player,
             ioDispatcher = dispatcher,
-            history = history,
             queueRepository = queue,
             searchHistoryStore = searchHistoryStore,
             historyExtras = historyExtras,
@@ -832,7 +687,7 @@ private class DataApi : AccountApi {
         return LyricDocument(lines = listOf(LyricLine("first", timeSeconds = 1.0),
             LyricLine("second", timeSeconds = 2.0)), syncMode = "line")
     }
-    override fun translateLyrics(resultRef: String): LyricDocument { translationRequests++; return translationDocument ?: LyricDocument() }
+    override fun translateLyrics(songId: String, resultRef: String): LyricDocument { translationRequests++; return translationDocument ?: LyricDocument() }
     override fun storedTrackIdForResolve(id: String): String? = storedResolveId(id)
     override fun resolveSongs(ids: List<String>): List<Song> {
         resolveRequests++

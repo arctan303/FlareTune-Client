@@ -27,7 +27,7 @@ enum class AccountRestriction(val wire: String) {
     }
 }
 
-/** No password or CSRF token is ever part of the persisted account record. */
+/** No password is ever part of the persisted account record. */
 data class SavedAccount(
     val accountKey: String,
     val origin: String,
@@ -38,7 +38,6 @@ data class SavedAccount(
     val lastUsedAt: Long = 0L,
     val needsReauth: Boolean = false,
     val avatarUrl: String? = null,
-    val offlineDeviceToken: String? = null,
     val mustChangePassword: Boolean = false,
     val role: String = "member",
     val restriction: AccountRestriction = AccountRestriction.NONE,
@@ -76,7 +75,6 @@ data class SavedAccountSummary(
 data class SavedAccountsSnapshot(
     val accounts: List<SavedAccount> = emptyList(),
     val activeAccountKey: String? = null,
-    internal val legacyReauthOrigin: String? = null,
 )
 
 interface SessionStore {
@@ -141,7 +139,6 @@ class AndroidSessionStore private constructor(
                 SavedAccount(key, origin, id, row.getString("username"), row.getString("displayName"),
                     row.optString("cookie").takeIf { it.isNotBlank() }, row.getLong("lastUsedAt"), row.getBoolean("needsReauth"),
                     row.optString("avatarUrl").takeIf { it.isNotBlank() },
-                    row.optString("offlineDeviceToken").takeIf { it.isOfflineDeviceToken() },
                     row.optBoolean("mustChangePassword"),
                     row.optString("role").takeIf { it.isNotBlank() } ?: "member",
                     AccountRestriction.fromWire(row.optString("restriction").takeIf { it.isNotBlank() }))
@@ -149,11 +146,8 @@ class AndroidSessionStore private constructor(
             require(stored.map { it.accountKey }.distinct().size == stored.size)
             val active = json.optString("activeAccountKey").takeIf { it.isNotEmpty() }
             require(active == null || stored.any { it.accountKey == active })
-            // v1.0.0 could write an origin-only credential as an empty ID in a v2 envelope.
-            // Keep the sign-in origin if it was selected, but only expose identified accounts.
-            val legacy = stored.firstOrNull { it.accountKey == active && it.accountId.isEmpty() }
-            return SavedAccountsSnapshot(stored.filter { it.accountId.isNotEmpty() },
-                active.takeUnless { legacy != null }, legacy?.origin)
+            val identified = stored.filter { it.accountId.isNotEmpty() }
+            return SavedAccountsSnapshot(identified, active?.takeIf { key -> identified.any { it.accountKey == key } })
         } catch (_: Exception) {
             // A corrupt envelope is not an instruction to erase unrelated recoverable ciphertext.
             throw ApiFailure(Failure.STORAGE)
@@ -174,7 +168,6 @@ class AndroidSessionStore private constructor(
                     .put("accountId", account.accountId).put("username", account.username).put("displayName", account.displayName)
                     .put("cookie", account.cookie ?: "").put("lastUsedAt", account.lastUsedAt).put("needsReauth", account.needsReauth)
                     .put("avatarUrl", account.avatarUrl ?: "")
-                    .put("offlineDeviceToken", account.offlineDeviceToken ?: "")
                     .put("mustChangePassword", account.mustChangePassword)
                     .put("role", account.role)
                     .put("restriction", account.restriction.wire))

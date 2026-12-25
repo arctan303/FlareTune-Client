@@ -130,7 +130,7 @@ class Wave1AUnifiedArchitectureTest {
         val api = HiddenSourceApi(hiddenSong, favSummary)
         val playback = RecordingPlayback()
         val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
-        val connection = ActiveConnection(network, api, AuthSession(Account("acc-1", "listener", "Listener"), "csrf", false))
+        val connection = ActiveConnection(network, api, AuthSession(Account("acc-1", "listener", "Listener"), false))
         val model = ClientViewModel(StubConnections(connection), playback, dispatcher)
         try {
             advanceUntilIdle()
@@ -172,7 +172,7 @@ class Wave1AUnifiedArchitectureTest {
             title = "Disabled Track",
             artist = "Artist A",
             audioUrl = "",
-            capabilities = TrackCapabilities(stream = false, seek = false, cacheable = false, offline = false),
+            capabilities = TrackCapabilities(stream = false, seek = false),
             availability = TrackAvailability(AvailabilityStatus.SOURCE_DISABLED, "SOURCE_DISABLED"),
         )
         val authExpired = Song(
@@ -180,7 +180,7 @@ class Wave1AUnifiedArchitectureTest {
             title = "Auth Expired Track",
             artist = "Artist B",
             audioUrl = "",
-            capabilities = TrackCapabilities(stream = false, seek = false, cacheable = false, offline = false),
+            capabilities = TrackCapabilities(stream = false, seek = false),
             availability = TrackAvailability(AvailabilityStatus.AUTH_EXPIRED, "SOURCE_AUTH_EXPIRED"),
         )
         val playlist = PlaylistSummary("pl-1", "Mixed Playlist", "regular", songCount = 2, revision = 1)
@@ -215,7 +215,7 @@ class Wave1AUnifiedArchitectureTest {
         // Source recovers: same opaque track id becomes playable in-place.
         val recovered = disabled.copy(
             audioUrl = "https://music.example/media/tracks/trk_disabled",
-            capabilities = TrackCapabilities(stream = true, seek = true, cacheable = false, offline = false),
+            capabilities = TrackCapabilities(stream = true, seek = true),
             availability = TrackAvailability(AvailabilityStatus.AVAILABLE),
         )
         rule.runOnUiThread {
@@ -253,7 +253,6 @@ class Wave1AUnifiedArchitectureTest {
             favorite.copy(songCount = favIds.size, revision = revision),
             favIds.mapIndexed { idx, _ -> PlaylistSong(track, idx) },
         )
-        override fun playlistShelf() = PlaylistShelf(revision, items = listOf(ShelfItem(favorite.id)))
         override fun personalLibrary() = PersonalLibrary(revision, saved.toList())
         override fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean): PersonalLibrary {
             revision++

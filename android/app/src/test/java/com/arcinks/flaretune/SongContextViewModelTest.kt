@@ -78,24 +78,6 @@ class SongContextViewModelTest {
         } finally { f.close() }
     }
 
-    @Test fun deviceHistoryHydrationAndExplicitReplayKeepSavedEditionWithFreshMedia() = runTest {
-        val disk = InMemoryPlaybackHistoryStore()
-        val stored = contextSong("yt:album:MPREb_selected", "Saved edition")
-        disk.write(owner, listOf(HistoryEntry(stored.id, stored.title, stored.artist, stored.album,
-            stored.durationSeconds, stored.language, 1, stored.relations)))
-        val repository = PlaybackHistoryRepository(disk, backgroundScope, StandardTestDispatcher(testScheduler))
-        val f = fixture(history = repository)
-        try {
-            advanceUntilIdle(); runCurrent(); advanceUntilIdle()
-            val displayed = f.model.state.value.playHistory.single()
-            assertEquals(stored.albumId, displayed.albumId); assertEquals("Saved edition", displayed.album)
-            f.model.playHistorySong(displayed); advanceUntilIdle()
-            val played = f.player.plays.single().single()
-            assertEquals(stored.albumId, played.albumId); assertEquals("Saved edition", played.album)
-            assertEquals("https://music.example/media/renewed-single", played.audioUrl)
-        } finally { f.close() }
-    }
-
     @Test fun lateResolveCannotPlayAfterTheSessionLogsOut() = runTest {
         val f = fixture()
         try {
@@ -132,14 +114,14 @@ class SongContextViewModelTest {
         } finally { f.close() }
     }
 
-    private fun TestScope.fixture(history: PlaybackHistoryRepository? = null, queue: PlaybackQueueRepository? = null): ContextFixture {
+    private fun TestScope.fixture(queue: PlaybackQueueRepository? = null): ContextFixture {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val api = ContextApi()
         val player = ContextPlayback()
         val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse(owner.origin)), api,
-            AuthSession(Account(owner.accountId, "listener", "Listener"), "fixture-only", false))
-        return ContextFixture(ClientViewModel(ContextConnections(connection), player, dispatcher, history, queue), api, player, connection)
+            AuthSession(Account(owner.accountId, "listener", "Listener"), false))
+        return ContextFixture(ClientViewModel(ContextConnections(connection), player, dispatcher, queue), api, player, connection)
     }
     private data class ContextFixture(val model: ClientViewModel, val api: ContextApi, val player: ContextPlayback,
         val connection: ActiveConnection) {

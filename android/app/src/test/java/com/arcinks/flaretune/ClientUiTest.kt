@@ -630,7 +630,6 @@ class ClientUiTest {
         )
         render(fixture(MainDestination.LIBRARY).copy(
             playlists = playlists,
-            playlistShelf = PlaylistShelf(2, items = playlists.map { ShelfItem(it.id) }),
         ))
         val density = rule.density.density
         rule.onNodeWithTag("account_menu").assertDoesNotExist()
@@ -655,7 +654,6 @@ class ClientUiTest {
         )
         render(fixture(MainDestination.LIBRARY).copy(
             playlists = playlists,
-            playlistShelf = PlaylistShelf(2, items = playlists.map { ShelfItem(it.id) }),
         ))
         val favBounds = rule.onNodeWithTag("library_tab_favorites").fetchSemanticsNode().boundsInRoot
         val secondBounds = rule.onNodeWithTag("library_playlist_p1").fetchSemanticsNode().boundsInRoot

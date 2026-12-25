@@ -67,10 +67,21 @@ private val groupArtistIdPattern = Regex("^art_grp_[A-Za-z0-9_-]{1,128}$")
 
 internal fun isGroupArtistId(id: String?): Boolean = id != null && groupArtistIdPattern.matches(id)
 
-/** A group pin opens all sources; a filtered group page pins the matching single-source member. */
-internal fun artistPageLibraryRef(artist: Artist, group: ArtistGroup?, sourceFilter: String): LibraryItemRef {
+/** A group pin opens all sources; a filtered group page pins a matching single-source member (preferring already-pinned). */
+internal fun artistPageLibraryRef(
+    artist: Artist,
+    group: ArtistGroup?,
+    sourceFilter: String,
+    personalLibrary: PersonalLibrary? = null,
+): LibraryItemRef {
     if (sourceFilter.isNotEmpty() && group != null) {
-        group.members.firstOrNull { it.source == sourceFilter }?.let { member ->
+        val candidates = group.members.filter { it.source == sourceFilter }
+        val pinned = if (personalLibrary != null) {
+            candidates.firstOrNull { member ->
+                personalLibrary.hasItem(LibraryItemRef(LibraryItemKind.ARTIST, member.id, member.source ?: sourceFilter))
+            }
+        } else null
+        (pinned ?: candidates.firstOrNull())?.let { member ->
             return LibraryItemRef(LibraryItemKind.ARTIST, member.id, member.source ?: sourceFilter)
         }
     }

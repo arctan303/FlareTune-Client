@@ -77,7 +77,7 @@ class ListeningPreferencesTest {
             assertEquals("PATCH", write.method)
             assertEquals("/api/account/listening-preferences", write.path)
             assertEquals("alice", write.getHeader("X-FlareTune-Expected-Account"))
-            assertEquals("test-csrf", write.getHeader("X-CSRF-Token"))
+            assertNull(write.getHeader("X-CSRF-Token"))
             assertEquals(address.origin, write.getHeader("Origin"))
             val body = JSONObject(write.body.readUtf8())
             assertEquals(1, body.length())

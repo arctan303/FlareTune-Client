@@ -5,10 +5,12 @@ import com.arcinks.flaretune.data.HistoryStorage
 import com.arcinks.flaretune.data.JsonPlaylistPreferencesStore
 import com.arcinks.flaretune.data.sortPlaylistEntries
 import com.arcinks.flaretune.data.sortPlaylists
-import com.arcinks.flaretune.model.PlaylistShelf
+import com.arcinks.flaretune.model.LibraryItem
+import com.arcinks.flaretune.model.LibraryItemKind
+import com.arcinks.flaretune.model.LibraryItemRef
+import com.arcinks.flaretune.model.PersonalLibrary
 import com.arcinks.flaretune.model.PlaylistSong
 import com.arcinks.flaretune.model.PlaylistSummary
-import com.arcinks.flaretune.model.ShelfItem
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.PlaylistSongSortMode
 import com.arcinks.flaretune.ui.PlaylistSortMode
@@ -50,12 +52,14 @@ class PlaylistPreferencesTest {
         val beta = PlaylistSummary("b", "Beta Mix", "regular", songCount = 12, createdAt = 200, updatedAt = 500)
         val alpha = PlaylistSummary("a", "Alpha Mix", "regular", songCount = 2, createdAt = 300, updatedAt = 300)
         val list = listOf(fav, beta, alpha)
-        val shelf = PlaylistShelf(1, items = listOf(ShelfItem("a"), ShelfItem("fav"), ShelfItem("b")))
+        val library = PersonalLibrary(1, items = listOf("a", "fav", "b").map {
+            LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, it), it, null, null, 0L)
+        })
 
-        assertEquals(listOf("a", "fav", "b"), sortPlaylists(list, PlaylistSortMode.CUSTOM, shelf).map { it.id })
-        assertEquals(listOf("b", "a", "fav"), sortPlaylists(list, PlaylistSortMode.RECENTLY_UPDATED, shelf).map { it.id })
-        assertEquals(listOf("a", "b", "fav"), sortPlaylists(list, PlaylistSortMode.NAME, shelf).map { it.id })
-        assertEquals(listOf("b", "fav", "a"), sortPlaylists(list, PlaylistSortMode.TRACK_COUNT, shelf).map { it.id })
+        assertEquals(listOf("a", "fav", "b"), sortPlaylists(list, PlaylistSortMode.CUSTOM, library).map { it.id })
+        assertEquals(listOf("b", "a", "fav"), sortPlaylists(list, PlaylistSortMode.RECENTLY_UPDATED, library).map { it.id })
+        assertEquals(listOf("a", "b", "fav"), sortPlaylists(list, PlaylistSortMode.NAME, library).map { it.id })
+        assertEquals(listOf("b", "fav", "a"), sortPlaylists(list, PlaylistSortMode.TRACK_COUNT, library).map { it.id })
     }
 
     @Test fun sortPlaylistEntriesSupportsDefaultTitleArtistDurationAndReversed() {

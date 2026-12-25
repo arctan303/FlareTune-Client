@@ -895,7 +895,6 @@ private enum class SettingsCategory {
     PLAYBACK,
     STORAGE,
     ABOUT,
-    SITE,
 }
 
 /**
@@ -910,30 +909,17 @@ internal fun SettingsScreen(
     bottomInset: Dp,
     onBack: () -> Unit,
     onOpenSleepTimer: () -> Unit,
-    startInStorage: Boolean = false,
 ) {
     val context = LocalContext.current
     val listeningInteractions = LocalListeningInteractions.current
     var activeCategory by rememberSaveable(state.navigationIdentity) {
-        mutableStateOf(if (startInStorage) SettingsCategory.STORAGE else null)
+        mutableStateOf<SettingsCategory?>(null)
     }
     LaunchedEffect(Unit) { actions.refreshMusicSources() }
     var pendingRemove by remember { mutableStateOf<SavedAccountSummary?>(null) }
     var editingNickname by remember { mutableStateOf(false) }
     var changingPassword by remember(state.navigationIdentity) { mutableStateOf(false) }
     var showAvatarViewer by remember { mutableStateOf(false) }
-    var siteAccess by remember(state.navigationIdentity) { mutableStateOf(false) }
-    val settingsActive = LocalSecondaryPageActive.current
-    val browserReturns = rememberSettingsResumeCount()
-    LaunchedEffect(actions, settingsActive, state.navigationIdentity, browserReturns) {
-        if (!settingsActive) return@LaunchedEffect
-        siteAccess = connectedSettingResult { actions.canManageSiteSettings() }.getOrDefault(false)
-        if (!siteAccess && activeCategory == SettingsCategory.SITE) activeCategory = null
-    }
-    val hideSite = {
-        siteAccess = false
-        if (activeCategory == SettingsCategory.SITE) activeCategory = null
-    }
 
     val avatarPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
@@ -976,7 +962,6 @@ internal fun SettingsScreen(
                 SettingsCategory.PLAYBACK -> stringResource(R.string.ft_settings_section_playback)
                 SettingsCategory.STORAGE -> stringResource(R.string.ft_settings_section_storage)
                 SettingsCategory.ABOUT -> stringResource(R.string.ft_settings_section_about)
-                SettingsCategory.SITE -> stringResource(R.string.ft_settings_section_site)
             }
         }
 
@@ -1047,7 +1032,6 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         selectedCategory = effectiveDetailCategory,
                                         showChevrons = false,
-                                        siteAccess = siteAccess,
                                         onSelectCategory = { activeCategory = it },
                                     )
                                 }
@@ -1096,8 +1080,6 @@ internal fun SettingsScreen(
                                                 },
                                                 onPendingRemove = { pendingRemove = it },
                                                 onChangePassword = { changingPassword = true },
-                                                siteAccess = siteAccess,
-                                                onSiteAccessDenied = hideSite,
                                             )
                                         }
                                     }
@@ -1137,7 +1119,6 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         selectedCategory = null,
                                         showChevrons = true,
-                                        siteAccess = siteAccess,
                                         onSelectCategory = { activeCategory = it },
                                     )
                                 } else {
@@ -1156,8 +1137,6 @@ internal fun SettingsScreen(
                                         },
                                         onPendingRemove = { pendingRemove = it },
                                         onChangePassword = { changingPassword = true },
-                                        siteAccess = siteAccess,
-                                        onSiteAccessDenied = hideSite,
                                     )
                                 }
                             }
@@ -1830,7 +1809,6 @@ private fun SettingsDirectoryPane(
     actions: ClientActions,
     selectedCategory: SettingsCategory?,
     showChevrons: Boolean,
-    siteAccess: Boolean,
     onSelectCategory: (SettingsCategory) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
@@ -1866,16 +1844,6 @@ private fun SettingsDirectoryPane(
             tag = "settings_category_about",
             onClick = { onSelectCategory(SettingsCategory.ABOUT) },
         )
-        if (siteAccess) {
-            SettingsCategoryRow(
-                icon = ClientIcons.Globe,
-                title = stringResource(R.string.ft_settings_section_site),
-                selected = selectedCategory == SettingsCategory.SITE,
-                showChevron = showChevrons,
-                tag = "settings_category_site",
-                onClick = { onSelectCategory(SettingsCategory.SITE) },
-            )
-        }
 
         if (selectedCategory == null) {
             state.profileNotice?.let { notice ->
@@ -1911,8 +1879,6 @@ private fun SettingsDetailPane(
     onEditNickname: () -> Unit,
     onPendingRemove: (SavedAccountSummary) -> Unit,
     onChangePassword: () -> Unit,
-    siteAccess: Boolean,
-    onSiteAccessDenied: () -> Unit,
 ) {
     val activeDisplayName = state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
     val activeMeta = remember(state.username, state.instanceUrl) {
@@ -2182,10 +2148,6 @@ private fun SettingsDetailPane(
             }
         }
 
-        SettingsCategory.SITE -> if (siteAccess) {
-            SiteOverviewSettings(state, actions, onSiteAccessDenied)
-        }
-
         SettingsCategory.STORAGE -> {
             SettingsSectionCard(tag = "ft_settings_section_storage") {
                 val cacheSubtitle = when (state.imageCacheClearResult) {
@@ -2231,6 +2193,15 @@ private fun SettingsDetailPane(
                         subtitle = state.instanceUrl,
                     )
                     SettingsDivider()
+                    if (state.isAdmin) {
+                        SettingsWebRow(
+                            state = state,
+                            path = "/settings/admin/system",
+                            label = R.string.ft_settings_open_admin_web,
+                            tag = "settings_open_admin_web",
+                        )
+                        SettingsDivider()
+                    }
                 }
                 SettingsInfoRow(
                     icon = ClientIcons.Settings,

@@ -1,9 +1,6 @@
 package com.arcinks.flaretune.model
 
 /** Host listening DTOs. Revisions, image-slot revisions and server acknowledgements stay distinct. */
-data class ShelfItem(val id: String, val kind: String = "member")
-data class PlaylistShelf(val revision: Long, val updatedAt: Long = 0, val items: List<ShelfItem> = emptyList())
-
 enum class LibraryItemKind(val wire: String) {
     PLAYLIST("playlist"), ALBUM("album"), ARTIST("artist"),
 }
@@ -18,6 +15,8 @@ data class LibraryItem(
     val subtitle: String?,
     val coverUrl: String?,
     val addedAt: Long?,
+    val canonicalArtistId: String? = null,
+    val merged: Boolean = false,
 )
 
 data class PersonalLibrary(val revision: Long, val items: List<LibraryItem>) {
@@ -35,10 +34,9 @@ data class PlaylistTarget(val playlistId: String, val expectedRevision: Long)
 data class PlaylistMutationResult(
     val playlist: PlaylistSummary,
     val detail: PlaylistDetail? = null,
-    val shelf: PlaylistShelf? = null,
     val outcome: String = "applied",
 )
-data class PlaylistDeleteResult(val outcome: String, val deletedPlaylistId: String, val shelf: PlaylistShelf)
+data class PlaylistDeleteResult(val outcome: String, val deletedPlaylistId: String)
 data class PlaylistTargetResult(
     val playlistId: String,
     val outcome: String,
@@ -48,10 +46,8 @@ data class PlaylistTargetResult(
     val error: String? = null,
 )
 data class PlaylistAddResult(val outcome: String, val results: List<PlaylistTargetResult>, val affectedPlaylistIds: List<String>)
-data class ShelfMutationResult(val outcome: String, val shelf: PlaylistShelf)
 data class MusicFailureDetails(
     val playlist: PlaylistSummary? = null,
-    val shelf: PlaylistShelf? = null,
     val missingSongIds: List<String> = emptyList(),
 )
 data class FavoriteMembership(val favorite: PlaylistSummary, val songIds: Set<String>)
@@ -128,6 +124,7 @@ data class ArtistDetail(
     val members: List<ArtistGroupMember> = emptyList(),
     val aliases: List<String> = emptyList(),
     val sources: List<String> = emptyList(),
+    val sourceWarnings: List<SourceWarning> = emptyList(),
 )
 data class SpotlightArtist(val artist: String, val songCount: Int, val songs: List<Song>, val photoUrl: String? = null, val coverUrl: String? = null)
 data class RankedSong(val song: Song, val playCount: Long, val lastPlayedAt: Long)
@@ -169,7 +166,6 @@ data class ArtistPhoto(
     val pageUrl: String? = null,
     val width: Int? = null,
     val height: Int? = null,
-    val temporary: Boolean = false,
     val attribution: ArtistPhotoAttribution? = null,
 )
 
@@ -199,5 +195,8 @@ data class ArtistPhotoCandidate(
     val licenseUrl: String? = null,
     val pageUrl: String? = null,
     val albumTitle: String? = null,
+    val entityId: String? = null,
+    val entityName: String? = null,
+    val albumRef: String? = null,
     val attribution: ArtistPhotoAttribution? = null,
 )

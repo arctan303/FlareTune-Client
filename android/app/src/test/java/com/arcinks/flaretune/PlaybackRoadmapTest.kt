@@ -41,7 +41,6 @@ import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.TrackAvailability
 import com.arcinks.flaretune.model.TrackCapabilities
-import com.arcinks.flaretune.playback.PendingPlaybackSourceException
 import com.arcinks.flaretune.playback.AudibleHandoff
 import com.arcinks.flaretune.playback.AudioEffectPreset
 import com.arcinks.flaretune.playback.AudioPlaybackSettings
@@ -95,7 +94,7 @@ class PlaybackRoadmapTest {
             audioSha256 = "f".repeat(64),
             trackGainDb = 2.0,
             trackPeak = 0.92,
-            capabilities = TrackCapabilities(stream = true, seek = false, cacheable = true, offline = false),
+            capabilities = TrackCapabilities(stream = true, seek = false),
             availability = TrackAvailability(AvailabilityStatus.TEMPORARILY_UNAVAILABLE, "SOURCE_UNAVAILABLE"),
             trackNumber = 3,
             discNumber = 2,
@@ -163,69 +162,6 @@ class PlaybackRoadmapTest {
             assertEquals(5, engine.prepares) // Two retries each, plus the initial prepare of b.
             assertEquals(1, engine.index)
             assertFalse(engine.playWhenReady)
-        } finally { recovery.close() }
-    }
-
-    @Test fun pendingSongKeepsItsPositionAndQueueUntilVerifiedAndResolved() = runTest {
-        val video = track("yt:abcdefghijk").copy(source = "youtube", audioUrl = "https://flare.test/media/youtube/audio/abcdefghijk")
-        val pending = video.copy(audioUrl = "flaretune://pending/yt%3Aabcdefghijk")
-        val local = track("local")
-        var resolutions = 0
-        val connection = connection { id ->
-            assertEquals(video.id, id)
-            resolutions++
-            video
-        }
-        var online = false
-        val engine = TestEngine(listOf(pending, local)).apply { playWhenReady = true; position = 12_345L }
-        val recovery = PlaybackRecovery(connection, this, { online },
-            { connection.network.isActive }, {}, { fail("The queue must stay on the pending occurrence") },
-            { _, _ -> fail("A placeholder must become a resolved media item") }, StandardTestDispatcher(testScheduler))
-        recovery.attach(engine.player)
-        try {
-            engine.fail(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND, PendingPlaybackSourceException())
-            advanceTimeBy(5_000); runCurrent()
-            assertTrue(recovery.isWaitingForNetwork)
-            assertEquals(0, resolutions)
-            assertEquals(0, engine.prepares)
-            assertEquals(pending, engine.player.currentMediaItem!!.song())
-
-            online = true
-            recovery.onConnectivityChanged()
-            advanceTimeBy(10); runCurrent()
-            assertFalse(recovery.isWaitingForNetwork)
-            assertEquals(1, resolutions)
-            assertEquals(1, engine.prepares)
-            assertTrue(engine.playWhenReady)
-            assertEquals(12_345L, engine.position)
-            assertEquals(0, engine.index)
-            assertEquals(video, engine.player.currentMediaItem!!.song())
-            assertEquals(local, engine.player.getMediaItemAt(1).song())
-        } finally { recovery.close() }
-    }
-
-    @Test fun unresolvedTrackReturning404ReportsFailureAndStopsAfterTwoRetries() = runTest {
-        val pending = track("opaque-track-id").copy(source = null, audioUrl = "flaretune://pending/opaque-track-id")
-        var resolutions = 0
-        val connection = connection {
-            resolutions++
-            throw ApiFailure(Failure.REQUEST, httpStatus = 404)
-        }
-        val engine = TestEngine(listOf(pending)).apply { playWhenReady = true }
-        val failed = mutableListOf<Song>()
-        val recovery = PlaybackRecovery(connection, this, { true }, { true }, {}, { failed += it },
-            { _, _ -> fail("No playable locator was supplied") }, StandardTestDispatcher(testScheduler))
-        recovery.attach(engine.player)
-        try {
-            repeat(3) {
-                engine.fail(PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND, PendingPlaybackSourceException())
-                advanceTimeBy(400); runCurrent()
-            }
-            assertEquals(2, resolutions)
-            assertEquals(2, engine.prepares)
-            assertEquals(listOf(pending), failed)
-            assertFalse(engine.playWhenReady)
-            assertFalse(recovery.isWaitingForNetwork)
         } finally { recovery.close() }
     }
 
@@ -835,10 +771,6 @@ class PlaybackRoadmapTest {
             C.TIME_UNSET,
             policy.getRetryDelayMsFor(errorInfo(bytesLoaded = 0L, exception = IOException("connect failed"), errorCount = 1)),
         )
-        assertEquals(
-            C.TIME_UNSET,
-            policy.getRetryDelayMsFor(errorInfo(bytesLoaded = 512_000L, exception = PendingPlaybackSourceException(), errorCount = 1)),
-        )
         val http403 = HttpDataSource.InvalidResponseCodeException(
             403, "Forbidden", null, emptyMap(), DataSpec(Uri.parse("https://flare.test/media/audio/a.mp3")), ByteArray(0),
         )
@@ -1016,7 +948,7 @@ class PlaybackRoadmapTest {
             override fun song(id: String): Song = resolve(id)
         }
         return ActiveConnection(network, api, AuthSession(Account("account", "account", "Account"),
-            "csrf", mustChangePassword = false))
+            mustChangePassword = false))
     }
 
     private fun track(id: String) = Song(id, id, durationSeconds = 30.0, audioUrl = "https://flare.test/media/audio/$id.mp3")

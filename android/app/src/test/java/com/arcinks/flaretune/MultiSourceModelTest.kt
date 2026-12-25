@@ -78,7 +78,7 @@ class MultiSourceModelTest {
         assertEquals("local", sourceFromEntityId("art_loc_phoenix"))
         assertEquals("kugou", sourceFromEntityId("trk_kugou_01"))
         assertEquals("youtube", sourceFromEntityId("alb_youtube_MPREb_release"))
-        assertEquals("youtube", sourceFromEntityId("yt:album:MPREb_release"))
+        assertNull(sourceFromEntityId("yt:album:MPREb_release"))
         assertEquals("future-provider", sourceFromEntityId("art_future-provider_x"))
         assertNull(sourceFromEntityId("alb_youtube_"))
         assertNull(sourceFromEntityId("art_grp_abc123"))

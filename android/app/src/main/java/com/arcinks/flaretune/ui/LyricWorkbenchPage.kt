@@ -121,8 +121,15 @@ internal fun rankLyricCandidates(
         val checked = inspections[match]?.getOrNull()
         checked?.takeIf { it.score != null }?.let { match to it }
     }.toMap()
+    // Tier 0: inspected with score; Tier 1: unchecked; Tier 2: failed or unqualified (score == null).
+    fun tier(candidate: LyricCandidate): Int = when {
+        candidate in scored -> 0
+        candidate !in inspections -> 1
+        else -> 2
+    }
     return candidates.sortedWith(
-        compareByDescending<LyricCandidate> { scored[it]?.score }
+        compareBy<LyricCandidate> { tier(it) }
+            .thenByDescending { scored[it]?.score }
             .thenByDescending { scored[it]?.versionPoints }
             .thenBy { scored[it]?.durationDeltaSeconds ?: Double.POSITIVE_INFINITY },
     )
@@ -152,21 +159,21 @@ internal fun LyricWorkbenchBar(
     actions: ClientActions,
     onPreviewStateChange: (LyricWorkbenchPreviewState) -> Unit,
     onDismiss: () -> Unit,
-    onSaved: (Boolean) -> Unit,
+    onSaved: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val scope = key(song.id, song.recordingVersion) { rememberCoroutineScope() }
-    var title by rememberSaveable(song.id) { mutableStateOf(song.title.take(300)) }
-    var artist by rememberSaveable(song.id) { mutableStateOf(song.artist.take(300)) }
+    var title by rememberSaveable(song.id, song.recordingVersion) { mutableStateOf(song.title.take(300)) }
+    var artist by rememberSaveable(song.id, song.recordingVersion) { mutableStateOf(song.artist.take(300)) }
     var stage by remember(song.id, song.recordingVersion) { mutableStateOf(LyricWorkbenchStage.SEARCH) }
     var session by remember(song.id, song.recordingVersion) { mutableStateOf<LyricCandidateSession?>(null) }
-    var searchRevision by remember(song.id) { mutableIntStateOf(0) }
-    var selected by remember(song.id) { mutableStateOf<LyricCandidate?>(null) }
-    var userSelected by remember(song.id) { mutableStateOf(false) }
+    var searchRevision by remember(song.id, song.recordingVersion) { mutableIntStateOf(0) }
+    var selected by remember(song.id, song.recordingVersion) { mutableStateOf<LyricCandidate?>(null) }
+    var userSelected by remember(song.id, song.recordingVersion) { mutableStateOf(false) }
     var searching by remember(song.id, song.recordingVersion) { mutableStateOf(false) }
     var saving by remember(song.id, song.recordingVersion) { mutableStateOf(false) }
-    var searchError by remember(song.id) { mutableStateOf<Int?>(null) }
-    var applyError by remember(song.id) { mutableStateOf<Int?>(null) }
+    var searchError by remember(song.id, song.recordingVersion) { mutableStateOf<Int?>(null) }
+    var applyError by remember(song.id, song.recordingVersion) { mutableStateOf<Int?>(null) }
 
     val lookup = session
     val query = LyricSearchQuery(title.trim(), artist.trim())
@@ -307,7 +314,7 @@ internal fun LyricWorkbenchBar(
         saving = true
         applyError = null
         scope.launch {
-            val updated = try {
+            try {
                 actions.applyLyricCandidate(song, lookup, chosen)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -325,7 +332,8 @@ internal fun LyricWorkbenchBar(
                 saving = false
                 return@launch
             }
-            onSaved(updated)
+            saving = false
+            onSaved()
         }
     }
 
@@ -1055,6 +1063,7 @@ private fun lyricSourceName(candidate: LyricCandidate, session: LyricCandidateSe
     session?.results?.sourceNames?.get(candidate.source) ?: when (candidate.source) {
         "youtube" -> "YouTube Music"
         "lrclib" -> "LRCLIB"
+        "kugou" -> LocalMusicSourceNames.current["kugou"]?.takeIf(String::isNotBlank) ?: musicSourceName("kugou")
         else -> stringResource(R.string.ft_lyric_workbench_custom_source)
     }
 

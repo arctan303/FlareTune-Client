@@ -235,7 +235,7 @@ internal fun NowPlayingScreen(
     onSavedLyricTimeline: (LyricTimelineSave) -> Unit = {},
     lyricWorkbenchActive: Boolean = false,
     onDismissLyricWorkbench: () -> Unit = {},
-    onSavedLyricWorkbench: (Boolean) -> Unit = {},
+    onSavedLyricWorkbench: () -> Unit = {},
     showLyricInterludes: Boolean = true,
 ) {
     val song = state.current ?: return

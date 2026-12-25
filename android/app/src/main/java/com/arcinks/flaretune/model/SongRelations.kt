@@ -42,11 +42,10 @@ fun Song.relatedAlbum(): Album? {
 
 private val entityIdSourcePattern = Regex("^(?:trk|art|alb)_([a-z0-9-]+)_[A-Za-z0-9]")
 
-/** Derives a display hint from unified IDs (`trk_kugou_1`, `alb_loc_1`, legacy `yt:`). */
+/** Derives a display hint from unified IDs (`trk_kugou_1`, `alb_loc_1`). */
 internal fun sourceFromEntityId(id: String?): String? {
     val raw = id?.trim().orEmpty()
     if (raw.isEmpty() || isGroupArtistId(raw)) return null
-    if (raw.startsWith("yt:")) return "youtube"
     val match = entityIdSourcePattern.find(raw) ?: return null
     val token = match.groupValues[1]
     return if (token == "loc") "local" else token

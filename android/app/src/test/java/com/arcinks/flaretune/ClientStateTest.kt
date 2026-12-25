@@ -17,7 +17,7 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ClientStateTest {
     private val song = Song("one", "First song", audioUrl = "https://music.example/media/one.mp3")
-    private val auth = AuthSession(Account("account-one", "listener", "Listener"), "csrf", false)
+    private val auth = AuthSession(Account("account-one", "listener", "Listener"), false)
 
     @Test fun playbackEventsKeepCatalogEditsOnlyWhileTrackRemainsQueued() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
@@ -374,69 +374,6 @@ class ClientStateTest {
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 
-    @Test fun playHistorySongInsertsSingleTrackAsNextWithoutReplacingActiveQueue() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
-        val song2 = Song("two", "Second song", audioUrl = "https://music.example/media/two.mp3")
-        val song3 = Song("three", "Third song", audioUrl = "https://music.example/media/three.mp3")
-        val api = FakeAccountApi(listOf(song, song2, song3))
-        val player = FakePlayback()
-        val historyScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val store = InMemoryPlaybackHistoryStore()
-        store.write(
-            HistoryIdentity("https://music.example", auth.account.id),
-            listOf(
-                HistoryEntry("three", "Third song", "", "", 200.0, null, 300),
-                HistoryEntry("two", "Second song", "", "", 190.0, null, 200),
-                HistoryEntry("one", "First song", "", "", 180.0, null, 100),
-            ),
-        )
-        val repository = PlaybackHistoryRepository(store, historyScope, dispatcher)
-        val model = ClientViewModel(FakeConnections(active(api)), player, dispatcher, history = repository)
-        try {
-            advanceUntilIdle()
-            val historyOrder = model.state.value.playHistory.map { it.id }
-            assertEquals(listOf("three", "two", "one"), historyOrder)
-            player.play(listOf(song, song3), 0)
-            val clicked = model.state.value.playHistory[1]
-            model.playHistorySong(clicked); advanceUntilIdle()
-            assertEquals("two", player.state.value.current?.id)
-            assertEquals(listOf("one", "two", "three"), player.state.value.queue.map { it.id })
-            assertEquals(1, player.state.value.currentIndex)
-        } finally { model.viewModelScope.cancel(); historyScope.cancel(); Dispatchers.resetMain() }
-    }
-
-    @Test fun playHistorySongStillPlaysClickedTrackWhenOtherHistoryResolutionFails() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
-        val song2 = Song("two", "Second song", audioUrl = "https://music.example/media/two.mp3")
-        val song3 = Song("three", "Third song", audioUrl = "https://music.example/media/three.mp3")
-        val api = FakeAccountApi(listOf(song, song2, song3))
-        val player = FakePlayback()
-        val historyScope = CoroutineScope(SupervisorJob() + dispatcher)
-        val store = InMemoryPlaybackHistoryStore()
-        store.write(
-            HistoryIdentity("https://music.example", auth.account.id),
-            listOf(
-                HistoryEntry("three", "Third song", "", "", 200.0, null, 300),
-                HistoryEntry("two", "Second song", "", "", 190.0, null, 200),
-                HistoryEntry("one", "First song", "", "", 180.0, null, 100),
-            ),
-        )
-        val repository = PlaybackHistoryRepository(store, historyScope, dispatcher)
-        val model = ClientViewModel(FakeConnections(active(api)), player, dispatcher, history = repository)
-        try {
-            advanceUntilIdle()
-            api.failResolveSongs = true
-            val clicked = model.state.value.playHistory[1]
-            model.playHistorySong(clicked); advanceUntilIdle()
-            assertEquals("two", player.state.value.current?.id)
-            assertEquals(listOf("two"), player.state.value.queue.map { it.id })
-            assertEquals(0, player.state.value.currentIndex)
-            assertNull(model.state.value.historyNotice)
-        } finally { model.viewModelScope.cancel(); historyScope.cancel(); Dispatchers.resetMain() }
-    }
-
     private fun <T> listen(item: T, event: String, manual: Long = 1L) =
         ListeningRecord(item, System.currentTimeMillis(), manual, manual, System.currentTimeMillis(), event)
 
@@ -446,15 +383,12 @@ class ClientStateTest {
         val key = HistoryIdentity("https://music.example", auth.account.id)
         val search = SearchHistoryStore(ContinueSearchStorage())
         search.addEntity(key, SearchEntity.fromSong(song))
-        val legacy = InMemoryPlaybackHistoryStore().apply {
-            write(key, listOf(HistoryEntry(song.id, song.title, "", "", 50.0, null, 100)))
-        }
         val api = HistoryApi(song).apply {
             favoritePlaylistSongs = listOf(song)
             allTimeStats = PlayStats(songs = listOf(RankedSong(song, 100, 100)))
         }
         val model = ClientViewModel(FakeConnections(active(api)), FakePlayback(), dispatcher,
-            history = PlaybackHistoryRepository(legacy, backgroundScope, dispatcher), searchHistoryStore = search)
+            searchHistoryStore = search)
         try {
             advanceUntilIdle()
             assertTrue(model.state.value.continueListeningSongs.isEmpty())
@@ -815,7 +749,12 @@ class ClientStateTest {
         val api = object : FakeAccountApi(listOf(song, song.copy(id = "two"))) {
             init { favoritePlaylistSongs = listOf(song) }
             override fun playlists() = listOf(fav, p1, p2)
-            override fun playlistShelf() = PlaylistShelf(1, items = listOf(ShelfItem("fav-id"), ShelfItem("p1"), ShelfItem("p2")))
+            override fun personalLibrary() = PersonalLibrary(
+                1,
+                listOf("fav-id", "p1", "p2").map {
+                    LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, it), it, null, null, 0L)
+                },
+            )
             override fun addPlaylistSongs(targets: List<PlaylistTarget>, songIds: List<String>): PlaylistAddResult {
                 if (failAdd.first()) throw ApiFailure(Failure.NETWORK)
                 return PlaylistAddResult(
@@ -838,7 +777,7 @@ class ClientStateTest {
             assertEquals(PlaylistSortMode.NAME, model.state.value.playlistSortMode)
             assertEquals(
                 listOf("p2", "fav-id", "p1"),
-                sortPlaylists(model.state.value.playlists, model.state.value.playlistSortMode, model.state.value.playlistShelf).map { it.id },
+                sortPlaylists(model.state.value.playlists, model.state.value.playlistSortMode, model.state.value.personalLibrary).map { it.id },
             )
             assertEquals(PlaylistSortMode.NAME, prefs.readSortMode(HistoryIdentity("https://music.example", "account-one")))
 

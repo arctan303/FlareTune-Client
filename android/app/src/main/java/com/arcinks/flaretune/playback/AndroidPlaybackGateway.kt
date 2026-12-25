@@ -352,8 +352,6 @@ internal fun Bundle.putAudioFields(song: Song) {
     putString("recording_version", song.recordingVersion)
     putBoolean("cap_stream", song.capabilities.stream)
     putBoolean("cap_seek", song.capabilities.seek)
-    putBoolean("cap_cacheable", song.capabilities.cacheable)
-    putBoolean("cap_offline", song.capabilities.offline)
     putString("availability_status", song.availability.status.wire)
     putString("availability_reason", song.availability.reason)
     song.audioSizeBytes?.let { putLong("audio_size_bytes", it) }
@@ -367,8 +365,6 @@ internal fun Bundle.putAudioFields(song: Song) {
 internal fun Bundle.readCapabilities(): TrackCapabilities = TrackCapabilities(
     stream = getBoolean("cap_stream", true),
     seek = getBoolean("cap_seek", true),
-    cacheable = getBoolean("cap_cacheable", true),
-    offline = getBoolean("cap_offline", true),
 )
 
 internal fun Bundle.readAvailability(): TrackAvailability = TrackAvailability(
