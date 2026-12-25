@@ -581,4 +581,29 @@ object ClientIcons {
         moveTo(10f, 3f); lineTo(8f, 21f)
         moveTo(16f, 3f); lineTo(14f, 21f)
     }
+    val Minus = lines("Minus") {
+        moveTo(5f, 12f); lineTo(19f, 12f)
+    }
+    val Info = lines("Info") {
+        moveTo(12f, 3f)
+        curveTo(16.97f, 3f, 21f, 7.03f, 21f, 12f)
+        curveTo(21f, 16.97f, 16.97f, 21f, 12f, 21f)
+        curveTo(7.03f, 21f, 3f, 16.97f, 3f, 12f)
+        curveTo(3f, 7.03f, 7.03f, 3f, 12f, 3f); close()
+        moveTo(12f, 11f); lineTo(12f, 16f)
+        moveTo(12f, 8f); lineTo(12.01f, 8f)
+    }
+    val Image = lines("Image") {
+        moveTo(5f, 3f); lineTo(19f, 3f)
+        curveTo(20.1f, 3f, 21f, 3.9f, 21f, 5f); lineTo(21f, 19f)
+        curveTo(21f, 20.1f, 20.1f, 21f, 19f, 21f); lineTo(5f, 21f)
+        curveTo(3.9f, 21f, 3f, 20.1f, 3f, 19f); lineTo(3f, 5f)
+        curveTo(3f, 3.9f, 3.9f, 3f, 5f, 3f); close()
+        moveTo(9f, 9f)
+        curveTo(9.83f, 9f, 10.5f, 8.33f, 10.5f, 7.5f)
+        curveTo(10.5f, 6.67f, 9.83f, 6f, 9f, 6f)
+        curveTo(8.17f, 6f, 7.5f, 6.67f, 7.5f, 7.5f)
+        curveTo(7.5f, 8.33f, 8.17f, 9f, 9f, 9f); close()
+        moveTo(21f, 15.5f); lineTo(16.5f, 11f); lineTo(7f, 21f)
+    }
 }

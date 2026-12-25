@@ -60,10 +60,9 @@ internal class PersistentTransportPlayer(player: Player) : ForwardingSimpleBaseP
         }
         val builder = state.buildUpon().setAvailableCommands(commands.build())
         if (crossfade != null) builder.setVolume(1f)
-        val resolvingSource = state.playerError.isPendingPlaybackSource()
         val waitingToPlay = state.playWhenReady && !state.timeline.isEmpty &&
-            (resolvingSource || recovery?.isWaitingForNetwork == true)
-        if (resolvingSource || waitingToPlay) builder.setPlayerError(null)
+            recovery?.isWaitingForNetwork == true
+        if (waitingToPlay) builder.setPlayerError(null)
         if (waitingToPlay) builder.setPlaybackState(Player.STATE_BUFFERING)
         if (focus?.suspended == true && !state.timeline.isEmpty) {
             builder.setPlayWhenReady(true, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
@@ -124,10 +123,6 @@ internal class PersistentTransportPlayer(player: Player) : ForwardingSimpleBaseP
 
     override fun handlePrepare(): ListenableFuture<*> {
         recovery?.cancel()
-        val delegate = getPlayer()
-        if (!delegate.playWhenReady && delegate.currentMediaItem?.song()?.isPendingMedia() == true) {
-            return Futures.immediateVoidFuture()
-        }
         return super.handlePrepare()
     }
 

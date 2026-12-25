@@ -77,6 +77,14 @@
     <string name="ft_song_sort_duration">長度</string>
     <string name="ft_song_sort_reversed">倒序</string>
     <string name="ft_quick_sort_by_name">依名稱</string>
+    <string name="ft_shelf_quick_sort">快速排序</string>
+    <string name="ft_shelf_sort_name_asc">依名稱 (A → Z)</string>
+    <string name="ft_shelf_sort_name_desc">依名稱 (Z → A)</string>
+    <string name="ft_shelf_sort_oldest_added">最早加入</string>
+    <string name="ft_shelf_sort_by_type">依類型</string>
+    <string name="ft_expand">展開</string>
+    <string name="ft_collapse">收合</string>
+    <string name="ft_edit">編輯</string>
     <string name="ft_quick_sort_by_count">依曲目數</string>
     <string name="ft_quick_sort_by_recent">最近更新</string>
     <string name="ft_listening_drag_playlist">拖曳以調整「%1$s」的順序</string>

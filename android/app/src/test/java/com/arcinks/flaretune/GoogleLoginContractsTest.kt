@@ -466,7 +466,7 @@ class GoogleLoginContractsTest {
             override fun changePassword(current: String, replacement: String) {}
             override fun logout() {}
         }
-        return ActiveConnection(network, api, AuthSession(Account("acc-$username", username, username), "csrf", false))
+        return ActiveConnection(network, api, AuthSession(Account("acc-$username", username, username), false))
     }
 
     private class FakeGoogleConnections : Connections {
@@ -515,7 +515,7 @@ class GoogleLoginContractsTest {
                 override fun changePassword(current: String, replacement: String) {}
                 override fun logout() {}
             }
-            val auth = AuthSession(Account("acc-g", "guser", "Google User"), "csrf", false)
+            val auth = AuthSession(Account("acc-g", "guser", "Google User"), false)
             return ActiveConnection(network, api, auth).also { current = it }
         }
 

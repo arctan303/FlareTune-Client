@@ -181,7 +181,7 @@ class SystemMediaControlsTest {
         val api = FakeApi()
         val network = SessionNetwork(InstanceAddress.parse("https://music.example"), baseClient = OkHttpClient.Builder()
             .addInterceptor { throw AssertionError("No real HTTP or audio is allowed") }.build())
-        val connection = ActiveConnection(network, api, AuthSession(Account("system-account", "listener", "Listener"), "fixture-csrf", false))
+        val connection = ActiveConnection(network, api, AuthSession(Account("system-account", "listener", "Listener"), false))
         val player = ExoPlayer.Builder(app).build()
         val f = Fixture(player, api, network)
         val controls = SystemMediaControls(app, connection, backgroundScope, SystemMediaFavoriteChanges(), dispatcher) { f.current }

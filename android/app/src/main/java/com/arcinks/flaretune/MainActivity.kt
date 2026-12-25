@@ -129,7 +129,6 @@ class MainActivity : ComponentActivity() {
                 return ClientViewModel(
                     app.connections,
                     AndroidPlaybackGateway(app, app.playbackRuntime),
-                    history = app.history,
                     queueRepository = app.queueRepository,
                     translationPreferences = app.translationPreferences,
                     coverImageProcessor = app.coverImageProcessor,

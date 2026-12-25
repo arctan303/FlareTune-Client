@@ -95,19 +95,6 @@ class QueuePlaybackOperationsTest {
         assertFalse(fixture.calls.any { it.name == "play" || it.name == "seekToDefaultPosition" })
     }
 
-    @Test fun restoreKeepsAnUnresolvedCurrentTrackPausedWithoutOpeningItsPlaceholder() {
-        val fixture = PlayerCalls(count = 0)
-        val video = track("yt:abcdefghijk").copy(audioUrl = "flaretune://pending/yt%3Aabcdefghijk")
-        val items = listOf(track("local").item(), video.item(), video.item())
-
-        restorePlayerQueue(fixture.player, items, 1, 12_345, false, Player.REPEAT_MODE_ALL)
-
-        assertEquals(listOf("setPlayWhenReady", "setMediaItems", "setShuffleModeEnabled", "setRepeatMode"),
-            fixture.mutations.map { it.name })
-        assertEquals(listOf(false), fixture.mutations[0].arguments)
-        assertEquals(listOf(items, 1, 12_345L), fixture.mutations[1].arguments)
-    }
-
     @Test fun invalidRestoresLeaveExistingPlayerUntouchedAndNegativePositionClampsToZero() {
         val fixture = PlayerCalls(count = 2)
         val items = listOf(track("one").item())

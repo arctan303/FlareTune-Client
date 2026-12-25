@@ -139,7 +139,7 @@ class FavoriteRefreshConcurrencyTest {
             f.model.logout(); f.model.state.first { it.screen == ClientScreen.CONNECT && !it.busy }
             val secondApi = DelayedFavoriteApi(detail(1, "other-account"))
             val second = ActiveConnection(secondNetwork, secondApi,
-                AuthSession(Account("second-account", "second", "Second"), "fixture-csrf", false))
+                AuthSession(Account("second-account", "second", "Second"), false))
             f.connections.nextLogin = second
             f.model.login("https://music.example", "second", "password")
             f.ready()
@@ -196,7 +196,7 @@ class FavoriteRefreshConcurrencyTest {
         val api = DelayedFavoriteApi(if (withFavorite) detail(3, "old") else detail(0))
         if (!withFavorite) api.indexOverride = emptyList()
         val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse("https://music.example")), api,
-            AuthSession(Account("account-one", "listener", "Listener"), "fixture-csrf", false))
+            AuthSession(Account("account-one", "listener", "Listener"), false))
         val connections = TestConnections(connection)
         val changes = SystemMediaFavoriteChanges()
         val model = ClientViewModel(connections, player, Dispatchers.IO, queueRepository = repository, systemMediaFavorites = changes)

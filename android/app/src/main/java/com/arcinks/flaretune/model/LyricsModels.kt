@@ -22,15 +22,14 @@ data class LyricTimeline(val etag: String, val document: LyricDocument) {
 
     fun allows(deltaMs: Int): Boolean {
         val seconds = deltaMs / 1000.0
-        // Match the server's tolerance for the rounding error of sequential offsets.
+        // Match the server's safe 0-second clamping: lines near 00:00 clamp cleanly rather than locking negative shifts.
         val roundingToleranceSeconds = 1e-10
         return deltaMs in -5000..5000 &&
-            bounds.first + seconds >= -roundingToleranceSeconds &&
             bounds.second + seconds <= 86400 + roundingToleranceSeconds
     }
 }
 
-data class LyricTimelineSave(val offlineCopyUpdated: Boolean)
+data object LyricTimelineSave
 
 enum class LyricStatus { IDLE, LOADING, INSTRUMENTAL, READY, EMPTY, FAILED }
 enum class LyricTranslationStatus { IDLE, PENDING, READY, FAILED, UNAVAILABLE, NOT_NEEDED }

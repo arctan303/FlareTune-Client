@@ -6,7 +6,6 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import com.arcinks.flaretune.data.AndroidCoverImageProcessor
 import com.arcinks.flaretune.data.AndroidListeningLocalStorage
-import com.arcinks.flaretune.data.AndroidPlaybackHistoryStore
 import com.arcinks.flaretune.data.AndroidPlaybackQueueStore
 import com.arcinks.flaretune.data.AndroidSessionStore
 import com.arcinks.flaretune.data.AndroidTranslationPreferences
@@ -19,7 +18,6 @@ import com.arcinks.flaretune.data.DiagnosticResult
 import com.arcinks.flaretune.data.GitHubAppUpdateRepository
 import com.arcinks.flaretune.data.LyricRequestLane
 import com.arcinks.flaretune.data.LyricsDiagnostics
-import com.arcinks.flaretune.data.PlaybackHistoryRepository
 import com.arcinks.flaretune.data.PlaybackQueueRepository
 import com.arcinks.flaretune.offline.LyricsCacheStore
 import com.arcinks.flaretune.playback.PlaybackRuntime
@@ -78,7 +76,6 @@ class ClientApplication : Application() {
     val systemMediaFavorites by lazy { com.arcinks.flaretune.data.SystemMediaFavoriteChanges() }
     val coverImageProcessor by lazy { com.arcinks.flaretune.data.AndroidCoverImageProcessor(this) }
     val translationPreferences by lazy { AndroidTranslationPreferences(this) }
-    val history by lazy { PlaybackHistoryRepository(AndroidPlaybackHistoryStore(this), scope) }
     val queueRepository by lazy { PlaybackQueueRepository(AndroidPlaybackQueueStore(this), scope) }
     private val listeningLocalStorage by lazy { com.arcinks.flaretune.data.AndroidListeningLocalStorage(this) }
     val searchHistoryStore by lazy { com.arcinks.flaretune.data.SearchHistoryStore(listeningLocalStorage) }
@@ -104,5 +101,5 @@ class ClientApplication : Application() {
     }
     val appUpdateInstaller by lazy { AndroidAppUpdateInstaller(this) }
     val appLanguagePreferences by lazy { com.arcinks.flaretune.data.AndroidAppLanguagePreferences(this) }
-    val playbackRuntime by lazy { PlaybackRuntime(this, history, queueRepository, playEvents, lyricRequests = lyricRequestLane) }
+    val playbackRuntime by lazy { PlaybackRuntime(this, queueRepository, playEvents, lyricRequests = lyricRequestLane) }
 }

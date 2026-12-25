@@ -293,6 +293,6 @@ class PlayEventRepositoryTest {
     }
     private fun connection(id: String, api: AccountApi): ActiveConnection = ActiveConnection(
         SessionNetwork(InstanceAddress.parse("https://music.example")), api,
-        AuthSession(Account(id, "listener", "Listener"), "csrf-fixture", false),
+        AuthSession(Account(id, "listener", "Listener"), false),
     )
 }

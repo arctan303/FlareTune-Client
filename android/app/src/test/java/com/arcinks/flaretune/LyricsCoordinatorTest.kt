@@ -73,7 +73,7 @@ class LyricsCoordinatorTest {
         advanceUntilIdle()
         assertEquals(2, api.reads.size)
         val changedSession = connections.current!!.copy(
-            auth = connections.current!!.auth.copy(csrfToken = "replacement-session"),
+            network = SessionNetwork(connections.current!!.network.address),
         )
         coordinator.activate(changedSession, song.copy(language = "en"))
         advanceUntilIdle()
@@ -620,55 +620,12 @@ class LyricsCoordinatorTest {
         assertEquals(ClientNotice.INVALID_RESPONSE, coordinator.state.value.notice)
     }
 
-    @Test fun initialFailedTranslationWithSupportedRefPollsBoundedAndActivatesWhenReady() = runTest {
-        val original = listOf(LyricLine("hello", timeSeconds = 1.0))
-        val translated = listOf(LyricLine("hello", translation = "你好", timeSeconds = 1.0))
-        val api = LyricsFakeApi().apply {
-            read = { _, _ ->
-                if (reads.size < 3) {
-                    lyricDoc(
-                        ref = "ref-grace-${reads.size}",
-                        lines = original,
-                        translationState = LyricTranslationStatus.FAILED,
-                        supported = true,
-                    )
-                } else {
-                    lyricDoc(
-                        ref = "ref-grace-ready",
-                        lines = translated,
-                        translationState = LyricTranslationStatus.READY,
-                        supported = true,
-                        translationLanguage = "zh-CN",
-                        translationTargetLanguage = "zh-CN",
-                    )
-                }
-            }
-        }
-        val coordinator = LyricsCoordinator(this, StandardTestDispatcher(testScheduler), 1_000, 6)
-        coordinator.activate(LyricsFakeConnections(api).current, song)
-        runCurrent()
-        assertEquals(1, api.reads.size)
-        assertTrue(coordinator.state.value.polling)
-        assertEquals(LyricTranslationStatus.FAILED, coordinator.state.value.translationState)
-
-        advanceTimeBy(1_000); runCurrent()
-        assertEquals(2, api.reads.size)
-        assertTrue(coordinator.state.value.polling)
-
-        advanceTimeBy(1_000); runCurrent()
-        assertEquals(listOf(null, "ref-grace-1", "ref-grace-2"), api.reads.map { it.second })
-        assertTrue(api.translations.isEmpty())
-        assertFalse(coordinator.state.value.polling)
-        assertEquals(LyricTranslationStatus.READY, coordinator.state.value.translationState)
-        assertEquals("你好", coordinator.state.value.lines.first().translation)
-    }
-
-    @Test fun initialFailedGracePollStopsAtBoundedBudgetAndSettlesToFailed() = runTest {
+    @Test fun initialFailedTranslationSettlesImmediatelyWithoutGracePolling() = runTest {
         val original = listOf(LyricLine("hello", timeSeconds = 1.0))
         val api = LyricsFakeApi().apply {
             read = { _, _ ->
                 lyricDoc(
-                    ref = "ref-stuck",
+                    ref = "ref-failed",
                     lines = original,
                     translationState = LyricTranslationStatus.FAILED,
                     supported = true,
@@ -678,16 +635,17 @@ class LyricsCoordinatorTest {
         val coordinator = LyricsCoordinator(this, StandardTestDispatcher(testScheduler), 1_000, 6)
         coordinator.activate(LyricsFakeConnections(api).current, song)
         advanceUntilIdle()
-        // Initial read + bounded minOf(maxPollAttempts, 4) grace reads = 5 total GET reads.
-        assertEquals(5, api.reads.size)
+        assertEquals(1, api.reads.size)
         assertTrue(api.translations.isEmpty())
         assertFalse(coordinator.state.value.polling)
         assertEquals(LyricStatus.READY, coordinator.state.value.status)
         assertEquals(LyricTranslationStatus.FAILED, coordinator.state.value.translationState)
     }
 
-    @Test fun terminalSavedLyricsServeImmediatelyWithoutCallingNetwork() = runTest {
-        val api = LyricsFakeApi()
+    @Test fun terminalSavedLyricsServeImmediatelyAsPlaceholderAndRevalidateOnline() = runTest {
+        val api = LyricsFakeApi().apply {
+            read = { _, _ -> lyricDoc(text = "Fresh from server", translationState = LyricTranslationStatus.READY) }
+        }
         val connection = requireNotNull(LyricsFakeConnections(api).current)
         val offlineDoc = lyricDoc(text = "Downloaded offline line", translationState = LyricTranslationStatus.READY)
         val coordinator = LyricsCoordinator(
@@ -698,14 +656,14 @@ class LyricsCoordinatorTest {
         coordinator.activate(connection, song)
         advanceUntilIdle()
         assertEquals(LyricStatus.READY, coordinator.state.value.status)
-        assertEquals("Downloaded offline line", coordinator.state.value.lines.single().text)
-        assertTrue("Terminal offline lyrics should not trigger network GET", api.reads.isEmpty())
+        assertEquals(1, api.reads.size)
+        assertEquals("Fresh from server", coordinator.state.value.lines.single().text)
 
-        // Explicit retry still forces a fresh network read
+        // Explicit retry forces another fresh network read
         api.read = { _, _ -> lyricDoc(text = "Refreshed from server", translationState = LyricTranslationStatus.READY) }
         coordinator.retry()
         advanceUntilIdle()
-        assertEquals(1, api.reads.size)
+        assertEquals(2, api.reads.size)
         assertEquals("Refreshed from server", coordinator.state.value.lines.single().text)
     }
 }
@@ -741,7 +699,7 @@ private class LyricsFakeApi : AccountApi {
         reads += songId to resultRef
         return read(songId, resultRef)
     }
-    override fun translateLyrics(resultRef: String): LyricDocument {
+    override fun translateLyrics(songId: String, resultRef: String): LyricDocument {
         translations += resultRef
         return translate(resultRef)
     }
@@ -758,7 +716,7 @@ private class LyricsFakeConnections(
     override var current: ActiveConnection? = ActiveConnection(
         SessionNetwork(InstanceAddress.parse("https://music.example")),
         api,
-        AuthSession(Account(accountId, "listener", "Listener"), "csrf-one", false),
+        AuthSession(Account(accountId, "listener", "Listener"), false),
     )
     override val lastOrigin = "https://music.example"
     override val invalidations = MutableSharedFlow<ClientNotice>()

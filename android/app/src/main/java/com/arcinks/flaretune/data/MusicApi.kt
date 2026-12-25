@@ -35,8 +35,7 @@ interface MusicApi {
     fun storedTrackIdForResolve(id: String): String? = id
     fun storedTrackIdForPlayEvent(id: String): String? = id
     fun lyrics(songId: String, resultRef: String? = null): LyricDocument = throw ApiFailure(Failure.REQUEST)
-    fun translateLyrics(resultRef: String): LyricDocument = throw ApiFailure(Failure.REQUEST)
-    fun translateLyrics(songId: String, resultRef: String): LyricDocument = translateLyrics(resultRef)
+    fun translateLyrics(songId: String, resultRef: String): LyricDocument = throw ApiFailure(Failure.REQUEST)
     fun lyricTimeline(songId: String): LyricTimeline = throw ApiFailure(Failure.REQUEST)
     fun lyricWorkspace(songId: String): LyricWorkspace = throw ApiFailure(Failure.REQUEST)
     fun rescrapeLyrics(songId: String, workspace: LyricWorkspace): LyricDocument = throw ApiFailure(Failure.REQUEST)
@@ -60,8 +59,6 @@ interface MusicApi {
     fun removePlaylistSong(id: String, songId: String, expectedRevision: Long): PlaylistMutationResult = throw ApiFailure(Failure.REQUEST)
     fun removePlaylistSongs(id: String, songIds: List<String>, expectedRevision: Long): PlaylistMutationResult = throw ApiFailure(Failure.REQUEST)
     fun addPlaylistSongs(targets: List<PlaylistTarget>, songIds: List<String>): PlaylistAddResult = throw ApiFailure(Failure.REQUEST)
-    fun playlistShelf(): PlaylistShelf = throw ApiFailure(Failure.REQUEST)
-    fun updatePlaylistShelf(items: List<ShelfItem>, expectedRevision: Long): ShelfMutationResult = throw ApiFailure(Failure.REQUEST)
     fun personalLibrary(): PersonalLibrary? = null
     fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean): PersonalLibrary = throw ApiFailure(Failure.REQUEST)
     fun updatePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long): PersonalLibrary = throw ApiFailure(Failure.REQUEST)
@@ -119,9 +116,8 @@ interface MusicApi {
         throw ApiFailure(Failure.REQUEST)
     fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult =
         throw ApiFailure(Failure.REQUEST)
-    fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace =
+    fun selectArtistPhoto(artistId: String, candidate: ArtistPhotoCandidate, expectedRevision: Long): ArtistPhotoWorkspace =
         throw ApiFailure(Failure.REQUEST)
-    fun artistCoverById(id: String): String? = artist(id, 0, null).artist.coverUrl
     fun languageCounts(): Map<String, Int> = throw ApiFailure(Failure.REQUEST)
     fun languageCounts(includeUntagged: Boolean): Map<String, Int> = languageCounts()
     fun randomSongs(limit: Int = 20, exclude: List<String> = emptyList()): List<Song> = throw ApiFailure(Failure.REQUEST)
@@ -134,13 +130,11 @@ interface MusicApi {
     fun removeAccountHistory(kind: HistoryKind, ids: List<String>?, expectedRevision: Long): AccountHistory =
         throw ApiFailure(Failure.REQUEST)
 
-    fun imageSlot(purpose: String, targetId: String): ImageSlot = throw ApiFailure(Failure.REQUEST)
-    fun uploadPlaylistCover(bytes: ByteArray): UserImage = throw ApiFailure(Failure.REQUEST)
-    fun setPlaylistCover(id: String, imageId: String?, revision: Long): ImageSlot = throw ApiFailure(Failure.REQUEST)
-    fun uploadAvatar(bytes: ByteArray): UserImage = throw ApiFailure(Failure.REQUEST)
-    fun setAvatar(imageId: String?, revision: Long): ImageSlot = throw ApiFailure(Failure.REQUEST)
+    fun uploadPlaylistCover(id: String, bytes: ByteArray): ImageSlot = throw ApiFailure(Failure.REQUEST)
+    fun clearPlaylistCover(id: String): ImageSlot = throw ApiFailure(Failure.REQUEST)
+    fun uploadAvatar(bytes: ByteArray): ImageSlot = throw ApiFailure(Failure.REQUEST)
+    fun clearAvatar(): ImageSlot = throw ApiFailure(Failure.REQUEST)
     fun updateDisplayName(displayName: String): Account = throw ApiFailure(Failure.REQUEST)
-    fun discardUserImage(id: String): Unit = throw ApiFailure(Failure.REQUEST)
 }
 
 interface AccountApi : MusicApi {
@@ -152,6 +146,4 @@ interface AccountApi : MusicApi {
     fun clearPlaybackCheckpoint(): Unit = throw ApiFailure(Failure.REQUEST)
     fun changePassword(current: String, replacement: String)
     fun logout()
-    fun canManageSiteSettings(): Boolean = false
-    fun readSiteSettings(): SiteSettingsStatus = throw ApiFailure(Failure.REQUEST)
 }

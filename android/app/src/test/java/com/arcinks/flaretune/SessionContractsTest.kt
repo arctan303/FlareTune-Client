@@ -144,7 +144,8 @@ class SessionContractsTest {
         for (cookie in listOf(
             "$SESSION_COOKIE_NAME=$token; Path=/; HttpOnly",
             "$SESSION_COOKIE_NAME=$token; Path=/other; Secure; HttpOnly",
-            "$SESSION_COOKIE_NAME=bad; Path=/; Secure; HttpOnly",
+            "$SESSION_COOKIE_NAME=bad\"value; Path=/; Secure; HttpOnly",
+            "$SESSION_COOKIE_NAME=; Path=/; Secure; HttpOnly",
             "$SESSION_COOKIE_NAME=$token; Domain=localhost; Path=/; Secure; HttpOnly")) {
             val jar = SessionCookieJar(address)
             Cookie.parse(address.url, cookie)?.let { jar.saveFromResponse(address.url, listOf(it)) }
@@ -211,7 +212,8 @@ class SessionContractsTest {
         assertFalse(old.network.isActive)
         val logout = server.takeRequest(5, TimeUnit.SECONDS)!!
         assertEquals("/api/auth/logout", logout.path)
-        assertEquals("csrf-fixture", logout.getHeader("X-CSRF-Token"))
+        assertNull(logout.getHeader("X-CSRF-Token"))
+        assertEquals("FlareTune", logout.getHeader("X-Requested-With"))
         assertEquals("$SESSION_COOKIE_NAME=$token", logout.getHeader("Cookie"))
         assertThrows(ApiFailure::class.java) { old.api.favorites() }
     }
@@ -358,7 +360,7 @@ class SessionContractsTest {
         assertEquals(firstKey, store.readAccounts().activeAccountKey)
     }
 
-    @Test fun temporary401DuringSwitchOrCancelKeepsCredentialsForRetry() = runBlocking<Unit> {
+    @Test fun htmlChallenge401DuringSwitchOrCancelKeepsCredentialsForRetryAndReal401MarksReauth() = runBlocking<Unit> {
         for (cancel in listOf(false, true)) {
             val store = MemorySessions()
             val key = seedSavedAccount(store)
@@ -366,7 +368,11 @@ class SessionContractsTest {
             val saved = store.readAccounts()
             if (cancel) manager.beginAddAccount()
             else server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
-            server.enqueue(MockResponse().setResponseCode(401).setBody("{}"))
+            server.enqueue(
+                MockResponse().setResponseCode(401)
+                    .setHeader("Content-Type", "text/html")
+                    .setBody("<html><body>Proxy Auth</body></html>"),
+            )
             val failure = runCatching {
                 if (cancel) manager.cancelAddAccount() else manager.switchAccount(key)
             }.exceptionOrNull()
@@ -376,34 +382,42 @@ class SessionContractsTest {
             restoreResponses()
             assertEquals("account-one", manager.switchAccount(key)!!.auth.account.id)
         }
+
+        // Real JSON 401 marks the saved account as needing re-authentication instead of NETWORK.
+        val store = MemorySessions()
+        val key = seedSavedAccount(store)
+        val manager = ConnectionManager(store, base)
+        server.enqueue(response("""{"ok":true,"data":{"state":"ready"}}"""))
+        server.enqueue(MockResponse().setResponseCode(401).setHeader("Content-Type", "application/json").setBody("""{"ok":false,"error":"UNAUTHORIZED"}"""))
+        assertNull(manager.switchAccount(key))
+        assertNull(manager.current)
+        assertTrue(store.readAccounts().accounts.single().needsReauth)
+        assertNull(store.readAccounts().accounts.single().cookie)
     }
 
-    @Test fun malformedSwitchAndCancelResponsesKeepCredentialsWithAndWithoutDeviceProof() = runBlocking<Unit> {
-        for (proof in listOf(null, "a".repeat(64))) {
-            val store = MemorySessions()
-            val key = seedSavedAccount(store)
-            val saved = store.activeAccount()!!.copy(offlineDeviceToken = proof)
-            store.writeAccounts(SavedAccountsSnapshot(listOf(saved), key))
-            val manager = ConnectionManager(store, base)
-            for (data in listOf("{}", """{"authenticated":"false"}""", """{"authenticated":null}""")) {
-                for (cancel in listOf(false, true)) {
-                    if (cancel) manager.beginAddAccount()
-                    restoreResponses("""{"ok":true,"data":$data}""")
-                    val failure = runCatching {
-                        if (cancel) manager.cancelAddAccount() else manager.switchAccount(key)
-                    }.exceptionOrNull()
-                    assertEquals(Failure.INVALID_RESPONSE, (failure as? ApiFailure)?.failure)
-                    assertNull(manager.current)
-                    assertEquals(saved, store.activeAccount())
-                }
+    @Test fun malformedSwitchAndCancelResponsesKeepCredentials() = runBlocking<Unit> {
+        val store = MemorySessions()
+        val key = seedSavedAccount(store)
+        val saved = store.activeAccount()!!
+        val manager = ConnectionManager(store, base)
+        for (data in listOf("{}", """{"authenticated":"false"}""", """{"authenticated":null}""")) {
+            for (cancel in listOf(false, true)) {
+                if (cancel) manager.beginAddAccount()
+                restoreResponses("""{"ok":true,"data":$data}""")
+                val failure = runCatching {
+                    if (cancel) manager.cancelAddAccount() else manager.switchAccount(key)
+                }.exceptionOrNull()
+                assertEquals(Failure.INVALID_RESPONSE, (failure as? ApiFailure)?.failure)
+                assertNull(manager.current)
+                assertEquals(saved, store.activeAccount())
             }
-            restoreResponses()
-            assertEquals("account-one", manager.switchAccount(key)!!.auth.account.id)
-            restoreResponses("""{"ok":true,"data":{"authenticated":false}}""")
-            assertNull(manager.switchAccount(key))
-            assertTrue(store.readAccounts().accounts.single().needsReauth)
-            assertNull(store.readAccounts().accounts.single().cookie)
         }
+        restoreResponses()
+        assertEquals("account-one", manager.switchAccount(key)!!.auth.account.id)
+        restoreResponses("""{"ok":true,"data":{"authenticated":false}}""")
+        assertNull(manager.switchAccount(key))
+        assertTrue(store.readAccounts().accounts.single().needsReauth)
+        assertNull(store.readAccounts().accounts.single().cookie)
     }
 
     @Test fun expiredTargetLosesOnlyItsCookieAndRetainsReauthSummary() = runBlocking<Unit> {

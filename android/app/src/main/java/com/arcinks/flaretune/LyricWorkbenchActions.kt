@@ -54,18 +54,17 @@ internal class LyricWorkbenchActions(
         return workspace
     }
 
-    suspend fun refreshPublishedLyrics(song: Song): Boolean {
+    suspend fun refreshPublishedLyrics(song: Song) {
         val connection = currentLyricConnection(song)
-        return publishedLyricMutex.withLock {
+        publishedLyricMutex.withLock {
             if (currentLyricConnection(song) !== connection) throw ApiFailure(Failure.RETIRED)
             val document = readCurrentLyricWorkspace(song, connection).document
-            val offlineCopyUpdated = updateOfflineLyrics(connection, song, document)
+            updateOfflineLyrics(connection, song, document)
             lyrics.showPublishedLyrics(connection, song, document)
-            offlineCopyUpdated
         }
     }
 
-    suspend fun rescrapeLyrics(song: Song): Boolean =
+    suspend fun rescrapeLyrics(song: Song) =
         savePublishedLyrics(song, refreshCalibrationReference = false) { connection ->
             val workspace = readCurrentLyricWorkspace(song, connection)
             withContext(ioDispatcher) { connection.api.rescrapeLyrics(song.id, workspace) }
@@ -99,7 +98,7 @@ internal class LyricWorkbenchActions(
         song: Song,
         session: LyricCandidateSession,
         candidate: LyricCandidate,
-    ): Boolean = savePublishedLyrics(song, refreshCalibrationReference = false) { connection ->
+    ) = savePublishedLyrics(song, refreshCalibrationReference = false) { connection ->
         requireLyricCandidateSession(song, session, candidate, connection)
         withContext(ioDispatcher) { connection.api.applyLyricCandidate(song.id, session.workspace, session.query, candidate) }
     }
@@ -117,29 +116,30 @@ internal class LyricWorkbenchActions(
     }
 
     suspend fun saveLyricTimeline(song: Song, deltaMs: Int, etag: String): LyricTimelineSave {
-        return LyricTimelineSave(savePublishedLyrics(song, refreshCalibrationReference = true) { connection ->
+        savePublishedLyrics(song, refreshCalibrationReference = true) { connection ->
             withContext(ioDispatcher) { connection.api.saveLyricTimeline(song.id, deltaMs, etag) }.document
-        })
+        }
+        return LyricTimelineSave
     }
 
     private suspend fun savePublishedLyrics(
         song: Song,
         refreshCalibrationReference: Boolean,
         save: suspend (ActiveConnection) -> LyricDocument,
-    ): Boolean {
+    ) {
         val connection = currentLyricConnection(song)
         val ticket = generation()
-        // A confirmed write must refresh its offline copy even if the player advances.
+        // A confirmed write must refresh its local cache copy even if the player advances.
         val pending = scope.async {
             try {
                 publishedLyricMutex.withLock {
                     if (!valid(ticket, connection) || currentLyricConnection(song) !== connection) throw ApiFailure(Failure.RETIRED)
                     val document = save(connection)
                     if (!valid(ticket, connection)) throw ApiFailure(Failure.RETIRED)
-                    val offlineCopyUpdated = updateOfflineLyrics(connection, song, document)
+                    updateOfflineLyrics(connection, song, document)
                     if (refreshCalibrationReference) lyrics.refreshAfterCalibration(connection, song, document)
                     else lyrics.showPublishedLyrics(connection, song, document)
-                    Result.success(offlineCopyUpdated)
+                    Result.success(Unit)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -147,10 +147,10 @@ internal class LyricWorkbenchActions(
                 Result.failure(error)
             }
         }
-        return pending.await().getOrThrow()
+        pending.await().getOrThrow()
     }
 
-    private suspend fun updateOfflineLyrics(connection: ActiveConnection, song: Song, document: LyricDocument): Boolean =
+    private suspend fun updateOfflineLyrics(connection: ActiveConnection, song: Song, document: LyricDocument) {
         try {
             lyricRequests?.invalidateCalibratedSong(connection, song.id)
             lyricsCache?.let { cache ->
@@ -164,10 +164,10 @@ internal class LyricWorkbenchActions(
                     }
                 }
             }
-            true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            false
+            // Silent best-effort cache sync; the server write already succeeded.
         }
+    }
 }

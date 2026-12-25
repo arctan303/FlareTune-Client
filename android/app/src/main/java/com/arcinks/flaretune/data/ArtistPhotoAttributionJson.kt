@@ -18,7 +18,21 @@ private fun JSONObject.attributionUrl(key: String, host: String) = (opt(key) as?
     ?.newBuilder()?.query(null)?.fragment(null)?.build()
 
 internal fun JSONObject.readArtistPhotoAttribution(): ArtistPhotoAttribution? {
-    if (opt("source") != "commons") return null
+    val source = opt("source") as? String ?: return null
+    if (source == "kugou") {
+        val credit = attributionText("credit", 300) ?: "KuGou"
+        val licenseName = attributionText("license", 80).orEmpty()
+        val pageUrl = (opt("pageUrl") as? String)
+            ?.takeIf { it.length <= 1200 && it == it.trim() }?.toHttpUrlOrNull()
+            ?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
+            ?.toString().orEmpty()
+        val licenseUrl = (opt("licenseUrl") as? String)
+            ?.takeIf { it.length <= 1200 && it == it.trim() }?.toHttpUrlOrNull()
+            ?.takeIf { it.isHttps && it.username.isEmpty() && it.password.isEmpty() }
+            ?.toString()
+        return ArtistPhotoAttribution(credit, licenseName, licenseUrl, pageUrl)
+    }
+    if (source != "commons") return null
     val page = attributionUrl("pageUrl", "commons.wikimedia.org")?.takeIf {
         it.pathSegments.firstOrNull() == "wiki" && it.pathSegments.getOrNull(1)?.let { title ->
             title.startsWith("File:") && title.length > "File:".length

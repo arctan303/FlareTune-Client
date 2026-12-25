@@ -70,40 +70,13 @@ class ClientApiContractsTest {
         val request = take()
         assertEquals("/api/auth/change-password", request.path)
         assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
-        assertEquals("client-api-csrf", request.getHeader("X-CSRF-Token"))
+        assertNull(request.getHeader("X-CSRF-Token"))
         assertEquals("wrong", JSONObject(request.body.readUtf8()).getString("currentPassword"))
         server.enqueue(response(JSONObject().put("ok", false).put("error", "UNAUTHORIZED")
             .put("message", "CURRENT_PASSWORD_INCORRECT"), 401))
         assertEquals(Failure.SESSION_EXPIRED,
             assertThrows(ApiFailure::class.java) { api.changePassword("wrong", "replacement") }.failure)
         assertEquals(1, invalidations)
-    }
-
-    @Test fun siteAccessUsesMatchingNormalServerSessionAndReadsExistingAdminEndpoints() {
-        val api = api()
-        for ((role, account, restricted) in listOf(
-            Triple("member", "client-account", false),
-            Triple("admin", "another-account", false),
-            Triple("admin", "client-account", true),
-            Triple("admin", "client-account", false),
-        )) {
-            server.enqueue(response(member(JSONObject().put("authenticated", true).put("mustChangePassword", restricted)
-                .put("user", JSONObject().put("accountId", account).put("role", role)))))
-            assertEquals(role == "admin" && account == "client-account" && !restricted, api.canManageSiteSettings())
-            val request = take()
-            assertEquals("/api/auth/session", request.path)
-            assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
-        }
-        server.enqueue(response(JSONObject("""{"ok":true,"data":{"settings":{"instance.name":{"value":"Listening Room"}}}}""")))
-        server.enqueue(response(JSONObject("""{"ok":true,"data":{"enabled":true,"connected":false,"needsReconnect":true}}""")))
-        server.enqueue(response(JSONObject("""{"ok":true,"data":{"value":{"onlineEnabled":true,"completionEnabled":true,"automaticCompletionEnabled":false}}}""")))
-        assertEquals(SiteSettingsStatus("Listening Room", true, false, true, true, false), api.readSiteSettings())
-        for (path in listOf("/api/admin/settings", "/api/admin/extensions/youtube", "/api/admin/lyrics/settings")) {
-            val request = take()
-            assertEquals(path, request.path)
-            assertEquals("GET", request.method)
-            assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
-        }
     }
 
     @Test fun lyricConflictMessageCannotInvalidateTheAccountButExactAccountCodeDoes() {
@@ -286,7 +259,7 @@ class ClientApiContractsTest {
         assertTrue(doc.interludes.isEmpty())
         val request = take()
         assertEquals("/api/tracks/track-one/lyrics", request.requestUrl!!.encodedPath)
-        assertEquals("opaque.ref+/?&", request.requestUrl!!.queryParameter("resultRef"))
+        assertNull(request.requestUrl!!.queryParameter("resultRef"))
         assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
         assertEquals("$SESSION_COOKIE_NAME=$token", request.getHeader("Cookie"))
     }
@@ -303,10 +276,16 @@ class ClientApiContractsTest {
         assertEquals("你好，世界", doc.lines.single().translation)
         take()
 
-        server.enqueue(response(catalog(data)))
+        val workspace = JSONObject()
+            .put("status", "ready")
+            .put("etag", "fixture-etag")
+            .put("recordingVersion", "v1")
+            .put("revision", 1)
+            .put("lyrics", data)
+        server.enqueue(response(catalog(workspace)))
         val timeline = api.lyricTimeline("track-one")
         assertEquals(doc.interludes, timeline.document.interludes)
-        take()
+        assertEquals("/api/tracks/track-one/lyrics/workspace", take().path)
 
         server.enqueue(response(catalog(data.put("interludes", JSONArray()
             .put(JSONObject().put("time", 0).put("endTime", 0.7))))))
@@ -350,7 +329,7 @@ class ClientApiContractsTest {
         assertEquals("$path/rescrape", write.path)
         assertEquals(network.address.origin, write.getHeader("Origin"))
         assertEquals("FlareTune", write.getHeader("X-Requested-With"))
-        assertEquals("client-api-csrf", write.getHeader("X-CSRF-Token"))
+        assertNull(write.getHeader("X-CSRF-Token"))
         assertEquals("client-account", write.getHeader("X-FlareTune-Expected-Account"))
         assertEquals("$SESSION_COOKIE_NAME=$token", write.getHeader("Cookie"))
         val body = JSONObject(write.body.readUtf8())
@@ -406,7 +385,7 @@ class ClientApiContractsTest {
         assertEquals(path, find.requestUrl!!.encodedPath)
         assertEquals(query.title, find.requestUrl!!.queryParameter("title"))
         assertEquals(query.artist, find.requestUrl!!.queryParameter("artist"))
-        assertEquals("/api/lyrics/sources", take().path)
+        assertEquals("/api/lyrics/sources?trackId=$track", take().path)
 
         val lines = lyric().getJSONArray("lines")
         val previewLyrics = JSONObject().put("version", 2).put("lines", lines)
@@ -441,7 +420,7 @@ class ClientApiContractsTest {
         assertEquals(LyricWord("world", 2.25, 3.25), preview.lines.single().words.last())
         val inspect = take()
         assertEquals("$path/inspect", inspect.path)
-        assertEquals("client-api-csrf", inspect.getHeader("X-CSRF-Token"))
+        assertNull(inspect.getHeader("X-CSRF-Token"))
         val inspectBody = JSONObject(inspect.body.readUtf8())
         assertEquals(query.title, inspectBody.getString("searchTitle"))
         assertEquals(query.artist, inspectBody.getString("searchArtist"))
@@ -469,7 +448,7 @@ class ClientApiContractsTest {
         assertEquals("POST", apply.method)
         assertEquals("$path/apply", apply.path)
         assertEquals(network.address.origin, apply.getHeader("Origin"))
-        assertEquals("client-api-csrf", apply.getHeader("X-CSRF-Token"))
+        assertNull(apply.getHeader("X-CSRF-Token"))
         val write = JSONObject(apply.body.readUtf8())
         assertEquals(setOf("expectedRevision", "recordingVersion", "etag", "source", "providerLyricId", "searchTitle", "searchArtist"),
             write.keys().asSequence().toSet())
@@ -508,7 +487,7 @@ class ClientApiContractsTest {
         val body = JSONObject(request.body.readUtf8())
         assertEquals(setOf("resultRef"), body.keys().asSequence().toSet())
         assertEquals("current.result-ref", body.getString("resultRef"))
-        assertEquals("client-api-csrf", request.getHeader("X-CSRF-Token"))
+        assertNull(request.getHeader("X-CSRF-Token"))
         assertEquals("FlareTune", request.getHeader("X-Requested-With"))
         assertEquals(network.address.origin, request.getHeader("Origin"))
         assertEquals("$SESSION_COOKIE_NAME=$token", request.getHeader("Cookie"))
@@ -665,7 +644,7 @@ class ClientApiContractsTest {
             assertTrue(request.bodySize <= 60 * 1024)
             assertTrue(JSONObject(request.body.readUtf8()).getJSONArray("trackIds").length() <= 200)
             assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
-            assertEquals("client-api-csrf", request.getHeader("X-CSRF-Token"))
+            assertNull(request.getHeader("X-CSRF-Token"))
             assertEquals("FlareTune", request.getHeader("X-Requested-With"))
             assertEquals(network.address.origin, request.getHeader("Origin"))
             assertEquals("$SESSION_COOKIE_NAME=$token", request.getHeader("Cookie"))
@@ -684,7 +663,7 @@ class ClientApiContractsTest {
         assertEquals("POST", request.method)
         assertEquals("/api/tracks/resolve", request.path)
         assertEquals(listOf("first", "gone", "second"), JSONObject(request.body.readUtf8()).getJSONArray("trackIds").let { a -> (0 until a.length()).map(a::getString) })
-        assertEquals("client-api-csrf", request.getHeader("X-CSRF-Token"))
+        assertNull(request.getHeader("X-CSRF-Token"))
         assertEquals("client-account", request.getHeader("X-FlareTune-Expected-Account"))
         assertEquals(Failure.REQUEST, assertThrows(ApiFailure::class.java) { api.resolveSongs(List(501) { "id-$it" }) }.failure)
     }

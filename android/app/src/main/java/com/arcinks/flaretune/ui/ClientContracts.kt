@@ -143,7 +143,6 @@ data class ClientUiState(
     val searchSourceWarnings: List<SourceWarning> = emptyList(),
     val favoriteSongIds: Set<String> = emptySet(),
     val selectedPlaylistEntries: List<PlaylistSong> = emptyList(),
-    val playlistShelf: PlaylistShelf? = null,
     val personalLibrary: PersonalLibrary? = null,
     val personalLibraryNotice: ClientNotice? = null,
     val libraryItemMutationRef: LibraryItemRef? = null,
@@ -194,6 +193,7 @@ data class ClientUiState(
     val artistAlbumsLoadingMore: Boolean = false,
     val artistAlbumsHasMore: Boolean = false,
     val artistAlbumsNotice: ClientNotice? = null,
+    val artistSourceWarnings: List<SourceWarning> = emptyList(),
     val discoverySongs: List<Song> = emptyList(),
     val homeLibrarySongs: List<Song> = emptyList(),
     val homeLibraryNotice: ClientNotice? = null,
@@ -329,8 +329,6 @@ interface ClientActions {
     fun reportGoogleAuthLaunchFailed() {}
     fun login(instanceUrl: String, username: String, password: String)
     fun changePassword(currentPassword: String, newPassword: String)
-    suspend fun canManageSiteSettings(): Boolean = false
-    suspend fun loadSiteSettings(): SiteSettingsStatus = throw ApiFailure(Failure.REQUEST)
     fun beginAddAccount() {}
     fun cancelAddAccount() {}
     fun switchAccount(accountKey: String) {}
@@ -401,8 +399,6 @@ interface ClientActions {
     fun addPlaylistSongs(playlistIds: List<String>, songIds: List<String>) {}
     fun removePlaylistSongs(songIds: List<String>) {}
     fun removePlaylistSong(playlistId: String, songId: String) = removePlaylistSongs(listOf(songId))
-    fun movePlaylistShelf(fromIndex: Int, toIndex: Int) {}
-    fun replacePlaylistShelfOrder(ids: List<String>) {}
     fun setLibraryItemSaved(ref: LibraryItemRef, saved: Boolean) {}
     fun replacePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long) {}
     fun refreshPersonalLibrary() {}
@@ -456,7 +452,6 @@ interface ClientActions {
     fun openArtist(artist: Artist) {}
     fun selectArtistSourceFilter(source: String) {}
     fun refreshMusicSources() {}
-    suspend fun loadArtistPhoto(artistId: String): ArtistPhoto? = null
     suspend fun loadArtistGroups(): ArtistGroupList = error("Artist groups unavailable")
     suspend fun loadArtistGroupCandidates(query: String): ArtistGroupCandidates = error("Artist groups unavailable")
     suspend fun createArtistGroup(
@@ -482,7 +477,7 @@ interface ClientActions {
         error("Artist photos unavailable")
     suspend fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult =
         error("Artist photos unavailable")
-    suspend fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace =
+    suspend fun selectArtistPhoto(artistId: String, candidate: ArtistPhotoCandidate, expectedRevision: Long): ArtistPhotoWorkspace =
         error("Artist photos unavailable")
     suspend fun loadCatalogArtist(artistId: String): CatalogArtistDetail = error("Catalog admin unavailable")
     suspend fun saveCatalogArtistDisplayName(artistId: String, displayName: String, expectedUpdatedAt: String): CatalogArtistDetail =
@@ -527,8 +522,8 @@ interface ClientActions {
     fun toggleTranslation() {}
     fun setTranslationEnabled(enabled: Boolean) {}
     fun retryLyrics() {}
-    suspend fun refreshPublishedLyrics(song: Song): Boolean = throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)
-    suspend fun rescrapeLyrics(song: Song): Boolean = throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)
+    suspend fun refreshPublishedLyrics(song: Song) { throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST) }
+    suspend fun rescrapeLyrics(song: Song) { throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST) }
     suspend fun searchLyricCandidates(song: Song, query: LyricSearchQuery): LyricCandidateSession =
         throw ApiFailure(Failure.REQUEST)
     suspend fun inspectLyricCandidates(
@@ -536,8 +531,9 @@ interface ClientActions {
         session: LyricCandidateSession,
         candidates: List<LyricCandidate>,
     ): Map<LyricCandidate, Result<LyricCandidatePreview>> = throw ApiFailure(Failure.REQUEST)
-    suspend fun applyLyricCandidate(song: Song, session: LyricCandidateSession, candidate: LyricCandidate): Boolean =
+    suspend fun applyLyricCandidate(song: Song, session: LyricCandidateSession, candidate: LyricCandidate) {
         throw ApiFailure(Failure.REQUEST)
+    }
     fun requestLyricTranslation() {}
     suspend fun loadLyricTimeline(song: Song): LyricTimeline =
         throw com.arcinks.flaretune.data.ApiFailure(com.arcinks.flaretune.data.Failure.REQUEST)

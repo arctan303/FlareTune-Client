@@ -46,6 +46,7 @@ interface LyricsCache {
 
 fun LyricDocument.isCacheableTerminalLyrics(): Boolean {
     if (instrumental) return true
+    if (lines.isEmpty()) return false
     return translationState != LyricTranslationStatus.PENDING &&
         translationState != LyricTranslationStatus.FAILED
 }
@@ -210,7 +211,6 @@ class LyricsCoordinator(
     private fun sameIdentity(left: ActiveConnection?, right: ActiveConnection): Boolean =
         left != null && left.network === right.network &&
             left.auth.account.id == right.auth.account.id &&
-            left.auth.csrfToken == right.auth.csrfToken &&
             left.auth.mustChangePassword == right.auth.mustChangePassword
 
     private fun usableConnectionLocked(): ActiveConnection? {
@@ -309,11 +309,10 @@ class LyricsCoordinator(
         var translate = initialTranslation
         var recoveredReference = false
         var pollAttempts = 0
-        var failedGraceAttempts = 0
         var laneWaitAttempts = 0
-        val maxFailedGraceChecks = minOf(maxPollAttempts, 4)
         val owner = identityOf(active)
         val cacheEpoch = lyricsCache?.epoch(owner) ?: 0L
+        var shownPlaceholder = false
         if (!bypassCache && !initialTranslation && initialReference == null && savedCalibration == null) {
             val currentSong = synchronized(lock) { song?.takeIf { currentLocked(ticket, active, songId) } }
             val local = if (currentSong == null) null else try { savedLyrics(active, currentSong) }
@@ -324,7 +323,7 @@ class LyricsCoordinator(
                     if (!currentLocked(ticket, active, songId)) return
                     showDocumentLocked(songId, local, false, fromDisk = true, allowRefRefresh = true)
                 }
-                if (local.isCacheableTerminalLyrics()) return
+                shownPlaceholder = true
             } else if (currentSong != null && lyricsCache != null) {
                 val cached = try {
                     withContext(ioDispatcher) {
@@ -337,7 +336,7 @@ class LyricsCoordinator(
                         if (!currentLocked(ticket, active, songId)) return
                         showDocumentLocked(songId, cached, false, fromDisk = true, allowRefRefresh = true)
                     }
-                    return
+                    shownPlaceholder = true
                 }
             }
         }
@@ -377,6 +376,7 @@ class LyricsCoordinator(
             } catch (error: Exception) {
                 val failure = error as? ApiFailure
                 if (!translate && !initialTranslation && reference == null && failure?.failure in setOf(Failure.NETWORK, Failure.NOT_READY)) {
+                    if (shownPlaceholder) return
                     val currentSong = synchronized(lock) { song?.takeIf { currentLocked(ticket, active, songId) } }
                     val saved = savedCalibration ?: if (currentSong == null) null else try { savedLyrics(active, currentSong) }
                         catch (cancelled: CancellationException) { throw cancelled }
@@ -406,7 +406,7 @@ class LyricsCoordinator(
                     translate = false
                     continue
                 }
-                val cacheEmptyForSong = synchronized(lock) {
+                val clearEmptyForSong = synchronized(lock) {
                     if (!currentLocked(ticket, active, songId)) return
                     if (failure?.failure in setOf(Failure.SESSION_EXPIRED, Failure.RETIRED)) {
                         clearLocked()
@@ -438,19 +438,9 @@ class LyricsCoordinator(
                         null
                     }
                 }
-                if (cacheEmptyForSong != null && lyricsCache != null) {
+                if (clearEmptyForSong != null && lyricsCache != null) {
                     withContext(ioDispatcher) {
-                        runCatching {
-                            lyricsCache.putIfEpoch(
-                                identity = owner,
-                                expectedEpoch = cacheEpoch,
-                                songId = cacheEmptyForSong.id,
-                                recordingVersion = cacheEmptyForSong.recordingVersion,
-                                document = LyricDocument(translationState = LyricTranslationStatus.UNAVAILABLE),
-                            ) {
-                                synchronized(lock) { currentLocked(ticket, active, songId) }
-                            }
-                        }
+                        runCatching { lyricsCache.remove(owner, clearEmptyForSong.id) }
                     }
                 }
                 return
@@ -470,8 +460,7 @@ class LyricsCoordinator(
             val pending = !document.instrumental &&
                 document.translationState == LyricTranslationStatus.PENDING
             val pendingPoll = pending && nextReference != null && pollAttempts < maxPollAttempts
-            val initialFailedGracePoll = !initialTranslation && document.needsFailureGrace(failedGraceAttempts, maxFailedGraceChecks)
-            val pollAgain = pendingPoll || initialFailedGracePoll
+            val pollAgain = pendingPoll
             val currentSong = synchronized(lock) {
                 if (!currentLocked(ticket, active, songId)) return
                 showDocumentLocked(songId, document, pollAgain)
@@ -491,7 +480,7 @@ class LyricsCoordinator(
                                 ) {
                                     synchronized(lock) { currentLocked(ticket, active, songId) }
                                 }
-                            } else if (bypassCache && synchronized(lock) { currentLocked(ticket, active, songId) }) {
+                            } else if (synchronized(lock) { currentLocked(ticket, active, songId) }) {
                                 lyricsCache.remove(owner, currentSong.id)
                             }
                         }
@@ -500,7 +489,7 @@ class LyricsCoordinator(
                 return
             }
             delay(pollIntervalMs)
-            if (initialFailedGracePoll) failedGraceAttempts++ else pollAttempts++
+            pollAttempts++
             reference = nextReference
             translate = false
         }

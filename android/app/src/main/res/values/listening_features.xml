@@ -80,6 +80,14 @@
     <string name="ft_song_sort_duration">Duration</string>
     <string name="ft_song_sort_reversed">Reversed</string>
     <string name="ft_quick_sort_by_name">By name</string>
+    <string name="ft_shelf_quick_sort">Quick sort</string>
+    <string name="ft_shelf_sort_name_asc">Name (A → Z)</string>
+    <string name="ft_shelf_sort_name_desc">Name (Z → A)</string>
+    <string name="ft_shelf_sort_oldest_added">Oldest added</string>
+    <string name="ft_shelf_sort_by_type">By type</string>
+    <string name="ft_expand">Expand</string>
+    <string name="ft_collapse">Collapse</string>
+    <string name="ft_edit">Edit</string>
     <string name="ft_quick_sort_by_count">By tracks</string>
     <string name="ft_quick_sort_by_recent">Recently updated</string>
     <string name="ft_listening_drag_playlist">Drag to reorder %1$s</string>

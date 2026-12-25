@@ -269,9 +269,9 @@ class CatalogAdminEditUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("song_edit_remove_cover").assertIsDisplayed().performClick()
         rule.onNodeWithTag("song_edit_title_input").assertIsDisplayed().performTextReplacement("New YT Title")
-        rule.onNodeWithTag("song_edit_open_artist_picker").assertDoesNotExist()
-        rule.onNodeWithTag("song_edit_open_album_picker").assertDoesNotExist()
-        rule.onNodeWithTag("song_edit_readonly_origin").assertIsDisplayed()
+        rule.onNodeWithTag("song_edit_open_artist_picker").assertIsDisplayed()
+        rule.onNodeWithTag("song_edit_open_album_picker").assertIsDisplayed()
+        rule.onNodeWithTag("song_edit_readonly_origin").assertDoesNotExist()
         rule.onNodeWithTag("song_edit_lang_dropdown").performScrollTo().performClick()
         rule.onNodeWithTag("song_edit_lang_ja").performClick()
         rule.onNodeWithTag("catalog_edit_save").performScrollTo().performClick()
@@ -532,7 +532,11 @@ class CatalogAdminEditUiTest {
             }
         }
         rule.waitForIdle()
+        rule.onNodeWithTag("artist_manage_tab_members").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("artist_merge_linked_art_kugou_1").assertExists()
+        rule.onNodeWithTag("artist_merge_search_submit").performScrollTo().performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("artist_merge_candidate_art_youtube_1").assertIsDisplayed()
         rule.onNodeWithTag("artist_merge_candidate_art_kugou_2").assertDoesNotExist()
         rule.onNodeWithTag("artist_merge_candidate_art_loc_1").assertDoesNotExist()
@@ -542,6 +546,8 @@ class CatalogAdminEditUiTest {
         rule.onNodeWithTag("artist_merge_confirm").performClick()
         rule.waitForIdle()
         assertEquals("art_youtube_1", addedMember)
+        rule.onNodeWithTag("artist_manage_tab_info").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("artist_group_aliases_input").performTextReplacement("Jay Chou")
         rule.onNodeWithTag("artist_group_save").performClick()
         rule.waitForIdle()
@@ -564,8 +570,12 @@ class CatalogAdminEditUiTest {
                 return ArtistPhotoAutomaticResult(expectedRevision + 1L, true,
                     ArtistPhoto("https://music.example/media/artist-photos/$id?v=1", source = "commons"), "automatic", "updated")
             }
-            override suspend fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace {
-                selectedCandidate = candidateId
+            override suspend fun selectArtistPhoto(
+                artistId: String,
+                candidate: ArtistPhotoCandidate,
+                expectedRevision: Long,
+            ): ArtistPhotoWorkspace {
+                selectedCandidate = candidate.id
                 return ArtistPhotoWorkspace(expectedRevision + 1L, true,
                     ArtistPhoto("https://music.example/media/artist-photos/$id?v=2", source = "commons"), "manual")
             }
@@ -583,6 +593,8 @@ class CatalogAdminEditUiTest {
             }
         }
         rule.waitForIdle()
+        rule.onNodeWithTag("artist_manage_tab_photo").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("artist_photo_preview").assertExists()
         rule.onNodeWithTag("artist_photo_auto").performClick()
         rule.waitForIdle()
@@ -591,9 +603,22 @@ class CatalogAdminEditUiTest {
         rule.onNodeWithTag("artist_photo_search").performTextReplacement("Slow")
         rule.onNodeWithTag("artist_photo_search_submit").performClick()
         rule.waitForIdle()
+        // Preview-before-save: tapping a candidate highlights/previews it without committing.
         rule.onNodeWithTag("artist_photo_candidate_0").performClick()
         rule.waitForIdle()
+        assertEquals(null, selectedCandidate)
+        rule.onNodeWithTag("artist_photo_preview_actions").assertExists()
+        rule.onNodeWithTag("artist_photo_preview_cancel").performClick()
+        rule.waitForIdle()
+        assertEquals(null, selectedCandidate)
+        rule.onNodeWithTag("artist_photo_preview_actions").assertDoesNotExist()
+
+        rule.onNodeWithTag("artist_photo_candidate_0").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("artist_photo_preview_apply").performClick()
+        rule.waitForIdle()
         assertEquals("cGF5bG9hZA.c2ln", selectedCandidate)
+        rule.onNodeWithTag("artist_photo_preview_actions").assertDoesNotExist()
     }
 
     @Test fun artistManagerDialogReloadsGroupAndPhotoAfterRevisionConflicts() {
@@ -635,11 +660,13 @@ class CatalogAdminEditUiTest {
         }
         rule.waitForIdle()
         rule.onNodeWithTag("artist_group_name_input").performTextReplacement("Client Rename")
-        rule.onNodeWithTag("artist_group_save").performScrollTo().performClick()
+        rule.onNodeWithTag("artist_group_save").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("artist_group_edit_error").assertExists()
         assertEquals(2, groupLoads)
 
+        rule.onNodeWithTag("artist_manage_tab_photo").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("artist_photo_auto").performScrollTo().performClick()
         rule.waitForIdle()
         assertEquals(1, autoAttempts)

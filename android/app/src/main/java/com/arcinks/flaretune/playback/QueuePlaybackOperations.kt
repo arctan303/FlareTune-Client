@@ -92,8 +92,7 @@ internal fun restorePlayerQueue(
     player.setMediaItems(items, currentIndex, positionMs.coerceAtLeast(0))
     player.shuffleModeEnabled = shuffle
     player.repeatMode = repeatMode
-    // The placeholder only becomes playable when the user asks to load it.
-    if (!items[currentIndex].song().isPendingMedia()) player.prepare()
+    player.prepare()
 }
 
 internal fun Player.playbackSnapshot(): PlaybackSnapshot {

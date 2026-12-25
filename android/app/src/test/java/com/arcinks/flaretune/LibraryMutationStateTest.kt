@@ -196,20 +196,6 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
-    @Test fun shelfReplaceIsAnExactPermutationAndUsesItsOwnRevision() = runTest {
-        val f = LibraryFixture(this)
-        try {
-            advanceUntilIdle()
-            f.model.replacePlaylistShelfOrder(listOf(f.api.regular.id))
-            advanceUntilIdle()
-            assertNull(f.api.savedShelf)
-            f.model.replacePlaylistShelfOrder(listOf(f.api.regular.id, f.api.favorite.id))
-            advanceUntilIdle()
-            assertEquals(15L, f.api.shelfExpectedRevision)
-            assertEquals(listOf("regular", "fav"), f.api.savedShelf?.map { it.id })
-        } finally { f.close() }
-    }
-
     @Test fun playlistPickerDoesNotChangeGlobalTabQueryOrDetailAndHasIndependentPagination() = runTest {
         val f = LibraryFixture(this)
         try {
@@ -371,7 +357,7 @@ class LibraryMutationStateTest {
             val workspace = ArtistPhotoWorkspace(5L, managed = true, photo = photo, mode = "manual")
             f.api.photoWorkspace = workspace
             f.api.group = oldGroup.copy(coverUrl = photo.url, photo = photo)
-            assertEquals(workspace, f.model.selectArtistPhoto("art_grp_1", "cGF5bG9hZA.c2ln", 4L))
+            assertEquals(workspace, f.model.selectArtistPhoto("art_grp_1", ArtistPhotoCandidate("cand", "https://upload.wikimedia.org/p.jpg", "commons"), 4L))
             advanceUntilIdle()
             assertEquals(photo.url, f.model.state.value.selectedArtist?.coverUrl)
             assertEquals(attribution, f.model.state.value.selectedArtist?.photoAttribution)
@@ -421,21 +407,21 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
-    @Test fun coverFailureAfterUploadDiscardsDraftAndUsesSlotRevisionInsteadOfPlaylistRevision() = runTest {
+    @Test fun coverFailureAfterUploadSurfacesConflictAndRetrySucceedsDirectly() = runTest {
         val f = LibraryFixture(this)
         try {
             advanceUntilIdle()
             f.api.failCover = true
             f.model.setPlaylistCover(f.api.regular, "content://local/cover")
             advanceUntilIdle()
-            assertEquals(listOf("slot", "process", "upload", "apply:44", "discard:draft"), f.api.coverCalls)
+            assertEquals(listOf("process", "upload"), f.api.coverCalls)
             assertEquals(0L, f.model.state.value.libraryMutationVersion)
             assertTrue(f.model.state.value.libraryMutationConflict)
             f.model.dismissLibraryMutationNotice()
             f.api.failCover = false
             f.model.setPlaylistCover(f.api.regular, "content://local/cover"); advanceUntilIdle()
+            assertEquals(listOf("process", "upload", "process", "upload"), f.api.coverCalls)
             assertEquals(1L, f.model.state.value.libraryMutationVersion)
-            assertEquals(1, f.api.coverCalls.count { it.startsWith("discard:") })
         } finally { f.close() }
     }
 
@@ -454,7 +440,7 @@ class LibraryMutationStateTest {
             assertTrue(f.model.state.value.recentSearchTerms.isEmpty())
             f.model.logout(); advanceUntilIdle()
             val other = ActiveConnection(SessionNetwork(InstanceAddress.parse("https://music.example")), f.api,
-                AuthSession(Account("other-account", "other", "Other"), "other-csrf", false))
+                AuthSession(Account("other-account", "other", "Other"), false))
             f.connections.current = other
             f.model.login("https://music.example", "other", "password")
             advanceUntilIdle()
@@ -608,7 +594,7 @@ class LibraryMutationStateTest {
         } finally { f.close() }
     }
 
-    @Test fun accountRetirementAfterCoverUploadDoesNotApplyDraftToNewSession() = runTest {
+    @Test fun accountRetirementAfterCoverUploadDoesNotApplyResultToNewSession() = runTest {
         val f = LibraryFixture(this)
         try {
             advanceUntilIdle()
@@ -616,8 +602,7 @@ class LibraryMutationStateTest {
             f.model.setPlaylistCover(f.api.regular, "content://local/cover")
             advanceUntilIdle()
             assertEquals(ClientScreen.CONNECT, f.model.state.value.screen)
-            assertTrue(f.api.coverCalls.contains("discard:draft"))
-            assertFalse(f.api.coverCalls.any { it.startsWith("apply:") })
+            assertEquals(listOf("process", "upload"), f.api.coverCalls)
             assertEquals(0L, f.model.state.value.libraryMutationVersion)
         } finally { f.close() }
     }
@@ -632,7 +617,7 @@ class LibraryMutationStateTest {
             assertTrue(f.api.coverCalls.isEmpty())
             f.model.setPlaylistCoverForOwner(f.api.regular, "content://local/cover", owner)
             advanceUntilIdle()
-            assertEquals(listOf("slot", "process", "upload", "apply:44"), f.api.coverCalls)
+            assertEquals(listOf("process", "upload"), f.api.coverCalls)
             assertEquals(1L, f.model.state.value.libraryMutationVersion)
         } finally { f.close() }
     }
@@ -738,7 +723,7 @@ private class LibraryFixture(scope: TestScope, val storage: HistoryStorage? = nu
     val cache = storage?.let(::DiscoveryCache)
     val player = LibraryPlayer()
     val connections = LibraryConnections(ActiveConnection(SessionNetwork(InstanceAddress.parse("https://music.example")), api,
-        AuthSession(Account("library-account", "listener", "Listener"), "csrf-fixture", false)))
+        AuthSession(Account("library-account", "listener", "Listener"), false)))
     val model: ClientViewModel
     init {
         Dispatchers.setMain(dispatcher)
@@ -768,8 +753,6 @@ private class LibraryApi : AccountApi {
     var deletes = 0
     val createKeys = mutableListOf<String?>()
     val batchRemovals = mutableListOf<List<String>>()
-    var savedShelf: List<ShelfItem>? = null
-    var shelfExpectedRevision: Long? = null
     val songReads = mutableListOf<Triple<String, Int, String>>()
     val albumReads = mutableListOf<Triple<String, Int, String?>>()
     val coverCalls = mutableListOf<String>()
@@ -802,7 +785,6 @@ private class LibraryApi : AccountApi {
     override fun favorites() = favorites.map { it.song }
     override fun playlists() = listOf(favorite, regular)
     override fun playlist(id: String): PlaylistDetail { onDetail?.invoke(); return if (id == favorite.id) PlaylistDetail(favorite, favorites) else PlaylistDetail(regular, entries) }
-    override fun playlistShelf() = PlaylistShelf(15, items = listOf(ShelfItem(favorite.id), ShelfItem(regular.id)))
     override fun createPlaylist(name: String, description: String, songIds: List<String>, idempotencyKey: String?): PlaylistMutationResult {
         createKeys += idempotencyKey
         createError?.let { throw it }
@@ -816,7 +798,7 @@ private class LibraryApi : AccountApi {
     }
     override fun deletePlaylist(id: String, expectedRevision: Long): PlaylistDeleteResult {
         deletes++
-        return PlaylistDeleteResult("applied", id, playlistShelf())
+        return PlaylistDeleteResult("applied", id)
     }
     override fun removePlaylistSongs(id: String, songIds: List<String>, expectedRevision: Long): PlaylistMutationResult {
         batchRemovals += songIds.toList()
@@ -848,10 +830,6 @@ private class LibraryApi : AccountApi {
         favorite = favorite.copy(revision = favorite.revision + 1)
         return PlaylistAddResult("applied", targets.map { PlaylistTargetResult(it.playlistId, "applied", addedSongIds = songIds) },
             targets.map { it.playlistId })
-    }
-    override fun updatePlaylistShelf(items: List<ShelfItem>, expectedRevision: Long): ShelfMutationResult {
-        savedShelf = items; shelfExpectedRevision = expectedRevision
-        return ShelfMutationResult("applied", PlaylistShelf(expectedRevision + 1, items = items))
     }
     override fun albums(offset: Int, language: String) = AlbumPage(emptyList(), 0, false)
     override fun browseAlbums(query: String, offset: Int, language: String, artist: String?): AlbumPage {
@@ -888,7 +866,11 @@ private class LibraryApi : AccountApi {
         return ArtistGroupMutation(groupsRevision, updated)
     }
     override fun artistPhotoWorkspace(artistId: String): ArtistPhotoWorkspace = photoWorkspace
-    override fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace {
+    override fun selectArtistPhoto(
+        artistId: String,
+        candidate: ArtistPhotoCandidate,
+        expectedRevision: Long,
+    ): ArtistPhotoWorkspace {
         if (photoConflict) throw ApiFailure(Failure.REQUEST, 409, "ARTIST_PHOTO_CHANGED")
         return photoWorkspace
     }
@@ -927,17 +909,17 @@ private class LibraryApi : AccountApi {
     }
     override fun song(id: String) = librarySong(id)
     override fun resolveSongs(ids: List<String>) = ids.filterNot(unavailableResolutionIds::contains).map(::librarySong)
-    override fun imageSlot(purpose: String, targetId: String): ImageSlot {
-        if (purpose == "playlist") coverCalls += "slot"
-        return ImageSlot(revision = 44)
-    }
-    override fun uploadPlaylistCover(bytes: ByteArray): UserImage { coverCalls += "upload"; onUpload?.invoke(); return UserImage("draft", "https://music.example/api/account/images/draft", 1024, 1024, bytes.size) }
-    override fun setPlaylistCover(id: String, imageId: String?, revision: Long): ImageSlot {
-        coverCalls += "apply:$revision"
+    override fun uploadPlaylistCover(id: String, bytes: ByteArray): ImageSlot {
+        coverCalls += "upload"
+        onUpload?.invoke()
         if (failCover) throw ApiFailure(Failure.REQUEST, 409, "revision_conflict")
-        return ImageSlot(imageId, "https://music.example/api/account/images/draft", revision + 1)
+        return ImageSlot("draft", "https://music.example/api/account/images/draft?v=1", 45)
     }
-    override fun discardUserImage(id: String) { coverCalls += "discard:$id" }
+    override fun clearPlaylistCover(id: String): ImageSlot {
+        coverCalls += "clear"
+        if (failCover) throw ApiFailure(Failure.REQUEST, 409, "revision_conflict")
+        return ImageSlot(null, null, 45)
+    }
     override fun changePassword(current: String, replacement: String) = Unit
     override fun logout() = Unit
 }

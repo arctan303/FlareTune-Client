@@ -65,7 +65,6 @@ internal class PlaybackLoadErrorPolicy(
     private fun Throwable.hasNonTransientCause(): Boolean =
         generateSequence(this) { it.cause }.any { cause ->
             cause is HttpDataSource.InvalidResponseCodeException ||
-                cause is PendingPlaybackSourceException ||
                 cause is ParserException ||
                 cause is Loader.UnexpectedLoaderException ||
                 cause is FileNotFoundException ||
@@ -226,19 +225,10 @@ internal class PlaybackRecovery(
                 is ResolveOutcome.Refreshed -> {
                     val refreshed = resolution.song
                     val previous = failure.item.song()
-                    if (previous.isPendingMedia()) {
-                        val index = player.currentMediaItemIndex
-                        val position = player.currentPosition.coerceAtLeast(0L)
-                        // An unresolved queue entry has never played. Adopt the resolved item's immutable version.
-                        player.replaceMediaItem(index, refreshed.item(quality?.invoke() ?: OnlineAudioQuality.DEFAULT).withListeningRequest(failure.item.listeningRequest()))
-                        player.seekTo(index, position)
-                        attemptUid = player.windowUid()
-                    } else {
-                        val (originalUri, refreshedUri) = refreshedSourceUris(
-                            previous, refreshed, failure.item, quality?.invoke(),
-                        )
-                        refreshSource(originalUri, refreshedUri)
-                    }
+                    val (originalUri, refreshedUri) = refreshedSourceUris(
+                        previous, refreshed, failure.item, quality?.invoke(),
+                    )
+                    refreshSource(originalUri, refreshedUri)
                 }
                 ResolveOutcome.None -> Unit
             }
@@ -260,12 +250,11 @@ internal class PlaybackRecovery(
 
     private suspend fun resolveAgain(failure: Failure): ResolveOutcome {
         val song = failure.item.song()
-        val pending = song.isPendingMedia()
         val http = failure.error.httpFailure()
         val status = http?.responseCode
         val errorCode = http?.errorCode()
         if (errorCode in TERMINAL_SOURCE_CODES) return ResolveOutcome.Terminal(null)
-        if (!pending && status !in RECOVERABLE_HTTP_STATUSES && errorCode != "SOURCE_UNAVAILABLE") {
+        if (status !in RECOVERABLE_HTTP_STATUSES && errorCode != "SOURCE_UNAVAILABLE") {
             return ResolveOutcome.None
         }
         return try {
@@ -274,7 +263,7 @@ internal class PlaybackRecovery(
             } ?: return ResolveOutcome.None
             if (resolved.id != song.id) return ResolveOutcome.None
             when {
-                resolved.canPlay && !resolved.isPendingMedia() -> ResolveOutcome.Refreshed(resolved)
+                resolved.canPlay -> ResolveOutcome.Refreshed(resolved)
                 resolved.availability.status in TERMINAL_AVAILABILITY -> ResolveOutcome.Terminal(resolved)
                 else -> ResolveOutcome.None
             }
@@ -364,25 +353,13 @@ internal class PlaybackRecovery(
             AvailabilityStatus.DELETED,
         )
 
-        private fun isConnectionError(error: PlaybackException) = error.isPendingPlaybackSource() || error.errorCode in setOf(
+        private fun isConnectionError(error: PlaybackException) = error.errorCode in setOf(
             PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
         )
     }
 }
-
-internal fun Uri.pendingPlaybackSongId(): String? {
-    if (scheme != "flaretune" || encodedAuthority != "pending" || encodedQuery != null || encodedFragment != null) return null
-    return pathSegments.singleOrNull()?.takeIf { encodedPath == "/${Uri.encode(it)}" }
-}
-
-internal class PendingPlaybackSourceException : IOException("Playback source has not been resolved")
-
-internal fun Song.isPendingMedia(): Boolean = audioUrl.toUri().pendingPlaybackSongId() == id
-
-internal fun PlaybackException?.isPendingPlaybackSource(): Boolean =
-    generateSequence(this?.cause) { it.cause }.any { it is PendingPlaybackSourceException }
 
 /** The network locator may change during recovery without changing the logical item UID. */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])

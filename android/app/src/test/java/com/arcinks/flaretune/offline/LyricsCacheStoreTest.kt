@@ -78,14 +78,14 @@ class LyricsCacheStoreTest {
         audioUrl = "https://music.example/media/tracks/$id",
         recordingVersion = version,
         audioSizeBytes = 128,
-        capabilities = TrackCapabilities(stream = true, seek = true, cacheable = true, offline = true),
+        capabilities = TrackCapabilities(stream = true, seek = true),
     )
 
     private fun connection(accountId: String, api: AccountApi, origin: String = "https://music.example") =
         ActiveConnection(
             SessionNetwork(InstanceAddress.parse(origin)),
             api,
-            AuthSession(Account(accountId, accountId, accountId), "csrf-$accountId", false),
+            AuthSession(Account(accountId, accountId, accountId), false),
         )
 
     @Test fun cachesTerminalDocumentsAcrossColdRestartAndStripsResultRef() {
@@ -110,9 +110,7 @@ class LyricsCacheStoreTest {
         assertEquals(ready.copy(resultRef = null), restoredReady)
 
         val restoredEmpty = cold.get(accountA, "s-empty", "\"v1\"")
-        assertNotNull(restoredEmpty)
-        assertTrue(restoredEmpty!!.lines.isEmpty())
-        assertFalse(restoredEmpty.instrumental)
+        assertNull("EMPTY/not_found lyrics must never be cached", restoredEmpty)
 
         val restoredInst = cold.get(accountA, "s-inst", null)
         assertNotNull(restoredInst)
@@ -206,21 +204,22 @@ class LyricsCacheStoreTest {
         assertEquals(1, api.reads.size)
         assertEquals("Server s1 v1", coordinator.state.value.lines.single().text)
 
-        // 2. Switch to another song and back -> cache hit, NO network request
+        // 2. Switch to another song and back -> cache shown as placeholder AND revalidated via network
         coordinator.activate(conn, otherTrack)
         advanceUntilIdle()
         assertEquals(2, api.reads.size)
 
+        api.onRead = { id, _ -> richDoc("Server $id v1 revalidated", translationState = LyricTranslationStatus.READY) }
         coordinator.activate(conn, trackV1)
         advanceUntilIdle()
-        assertEquals(2, api.reads.size)
-        assertEquals("Server s1 v1", coordinator.state.value.lines.single().text)
+        assertEquals(3, api.reads.size)
+        assertEquals("Server s1 v1 revalidated", coordinator.state.value.lines.single().text)
 
         // 3. Explicit retry forces network refresh and overwrites cache
         api.onRead = { _, _ -> richDoc("Refreshed v1", translationState = LyricTranslationStatus.READY) }
         coordinator.retry()
         advanceUntilIdle()
-        assertEquals(3, api.reads.size)
+        assertEquals(4, api.reads.size)
         assertEquals("Refreshed v1", coordinator.state.value.lines.single().text)
         assertEquals("Refreshed v1", cache.get(accountA, trackV1.id, trackV1.recordingVersion)!!.lines.single().text)
 
@@ -235,14 +234,14 @@ class LyricsCacheStoreTest {
         api.onRead = { _, _ -> richDoc("Calibrated server", translationState = LyricTranslationStatus.READY) }
         coordinator.refreshAfterCalibration(conn, trackV1, calibrated)
         advanceUntilIdle()
-        assertEquals(4, api.reads.size)
+        assertEquals(5, api.reads.size)
         assertEquals("Calibrated server", cache.get(accountA, trackV1.id, trackV1.recordingVersion)!!.lines.single().text)
 
         // 6. Recording version change invalidates cache and fetches fresh
         api.onRead = { _, _ -> richDoc("Server s1 v2", translationState = LyricTranslationStatus.READY) }
         coordinator.activate(conn, trackV2)
         advanceUntilIdle()
-        assertEquals(5, api.reads.size)
+        assertEquals(6, api.reads.size)
         assertEquals("Server s1 v2", coordinator.state.value.lines.single().text)
         assertEquals("Server s1 v2", cache.get(accountA, trackV2.id, trackV2.recordingVersion)!!.lines.single().text)
     }
@@ -254,19 +253,20 @@ class LyricsCacheStoreTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val coordinator = LyricsCoordinator(this, dispatcher, pollIntervalMs = 0, maxPollAttempts = 1, lyricsCache = cache)
 
-        // 404 lyrics_not_found -> EMPTY -> cached
+        // 404 lyrics_not_found -> EMPTY -> NEVER cached (re-fetches next time)
         val emptySong = song("s-empty", "\"v1\"")
         api.onRead = { _, _ -> throw ApiFailure(Failure.REQUEST, httpStatus = 404, reason = "lyrics_not_found") }
         coordinator.activate(conn, emptySong)
         advanceUntilIdle()
         assertEquals(LyricStatus.EMPTY, coordinator.state.value.status)
         assertEquals(1, api.reads.size)
+        assertNull(cache.get(accountA, emptySong.id, emptySong.recordingVersion))
 
         coordinator.clear()
         coordinator.activate(conn, emptySong)
         advanceUntilIdle()
         assertEquals(LyricStatus.EMPTY, coordinator.state.value.status)
-        assertEquals(1, api.reads.size)
+        assertEquals(2, api.reads.size)
 
         // FAILED -> NOT cached
         val failedSong = song("s-fail", "\"v1\"")
@@ -295,13 +295,21 @@ class LyricsCacheStoreTest {
         }
         coordinator.activate(conn, idleSong)
         advanceUntilIdle()
-        assertEquals(0, api.reads.size)
+        assertEquals(1, api.reads.size)
         coordinator.requestTranslation()
         advanceUntilIdle()
         assertEquals(1, api.reads.size)
         assertEquals(listOf("fresh-ref"), api.translations)
         assertEquals(LyricTranslationStatus.READY, coordinator.state.value.translationState)
         assertEquals(LyricTranslationStatus.READY, cache.get(accountA, idleSong.id, idleSong.recordingVersion)!!.translationState)
+
+        // SWR receiving HTTP 200 empty/not_found evicts stale cached lyrics even when bypassCache=false
+        api.onRead = { _, _ -> LyricDocument() }
+        coordinator.clear()
+        coordinator.activate(conn, idleSong)
+        advanceUntilIdle()
+        assertEquals(LyricStatus.EMPTY, coordinator.state.value.status)
+        assertNull(cache.get(accountA, idleSong.id, idleSong.recordingVersion))
     }
 
     @Test fun cacheAndRequestLaneIsolateSameOriginAccountSwitchAndClearAccount() = runBlocking<Unit> {
@@ -401,16 +409,26 @@ class LyricsCacheStoreTest {
             savedLyrics = { _, target -> if (target.id == track.id) offlineIdle else null },
         )
 
-        // 1. Offline terminal IDLE lyrics display with zero network requests and retain translation capability
+        // 1. Offline terminal IDLE lyrics display as placeholder and revalidate online; keep cached if offline
+        api.onRead = { _, _ -> throw ApiFailure(Failure.NETWORK) }
         coordinator.activate(conn, track)
         advanceUntilIdle()
-        assertTrue(api.reads.isEmpty())
+        assertEquals(1, api.reads.size)
         assertEquals(LyricStatus.READY, coordinator.state.value.status)
         assertEquals("Downloaded original", coordinator.state.value.lines.single().text)
         assertTrue(coordinator.state.value.translationSupported)
         assertEquals(LyricTranslationStatus.IDLE, coordinator.state.value.translationState)
 
         // 2. Explicit requestTranslation transparently fetches fresh resultRef and posts translation
+        api.reads.clear()
+        api.onRead = { _, _ ->
+            richDoc(
+                text = "Downloaded original",
+                translationState = LyricTranslationStatus.IDLE,
+                supported = true,
+                ref = "fresh-online-ref",
+            )
+        }
         coordinator.requestTranslation()
         advanceUntilIdle()
         assertEquals(1, api.reads.size)
@@ -438,11 +456,6 @@ class LyricsCacheStoreTest {
         override fun lyrics(songId: String, resultRef: String?): LyricDocument {
             reads += songId to resultRef
             return onRead(songId, resultRef)
-        }
-
-        override fun translateLyrics(resultRef: String): LyricDocument {
-            translations += resultRef
-            return onTranslate("", resultRef)
         }
 
         override fun translateLyrics(songId: String, resultRef: String): LyricDocument {

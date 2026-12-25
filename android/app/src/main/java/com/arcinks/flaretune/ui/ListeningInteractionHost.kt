@@ -88,9 +88,6 @@ internal data class ListeningInteractions(
 )
 internal val LocalListeningInteractions = staticCompositionLocalOf<ListeningInteractions?> { null }
 
-internal data class ArtistPhotoLookup(val owner: String, val online: Boolean, val actions: ClientActions)
-internal val LocalArtistPhotoLookup = compositionLocalOf<ArtistPhotoLookup?> { null }
-
 internal fun listeningArtistNames(raw: String): List<String> = raw
     .replace(Regex("\\s+(feat\\.?|ft\\.?|featuring|with|vs\\.?|v\\.s\\.?|x)\\s+", RegexOption.IGNORE_CASE), " / ")
     .replace(Regex("[&,;、•·\\\\|]"), " / ").split('/')
@@ -121,7 +118,6 @@ internal fun ListeningInteractionHost(
     var editingSong by remember { mutableStateOf<Song?>(null) }
     val owner = state.interactionOwner()
     var playerSleepTimerOpen by remember(owner, state.screen) { mutableStateOf(false) }
-    var downloadToDelete by remember(state.navigationIdentity, state.screen) { mutableStateOf<String?>(null) }
     var targetSongs by remember { mutableStateOf<List<Song>?>(null) }
     var playlistOptions by remember { mutableStateOf<PlaylistMenuTarget?>(null) }
     var formOpen by remember { mutableStateOf(false) }
@@ -357,12 +353,8 @@ internal fun ListeningInteractionHost(
             },
         )
     }
-    val artistPhotoLookup = remember(state.interactionOwner(), actions) {
-        ArtistPhotoLookup(state.interactionOwner(), true, actions)
-    }
     CompositionLocalProvider(
         LocalListeningInteractions provides interactions,
-        LocalArtistPhotoLookup provides artistPhotoLookup,
     ) { content() }
     if (state.screen != ClientScreen.LIBRARY) return
 
@@ -387,15 +379,14 @@ internal fun ListeningInteractionHost(
         val lyricTools = if (fromPlayer && isCurrentRecording) {
             val refreshed = stringResource(R.string.ft_lyric_management_refreshed)
             val replaced = stringResource(R.string.ft_lyric_management_replaced)
-            val offlineError = stringResource(R.string.ft_lyric_management_offline_error)
             SongLyricTools(
                 refresh = { actions.refreshPublishedLyrics(selected) },
                 rescrape = { actions.rescrapeLyrics(selected) },
                 onOpenWorkbench = onOpenLyricWorkbench?.let { open -> { openLyricTool(open) } },
-                onComplete = { replacement, offlineCopyUpdated ->
+                onComplete = { replacement ->
                     songActionsDismiss.dismiss {
                         song = null
-                        onFeedback(if (!offlineCopyUpdated) offlineError else if (replacement) replaced else refreshed)
+                        onFeedback(if (replacement) replaced else refreshed)
                     }
                 },
             )
@@ -603,19 +594,17 @@ internal fun ListeningInteractionHost(
             val byId = state.selectedPlaylistEntries.takeIf { detailTarget != null }.orEmpty().associateBy { it.song.id }
             options.viewIds.mapNotNull(byId::get)
         } else state.selectedPlaylistEntries.takeIf { detailTarget != null }
-        val checkAudioOnPlay = false
         val latestTarget = detailTarget
             ?: state.playlists.firstOrNull { it.id == target.id }
             ?: target
-        val viewSongs = detailTracks.orEmpty().filter { checkAudioOnPlay || it.canPlay }.map { it.song }
-        fun requirePlaylistConnection(edit: () -> Unit): () -> Unit = edit
+        val viewSongs = detailTracks.orEmpty().filter { it.canPlay }.map { it.song }
         PlaylistActionsSheet(
             playlist = latestTarget,
             loader = imageLoader,
             busy = state.libraryMutationBusy,
             detailTracks = detailTracks,
             detailLoading = detailTarget != null && state.playlistLoading,
-            resolveTracksOnPlayback = checkAudioOnPlay,
+            resolveTracksOnPlayback = false,
             sortSelected = if (detailTracks != null) state.playlistSongSort else null,
             onSelectSort = if (detailTracks != null) {
                 { mode ->
@@ -653,7 +642,7 @@ internal fun ListeningInteractionHost(
                 }
                 playlistOptionsDismiss.dismiss { playlistOptions = null }
             },
-            onAddSongs = requirePlaylistConnection {
+            onAddSongs = {
                 playlistOptionsDismiss.dismiss {
                     playlistOptions = null
                     openSongPicker(latestTarget)
@@ -666,7 +655,7 @@ internal fun ListeningInteractionHost(
                 }
             },
             onEditInfo = if (latestTarget.kind != "favorite") {
-                requirePlaylistConnection {
+                {
                     playlistOptionsDismiss.dismiss {
                         formPlaylist = latestTarget
                         formOpen = true
@@ -675,7 +664,7 @@ internal fun ListeningInteractionHost(
                 }
             } else null,
             onChangeCover = if (latestTarget.kind != "favorite") {
-                requirePlaylistConnection {
+                {
                     if (coverTargetOwner == null) {
                         coverSelection.selection = null
                         coverTargetOwner = owner
@@ -688,10 +677,10 @@ internal fun ListeningInteractionHost(
                 }
             } else null,
             onResetCover = if (latestTarget.kind != "favorite" && latestTarget.customCoverUrl != null) {
-                requirePlaylistConnection { submit { actions.clearPlaylistCover(latestTarget) } }
+                { submit { actions.clearPlaylistCover(latestTarget) } }
             } else null,
             onDelete = if (latestTarget.kind != "favorite") {
-                requirePlaylistConnection {
+                {
                     playlistOptionsDismiss.dismiss {
                         confirmingPlaylist = latestTarget
                         playlistOptions = null
@@ -816,9 +805,7 @@ internal fun ListeningInteractionHost(
             Spacer(Modifier.height(16.dp))
         }
     }
-    if (artistsOpen) CompositionLocalProvider(LocalArtistPhotoLookup provides artistPhotoLookup) {
-        ArtistBrowseSheet(state, actions, imageLoader) { artistsOpen = false }
-    }
+    if (artistsOpen) ArtistBrowseSheet(state, actions, imageLoader) { artistsOpen = false }
     if (albumsOpen) ListeningAlbumSearchSheet(state, actions, imageLoader) { albumsOpen = false }
 }
 

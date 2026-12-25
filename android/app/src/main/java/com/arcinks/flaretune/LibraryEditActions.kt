@@ -8,7 +8,6 @@ import com.arcinks.flaretune.model.LibraryItemRef
 import com.arcinks.flaretune.model.PersonalLibrary
 import com.arcinks.flaretune.model.PlaylistDetail
 import com.arcinks.flaretune.model.PlaylistMutationResult
-import com.arcinks.flaretune.model.PlaylistShelf
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.PlaylistTarget
 import com.arcinks.flaretune.model.PlaylistTargetResult
@@ -21,7 +20,6 @@ import java.util.UUID
 internal data class LibraryUpdate(
     val summary: PlaylistSummary? = null,
     val detail: PlaylistDetail? = null,
-    val shelf: PlaylistShelf? = null,
     val deletedId: String? = null,
     val results: List<PlaylistTargetResult> = emptyList(),
     val complete: Boolean = true,
@@ -71,17 +69,7 @@ internal class LibraryEditActions(
         }
     }
 
-    fun replacePlaylistShelfOrder(ids: List<String>) {
-        val shelf = mutable.value.playlistShelf ?: return
-        val byId = shelf.items.associateBy { it.id }
-        if (mutable.value.libraryMutationConflict || ids.size != byId.size || ids.toSet() != byId.keys) return
-        mutateLibrary {
-            val result = it.api.updatePlaylistShelf(ids.map { id -> byId.getValue(id) }, shelf.revision)
-            LibraryUpdate(shelf = result.shelf, complete = result.outcome in setOf("applied", "noop"))
-        }
-    }
-
-    private fun PlaylistMutationResult.update() = LibraryUpdate(playlist, detail, shelf,
+    private fun PlaylistMutationResult.update() = LibraryUpdate(playlist, detail,
         complete = outcome == "applied" || outcome == "noop")
 
     fun createPlaylist(name: String, description: String, songIds: List<String>) {
@@ -105,7 +93,7 @@ internal class LibraryEditActions(
             val result = it.api.deletePlaylist(playlist.id, playlist.revision)
             val complete = result.outcome in setOf("applied", "noop")
             if (complete && result.deletedPlaylistId != playlist.id) throw ApiFailure(Failure.INVALID_RESPONSE)
-            LibraryUpdate(shelf = result.shelf, deletedId = result.deletedPlaylistId.takeIf { complete }, complete = complete)
+            LibraryUpdate(deletedId = result.deletedPlaylistId.takeIf { complete }, complete = complete)
         }
     }
 
@@ -201,15 +189,5 @@ internal class LibraryEditActions(
         if (ids.isEmpty() || ids.size != songIds.size || ids.any { it !in members }) return
         // Submit just the explicitly selected members, never a filtered replacement list.
         mutateLibrary { it.api.removePlaylistSongs(selected.id, ids, selected.revision).update() }
-    }
-
-    fun movePlaylistShelf(fromIndex: Int, toIndex: Int) {
-        val shelf = mutable.value.playlistShelf ?: return
-        if (fromIndex !in shelf.items.indices || toIndex !in shelf.items.indices || fromIndex == toIndex) return
-        val items = shelf.items.toMutableList().apply { add(toIndex, removeAt(fromIndex)) }
-        mutateLibrary {
-            val result = it.api.updatePlaylistShelf(items, shelf.revision)
-            LibraryUpdate(shelf = result.shelf, complete = result.outcome in setOf("applied", "noop"))
-        }
     }
 }

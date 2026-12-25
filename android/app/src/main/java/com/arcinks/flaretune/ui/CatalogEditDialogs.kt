@@ -68,6 +68,7 @@ import com.arcinks.flaretune.model.ArtistGroup
 import com.arcinks.flaretune.model.CatalogArtistDetail
 import com.arcinks.flaretune.model.CatalogEntityCandidate
 import com.arcinks.flaretune.model.CatalogTrackDetail
+import com.arcinks.flaretune.model.CatalogArtistCredit
 import com.arcinks.flaretune.model.CatalogTrackPatch
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.isGroupArtistId
@@ -176,19 +177,32 @@ internal fun EditSongInfoDialog(
             detail = loaded
             title = loaded.title
             language = loaded.language.orEmpty()
-            if (loaded.isLocal) {
+            if (loaded.canEditRelations) {
                 val seededArtists = loaded.artists
-                    .filter { !it.id.isNullOrBlank() && it.id.startsWith("art_loc_") }
-                    .map { CatalogEntityCandidate(id = it.id!!, name = it.name, source = "local") }
+                    .mapIndexedNotNull { index, credit ->
+                        val creditId = credit.id?.takeIf(String::isNotBlank)
+                        when {
+                            creditId != null && (loaded.isLocal.not() || creditId.startsWith("art_loc_")) ->
+                                CatalogEntityCandidate(id = creditId, name = credit.name, source = loaded.source ?: "local")
+                            !loaded.isLocal && credit.name.isNotBlank() ->
+                                CatalogEntityCandidate(
+                                    id = "keep:$index",
+                                    name = credit.name,
+                                    source = loaded.source ?: "external",
+                                    keepIndex = index,
+                                )
+                            else -> null
+                        }
+                    }
                     .ifEmpty {
-                        loaded.artistId?.takeIf { it.startsWith("art_loc_") }?.let { id ->
-                            listOf(CatalogEntityCandidate(id = id, name = loaded.artist.ifBlank { id }, source = "local"))
+                        loaded.artistId?.takeIf { !loaded.isLocal || it.startsWith("art_loc_") }?.let { id ->
+                            listOf(CatalogEntityCandidate(id = id, name = loaded.artist.ifBlank { id }, source = loaded.source ?: "local"))
                         }.orEmpty()
                     }
                 selectedArtists = seededArtists
                 initialArtistIds = seededArtists.map { it.id }
-                val seededAlbum = loaded.albumId?.takeIf { it.startsWith("alb_loc_") }?.let { id ->
-                    CatalogEntityCandidate(id = id, name = loaded.album.ifBlank { id }, source = "local")
+                val seededAlbum = loaded.albumId?.takeIf { !loaded.isLocal || it.startsWith("alb_loc_") }?.let { id ->
+                    CatalogEntityCandidate(id = id, name = loaded.album.ifBlank { id }, source = loaded.source ?: "local")
                 }
                 selectedAlbum = seededAlbum
                 initialAlbumId = seededAlbum?.id
@@ -205,9 +219,10 @@ internal fun EditSongInfoDialog(
     }
 
     val isLocal = detail?.isLocal ?: song.isLocalCatalogTrack
+    val canEditRelations = detail?.canEditRelations ?: (song.isLocalCatalogTrack || song.cataloged == true)
 
-    LaunchedEffect(step, isLocal, artistQuery) {
-        if (step != SongEditStep.PICK_ARTIST || !isLocal) return@LaunchedEffect
+    LaunchedEffect(step, canEditRelations, artistQuery) {
+        if (step != SongEditStep.PICK_ARTIST || !canEditRelations) return@LaunchedEffect
         artistSearching = true
         if (artistQuery.isNotBlank()) delay(200)
         try {
@@ -222,8 +237,8 @@ internal fun EditSongInfoDialog(
         }
     }
 
-    LaunchedEffect(step, isLocal, albumQuery) {
-        if (step != SongEditStep.PICK_ALBUM || !isLocal) return@LaunchedEffect
+    LaunchedEffect(step, canEditRelations, albumQuery) {
+        if (step != SongEditStep.PICK_ALBUM || !canEditRelations) return@LaunchedEffect
         albumSearching = true
         if (albumQuery.isNotBlank()) delay(200)
         try {
@@ -363,7 +378,7 @@ internal fun EditSongInfoDialog(
                                     modifier = Modifier.fillMaxWidth().testTag("song_edit_title_input"),
                                 )
 
-                                if (isLocal) {
+                                if (canEditRelations) {
                                     CatalogPickerEntryRow(
                                         label = stringResource(R.string.ft_artist_label),
                                         value = selectedArtists.joinToString(" / ") { it.name }.ifBlank { "-" },
@@ -456,15 +471,20 @@ internal fun EditSongInfoDialog(
                                                 }
                                                 val updateCover = pendingCover != null || removeCover
                                                 val cleanLang = language.trim().ifEmpty { null }
-                                                val newArtistIds = selectedArtists.map { it.id }
-                                                val artistIdsChanged = current.isLocal && newArtistIds != initialArtistIds
-                                                val albumIdChanged = current.isLocal && (
+                                                val newArtistKeys = selectedArtists.map { it.id }
+                                                val artistChanged = current.canEditRelations && newArtistKeys != initialArtistIds
+                                                val hasKeepIndex = selectedArtists.any { it.keepIndex != null }
+                                                val albumIdChanged = current.canEditRelations && (
                                                     (selectedAlbum != null && selectedAlbum?.id != initialAlbumId) ||
                                                         (albumCleared && initialAlbumId != null)
                                                     )
                                                 val patch = CatalogTrackPatch(
                                                     title = cleanTitle.takeIf { it != current.title },
-                                                    artistIds = if (artistIdsChanged) newArtistIds else null,
+                                                    artistIds = if (artistChanged && !hasKeepIndex) selectedArtists.map { it.id } else null,
+                                                    artistCredits = if (artistChanged && hasKeepIndex) selectedArtists.map {
+                                                        if (it.keepIndex != null) CatalogArtistCredit(keepIndex = it.keepIndex)
+                                                        else CatalogArtistCredit(id = it.id)
+                                                    } else null,
                                                     albumId = if (albumIdChanged) selectedAlbum?.id else null,
                                                     updateAlbumId = albumIdChanged,
                                                     language = cleanLang,
@@ -475,7 +495,7 @@ internal fun EditSongInfoDialog(
                                                 )
                                                 // The server rejects an archived-track update without an edit;
                                                 // an unchanged form closes without spending a write or showing an error.
-                                                if (patch.title == null && patch.artistIds == null && patch.albumId == null &&
+                                                if (patch.title == null && patch.artistIds == null && patch.artistCredits == null && patch.albumId == null &&
                                                     !patch.updateAlbumId && !patch.updateLanguage && !patch.updateCoverRef) {
                                                     dismissDialog(onDismiss)
                                                     return@launch

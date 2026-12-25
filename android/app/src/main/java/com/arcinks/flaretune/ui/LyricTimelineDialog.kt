@@ -77,13 +77,13 @@ internal fun LyricTimelineBar(
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    var timeline by remember(song.id) { mutableStateOf<LyricTimeline?>(null) }
-    var delta by remember(song.id) { mutableIntStateOf(0) }
-    var request by remember(song.id) { mutableIntStateOf(0) }
-    var loading by remember(song.id) { mutableStateOf(true) }
-    var saving by remember(song.id) { mutableStateOf(false) }
-    var message by remember(song.id) { mutableStateOf<Int?>(null) }
-    var changed by remember(song.id) { mutableStateOf(false) }
+    var timeline by remember(song.id, song.recordingVersion) { mutableStateOf<LyricTimeline?>(null) }
+    var delta by remember(song.id, song.recordingVersion) { mutableIntStateOf(0) }
+    var request by remember(song.id, song.recordingVersion) { mutableIntStateOf(0) }
+    var loading by remember(song.id, song.recordingVersion) { mutableStateOf(true) }
+    var saving by remember(song.id, song.recordingVersion) { mutableStateOf(false) }
+    var message by remember(song.id, song.recordingVersion) { mutableStateOf<Int?>(null) }
+    var changed by remember(song.id, song.recordingVersion) { mutableStateOf(false) }
 
     BackHandler(enabled = !saving) {
         onDismiss()
@@ -322,7 +322,7 @@ internal fun LyricTimelineBar(
             preview != null && !valid -> R.string.ft_timeline_bounds
             else -> null
         }
-        val showRetry = !loading && message != null && (preview == null || changed)
+        val showRetry = !loading && message != null && message != R.string.ft_timeline_unavailable && (preview == null || changed)
         if (errorMessageRes != null || showRetry) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 4.dp),

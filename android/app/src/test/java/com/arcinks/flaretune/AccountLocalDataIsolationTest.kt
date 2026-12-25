@@ -15,58 +15,23 @@ class AccountLocalDataIsolationTest {
     private val b = HistoryIdentity("https://music.example", "B")
     private val otherInstance = HistoryIdentity("https://other.example", "A")
 
-    @Test fun detachRetainsEachAccountsHistoryAndQueueAndRebindRestoresOnlyTarget() = runTest {
-        val historyStore = InMemoryPlaybackHistoryStore()
+    @Test fun detachRetainsEachAccountsQueueAndRebindRestoresOnlyTarget() = runTest {
         val queueStore = AccountQueueStore()
-        val h = PlaybackHistoryRepository(historyStore, backgroundScope, StandardTestDispatcher(testScheduler))
         val q = PlaybackQueueRepository(queueStore, backgroundScope, StandardTestDispatcher(testScheduler))
         for ((key, id) in listOf(a to "a", b to "b", otherInstance to "remote-a")) {
-            historyStore.write(key, listOf(entry(id)))
             queueStore.write(key, queue(id))
         }
         for ((key, id) in listOf(a to "a", b to "b", otherInstance to "remote-a", a to "a")) {
-            h.bind(key); q.bind(key); runCurrent()
-            assertEquals(listOf(id), h.state.value.map { it.id })
+            q.bind(key); runCurrent()
             assertEquals(listOf(id), q.state.value!!.entries.map { it.id })
-            h.detach(); q.detach()
-            assertTrue(h.state.value.isEmpty())
+            q.detach()
             assertNull(q.state.value)
             assertFalse(q.loaded.value)
             // Teardown events from the old Player have no repository authority.
-            h.record(song("late"))
             q.save(PlaybackSnapshot())
             runCurrent()
-            assertEquals(listOf(id), historyStore.read(key).map { it.id })
             assertEquals(listOf(id), queueStore.read(key)!!.entries.map { it.id })
         }
-    }
-
-    @Test fun lateHistoryReadCannotPublishOldAccountAfterDetachEvenForAtoBtoA() = runTest {
-        val backing = InMemoryPlaybackHistoryStore()
-        backing.write(a, listOf(entry("a")))
-        backing.write(b, listOf(entry("b")))
-        lateinit var repository: PlaybackHistoryRepository
-        var firstRead = true
-        val store = object : PlaybackHistoryStore by backing {
-            override fun read(identity: HistoryIdentity): List<HistoryEntry> {
-                val result = backing.read(identity)
-                if (firstRead) {
-                    firstRead = false
-                    repository.detach()
-                    repository.bind(b)
-                }
-                return result
-            }
-        }
-        repository = PlaybackHistoryRepository(store, backgroundScope, StandardTestDispatcher(testScheduler))
-        val published = mutableListOf<List<String>>()
-        backgroundScope.launchCollector(repository, published)
-        repository.bind(a); runCurrent()
-        assertEquals(listOf("b"), repository.state.value.map { it.id })
-        assertFalse(published.contains(listOf("a")))
-        repository.detach(); repository.bind(a); runCurrent()
-        assertEquals(listOf("a"), repository.state.value.map { it.id })
-        assertEquals(listOf("b"), backing.read(b).map { it.id })
     }
 
     @Test fun lateQueueReadAndQueuedOldSaveCannotOverwriteNewAccountOrClearOldSnapshot() = runTest {
@@ -226,12 +191,6 @@ private class InMemoryHistoryStorage : HistoryStorage {
     override fun write(key: String, value: String) { map[key] = value }
     override fun remove(key: String) { map.remove(key) }
     fun allValues(): Collection<String> = map.values
-}
-
-private fun kotlinx.coroutines.CoroutineScope.launchCollector(
-    repository: PlaybackHistoryRepository, published: MutableList<List<String>>,
-) = kotlinx.coroutines.CoroutineScope(coroutineContext).launch {
-    repository.state.collect { published += it.map { entry -> entry.id } }
 }
 
 private class AccountQueueStore : PlaybackQueueStore {

@@ -186,7 +186,7 @@ class ArtistBrowsePaginationTest {
         val main = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         Dispatchers.setMain(main)
         val network = SessionNetwork(InstanceAddress.parse("https://music.example"))
-        val connection = ActiveConnection(network, api, AuthSession(Account("artist-reopen", "listener", "Listener"), "", false))
+        val connection = ActiveConnection(network, api, AuthSession(Account("artist-reopen", "listener", "Listener"), false))
         val connections = object : Connections {
             override val current = connection
             override val lastOrigin = network.address.origin

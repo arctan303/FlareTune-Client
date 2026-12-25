@@ -124,7 +124,7 @@ import com.arcinks.flaretune.ui.theme.floatingDockSurface
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.launch
 
-private enum class HomeSubpage { NONE, ALL_SONGS, ALL_ALBUMS, FAVORITES }
+private enum class HomeSubpage { NONE, ALL_SONGS, ALL_ALBUMS, ALL_ARTISTS, FAVORITES }
 
 private enum class PendingDrawerTarget { SETTINGS, STATS, HISTORY, SLEEP_TIMER }
 
@@ -208,14 +208,25 @@ internal fun ListeningShell(
             actions.refreshPlayStats()
         }
     }
-    val updatedInteractions = remember(listeningInteractions, openStats, actions) {
-        listeningInteractions?.copy(statistics = openStats)
+    val openDiscoverArtists: () -> Unit = remember(actions) {
+        {
+            pendingDrawerTarget = null
+            drawerOpen = false
+            settingsOpen = false
+            historyOpen = false
+            statsOpen = false
+            homeSubpage = HomeSubpage.ALL_ARTISTS
+            actions.refreshArtists()
+        }
+    }
+    val updatedInteractions = remember(listeningInteractions, openStats, openDiscoverArtists, actions) {
+        listeningInteractions?.copy(statistics = openStats, artists = openDiscoverArtists)
             ?: ListeningInteractions(
                 song = {},
                 createPlaylist = {},
                 addToPlaylists = {},
                 playlist = actions::openPlaylist,
-                artists = {},
+                artists = openDiscoverArtists,
                 albums = {},
                 statistics = openStats,
                 clearHistory = {},
@@ -358,7 +369,8 @@ internal fun ListeningShell(
         val dockHeight = if (wideLayout) FlareTokens.WideDockHeight + wideDockExtraHeight else FlareTokens.CompactNavHeight + compactNavExtraHeight
         val contentBottomInset = when {
             wideLayout -> 114.dp + wideDockExtraHeight + bottomSystemInset
-            state.playback.current != null -> 136.dp + compactNavExtraHeight + compactMiniExtraHeight + compactBottomClearance
+            // 72.dp mini player + 56.dp compact nav + 12.dp breathing clearance = 140.dp.
+            state.playback.current != null -> 140.dp + compactNavExtraHeight + compactMiniExtraHeight + compactBottomClearance
             else -> 66.dp + compactNavExtraHeight + compactBottomClearance
         }
         val initialDestination = remember { state.destination }
@@ -371,6 +383,7 @@ internal fun ListeningShell(
             visitedTabs[state.destination] = true
         }
         val navigateMain: (MainDestination) -> Unit = { dest ->
+            val leavingAllArtists = homeSubpage == HomeSubpage.ALL_ARTISTS && state.artistQuery.isNotBlank()
             val hasSelection = state.selectedArtist != null ||
                 state.selectedAlbum != null ||
                 state.selectedPlaylist != null
@@ -386,6 +399,7 @@ internal fun ListeningShell(
             settingsOpen = false
             pendingDrawerTarget = null
             statsOpen = false
+            if (leavingAllArtists) actions.refreshArtists("")
             if (atRootSameTab) {
                 when (dest) {
                     MainDestination.HOME -> homeScrollNonce++
@@ -401,7 +415,9 @@ internal fun ListeningShell(
             state.selectedAlbum != null ||
             state.selectedPlaylist != null
         fun closeHomeSubpage() {
+            val leavingAllArtists = homeSubpage == HomeSubpage.ALL_ARTISTS && state.artistQuery.isNotBlank()
             homeSubpage = HomeSubpage.NONE
+            if (leavingAllArtists) actions.refreshArtists("")
             if (state.destination == MainDestination.DISCOVER &&
                 (state.songLanguage != state.discoverLanguage || state.albumLanguage != state.discoverLanguage)
             ) {
@@ -726,6 +742,15 @@ internal fun ListeningShell(
                                     bottomInset = contentBottomInset,
                                     onBack = ::closeHomeSubpage,
                                 )
+                                activeOverlay == "discover:" + HomeSubpage.ALL_ARTISTS.name ||
+                                    activeOverlay == "home:" + HomeSubpage.ALL_ARTISTS.name -> ArtistBrowsePage(
+                                    state = pageState,
+                                    actions = actions,
+                                    loader = imageLoader,
+                                    topInset = topInset,
+                                    bottomInset = contentBottomInset,
+                                    onBack = ::closeHomeSubpage,
+                                )
                                 activeOverlay == "home:" + HomeSubpage.ALL_SONGS.name -> HomeAllSongsScreen(
                                     state = pageState,
                                     actions = actions,
@@ -789,7 +814,11 @@ internal fun ListeningShell(
                     val coldRevealFinished = LocalColdHomeRevealFinished.current
                     val wideDockTotalWidth = ((shellMaxWidth - 40.dp) * 0.86f).coerceIn(760.dp, 1020.dp)
                     val wideDockGap = 12.dp
-                    val wideNavWithMiniWidth = ((wideDockTotalWidth - wideDockGap) * 0.58f).coerceIn(440.dp, 580.dp)
+                    val wideMiniMinWidth = 352.dp
+                    val wideNavMaxWithMini = (wideDockTotalWidth - wideDockGap - wideMiniMinWidth).coerceAtLeast(360.dp)
+                    val wideNavWithMiniWidth = ((wideDockTotalWidth - wideDockGap) * 0.58f)
+                        .coerceIn(360.dp, 580.dp)
+                        .coerceAtMost(wideNavMaxWithMini)
                     val wideNavTargetWidth = if (state.playback.current != null) {
                         wideNavWithMiniWidth
                     } else {
@@ -800,7 +829,7 @@ internal fun ListeningShell(
                         animationSpec = if (coldRevealFinished) FlareMotion.gentleSpring() else snap(),
                         label = "wide_nav_width",
                     )
-                    val wideMiniWidth = (wideDockTotalWidth - wideDockGap - wideNavWithMiniWidth).coerceIn(308.dp, 428.dp)
+                    val wideMiniWidth = (wideDockTotalWidth - wideDockGap - wideNavWithMiniWidth).coerceIn(wideMiniMinWidth, 428.dp)
                     Row(
                         Modifier
                             .graphicsLayer {
@@ -910,7 +939,16 @@ internal fun ListeningShell(
                                 val p = playerExpandProgress().coerceIn(0f, 1f)
                                 translationY = size.height * p
                             }
-                            .background(compactDockBg),
+                            .background(compactDockBg)
+                            // Consume taps on divider, inter-tab padding, and bottom gesture clearance without merging child semantics.
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Main)
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                }
+                            },
                     ) {
                         Box(
                             Modifier.fillMaxWidth()
@@ -1154,7 +1192,7 @@ private fun RowScope.NavItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(if (active) selectedIcon else unselectedIcon, null, Modifier.size(if (wideStyle) 24.dp else 22.dp), tint = color)
+        Icon(if (active) selectedIcon else unselectedIcon, null, Modifier.size(24.dp), tint = color)
         Spacer(Modifier.height(if (wideStyle) 3.dp else 3.dp))
         Text(
             label,

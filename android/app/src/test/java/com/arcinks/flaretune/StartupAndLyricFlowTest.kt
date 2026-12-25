@@ -236,7 +236,6 @@ class StartupAndLyricFlowTest {
         AndroidAppLanguagePreferences(recordingContext)
         AndroidListeningLocalStorage(recordingContext)
         AndroidPlaybackQueueStore(recordingContext)
-        AndroidPlaybackHistoryStore(recordingContext)
 
         assertTrue(
             "Constructing preference/local stores on cold start must not call getSharedPreferences synchronously: $accessed",
@@ -335,7 +334,7 @@ private class StartupTestConnections : Connections {
     private val connection = ActiveConnection(
         SessionNetwork(InstanceAddress.parse("https://music.example")),
         api,
-        AuthSession(Account("u1", "tester", "Tester"), "csrf-tok", false),
+        AuthSession(Account("u1", "tester", "Tester"), false),
     )
     override val current: ActiveConnection? get() = connection
     override val lastOrigin: String get() = "https://music.example"

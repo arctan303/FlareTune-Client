@@ -48,7 +48,7 @@ class ListeningFeaturesUiTest {
         screen = ClientScreen.LIBRARY, instanceUrl = "https://music.example", username = "listener", accountName = "Listener",
         destination = destination, songs = songs.filter { it.canPlay }, albums = listOf(album), searchAlbums = listOf(album), artists = listOf(artist),
         homeLibrarySongs = songs.filter { it.canPlay },
-        playlists = listOf(favorites, regular), playlistShelf = PlaylistShelf(4, items = listOf(ShelfItem(favorites.id), ShelfItem(regular.id))),
+        playlists = listOf(favorites, regular),
         favoriteSongIds = setOf(songs.first().id), favoriteSongs = listOf(songs.first()),
         playHistory = listOf(songs.first()), playHistoryPlayedAt = mapOf(songs.first().id to 1_700_000_000_000L),
         playback = PlaybackSnapshot(songs.first(), listOf(songs.first(), songs.last()), 0, true, positionMs = 30_000, durationMs = 180_000),
@@ -105,17 +105,15 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("library_playlist_created").assertExists()
     }
 
-    @Test fun artistDetailShowsPhotoCreditAndOpensOnlyTheSelectedCommonsOrLicenseLink() {
+    @Test fun artistPhotoCreditOpensOnlyTheSelectedCommonsOrLicenseLink() {
         val attribution = ArtistPhotoAttribution("Portrait Author", "CC BY-SA 4.0",
             "https://creativecommons.org/licenses/by-sa/4.0/", "https://commons.wikimedia.org/wiki/File:Artist_portrait.jpg")
-        val initial = fixture().copy(selectedArtist = artist.copy(photoAttribution = attribution))
-        controller = FeatureActions(mutableStateOf(initial), songs, regular)
         val links = mutableListOf<String>()
         val handler = object : UriHandler { override fun openUri(uri: String) { links += uri } }
         rule.setContent {
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, 2f), LocalUriHandler provides handler) {
-                FlareTuneTheme { ListeningArtistPage(controller.state.value, controller, null, 0.dp, 0.dp) }
+                FlareTuneTheme { ArtistPhotoCredit(attribution) }
             }
         }
         rule.onNodeWithText("Portrait Author", substring = true).assertIsDisplayed()
@@ -123,10 +121,7 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("artist_photo_license").assertIsDisplayed().performClick()
         rule.runOnIdle {
             assertEquals(listOf(attribution.pageUrl, attribution.licenseUrl), links)
-            controller.state.value = initial.copy(selectedArtist = artist)
         }
-        rule.onNodeWithTag("artist_photo_original").assertDoesNotExist()
-        rule.onNodeWithTag("artist_photo_license").assertDoesNotExist()
     }
 
     @Test
@@ -333,22 +328,19 @@ class ListeningFeaturesUiTest {
         screenshot("playlist-actions-wide-zh")
     }
 
-    @Test fun siteManagementShowsTheLibrarySourceActionAtDoubleTextSize() {
-        val state = fixture().copy(navigationIdentity = "admin")
-        val delegate = FeatureActions(mutableStateOf(state), songs, regular)
-        val actions = object : ClientActions by delegate {
-            override suspend fun canManageSiteSettings() = true
-            override suspend fun loadSiteSettings() = SiteSettingsStatus("Listening Room", true, true, false, true, false)
-        }
+    @Test fun adminAboutPageShowsOpenAdminWebActionAtDoubleTextSize() {
+        val state = fixture().copy(navigationIdentity = "admin", isAdmin = true)
+        val actions = FeatureActions(mutableStateOf(state), songs, regular)
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                 FlareTuneTheme { SettingsScreen(state, actions, 0.dp, 0.dp, onBack = {}, onOpenSleepTimer = {}) }
             }
         }
-        rule.onNodeWithTag("settings_category_site").performScrollTo().performClick()
-        rule.onNodeWithTag("settings_open_sources_web").performScrollTo().assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("settings_category_site").assertDoesNotExist()
+        rule.onNodeWithTag("settings_category_about").performScrollTo().performClick()
+        rule.onNodeWithTag("settings_open_admin_web").performScrollTo().assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
         val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
-        rule.onNodeWithText(rule.activity.getString(R.string.ft_settings_open_sources_web), useUnmergedTree = true)
+        rule.onNodeWithText(rule.activity.getString(R.string.ft_settings_open_admin_web), useUnmergedTree = true)
             .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { action ->
                 assertTrue(action(layouts))
             }
@@ -471,11 +463,17 @@ class ListeningFeaturesUiTest {
     }
 
     @Test fun shelfReorderingSendsACompleteMixedFavoriteAndRegularSequence() {
-        render()
+        val library = PersonalLibrary(
+            4,
+            listOf(favorites, regular).map {
+                LibraryItem(LibraryItemRef(LibraryItemKind.PLAYLIST, it.id), it.name, null, null, 1L)
+            },
+        )
+        render(fixture().copy(personalLibrary = library))
         rule.onNodeWithTag("edit_shelf").performClick()
-        rule.onNodeWithTag("shelf_down_liked-real").performClick()
+        rule.onNodeWithTag("shelf_down_playlist:${favorites.id}").performClick()
         rule.onNodeWithTag("shelf_order_save").performClick()
-        rule.runOnIdle { assertEquals(listOf("commute", "liked-real"), controller.shelf) }
+        rule.runOnIdle { assertEquals(listOf("playlist:commute", "playlist:liked-real"), controller.mixedOrder?.first?.map { it.key }) }
     }
 
     @Test fun mixedLibraryFiltersAndSavesTheCompleteOrderAcrossEntityTypes() {
@@ -526,39 +524,22 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("browse_album_album-blue").performScrollTo().assertExists()
     }
 
-    @Test fun searchArtistAndSavedArtistUseTheSamePhotoLookupAsDetail() {
+    @Test fun searchArtistKeepsArtistDetailFreeOfInlinePhotoCreditWhilePreservingAttribution() {
         val local = Artist("Phoenix Legend", id = "art_loc_phoenix", source = "local")
         val remote = Artist("Provider Artist", id = "art_youtube_fixture", coverUrl = "https://fixture.invalid/media/covers/provider-fixture.webp", source = "youtube")
-        val recentRemoteId = "art_youtube_UCphoenix"
         val attribution = ArtistPhotoAttribution("Portrait Author", "CC BY 4.0",
             "https://creativecommons.org/licenses/by/4.0/", "https://commons.wikimedia.org/wiki/File:Portrait.webp")
         val photo = ArtistPhoto("https://fixture.invalid/media/artist-photos/art_loc_phoenix/fixture.webp", attribution = attribution)
         val initial = fixture(MainDestination.SEARCH).copy(query = "legend", artists = listOf(local, remote))
-        render(initial, artistPhotos = mapOf(local.id!! to photo,
-            recentRemoteId to ArtistPhoto("https://fixture.invalid/media/covers/provider-phoenix.webp")))
+        render(initial, artistPhotos = mapOf(local.id!! to photo))
         val searchCard = rule.onNodeWithTag("browse_artist_${local.name}")
         searchCard.performScrollTo().assertIsDisplayed()
-        rule.runOnIdle { assertEquals(listOf(local.id), controller.artistPhotoLookups.toList()) }
         searchCard.performClick()
-        rule.onNodeWithTag("artist_photo_original").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("artist_detail").assertIsDisplayed()
+        rule.onNodeWithTag("artist_photo_original").assertDoesNotExist()
+        rule.onNodeWithTag("artist_photo_license").assertDoesNotExist()
         rule.runOnIdle {
-            // The visit detail response already carries the fixed photo; no removed legacy lookup is needed.
-            assertEquals(listOf(local.id), controller.artistPhotoLookups.toList())
-            val saved = LibraryItem(local.libraryRef(), local.name, null, null, 1)
-            controller.state.value = initial.copy(destination = MainDestination.LIBRARY,
-                personalLibrary = PersonalLibrary(1, listOf(saved)))
-        }
-        rule.onNodeWithTag("library_item_${local.libraryRef().key}").performScrollTo().assertIsDisplayed()
-        rule.runOnIdle {
-            assertEquals(listOf(local.id, local.id), controller.artistPhotoLookups.toList())
-            controller.state.value = initial.copy(query = "", recentSearches = listOf(
-                SearchEntity.fromArtist(local.name, local.id), SearchEntity.fromArtist(local.name, recentRemoteId),
-            ))
-        }
-        rule.onAllNodesWithText(local.name).assertCountEquals(2)
-        rule.runOnIdle {
-            assertEquals(4, controller.artistPhotoLookups.size)
-            assertEquals(setOf(local.id, recentRemoteId), controller.artistPhotoLookups.takeLast(2).toSet())
+            assertEquals(attribution, controller.state.value.selectedArtist?.photoAttribution)
         }
     }
 
@@ -579,12 +560,16 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("artist_more").performClick()
         rule.onNodeWithTag("artist_merge_action").performClick()
         rule.waitForIdle()
+        rule.onNodeWithTag("artist_manage_tab_members").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("artist_merge_search_submit").performScrollTo().performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("artist_merge_candidate_${remote.id}").performClick()
         rule.runOnIdle { assertNull(controller.lastGroupCreation) }
-        rule.onNodeWithTag("artist_merge_confirm").performScrollTo().performClick()
+        rule.onNodeWithTag("artist_merge_confirm").performClick()
         rule.waitForIdle()
         rule.runOnIdle {
-            assertEquals(Triple(7L, listOf(local.id, remote.id), null), controller.lastGroupCreation)
+            assertEquals(Triple(7L, listOf(local.id, remote.id), "Phoenix Legend"), controller.lastGroupCreation)
         }
         rule.onNodeWithTag("artist_merge_linked_${remote.id}").assertExists()
         rule.onNodeWithTag("artist_merge_candidate_${sameSource.id}").performScrollTo().assertExists()
@@ -1145,7 +1130,6 @@ class ListeningFeaturesUiTest {
         render(
             fixture(MainDestination.LIBRARY).copy(
                 playlists = emptyList(),
-                playlistShelf = PlaylistShelf(1, items = emptyList()),
             ),
         )
         rule.onNodeWithTag("library_refresh").assertDoesNotExist()
@@ -1574,20 +1558,17 @@ private class FeatureActions(
             ))
         }
     }
-    override suspend fun applyLyricCandidate(song: Song, session: LyricCandidateSession, candidate: LyricCandidate): Boolean {
+    override suspend fun applyLyricCandidate(song: Song, session: LyricCandidateSession, candidate: LyricCandidate) {
         assertEquals(lyricSearchQuery, session.query)
         appliedLyricSelection = Triple(song.id, candidate.providerLyricId, session.workspace.revision)
-        return true
     }
-    override suspend fun refreshPublishedLyrics(song: Song): Boolean {
+    override suspend fun refreshPublishedLyrics(song: Song) {
         lyricActions += "refresh:${song.id}"
-        return true
     }
-    override suspend fun rescrapeLyrics(song: Song): Boolean {
+    override suspend fun rescrapeLyrics(song: Song) {
         lyricActions += "rescrape:${song.id}"
         lyricStateFlow.value = lyricStateFlow.value.copy(syncMode = "line",
             lines = listOf(LyricLine("New lyrics", timeSeconds = 1.0)))
-        return true
     }
     override suspend fun loadLyricTimeline(song: Song): LyricTimeline {
         lyricActions += "timing:${song.id}"
@@ -1613,7 +1594,6 @@ private class FeatureActions(
     }
     override fun addPlaylistSongs(playlistIds:List<String>,songIds:List<String>) { added=playlistIds to songIds; success() }
     override fun deletePlaylist(playlist:PlaylistSummary) { deleted=playlist.id; success { it.copy(playlists=it.playlists.filterNot { row->row.id==playlist.id },selectedPlaylist=null,selectedPlaylistEntries=emptyList()) } }
-    override fun replacePlaylistShelfOrder(ids:List<String>) { shelf=ids; success() }
     override fun replacePersonalLibraryOrder(items: List<LibraryItemRef>, expectedRevision: Long) {
         mixedOrder = items to expectedRevision
         success { current ->
@@ -1683,7 +1663,11 @@ private class FeatureActions(
     override suspend fun loadArtistPhotoCandidates(artistId: String, query: String?): List<ArtistPhotoCandidate> = emptyList()
     override suspend fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult =
         ArtistPhotoAutomaticResult(expectedRevision, true, null, null, "no_match")
-    override suspend fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace =
+    override suspend fun selectArtistPhoto(
+        artistId: String,
+        candidate: ArtistPhotoCandidate,
+        expectedRevision: Long,
+    ): ArtistPhotoWorkspace =
         availablePhotoWorkspaces[artistId] ?: ArtistPhotoWorkspace(expectedRevision, true)
     override suspend fun createArtistGroup(
         expectedRevision: Long,
@@ -1728,11 +1712,6 @@ private class FeatureActions(
     override suspend fun dissolveArtistGroup(groupId: String, expectedRevision: Long) {
         availableArtistGroups = ArtistGroupList(expectedRevision + 1L, availableArtistGroups.groups.filterNot { it.id == groupId })
         state.value = state.value.copy(artistGroup = null, artistGroups = availableArtistGroups.groups)
-    }
-    val artistPhotoLookups = mutableListOf<String>()
-    override suspend fun loadArtistPhoto(artistId: String): ArtistPhoto? {
-        artistPhotoLookups.add(artistId)
-        return availableArtistPhotos[artistId]
     }
     override fun openArtist(artist:Artist) {
         val cover = availableArtistPhotos[artist.id]

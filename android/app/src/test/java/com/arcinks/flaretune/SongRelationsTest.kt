@@ -59,11 +59,11 @@ class SongRelationsTest {
 
     @Test fun youTubeAlbumKeepsItsSourceWhenOpenedFromALocalTrack() {
         val song = Song("trk_loc_one", "Track", album = "Edition", audioUrl = "", source = "local")
-        for (id in listOf("alb_youtube_MPREb_release", "yt:album:MPREb_release")) {
-            val album = requireNotNull(song.copy(albumId = id).relatedAlbum())
-            assertEquals("youtube", album.source)
-            assertEquals(id, album.id)
-        }
+        val id = "alb_youtube_MPREb_release"
+        val album = requireNotNull(song.copy(albumId = id).relatedAlbum())
+        assertEquals("youtube", album.source)
+        assertEquals(id, album.id)
+        assertEquals("local", song.copy(albumId = "yt:album:MPREb_release").relatedAlbum()!!.source)
     }
 
     @Test fun unknownAlbumReferencesKeepTheOriginalSourceFallback() {
@@ -140,10 +140,6 @@ class SongRelationsTest {
         val entry = metadataEntry(external)
         queue.write(identity, SavedPlaybackQueue(listOf(entry), 0, 1234))
         assertEquals(external.relations, queue.read(identity)!!.entries.single().toSong().relations)
-        val history = JsonPlaybackHistoryStore(disk)
-        history.write(identity, listOf(HistoryEntry(external.id, external.title, external.artist, external.album,
-            external.durationSeconds, external.language, 1, external.relations)))
-        assertEquals(external.relations, history.read(identity).single().toSong().relations)
         val search = SearchHistoryStore(disk)
         search.addEntity(identity, SearchEntity.fromSong(external))
         assertEquals(external.relations, search.load(identity).entities.single().toSong().relations)
@@ -157,10 +153,8 @@ class SongRelationsTest {
         }
         disk.stripRelations()
         assertEquals(SongRelations(), queue.read(identity)!!.entries.single().relations)
-        assertEquals(SongRelations(), history.read(identity).single().relations)
         assertEquals(SongRelations(), search.load(identity).entities.single().relations)
         assertEquals(SongRelations(), discovery.load(identity)!!.songs.single().relations)
         assertNull(queue.read(identity.copy(accountId = "other")))
-        assertTrue(history.read(identity.copy(accountId = "other")).isEmpty())
     }
 }

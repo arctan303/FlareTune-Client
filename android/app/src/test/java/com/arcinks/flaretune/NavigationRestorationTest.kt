@@ -207,7 +207,7 @@ class NavigationRestorationTest {
         changes: SystemMediaFavoriteChanges? = null): RouteFixture {
         val api = RouteApi()
         val connection = ActiveConnection(SessionNetwork(InstanceAddress.parse(origin)), api,
-            AuthSession(Account(account, "listener", "Listener"), "fixture-csrf", false))
+            AuthSession(Account(account, "listener", "Listener"), false))
         val connections = RouteConnections(connection)
         val model = ClientViewModel(connections, RoutePlayback(), StandardTestDispatcher(testScheduler),
             savedStateHandle = handle, systemMediaFavorites = changes)

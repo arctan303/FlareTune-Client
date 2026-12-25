@@ -431,7 +431,7 @@ class PlaybackServiceQueueTest {
                 return com.arcinks.flaretune.model.PlaylistDetail(playlists().single(), emptyList())
             }
         },
-            AuthSession(Account("queue-account", "listener", "Listener"), "fixture-csrf", false)))
+            AuthSession(Account("queue-account", "listener", "Listener"), false)))
         val controller = Robolectric.buildService(PlaybackService::class.java).create()
         val session = PlaybackService::class.java.getDeclaredField("mediaSession").run {
             isAccessible = true

@@ -9,7 +9,6 @@ import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.HistoryIdentity
 import com.arcinks.flaretune.data.LyricRequestLane
 import com.arcinks.flaretune.data.LyricsCoordinator
-import com.arcinks.flaretune.data.PlaybackHistoryRepository
 import com.arcinks.flaretune.data.PlaybackQueueRepository
 import com.arcinks.flaretune.data.TranslationPreferences
 import com.arcinks.flaretune.model.Song
@@ -26,7 +25,6 @@ import kotlinx.coroutines.launch
 
 class PlaybackRuntime(
     private val context: Context,
-    val history: PlaybackHistoryRepository? = null,
     val queueRepository: PlaybackQueueRepository? = null,
     val playEvents: com.arcinks.flaretune.data.PlayEventRepository? = null,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
@@ -89,7 +87,6 @@ class PlaybackRuntime(
         clear()
         connection = next
         val identity = HistoryIdentity(next.network.address.origin, next.auth.account.id)
-        history?.bind(identity)
         queueRepository?.bind(identity)
         playEvents?.bind(identity, next) { connection?.network === next.network && next.network.isActive }
         imageLoader = ImageLoader.Builder(context)
@@ -101,7 +98,6 @@ class PlaybackRuntime(
     }
 
     fun detachLocalData() {
-        history?.detach()
         queueRepository?.detach()
     }
 

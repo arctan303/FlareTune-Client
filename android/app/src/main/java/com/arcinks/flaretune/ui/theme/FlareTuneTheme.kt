@@ -44,6 +44,10 @@ object FlareTokens {
     val SpaceLg = 20.dp
     val SpaceXl = 24.dp
     val Space2Xl = 32.dp
+    val Space3Xl = 40.dp
+    val Space4Xl = 48.dp
+    val Space5Xl = 64.dp
+    val Space6Xl = 80.dp
 
     val RadiusXs = 6.dp
     val RadiusSm = 8.dp
@@ -51,10 +55,11 @@ object FlareTokens {
     val RadiusLg = 16.dp
     val RadiusGlass = 20.dp
     val RadiusDock = 20.dp
-    val DockHeight = 68.dp
-    val WideDockHeight = 78.dp
+    val DockHeight = 72.dp
+    val WideDockHeight = 80.dp
+    // Intentional compact height for single-hand phone density; keep labels >= 12.sp and icons >= 24.dp.
     val CompactNavHeight = 56.dp
-    val CompactMiniPlayerHeight = 68.dp
+    val CompactMiniPlayerHeight = 72.dp
 
     val TouchTargetMin = 48.dp
     val FloatingDockMaxWidth = 392.dp
@@ -141,7 +146,7 @@ private val FlareTypography = Typography(
     titleLarge = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
     titleMedium = TextStyle(fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium),
     bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp),
-    bodyMedium = TextStyle(fontSize = 13.sp, lineHeight = 18.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
     labelLarge = TextStyle(fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Bold),
     labelMedium = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium),
     labelSmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium),
@@ -197,6 +202,10 @@ private val DarkColors = darkColorScheme(
     outlineVariant = Color(0xFF242424),
 )
 
+/**
+ * Root app theme. Content-derived cover colors are scoped strictly to NowPlaying and the wide
+ * mini player; system wallpaper dynamic colors are intentionally not used as the default theme.
+ */
 @Composable
 fun FlareTuneTheme(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,

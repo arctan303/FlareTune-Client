@@ -287,7 +287,7 @@ class SystemMediaFavoritesTest {
     private fun connection(api: AccountApi): ActiveConnection = ActiveConnection(
         SessionNetwork(InstanceAddress.parse("https://music.example"), baseClient = OkHttpClient.Builder()
             .addInterceptor { throw AssertionError("No real HTTP is allowed") }.build()), api,
-        AuthSession(Account("system-account", "listener", "Listener"), "fixture-csrf", false))
+        AuthSession(Account("system-account", "listener", "Listener"), false))
 
     companion object {
         private fun detail(revision: Long, vararg ids: String) = PlaylistDetail(

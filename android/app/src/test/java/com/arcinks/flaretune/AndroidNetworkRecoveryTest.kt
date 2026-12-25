@@ -68,11 +68,8 @@ class AndroidNetworkRecoveryTest {
         accountId: String = "acc-a",
         username: String = "listener",
         displayName: String = "Listener A",
-        offlineDeviceToken: String? = null,
-    ): String {
-        val tokenField = offlineDeviceToken?.let { ""","offlineDeviceToken":"$it"""" }.orEmpty()
-        return """{"ok":true,"data":{"authenticated":true,"mustChangePassword":false,"csrfToken":"csrf-1","user":{"accountId":"$accountId","username":"$username","displayName":"$displayName"}$tokenField}}"""
-    }
+    ): String =
+        """{"ok":true,"data":{"authenticated":true,"mustChangePassword":false,"user":{"accountId":"$accountId","username":"$username","displayName":"$displayName"}}}"""
 
     private class MemoryHistoryStorage : HistoryStorage {
         private val map = linkedMapOf<String, String>()
@@ -183,7 +180,7 @@ class AndroidNetworkRecoveryTest {
             }
             override fun deletePlaylist(id: String, expectedRevision: Long): PlaylistDeleteResult {
                 deleted = true
-                return PlaylistDeleteResult("applied", id, PlaylistShelf(1L, 1L, emptyList()))
+                return PlaylistDeleteResult("applied", id)
             }
         }
         val verifyAttempts = AtomicInteger(0)
@@ -191,7 +188,7 @@ class AndroidNetworkRecoveryTest {
         val activeConn = ActiveConnection(
             SessionNetwork(InstanceAddress.parse(origin)),
             api,
-            AuthSession(Account("acc-a", "listener", "Listener A"), "csrf-1", false),
+            AuthSession(Account("acc-a", "listener", "Listener A"), false),
         )
         val connections = object : Connections {
             override var current: ActiveConnection? = null
@@ -285,7 +282,7 @@ class AndroidNetworkRecoveryTest {
         val activeConn = ActiveConnection(
             SessionNetwork(InstanceAddress.parse(origin)),
             api,
-            AuthSession(Account("acc-a", "listener", "Listener A"), "csrf-1", false),
+            AuthSession(Account("acc-a", "listener", "Listener A"), false),
         )
         val gate = CompletableDeferred<Unit>()
         val verifyCalls = AtomicInteger(0)
@@ -423,7 +420,7 @@ class AndroidNetworkRecoveryTest {
         val connA = ActiveConnection(
             SessionNetwork(InstanceAddress.parse(originA)),
             apiA,
-            AuthSession(Account("same-id", "alex", "Alex A"), "csrf-a", false),
+            AuthSession(Account("same-id", "alex", "Alex A"), false),
         )
         var selectedKey = keyA
         val connections = object : Connections {
@@ -528,86 +525,37 @@ class AndroidNetworkRecoveryTest {
         assertFalse(saved.needsReauth)
         assertEquals(AccountRestriction.NONE, saved.restriction)
         assertNotNull(saved.cookie)
+
+        // Plain non-HTML 401 (empty or text/plain) -> treated as real SESSION_EXPIRED, not NETWORK
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(401)
+                .setHeader("Content-Type", "text/plain")
+                .setBody("Unauthorized"),
+        )
+        val realErr = assertThrows(ApiFailure::class.java) { conn.api.favorites() }
+        assertEquals(Failure.SESSION_EXPIRED, realErr.failure)
+        assertEquals(401, realErr.httpStatus)
+        assertNull(manager.current)
+        assertTrue(store.readAccounts().accounts.single().needsReauth)
     }
 
     @Test
-    fun net03_offlineDeviceProofIssuedAndDisabledDeletedStatesPersistAcrossRestarts() = runBlocking {
-        val store = MemorySessions()
-        val revokedIdentities = mutableListOf<HistoryIdentity>()
-        val manager = ConnectionManager(store, base, onAccountRevoked = { revokedIdentities += it })
-        val origin = InstanceAddress.parse(server.url("/").toString()).origin
-
-        // 1. Login
-        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
-        server.enqueue(
-            jsonResponse(sessionJson("acc-a", "listener", "Listener A")).setHeader(
-                "Set-Cookie",
-                "$SESSION_COOKIE_NAME=$tokenA; Path=/; HttpOnly; Secure; Max-Age=3600; SameSite=Strict",
-            ),
-        )
-        val conn = manager.login(origin, "listener", "password")
-        repeat(2) { server.takeRequest(5, TimeUnit.SECONDS) }
-
-        // 2. First-time proof issuance via ensureOfflineDeviceProof sends X-FlareTune-Expected-Account & X-FlareTune-Offline-Device: 1
-        server.enqueue(jsonResponse(sessionJson("acc-a", "listener", "Listener A", offlineDeviceToken = proofHexA)))
-        manager.ensureOfflineDeviceProof(conn)
-        val proofReq = server.takeRequest(5, TimeUnit.SECONDS)!!
-        assertEquals("/api/auth/session", proofReq.path)
-        assertEquals("acc-a", proofReq.getHeader("X-FlareTune-Expected-Account"))
-        assertEquals("1", proofReq.getHeader("X-FlareTune-Offline-Device"))
-        assertEquals(proofHexA, store.readAccounts().accounts.single().offlineDeviceToken)
-
-        // 3. Server reports account disabled on next restore
-        val managerAfterRestart = ConnectionManager(store, base, onAccountRevoked = { revokedIdentities += it })
-        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
-        server.enqueue(
-            jsonResponse("""{"ok":true,"data":{"authenticated":false,"offlineAccountState":{"accountId":"acc-a","state":"disabled"}}}"""),
-        )
-        assertNull(managerAfterRestart.restore())
-        server.takeRequest(5, TimeUnit.SECONDS)
-        val observeReq = server.takeRequest(5, TimeUnit.SECONDS)!!
-        assertEquals(proofHexA, observeReq.getHeader("X-FlareTune-Offline-Device"))
-
-        val disabledSaved = store.readAccounts().accounts.single()
-        assertEquals(AccountRestriction.DISABLED, disabledSaved.restriction)
-        assertTrue(disabledSaved.needsReauth)
-        assertNull(disabledSaved.cookie)
-        assertFalse(disabledSaved.canEnterLocally)
-        assertEquals(1, revokedIdentities.size)
-
-        // 4. Offline cold start on disabled account NEVER re-opens locally
-        val summary = managerAfterRestart.savedAccounts.single()
-        assertTrue(summary.isDisabled)
-        assertFalse(summary.hasLocalSession)
-        assertNull(managerAfterRestart.restore()) // No network request made
-
-        // 5. After admin re-enables, user re-authenticates -> restriction cleared
-        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
-        server.enqueue(
-            jsonResponse(sessionJson("acc-a", "listener", "Listener A")).setHeader(
-                "Set-Cookie",
-                "$SESSION_COOKIE_NAME=$tokenB; Path=/; HttpOnly; Secure; Max-Age=3600; SameSite=Strict",
-            ),
-        )
-        managerAfterRestart.login(origin, "listener", "password")
-        assertEquals(AccountRestriction.NONE, store.readAccounts().accounts.single().restriction)
-        assertFalse(store.readAccounts().accounts.single().needsReauth)
-
-        // 6. Server reports account deleted on next restore
-        val managerForDelete = ConnectionManager(store, base, onAccountRevoked = { revokedIdentities += it })
-        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
-        server.enqueue(
-            jsonResponse("""{"ok":true,"data":{"authenticated":false,"offlineAccountState":{"accountId":"acc-a","state":"deleted"}}}"""),
-        )
-        assertNull(managerForDelete.restore())
-        val deletedSaved = store.readAccounts().accounts.single()
-        assertEquals(AccountRestriction.DELETED, deletedSaved.restriction)
-        assertFalse(deletedSaved.canEnterLocally)
-        assertTrue(managerForDelete.savedAccounts.single().isDeleted)
+    fun wave4_sessionCookieAcceptsVariableLengthsAndRejectsInvalidChars() {
+        val address = InstanceAddress.parse("https://music.example")
+        val shortJar = SessionCookieJar(address, "$SESSION_COOKIE_NAME=short_tok_123; Path=/; HttpOnly; Secure; Max-Age=3600")
+        assertNotNull(shortJar.serialized())
+        val longToken = "x".repeat(96)
+        val longJar = SessionCookieJar(address, "$SESSION_COOKIE_NAME=$longToken; Path=/; HttpOnly; Secure; Max-Age=3600")
+        assertNotNull(longJar.serialized())
+        val quotedJar = SessionCookieJar(address, "$SESSION_COOKIE_NAME=bad\"value; Path=/; HttpOnly; Secure; Max-Age=3600")
+        assertNull(quotedJar.serialized())
+        val emptyJar = SessionCookieJar(address, "$SESSION_COOKIE_NAME=; Path=/; HttpOnly; Secure; Max-Age=3600")
+        assertNull(emptyJar.serialized())
     }
 
     @Test
-    fun net03_unknownOrMissingProofNeverGuessesDeleted() = runBlocking {
+    fun net03_unauthenticatedSessionMarksReauthWithoutSendingOfflineProofHeader() = runBlocking {
         val store = MemorySessions()
         val manager = ConnectionManager(store, base)
         val origin = InstanceAddress.parse(server.url("/").toString()).origin
@@ -619,15 +567,21 @@ class AndroidNetworkRecoveryTest {
             ),
         )
         manager.login(origin, "listener", "password")
+        repeat(2) { server.takeRequest(5, TimeUnit.SECONDS) }
 
-        // Restore without proof when server returns plain authenticated:false (no offlineAccountState)
         val second = ConnectionManager(store, base)
         server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
         server.enqueue(jsonResponse("""{"ok":true,"data":{"authenticated":false}}"""))
         assertNull(second.restore())
+        server.takeRequest(5, TimeUnit.SECONDS)
+        val observeReq = server.takeRequest(5, TimeUnit.SECONDS)!!
+        assertEquals("/api/auth/session", observeReq.path)
+        assertEquals("acc-a", observeReq.getHeader("X-FlareTune-Expected-Account"))
+        assertNull(observeReq.getHeader("X-FlareTune-Offline-Device"))
 
         val saved = store.readAccounts().accounts.single()
         assertTrue(saved.needsReauth)
+        assertNull(saved.cookie)
         assertEquals(AccountRestriction.NONE, saved.restriction)
         assertFalse(saved.isDeleted)
         assertFalse(saved.isDisabled)
@@ -702,60 +656,6 @@ class AndroidNetworkRecoveryTest {
             model.viewModelScope.cancel()
             Dispatchers.resetMain()
         }
-    }
-
-    @Test
-    fun net03_lateProbeRestrictedAccountDoesNotOverwriteNewerLoginOrWipeCache() = runBlocking {
-        val store = MemorySessions()
-        val revoked = mutableListOf<HistoryIdentity>()
-        val origin = InstanceAddress.parse(server.url("/").toString()).origin
-        val keyA = SavedAccount.key(origin, "acc-a")
-        store.writeAccounts(
-            SavedAccountsSnapshot(
-                accounts = listOf(
-                    SavedAccount(
-                        accountKey = keyA,
-                        origin = origin,
-                        accountId = "acc-a",
-                        username = "listener",
-                        displayName = "Listener A",
-                        cookie = null,
-                        needsReauth = true,
-                        offlineDeviceToken = proofHexA,
-                    ),
-                ),
-                activeAccountKey = keyA,
-            ),
-        )
-        val manager = ConnectionManager(store, base, onAccountRevoked = { revoked += it })
-        // Enqueue a delayed disabled response for probeRestrictedAccount
-        server.enqueue(
-            jsonResponse("""{"ok":true,"data":{"authenticated":false,"offlineAccountState":{"accountId":"acc-a","state":"disabled"}}}""")
-                .setBodyDelay(350, TimeUnit.MILLISECONDS),
-        )
-        val pendingProbe = async(Dispatchers.IO) { manager.probeRestrictedAccount(keyA) }
-        val probeReq = server.takeRequest(5, TimeUnit.SECONDS)!!
-        assertEquals("/api/auth/session", probeReq.path)
-
-        // While the probe is in flight, admin re-enables and user completes fresh login
-        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready"}}"""))
-        server.enqueue(
-            jsonResponse(sessionJson("acc-a", "listener", "Listener A")).setHeader(
-                "Set-Cookie",
-                "$SESSION_COOKIE_NAME=$tokenB; Path=/; HttpOnly; Secure; Max-Age=3600; SameSite=Strict",
-            ),
-        )
-        val fresh = manager.login(origin, "listener", "password")
-        pendingProbe.await()
-
-        // The late disabled probe must NOT revoke the fresh login or call onAccountRevoked!
-        assertSame(fresh, manager.current)
-        assertTrue(fresh.network.isActive)
-        val saved = store.readAccounts().accounts.single()
-        assertFalse(saved.needsReauth)
-        assertEquals(AccountRestriction.NONE, saved.restriction)
-        assertNotNull(saved.cookie)
-        assertTrue(revoked.isEmpty())
     }
 
     @Test

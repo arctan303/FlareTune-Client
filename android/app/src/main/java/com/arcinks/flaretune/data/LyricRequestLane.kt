@@ -12,10 +12,6 @@ import kotlinx.coroutines.withContext
 
 internal class LyricLaneBusy : Exception()
 
-internal fun LyricDocument.needsFailureGrace(attempts: Int, limit: Int = 4): Boolean =
-    !instrumental && translationSupported && !resultRef.isNullOrBlank() &&
-        translationState == LyricTranslationStatus.FAILED && attempts < limit
-
 /** A fresh lyrics GET can start work. Route both app callers through the same pending result. */
 class LyricRequestLane internal constructor(
     private val restorePending: (ActiveConnection) -> Pair<String, String?>? = { null },
@@ -24,7 +20,7 @@ class LyricRequestLane internal constructor(
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
     internal val lyricsCache: LyricsCache? = null,
 ) {
-    private data class Pending(val song: String, val reference: String?, val grace: Int = 0)
+    private data class Pending(val song: String, val reference: String?)
     private data class Result(val document: LyricDocument, val at: Long)
 
     private val lock = Mutex()
@@ -143,10 +139,8 @@ class LyricRequestLane internal constructor(
         recent.remove(song)
         recent[song] = Result(document, now())
         if (recent.size > 24) recent.remove(recent.keys.first())
-        val grace = pending?.takeIf { it.song == song }?.grace ?: 0
         val next = when {
             document.translationState == LyricTranslationStatus.PENDING -> Pending(song, document.resultRef ?: reference)
-            !translate && document.needsFailureGrace(grace) -> Pending(song, document.resultRef, grace + 1)
             else -> null
         }
         savePending(connection, next)

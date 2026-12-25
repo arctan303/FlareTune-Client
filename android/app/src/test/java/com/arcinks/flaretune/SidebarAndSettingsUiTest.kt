@@ -34,7 +34,6 @@ import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.PlayStats
 import com.arcinks.flaretune.model.RankedSong
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.model.SiteSettingsStatus
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.performScrollToNode
@@ -120,15 +119,7 @@ class SidebarAndSettingsUiTest {
         var refreshCalls = 0
         var updatedNickname: String? = null
         var clearedAvatarCalls = 0
-        var siteAdmin = false
         var changedPassword: Pair<String, String>? = null
-
-        override suspend fun canManageSiteSettings() = siteAdmin
-
-        override suspend fun loadSiteSettings() = SiteSettingsStatus(
-            name = "Listening Room", youtubeEnabled = true, youtubeConnected = true,
-            youtubeNeedsReconnect = false, onlineLyricsEnabled = true, automaticTranslationEnabled = false,
-        )
 
         override fun switchAccount(accountKey: String) {
             switchedTo = accountKey
@@ -497,8 +488,15 @@ class SidebarAndSettingsUiTest {
             savedAccounts = accounts,
         )
         rule.waitForIdle()
-        rule.onNodeWithTag("connect_saved_acc-alt").performScrollTo().performClick()
+        assertTrue(rule.onAllNodesWithTag("connect_saved_acc-alt").fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithTag("connect_settings").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_category_profile_accounts").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_account_acc-alt").performScrollTo().performClick()
+        rule.waitForIdle()
         assertEquals("acc-alt", actions.switchedTo)
+        assertTrue(rule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -766,11 +764,12 @@ class SidebarAndSettingsUiTest {
 
     @Test
     fun connectedSettingsAreScopedToTheCurrentAccountAndPasswordIsExplicit() {
-        val actions = FakeSidebarActions().apply { siteAdmin = true }
+        val actions = FakeSidebarActions()
         var state by mutableStateOf(ClientUiState(
             screen = ClientScreen.LIBRARY,
             instanceUrl = "https://music.example.com",
             username = "alice",
+            isAdmin = true,
             navigationIdentity = "first",
         ))
         rule.setContent {
@@ -778,19 +777,19 @@ class SidebarAndSettingsUiTest {
                 SettingsScreen(state, actions, 0.dp, 0.dp, onBack = {}, onOpenSleepTimer = {})
             }
         }
-        rule.onNodeWithTag("settings_category_site").performScrollTo().performClick()
-        rule.onNodeWithText("Listening Room").assertIsDisplayed()
-        rule.onNodeWithTag("settings_open_sources_web").assertIsDisplayed().performClick()
+        rule.onNodeWithTag("settings_category_site").assertDoesNotExist()
+        rule.onNodeWithTag("settings_category_about").performScrollTo().performClick()
+        rule.onNodeWithTag("settings_open_admin_web").assertIsDisplayed().performClick()
         rule.runOnIdle {
-            assertEquals("https://music.example.com/settings/admin/catalog", shadowOf(rule.activity).nextStartedActivity?.dataString)
+            assertEquals("https://music.example.com/settings/admin/system", shadowOf(rule.activity).nextStartedActivity?.dataString)
         }
 
         rule.runOnIdle {
-            actions.siteAdmin = false
-            state = state.copy(navigationIdentity = "second", username = "bob")
+            state = state.copy(navigationIdentity = "second", username = "bob", isAdmin = false)
         }
         rule.onNodeWithTag("settings_category_site").assertDoesNotExist()
-        rule.onNodeWithText("Listening Room").assertDoesNotExist()
+        rule.onNodeWithTag("settings_category_about").performScrollTo().performClick()
+        rule.onNodeWithTag("settings_open_admin_web").assertDoesNotExist()
         rule.onNodeWithTag("settings_category_connections").assertDoesNotExist()
 
         rule.runOnIdle { state = state.copy(navigationIdentity = "third") }
@@ -856,7 +855,6 @@ class SidebarAndSettingsUiTest {
         assertTrue("Expected trigger height >= 48.dp, was ${btTriggerBounds.height}", btTriggerBounds.height >= 48.dp)
         val res = rule.activity.resources
         rule.onNodeWithText(res.getString(R.string.ft_settings_bluetooth_lyrics_title)).assertIsDisplayed()
-        rule.onNodeWithText(res.getString(R.string.ft_settings_bluetooth_lyrics_desc)).assertIsDisplayed()
 
         rule.onNodeWithTag("settings_bluetooth_lyrics_trigger").performClick()
         rule.waitForIdle()

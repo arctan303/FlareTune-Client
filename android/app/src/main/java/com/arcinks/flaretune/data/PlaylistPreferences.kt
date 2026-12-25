@@ -1,6 +1,7 @@
 package com.arcinks.flaretune.data
 
-import com.arcinks.flaretune.model.PlaylistShelf
+import com.arcinks.flaretune.model.LibraryItemKind
+import com.arcinks.flaretune.model.PersonalLibrary
 import com.arcinks.flaretune.model.PlaylistSong
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.ui.PlaylistSongSortMode
@@ -41,14 +42,17 @@ class JsonPlaylistPreferencesStore(private val storage: HistoryStorage) : Playli
 internal fun sortPlaylists(
     playlists: List<PlaylistSummary>,
     mode: PlaylistSortMode,
-    shelf: PlaylistShelf?,
+    library: PersonalLibrary?,
 ): List<PlaylistSummary> {
     if (playlists.size <= 1) return playlists
-    val shelfPositions = shelf?.items?.mapIndexed { index, item -> item.id to index }?.toMap().orEmpty()
+    val orderPositions = library?.items
+        ?.filter { it.ref.kind == LibraryItemKind.PLAYLIST }
+        ?.mapIndexed { index, item -> item.ref.id to index }
+        ?.toMap().orEmpty()
     val collator = Collator.getInstance(Locale.getDefault()).apply { strength = Collator.SECONDARY }
     return when (mode) {
         PlaylistSortMode.CUSTOM ->
-            playlists.sortedBy { shelfPositions[it.id] ?: Int.MAX_VALUE }
+            playlists.sortedBy { orderPositions[it.id] ?: Int.MAX_VALUE }
         PlaylistSortMode.RECENTLY_UPDATED ->
             playlists.sortedWith { a, b ->
                 val updated = b.updatedAt.compareTo(a.updatedAt)
@@ -57,8 +61,8 @@ internal fun sortPlaylists(
                     val created = b.createdAt.compareTo(a.createdAt)
                     if (created != 0) created
                     else {
-                        val shelfCmp = (shelfPositions[a.id] ?: Int.MAX_VALUE).compareTo(shelfPositions[b.id] ?: Int.MAX_VALUE)
-                        if (shelfCmp != 0) shelfCmp else collator.compare(a.name, b.name)
+                        val orderCmp = (orderPositions[a.id] ?: Int.MAX_VALUE).compareTo(orderPositions[b.id] ?: Int.MAX_VALUE)
+                        if (orderCmp != 0) orderCmp else collator.compare(a.name, b.name)
                     }
                 }
             }

@@ -24,7 +24,7 @@ class SessionCookieJar(private val address: InstanceAddress, saved: String? = nu
     private var cookie: Cookie? = savedCredential?.takeIf(::valid)
     private fun wellFormed(value: Cookie) = value.name == SESSION_COOKIE_NAME && value.secure && value.httpOnly &&
         value.hostOnly && value.domain == address.url.host && value.path == "/" &&
-        value.value.matches(Regex("[A-Za-z0-9_-]{43}"))
+        value.value.isNotEmpty() && value.value.all { it.code in 0x21..0x7E && it !in "\" ,;\\" }
     private fun valid(value: Cookie) = wellFormed(value) && value.expiresAt > System.currentTimeMillis()
 
     @Synchronized fun savedCredentialExpired(): Boolean =
@@ -115,18 +115,23 @@ class SessionNetwork(
                 response.request.url.encodedPath == "/api/auth/change-password" &&
                 responseErrorCode(response) == "CURRENT_PASSWORD_INCORRECT"
             val untrustedApiChallenge = sameOrigin && response.code == 401 &&
-                request.tag(JsonApiRequest::class.java) != null && !hasJsonObjectBody(response)
+                request.tag(JsonApiRequest::class.java) != null && isHtmlChallengeResponse(response)
             val invalidSession = sameOrigin && !rejectedPassword && !untrustedApiChallenge &&
                 response.request.url.encodedPath !in setOf("/api/auth/login", "/api/auth/google/exchange", "/api/auth/google/status") &&
                 (response.code == 401 || identityChanged)
             if (invalidSession) {
-                // Finish a verified API mismatch before cancellation can replace it with a transport error.
-                val apiMismatch = mismatchCode?.takeIf { request.tag(JsonApiRequest::class.java) != null }
-                    ?.let { ApiFailure(Failure.SESSION_EXPIRED, response.code, it) }
-                if (apiMismatch != null) response.close()
+                // Finish a verified API mismatch or 401 before cancellation can replace it with a transport error.
+                val isJsonApi = request.tag(JsonApiRequest::class.java) != null
+                val apiFailure = when {
+                    !isJsonApi -> null
+                    mismatchCode != null -> ApiFailure(Failure.SESSION_EXPIRED, response.code, mismatchCode)
+                    response.code == 401 -> ApiFailure(Failure.SESSION_EXPIRED, response.code, responseErrorCode(response))
+                    else -> null
+                }
+                if (apiFailure != null) response.close()
                 if (identityChanged) retire()
                 onInvalidated(this)
-                if (apiMismatch != null) throw apiMismatch
+                if (apiFailure != null) throw apiFailure
             }
             // The media recovery path trusts this marker only when our transport classifies the
             // final response. Redirect targets and intermediary headers cannot grant it.
@@ -147,7 +152,13 @@ class SessionNetwork(
     val apiClient: OkHttpClient = common.newBuilder().followRedirects(false).followSslRedirects(false).build()
     val mediaClient: OkHttpClient = common.newBuilder().apply {
         interceptors().add(0, okhttp3.Interceptor { chain ->
-            chain.proceed(chain.request().newBuilder().tag(PlaybackRequest::class.java, PlaybackRequest).build())
+            val request = chain.request()
+            val builder = request.newBuilder().tag(PlaybackRequest::class.java, PlaybackRequest)
+            // Wikimedia and other external image CDNs reject requests without a compliant User-Agent (403).
+            if (!address.sameOrigin(request.url) && request.header("User-Agent") == null) {
+                builder.header("User-Agent", EXTERNAL_MEDIA_USER_AGENT)
+            }
+            chain.proceed(builder.build())
         })
     }.followRedirects(true).followSslRedirects(false).build()
     fun retire() {
@@ -164,6 +175,7 @@ class SessionNetwork(
     }
 
     companion object {
+        private const val EXTERNAL_MEDIA_USER_AGENT = "FlareTune/1.1 (+https://github.com/arctan303/FlareTune)"
         private val quotaDeadlines = ConcurrentHashMap<String, Long>()
         private val rateLimitDeadlines = ConcurrentHashMap<String, Long>()
 
@@ -177,9 +189,14 @@ class SessionNetwork(
 private object PlaybackRequest
 internal object JsonApiRequest
 
-private fun hasJsonObjectBody(response: okhttp3.Response): Boolean = try {
-    val raw = response.peekBody(4096).string().trim()
-    raw.startsWith("{") && run { JSONObject(raw); true }
+internal fun isHtmlChallengeBody(contentType: String?, rawBody: String): Boolean {
+    if (contentType?.contains("text/html", ignoreCase = true) == true) return true
+    val trimmed = rawBody.trimStart()
+    return trimmed.startsWith("<")
+}
+
+private fun isHtmlChallengeResponse(response: okhttp3.Response): Boolean = try {
+    isHtmlChallengeBody(response.header("Content-Type"), response.peekBody(4096).string())
 } catch (_: Exception) {
     false
 }

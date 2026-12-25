@@ -237,10 +237,22 @@ class SplashAndLoginUiTest {
             }
         }
 
-        // Step 1: Enter instance address and check
+        // Step 1: Enter instance address and check (saved accounts moved under Settings)
         rule.onNodeWithTag("login_avatar_badge").performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("connect_url").performScrollTo().performTextInput("https://music.example.com")
-        rule.onNodeWithTag("connect_saved_accounts").performScrollTo().assertIsDisplayed()
+        assertTrue(rule.onAllNodesWithTag("connect_saved_accounts").fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithTag("connect_settings").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_screen").assertIsDisplayed()
+        rule.onNodeWithTag("settings_category_profile_accounts").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_account_acc1").assertIsDisplayed()
+        assertTrue(rule.onAllNodesWithTag("settings_profile_avatar").fetchSemanticsNodes().isEmpty())
+        assertTrue(rule.onAllNodesWithTag("sign_out").fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithTag("settings_back").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_back").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("connect_check").performScrollTo().assertIsEnabled().performClick()
         org.junit.Assert.assertEquals("https://music.example.com", checkedOrigin)
 

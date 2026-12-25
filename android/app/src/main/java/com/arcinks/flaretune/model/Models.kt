@@ -3,8 +3,6 @@ package com.arcinks.flaretune.model
 data class TrackCapabilities(
     val stream: Boolean = true,
     val seek: Boolean = true,
-    val cacheable: Boolean = true,
-    val offline: Boolean = true,
 )
 
 enum class AvailabilityStatus(val wire: String) {
@@ -126,12 +124,16 @@ data class CatalogTrackDetail(
     val albumId: String? = null,
 ) {
     val isLocal: Boolean get() = id.startsWith("trk_loc_")
+    val canEditRelations: Boolean get() = isLocal || cataloged
 }
+
+data class CatalogArtistCredit(val id: String? = null, val keepIndex: Int? = null)
 
 data class CatalogTrackPatch(
     val title: String? = null,
     val artist: String? = null,
     val artistIds: List<String>? = null,
+    val artistCredits: List<CatalogArtistCredit>? = null,
     val album: String? = null,
     val albumId: String? = null,
     val updateAlbumId: Boolean = false,
@@ -147,8 +149,9 @@ data class CatalogEntityCandidate(
     val name: String,
     val subtitle: String? = null,
     val source: String = "local",
+    val keepIndex: Int? = null,
 )
-data class AuthSession(val account: Account, val csrfToken: String, val mustChangePassword: Boolean)
+data class AuthSession(val account: Account, val mustChangePassword: Boolean)
 enum class ClientNotice {
     INVALID_URL, NOT_READY, NETWORK, INVALID_LOGIN, SESSION_EXPIRED, ACCOUNT_DISABLED, ACCOUNT_DELETED,
     PASSWORD_CHANGED, CURRENT_PASSWORD_INCORRECT,

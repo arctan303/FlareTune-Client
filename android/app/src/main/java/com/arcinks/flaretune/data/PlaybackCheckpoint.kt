@@ -51,10 +51,7 @@ data class CheckpointResumePlan(
     val targetTrackReplaced: Boolean,
 )
 
-internal fun normalizeCheckpointTrackId(id: String): String {
-    val trimmed = id.trim()
-    return migratedYouTubeSongId(trimmed) ?: trimmed
-}
+internal fun normalizeCheckpointTrackId(id: String): String = id.trim()
 
 internal fun validCheckpointTrackId(id: String): String? =
     normalizeCheckpointTrackId(id).takeIf(CHECKPOINT_TRACK_ID_REGEX::matches)

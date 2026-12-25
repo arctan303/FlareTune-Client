@@ -800,9 +800,7 @@ private fun ClientAppContent(
                         },
                 ) {
                     val timelineSavedText = stringResource(R.string.ft_timeline_saved)
-                    val timelineOfflineErrorText = stringResource(R.string.ft_timeline_saved_offline_error)
                     val workbenchSavedText = stringResource(R.string.ft_lyric_management_replaced)
-                    val workbenchOfflineErrorText = stringResource(R.string.ft_lyric_management_offline_error)
                     val lyricTimelineActive = lyricTimelineSong != null &&
                         lyricTimelineSong?.id == activeSong.id &&
                         lyricTimelineSong?.recordingVersion == activeSong.recordingVersion
@@ -843,15 +841,15 @@ private fun ClientAppContent(
                         sheetVisible = playerOverlayVisible,
                         lyricTimelineActive = lyricTimelineActive,
                         onDismissLyricTimeline = { lyricTimelineSong = null },
-                        onSavedLyricTimeline = { result ->
+                        onSavedLyricTimeline = {
                             lyricTimelineSong = null
-                            showFeedback(if (result.offlineCopyUpdated) timelineSavedText else timelineOfflineErrorText)
+                            showFeedback(timelineSavedText)
                         },
                         lyricWorkbenchActive = lyricWorkbenchActive,
                         onDismissLyricWorkbench = { lyricWorkbenchSong = null },
-                        onSavedLyricWorkbench = { offlineCopyUpdated ->
+                        onSavedLyricWorkbench = {
                             lyricWorkbenchSong = null
-                            showFeedback(if (offlineCopyUpdated) workbenchSavedText else workbenchOfflineErrorText)
+                            showFeedback(workbenchSavedText)
                         },
                     )
                 }

@@ -214,7 +214,6 @@ class PlaybackService : MediaSessionService() {
             onQualified = { song ->
                 if (isCurrent() && player.currentMediaItem?.mediaId == song.id) {
                     val request = player.currentMediaItem?.listeningRequest()
-                    runtime.history?.record(song)
                     runtime.playEvents?.record(song, attribution.qualified(request), request?.origin)
                 }
             },
