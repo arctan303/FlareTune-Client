@@ -488,8 +488,15 @@ class SidebarAndSettingsUiTest {
             savedAccounts = accounts,
         )
         rule.waitForIdle()
-        rule.onNodeWithTag("connect_saved_acc-alt").performScrollTo().performClick()
+        assertTrue(rule.onAllNodesWithTag("connect_saved_acc-alt").fetchSemanticsNodes().isEmpty())
+        rule.onNodeWithTag("connect_settings").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_category_profile_accounts").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_account_acc-alt").performScrollTo().performClick()
+        rule.waitForIdle()
         assertEquals("acc-alt", actions.switchedTo)
+        assertTrue(rule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -848,7 +855,6 @@ class SidebarAndSettingsUiTest {
         assertTrue("Expected trigger height >= 48.dp, was ${btTriggerBounds.height}", btTriggerBounds.height >= 48.dp)
         val res = rule.activity.resources
         rule.onNodeWithText(res.getString(R.string.ft_settings_bluetooth_lyrics_title)).assertIsDisplayed()
-        rule.onNodeWithText(res.getString(R.string.ft_settings_bluetooth_lyrics_desc)).assertIsDisplayed()
 
         rule.onNodeWithTag("settings_bluetooth_lyrics_trigger").performClick()
         rule.waitForIdle()

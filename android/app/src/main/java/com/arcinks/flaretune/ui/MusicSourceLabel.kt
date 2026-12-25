@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -134,7 +135,7 @@ internal fun SourceFilterMenuButton(
     onHero: Boolean = false,
     compact: Boolean = false,
     idleSurfaceColor: Color = Color.Transparent,
-    idleIconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    idleIconTint: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     val uniqueIds = remember(sourceIds) { sourceIds.map(String::trim).filter(String::isNotEmpty).distinct() }
     if (uniqueIds.size < 2) return
@@ -145,44 +146,50 @@ internal fun SourceFilterMenuButton(
     }
     val hasWarnings = warningsBySource.isNotEmpty()
     val triggerSize = if (compact) 40.dp else FlareTokens.TouchTargetMin
-    val iconSize = if (compact) 18.dp else 22.dp
+    val iconSize = if (compact) 18.dp else 24.dp
 
-    Box(modifier) {
+    Box(modifier, contentAlignment = Alignment.Center) {
         if (active) {
             val containerColor = if (onHero) Color.White.copy(alpha = 0.28f) else MaterialTheme.colorScheme.primaryContainer
             val contentColor = if (onHero) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
-            Surface(
-                color = containerColor,
-                shape = CircleShape,
-                modifier = Modifier.height(if (compact) 32.dp else 36.dp)
+            Box(
+                Modifier.height(triggerSize)
+                    .widthIn(min = triggerSize)
                     .clip(CircleShape)
                     .clickable { menuOpen = true }
                     .testTag(testTag)
                     .semantics { selected = true },
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Row(
-                        Modifier.padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            shortMusicSourceLabel(selectedSource),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = contentColor,
-                            maxLines = 1,
-                        )
+                Surface(
+                    color = containerColor,
+                    shape = CircleShape,
+                    modifier = Modifier.height(if (compact) 32.dp else 36.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                shortMusicSourceLabel(selectedSource),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = contentColor,
+                                maxLines = 1,
+                            )
+                        }
                     }
-                    if (hasWarnings) {
-                        Box(
-                            Modifier.size(6.dp)
-                                .align(Alignment.TopEnd)
-                                .padding(0.dp)
-                                .clip(CircleShape)
-                                .background(SourceWarningAmber),
-                        )
-                    }
+                }
+                if (hasWarnings) {
+                    Box(
+                        Modifier.align(Alignment.TopEnd)
+                            .padding(top = if (compact) 4.dp else 6.dp, end = if (compact) 4.dp else 6.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(SourceWarningAmber),
+                    )
                 }
             }
         } else {

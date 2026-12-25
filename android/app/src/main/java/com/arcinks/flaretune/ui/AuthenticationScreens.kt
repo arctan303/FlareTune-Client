@@ -82,12 +82,16 @@ internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
     var showPassword by remember(state.instanceUrl, state.username, state.addingAccount, state.connectStep) {
         mutableStateOf(false)
     }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
-    BackHandler(enabled = state.connectStep == ConnectStep.CREDENTIALS && !state.busy) {
+    BackHandler(enabled = settingsOpen && !state.appUpdate.dialogVisible) {
+        settingsOpen = false
+    }
+    BackHandler(enabled = !settingsOpen && state.connectStep == ConnectStep.CREDENTIALS && !state.busy) {
         actions.editInstanceAddress()
     }
-    BackHandler(enabled = state.connectStep == ConnectStep.INSTANCE && state.addingAccount && !state.busy) {
+    BackHandler(enabled = !settingsOpen && state.connectStep == ConnectStep.INSTANCE && state.addingAccount && !state.busy) {
         actions.cancelAddAccount()
     }
     val activeOrigin = state.instanceUrl.ifBlank { url.trim() }
@@ -140,132 +144,166 @@ internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
     }
 
     val density = LocalDensity.current
-    BoxWithConstraints(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center,
-    ) {
-        val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
-        val isTabletWide = maxWidth >= 720.dp && (maxHeight + imeBottomDp) >= 440.dp
-        if (isTabletWide) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding()
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 36.dp, vertical = 28.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    modifier = Modifier.widthIn(max = 1000.dp).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(48.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    ConnectionBrandHeroPane(
-                        username = if (state.connectStep == ConnectStep.CREDENTIALS) username else "",
-                        titleRes = titleRes,
-                        subtitleRes = subtitleRes,
-                        addingAccount = state.addingAccount,
-                        busy = state.busy,
-                        onCancelAddAccount = actions::cancelAddAccount,
-                        modifier = Modifier.weight(1f),
-                    )
-                    ConnectionFormCard(
-                        url = url,
-                        onUrlChange = { url = it },
-                        username = username,
-                        onUsernameChange = { username = it },
-                        password = password,
-                        onPasswordChange = { password = it },
-                        showPassword = showPassword,
-                        onTogglePassword = { showPassword = !showPassword },
-                        state = state,
-                        canCheckInstance = canCheckInstance,
-                        onCheckInstance = checkInstance,
-                        canSubmitLogin = canSubmitLogin,
-                        onSubmitLogin = submitLogin,
-                        actions = actions,
-                        onRemoveRestricted = { pendingRemoveRestricted = it },
-                        contentPadding = 24.dp,
-                        modifier = Modifier.widthIn(min = 360.dp, max = 440.dp).weight(1f, fill = false),
-                    )
-                }
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding()
-                    .imePadding(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
+    Box(Modifier.fillMaxSize()) {
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp() }
+            val isTabletWide = maxWidth >= 720.dp && (maxHeight + imeBottomDp) >= 440.dp
+            if (isTabletWide) {
+                Box(
                     modifier = Modifier
-                        .widthIn(max = 460.dp)
-                        .fillMaxWidth()
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .imePadding()
                         .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 20.dp),
+                        .padding(horizontal = 36.dp, vertical = 28.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    if (state.addingAccount) {
-                        ConnectionCancelRow(busy = state.busy, onCancel = actions::cancelAddAccount)
-                    }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.widthIn(max = 1000.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(48.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        LoginAvatarBadge(
+                        ConnectionBrandHeroPane(
                             username = if (state.connectStep == ConnectStep.CREDENTIALS) username else "",
+                            titleRes = titleRes,
+                            subtitleRes = subtitleRes,
+                            addingAccount = state.addingAccount,
                             busy = state.busy,
-                            size = 56.dp,
+                            onCancelAddAccount = actions::cancelAddAccount,
+                            modifier = Modifier.weight(1f),
                         )
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                stringResource(R.string.app_name),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        ConnectionFormCard(
+                            url = url,
+                            onUrlChange = { url = it },
+                            username = username,
+                            onUsernameChange = { username = it },
+                            password = password,
+                            onPasswordChange = { password = it },
+                            showPassword = showPassword,
+                            onTogglePassword = { showPassword = !showPassword },
+                            state = state,
+                            canCheckInstance = canCheckInstance,
+                            onCheckInstance = checkInstance,
+                            canSubmitLogin = canSubmitLogin,
+                            onSubmitLogin = submitLogin,
+                            actions = actions,
+                            onRemoveRestricted = { pendingRemoveRestricted = it },
+                            contentPadding = 24.dp,
+                            modifier = Modifier.widthIn(min = 360.dp, max = 440.dp).weight(1f, fill = false),
+                        )
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .imePadding(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(max = 460.dp)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 20.dp),
+                    ) {
+                        if (state.addingAccount) {
+                            ConnectionCancelRow(busy = state.busy, onCancel = actions::cancelAddAccount)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            LoginAvatarBadge(
+                                username = if (state.connectStep == ConnectStep.CREDENTIALS) username else "",
+                                busy = state.busy,
+                                size = 56.dp,
                             )
-                            Spacer(Modifier.height(2.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.app_name),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    stringResource(titleRes),
+                                    style = MaterialTheme.typography.headlineMedium,
+                                )
+                            }
+                        }
+                        AnimatedContent(
+                            targetState = subtitleRes,
+                            transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                            label = "connect_compact_subtitle",
+                        ) { res ->
                             Text(
-                                stringResource(titleRes),
-                                style = MaterialTheme.typography.headlineMedium,
+                                stringResource(res),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 12.dp, bottom = 20.dp),
                             )
                         }
-                    }
-                    AnimatedContent(
-                        targetState = subtitleRes,
-                        transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
-                        label = "connect_compact_subtitle",
-                    ) { res ->
-                        Text(
-                            stringResource(res),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 20.dp),
+                        ConnectionFormCard(
+                            url = url,
+                            onUrlChange = { url = it },
+                            username = username,
+                            onUsernameChange = { username = it },
+                            password = password,
+                            onPasswordChange = { password = it },
+                            showPassword = showPassword,
+                            onTogglePassword = { showPassword = !showPassword },
+                            state = state,
+                            canCheckInstance = canCheckInstance,
+                            onCheckInstance = checkInstance,
+                            canSubmitLogin = canSubmitLogin,
+                            onSubmitLogin = submitLogin,
+                            actions = actions,
+                            onRemoveRestricted = { pendingRemoveRestricted = it },
+                            contentPadding = 20.dp,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    ConnectionFormCard(
-                        url = url,
-                        onUrlChange = { url = it },
-                        username = username,
-                        onUsernameChange = { username = it },
-                        password = password,
-                        onPasswordChange = { password = it },
-                        showPassword = showPassword,
-                        onTogglePassword = { showPassword = !showPassword },
-                        state = state,
-                        canCheckInstance = canCheckInstance,
-                        onCheckInstance = checkInstance,
-                        canSubmitLogin = canSubmitLogin,
-                        onSubmitLogin = submitLogin,
-                        actions = actions,
-                        onRemoveRestricted = { pendingRemoveRestricted = it },
-                        contentPadding = 20.dp,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
                 }
             }
+            if (!settingsOpen) {
+                ActionIcon(
+                    icon = ClientIcons.Settings,
+                    description = stringResource(R.string.ft_settings_title),
+                    onClick = {
+                        focusManager.clearFocus(force = true)
+                        keyboard?.hide()
+                        settingsOpen = true
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .safeDrawingPadding()
+                        .padding(8.dp)
+                        .testTag("connect_settings"),
+                )
+            }
+        }
+        AnimatedVisibility(
+            visible = settingsOpen,
+            enter = fadeIn(FlareMotion.standardTween()) + slideInHorizontally(FlareMotion.pageEnterOffsetTween()) { it / 6 },
+            exit = fadeOut(FlareMotion.fastTween()) + slideOutHorizontally(FlareMotion.pageExitOffsetTween()) { it / 6 },
+        ) {
+            val safePadding = WindowInsets.safeDrawing.asPaddingValues()
+            SettingsScreen(
+                state = state,
+                actions = actions,
+                topInset = safePadding.calculateTopPadding(),
+                bottomInset = safePadding.calculateBottomPadding(),
+                onBack = { settingsOpen = false },
+                onOpenSleepTimer = {},
+                unauthenticated = true,
+            )
         }
     }
 }
@@ -431,88 +469,6 @@ private fun ConnectionFormCard(
                             }
                         }
                         Text(stringResource(if (state.busy) R.string.ft_checking_instance else R.string.ft_check_and_continue))
-                    }
-                    val switchableAccounts = remember(state.savedAccounts) {
-                        state.savedAccounts.filter { !it.needsReauth || !it.active }
-                    }
-                    if (!state.addingAccount && switchableAccounts.isNotEmpty()) {
-                        Spacer(Modifier.height(22.dp))
-                        HorizontalDivider(color = FlareTokens.dividerColor())
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            stringResource(R.string.ft_saved_accounts),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                        Column(
-                            Modifier.fillMaxWidth().testTag("connect_saved_accounts"),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            switchableAccounts.forEach { acc ->
-                                val name = acc.displayName.ifBlank { acc.username }
-                                Surface(
-                                    onClick = { if (!state.busy) actions.switchAccount(acc.accountKey) },
-                                    enabled = !state.busy,
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("connect_saved_${acc.accountKey}"),
-                                ) {
-                                    Row(
-                                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(
-                                            Modifier.size(34.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                name.take(1).uppercase(Locale.ROOT),
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        }
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(Modifier.weight(1f)) {
-                                            Text(
-                                                name,
-                                                style = MaterialTheme.typography.bodyLarge,
-                                                fontWeight = FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            val host = formatAccountOriginHost(acc.origin)
-                                            Text(
-                                                if (host.isNotBlank()) "@${acc.username} · $host" else "@${acc.username}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        if (acc.isDeleted || acc.isDisabled || acc.needsReauth) {
-                                            val statusRes = when {
-                                                acc.isDeleted -> R.string.ft_account_deleted
-                                                acc.isDisabled -> R.string.ft_account_disabled
-                                                else -> R.string.ft_account_reauth_required
-                                            }
-                                            Text(
-                                                stringResource(statusRes),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.error,
-                                            )
-                                        } else {
-                                            Text(
-                                                stringResource(R.string.ft_switch_account),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 } else {
                     val displayedOrigin = state.instanceUrl.ifBlank { url.trim() }

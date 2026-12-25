@@ -57,6 +57,15 @@ internal object FlareMotion {
         stiffness = Spring.StiffnessMediumLow,
     )
 
+    /**
+     * Expressive spring (dampingRatio ~0.7f) reserved strictly for hero artwork and full-screen
+     * player expand moments. Keep list, dock, and dialog transitions on critically damped springs.
+     */
+    val HeroSpring = spring<Float>(
+        dampingRatio = 0.7f,
+        stiffness = 360f,
+    )
+
     fun <T> fastTween() = tween<T>(durationMillis = Fast, easing = StandardDecelerate)
     fun <T> standardTween() = tween<T>(durationMillis = Standard, easing = StandardDecelerate)
     fun <T> pageEnterTween() = tween<T>(durationMillis = PageEnter, easing = StandardDecelerate)

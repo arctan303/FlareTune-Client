@@ -492,7 +492,7 @@ private fun SettingsSleepTimerRow(
     SettingsActionRow(
         icon = ClientIcons.SleepTimer,
         title = stringResource(R.string.ft_drawer_sleep_timer),
-        subtitle = sleepSubtitle ?: stringResource(R.string.ft_settings_sleep_fade_note),
+        subtitle = sleepSubtitle,
         tag = "settings_sleep_timer",
         onClick = onClick,
     )
@@ -909,13 +909,16 @@ internal fun SettingsScreen(
     bottomInset: Dp,
     onBack: () -> Unit,
     onOpenSleepTimer: () -> Unit,
+    unauthenticated: Boolean = false,
 ) {
     val context = LocalContext.current
     val listeningInteractions = LocalListeningInteractions.current
-    var activeCategory by rememberSaveable(state.navigationIdentity) {
+    var activeCategory by rememberSaveable(state.navigationIdentity, unauthenticated) {
         mutableStateOf<SettingsCategory?>(null)
     }
-    LaunchedEffect(Unit) { actions.refreshMusicSources() }
+    LaunchedEffect(unauthenticated) {
+        if (!unauthenticated) actions.refreshMusicSources()
+    }
     var pendingRemove by remember { mutableStateOf<SavedAccountSummary?>(null) }
     var editingNickname by remember { mutableStateOf(false) }
     var changingPassword by remember(state.navigationIdentity) { mutableStateOf(false) }
@@ -931,6 +934,8 @@ internal fun SettingsScreen(
         avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
     val versionName = BuildConfig.VERSION_NAME.ifBlank { "FlareTune" }
+    val showSavedAccountsCategory = !unauthenticated || state.savedAccounts.isNotEmpty()
+    val defaultCategory = if (showSavedAccountsCategory) SettingsCategory.PROFILE_ACCOUNTS else SettingsCategory.PLAYBACK
 
     BoxWithConstraints(
         Modifier
@@ -939,7 +944,9 @@ internal fun SettingsScreen(
             .testTag("settings_screen"),
     ) {
         val splitPane = maxWidth >= 840.dp
-        val effectiveDetailCategory = activeCategory ?: SettingsCategory.PROFILE_ACCOUNTS
+        val effectiveDetailCategory = activeCategory?.takeIf {
+            it != SettingsCategory.PROFILE_ACCOUNTS || showSavedAccountsCategory
+        } ?: defaultCategory
 
         BackHandler(
             enabled = LocalSecondaryPageActive.current && !splitPane &&
@@ -953,12 +960,13 @@ internal fun SettingsScreen(
             activeCategory = null
         }
 
-        val headerTitle = if (splitPane) {
+        val headerTitle = if (splitPane || activeCategory == null) {
             stringResource(R.string.ft_settings_title)
         } else {
-            when (activeCategory) {
-                null -> stringResource(R.string.ft_settings_title)
-                SettingsCategory.PROFILE_ACCOUNTS -> stringResource(R.string.ft_settings_section_accounts)
+            when (effectiveDetailCategory) {
+                SettingsCategory.PROFILE_ACCOUNTS -> stringResource(
+                    if (unauthenticated) R.string.ft_saved_accounts else R.string.ft_settings_section_accounts,
+                )
                 SettingsCategory.PLAYBACK -> stringResource(R.string.ft_settings_section_playback)
                 SettingsCategory.STORAGE -> stringResource(R.string.ft_settings_section_storage)
                 SettingsCategory.ABOUT -> stringResource(R.string.ft_settings_section_about)
@@ -1032,6 +1040,7 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         selectedCategory = effectiveDetailCategory,
                                         showChevrons = false,
+                                        unauthenticated = unauthenticated,
                                         onSelectCategory = { activeCategory = it },
                                     )
                                 }
@@ -1072,6 +1081,8 @@ internal fun SettingsScreen(
                                                 actions = actions,
                                                 listeningInteractions = listeningInteractions,
                                                 versionName = versionName,
+                                                unauthenticated = unauthenticated,
+                                                onCloseSettings = onBack,
                                                 onOpenSleepTimer = onOpenSleepTimer,
                                                 onShowAvatarViewer = { showAvatarViewer = true },
                                                 onEditNickname = {
@@ -1119,6 +1130,7 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         selectedCategory = null,
                                         showChevrons = true,
+                                        unauthenticated = unauthenticated,
                                         onSelectCategory = { activeCategory = it },
                                     )
                                 } else {
@@ -1129,6 +1141,8 @@ internal fun SettingsScreen(
                                         actions = actions,
                                         listeningInteractions = listeningInteractions,
                                         versionName = versionName,
+                                        unauthenticated = unauthenticated,
+                                        onCloseSettings = onBack,
                                         onOpenSleepTimer = onOpenSleepTimer,
                                         onShowAvatarViewer = { showAvatarViewer = true },
                                         onEditNickname = {
@@ -1150,11 +1164,11 @@ internal fun SettingsScreen(
     pendingRemove?.let { target ->
         RemoveSavedAccountDialog(target, actions) { pendingRemove = null }
     }
-    if (changingPassword) {
+    if (!unauthenticated && changingPassword) {
         ChangeOwnPasswordDialog(state, actions) { changingPassword = false }
     }
 
-    if (editingNickname) {
+    if (!unauthenticated && editingNickname) {
         EditNicknameDialog(
             initialValue = if (state.accountName == state.username) "" else state.accountName,
             onDismiss = { editingNickname = false },
@@ -1809,17 +1823,20 @@ private fun SettingsDirectoryPane(
     actions: ClientActions,
     selectedCategory: SettingsCategory?,
     showChevrons: Boolean,
+    unauthenticated: Boolean = false,
     onSelectCategory: (SettingsCategory) -> Unit,
 ) {
     Column(Modifier.fillMaxWidth()) {
-        SettingsCategoryRow(
-            icon = ClientIcons.Artist,
-            title = stringResource(R.string.ft_settings_section_accounts),
-            selected = selectedCategory == SettingsCategory.PROFILE_ACCOUNTS,
-            showChevron = showChevrons,
-            tag = "settings_category_profile_accounts",
-            onClick = { onSelectCategory(SettingsCategory.PROFILE_ACCOUNTS) },
-        )
+        if (!unauthenticated || state.savedAccounts.isNotEmpty()) {
+            SettingsCategoryRow(
+                icon = ClientIcons.Artist,
+                title = stringResource(if (unauthenticated) R.string.ft_saved_accounts else R.string.ft_settings_section_accounts),
+                selected = selectedCategory == SettingsCategory.PROFILE_ACCOUNTS,
+                showChevron = showChevrons,
+                tag = "settings_category_profile_accounts",
+                onClick = { onSelectCategory(SettingsCategory.PROFILE_ACCOUNTS) },
+            )
+        }
         SettingsCategoryRow(
             icon = ClientIcons.Lyrics,
             title = stringResource(R.string.ft_settings_section_playback),
@@ -1845,24 +1862,26 @@ private fun SettingsDirectoryPane(
             onClick = { onSelectCategory(SettingsCategory.ABOUT) },
         )
 
-        if (selectedCategory == null) {
+        if (!unauthenticated && selectedCategory == null) {
             state.profileNotice?.let { notice ->
                 Notice(notice, Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-        SettingsDivider(horizontalPadding = 12.dp)
-        Spacer(Modifier.height(4.dp))
+        if (!unauthenticated) {
+            Spacer(Modifier.height(8.dp))
+            SettingsDivider(horizontalPadding = 12.dp)
+            Spacer(Modifier.height(4.dp))
 
-        SettingsActionRow(
-            icon = ClientIcons.Logout,
-            title = stringResource(R.string.ft_sign_out),
-            tint = MaterialTheme.colorScheme.error,
-            tag = "sign_out",
-            enabled = !state.busy,
-            onClick = actions::logout,
-        )
+            SettingsActionRow(
+                icon = ClientIcons.Logout,
+                title = stringResource(R.string.ft_sign_out),
+                tint = MaterialTheme.colorScheme.error,
+                tag = "sign_out",
+                enabled = !state.busy,
+                onClick = actions::logout,
+            )
+        }
     }
 }
 
@@ -1874,6 +1893,8 @@ private fun SettingsDetailPane(
     actions: ClientActions,
     listeningInteractions: ListeningInteractions?,
     versionName: String,
+    unauthenticated: Boolean = false,
+    onCloseSettings: () -> Unit = {},
     onOpenSleepTimer: () -> Unit,
     onShowAvatarViewer: () -> Unit,
     onEditNickname: () -> Unit,
@@ -1891,83 +1912,85 @@ private fun SettingsDetailPane(
 
     when (category) {
         SettingsCategory.PROFILE_ACCOUNTS -> {
-            SettingsSectionCard(title = stringResource(R.string.ft_settings_section_profile)) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable(enabled = !state.busy && !state.profileBusy, onClick = onShowAvatarViewer)
-                        .padding(horizontal = 16.dp, vertical = 14.dp)
-                        .testTag("settings_profile_avatar"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AccountAvatarBadge(
-                        label = activeDisplayName,
-                        avatarUrl = state.avatarUrl,
-                        size = 56.dp,
-                        filled = true,
-                        textStyle = MaterialTheme.typography.headlineSmall,
-                        contentDescription = stringResource(R.string.ft_profile_view_avatar),
-                    )
-                    Spacer(Modifier.width(14.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            text = activeDisplayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("settings_profile_name"),
+            if (!unauthenticated) {
+                SettingsSectionCard(title = stringResource(R.string.ft_settings_section_profile)) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !state.busy && !state.profileBusy, onClick = onShowAvatarViewer)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("settings_profile_avatar"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AccountAvatarBadge(
+                            label = activeDisplayName,
+                            avatarUrl = state.avatarUrl,
+                            size = 56.dp,
+                            filled = true,
+                            textStyle = MaterialTheme.typography.headlineSmall,
+                            contentDescription = stringResource(R.string.ft_profile_view_avatar),
                         )
-                        if (activeMeta.isNotBlank()) {
-                            Spacer(Modifier.height(2.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                text = activeMeta,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = activeDisplayName,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("settings_profile_name"),
+                            )
+                            if (activeMeta.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = activeMeta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (state.profileBusy) {
+                            Spacer(Modifier.width(12.dp))
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp).testTag("settings_profile_busy"),
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Icon(
+                                ClientIcons.ChevronRight,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                     }
-                    if (state.profileBusy) {
-                        Spacer(Modifier.width(12.dp))
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp).testTag("settings_profile_busy"),
-                            strokeWidth = 2.dp,
-                        )
-                    } else {
-                        Icon(
-                            ClientIcons.ChevronRight,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                    state.profileNotice?.let { notice ->
+                        Notice(notice, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                     }
+                    SettingsDivider()
+                    SettingsActionRow(
+                        icon = ClientIcons.Edit,
+                        title = stringResource(R.string.ft_profile_edit_nickname),
+                        subtitle = state.accountName.takeIf { it.isNotBlank() && it != state.username },
+                        enabled = !state.profileBusy && !state.busy,
+                        tag = "settings_edit_nickname",
+                        onClick = onEditNickname,
+                    )
+                    SettingsDivider()
+                    SettingsActionRow(
+                        icon = ClientIcons.Settings,
+                        title = stringResource(R.string.ft_settings_change_password),
+                        enabled = !state.busy,
+                        tag = "settings_change_password",
+                        onClick = onChangePassword,
+                    )
                 }
-                state.profileNotice?.let { notice ->
-                    Notice(notice, Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                }
-                SettingsDivider()
-                SettingsActionRow(
-                    icon = ClientIcons.Edit,
-                    title = stringResource(R.string.ft_profile_edit_nickname),
-                    subtitle = state.accountName.takeIf { it.isNotBlank() && it != state.username },
-                    enabled = !state.profileBusy && !state.busy,
-                    tag = "settings_edit_nickname",
-                    onClick = onEditNickname,
-                )
-                SettingsDivider()
-                SettingsActionRow(
-                    icon = ClientIcons.Settings,
-                    title = stringResource(R.string.ft_settings_change_password),
-                    enabled = !state.busy,
-                    tag = "settings_change_password",
-                    onClick = onChangePassword,
-                )
-            }
 
-            SettingsDivider()
-            SettingsSectionCard(title = stringResource(R.string.ft_settings_section_accounts)) {
+                SettingsDivider()
+            }
+            SettingsSectionCard(title = stringResource(if (unauthenticated) R.string.ft_saved_accounts else R.string.ft_settings_section_accounts)) {
                 val accounts = state.savedAccounts
                 if (accounts.isEmpty()) {
                     val fallbackLabel = state.accountName.ifBlank { state.username }
@@ -1991,8 +2014,9 @@ private fun SettingsDetailPane(
                             Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp)
-                                .clickable(enabled = !state.busy && !account.active) {
+                                .clickable(enabled = !state.busy && (unauthenticated || !account.active)) {
                                     actions.switchAccount(account.accountKey)
+                                    if (unauthenticated) onCloseSettings()
                                 }
                                 .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp)
                                 .testTag("settings_account_${account.accountKey}"),
@@ -2078,24 +2102,26 @@ private fun SettingsDetailPane(
                     }
                 }
 
-                SettingsDivider()
-                SettingsActionRow(
-                    icon = ClientIcons.Plus,
-                    title = stringResource(R.string.ft_add_account),
-                    tag = "settings_add_account",
-                    enabled = !state.busy,
-                    onClick = actions::beginAddAccount,
-                )
-                if (!splitPane) {
+                if (!unauthenticated) {
                     SettingsDivider()
                     SettingsActionRow(
-                        icon = ClientIcons.Logout,
-                        title = stringResource(R.string.ft_sign_out),
-                        tint = MaterialTheme.colorScheme.error,
-                        tag = "sign_out",
+                        icon = ClientIcons.Plus,
+                        title = stringResource(R.string.ft_add_account),
+                        tag = "settings_add_account",
                         enabled = !state.busy,
-                        onClick = actions::logout,
+                        onClick = actions::beginAddAccount,
                     )
+                    if (!splitPane) {
+                        SettingsDivider()
+                        SettingsActionRow(
+                            icon = ClientIcons.Logout,
+                            title = stringResource(R.string.ft_sign_out),
+                            tint = MaterialTheme.colorScheme.error,
+                            tag = "sign_out",
+                            enabled = !state.busy,
+                            onClick = actions::logout,
+                        )
+                    }
                 }
             }
         }
@@ -2111,40 +2137,42 @@ private fun SettingsDetailPane(
                     selected = state.themeMode,
                     onSelect = actions::setThemeMode,
                 )
-                SettingsDivider()
-                ListeningPreferenceRows(state, actions)
-                SettingsDivider()
-                AudioPlaybackSettingsRows(
-                    state.audioSettings,
-                    actions,
-                    showOnlineQuality = state.musicSources.any { it.isExternal },
-                )
-                state.audioSettingsNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-                SettingsDivider()
-                SettingsSwitchRow(
-                    icon = ClientIcons.Translate,
-                    title = stringResource(R.string.ft_settings_translation_title),
-                    subtitle = null,
-                    checked = state.translationEnabled,
-                    onCheckedChange = actions::setTranslationEnabled,
-                    tag = "settings_translation_switch",
-                )
-                SettingsDivider()
-                SettingsBluetoothLyricsSelectorRow(
-                    selected = state.bluetoothLyricsMode,
-                    onSelect = actions::setBluetoothLyricsMode,
-                )
-                SettingsDivider()
-                SettingsSwitchRow(
-                    icon = ClientIcons.Sun,
-                    title = stringResource(R.string.ft_settings_keep_screen_on_title),
-                    subtitle = null,
-                    checked = state.keepScreenOnEnabled,
-                    onCheckedChange = actions::setKeepScreenOnEnabled,
-                    tag = "settings_keep_screen_on_switch",
-                )
-                SettingsDivider()
-                SettingsSleepTimerRow(onClick = onOpenSleepTimer)
+                if (!unauthenticated) {
+                    SettingsDivider()
+                    ListeningPreferenceRows(state, actions)
+                    SettingsDivider()
+                    AudioPlaybackSettingsRows(
+                        state.audioSettings,
+                        actions,
+                        showOnlineQuality = state.musicSources.any { it.isExternal },
+                    )
+                    state.audioSettingsNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                    SettingsDivider()
+                    SettingsSwitchRow(
+                        icon = ClientIcons.Translate,
+                        title = stringResource(R.string.ft_settings_translation_title),
+                        subtitle = null,
+                        checked = state.translationEnabled,
+                        onCheckedChange = actions::setTranslationEnabled,
+                        tag = "settings_translation_switch",
+                    )
+                    SettingsDivider()
+                    SettingsBluetoothLyricsSelectorRow(
+                        selected = state.bluetoothLyricsMode,
+                        onSelect = actions::setBluetoothLyricsMode,
+                    )
+                    SettingsDivider()
+                    SettingsSwitchRow(
+                        icon = ClientIcons.Sun,
+                        title = stringResource(R.string.ft_settings_keep_screen_on_title),
+                        subtitle = null,
+                        checked = state.keepScreenOnEnabled,
+                        onCheckedChange = actions::setKeepScreenOnEnabled,
+                        tag = "settings_keep_screen_on_switch",
+                    )
+                    SettingsDivider()
+                    SettingsSleepTimerRow(onClick = onOpenSleepTimer)
+                }
             }
         }
 
@@ -2170,7 +2198,7 @@ private fun SettingsDetailPane(
                     tag = "settings_clear_cache",
                     onClick = actions::clearImageCache,
                 )
-                if (listeningInteractions != null) {
+                if (!unauthenticated && listeningInteractions != null) {
                     SettingsDivider()
                     SettingsActionRow(
                         icon = ClientIcons.History,
@@ -2186,7 +2214,7 @@ private fun SettingsDetailPane(
 
         SettingsCategory.ABOUT -> {
             SettingsSectionCard(tag = "ft_settings_section_about") {
-                if (state.instanceUrl.isNotBlank()) {
+                if (!unauthenticated && state.instanceUrl.isNotBlank()) {
                     SettingsInfoRow(
                         icon = ClientIcons.Globe,
                         title = stringResource(R.string.ft_settings_current_instance),
@@ -2212,7 +2240,7 @@ private fun SettingsDetailPane(
                 SettingsSwitchRow(
                     icon = ClientIcons.Refresh,
                     title = stringResource(R.string.ft_settings_include_prereleases_title),
-                    subtitle = stringResource(R.string.ft_settings_include_prereleases_desc),
+                    subtitle = null,
                     checked = state.appUpdate.includePrereleases,
                     onCheckedChange = actions::setIncludePrereleaseUpdates,
                     tag = "settings_include_prereleases_switch",
@@ -2608,7 +2636,7 @@ private fun SettingsBluetoothLyricsSelectorRow(
     SettingsDropdownRow(
         icon = ClientIcons.Lyrics,
         title = stringResource(R.string.ft_settings_bluetooth_lyrics_title),
-        subtitle = stringResource(R.string.ft_settings_bluetooth_lyrics_desc),
+        subtitle = null,
         selected = selected,
         options = options,
         rowTag = "settings_bluetooth_lyrics",

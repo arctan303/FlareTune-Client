@@ -603,9 +603,22 @@ class CatalogAdminEditUiTest {
         rule.onNodeWithTag("artist_photo_search").performTextReplacement("Slow")
         rule.onNodeWithTag("artist_photo_search_submit").performClick()
         rule.waitForIdle()
+        // Preview-before-save: tapping a candidate highlights/previews it without committing.
         rule.onNodeWithTag("artist_photo_candidate_0").performClick()
         rule.waitForIdle()
+        assertEquals(null, selectedCandidate)
+        rule.onNodeWithTag("artist_photo_preview_actions").assertExists()
+        rule.onNodeWithTag("artist_photo_preview_cancel").performClick()
+        rule.waitForIdle()
+        assertEquals(null, selectedCandidate)
+        rule.onNodeWithTag("artist_photo_preview_actions").assertDoesNotExist()
+
+        rule.onNodeWithTag("artist_photo_candidate_0").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("artist_photo_preview_apply").performClick()
+        rule.waitForIdle()
         assertEquals("cGF5bG9hZA.c2ln", selectedCandidate)
+        rule.onNodeWithTag("artist_photo_preview_actions").assertDoesNotExist()
     }
 
     @Test fun artistManagerDialogReloadsGroupAndPhotoAfterRevisionConflicts() {

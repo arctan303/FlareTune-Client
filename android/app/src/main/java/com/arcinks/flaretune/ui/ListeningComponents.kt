@@ -112,6 +112,41 @@ import kotlinx.coroutines.launch
  * automatically respect scrollable-container tap delay and child button consumption, eliminating
  * scroll-start flicker and accidental parent shrinking.
  */
+/**
+ * Soft horizontal fading edge applied only on sides that can scroll further,
+ * keeping start/end pills crisp at rest while preventing hard clipping mid-scroll.
+ */
+internal fun Modifier.horizontalFadingEdge(
+    fadeWidth: Dp = 18.dp,
+    fadeLeft: Boolean,
+    fadeRight: Boolean,
+): Modifier = if (!fadeLeft && !fadeRight) {
+    this
+} else {
+    this
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            val w = size.width
+            if (w <= 1f) return@drawWithContent
+            val frac = (fadeWidth.toPx() / w).coerceIn(0.01f, 0.25f)
+            val isRtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
+            val fadePhysicalLeft = if (isRtl) fadeRight else fadeLeft
+            val fadePhysicalRight = if (isRtl) fadeLeft else fadeRight
+            val leftColor = if (fadePhysicalLeft) Color.Transparent else Color.Black
+            val rightColor = if (fadePhysicalRight) Color.Transparent else Color.Black
+            drawRect(
+                brush = Brush.horizontalGradient(
+                    0f to leftColor,
+                    frac to Color.Black,
+                    (1f - frac) to Color.Black,
+                    1f to rightColor,
+                ),
+                blendMode = BlendMode.DstIn,
+            )
+        }
+}
+
 @Composable
 internal fun Modifier.flarePressScale(
     enabled: Boolean = true,
@@ -2177,8 +2212,13 @@ internal fun PlayHistoryPage(
                         }
                     }
                 } else {
+                    val tabsRowState = rememberLazyListState()
                     LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
+                        state = tabsRowState,
+                        modifier = Modifier.fillMaxWidth().horizontalFadingEdge(
+                            fadeLeft = tabsRowState.canScrollBackward,
+                            fadeRight = tabsRowState.canScrollForward,
+                        ),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {

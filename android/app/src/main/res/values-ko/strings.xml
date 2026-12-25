@@ -352,6 +352,8 @@
     <string name="ft_artist_photo_auto_no_match">적합한 사진을 찾지 못했습니다</string>
     <string name="ft_artist_photo_search">사진 후보 검색</string>
     <string name="ft_artist_photo_candidates">사진 후보</string>
+    <string name="ft_artist_photo_apply">이 사진 사용</string>
+    <string name="ft_artist_photo_preview_badge">미리보기</string>
     <string name="ft_artist_photo_empty">사진 후보가 없습니다.</string>
     <string name="ft_artist_photo_error">아티스트 사진을 불러오거나 변경할 수 없습니다.</string>
     <string name="ft_artist_photo_conflict">아티스트 사진이 변경되어 최신 상태를 다시 불러왔습니다.</string>

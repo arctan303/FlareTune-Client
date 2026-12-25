@@ -112,12 +112,22 @@ private suspend fun extractBackdropPalette(bitmap: Bitmap): ClassicBackdropPalet
         val avgR = (sumR / weight).coerceIn(0f, 255f)
         val avgG = (sumG / weight).coerceIn(0f, 255f)
         val avgB = (sumB / weight).coerceIn(0f, 255f)
-        val domR = (if (bestR >= 0f) bestR else avgR).roundToInt().coerceIn(0, 255)
-        val domG = (if (bestG >= 0f) bestG else avgG).roundToInt().coerceIn(0, 255)
-        val domB = (if (bestB >= 0f) bestB else avgB).roundToInt().coerceIn(0, 255)
-        val secR = (avgR * 1.18f).roundToInt().coerceIn(0, 255)
-        val secG = (avgG * 1.18f).roundToInt().coerceIn(0, 255)
-        val secB = (avgB * 1.18f).roundToInt().coerceIn(0, 255)
+        val rawDomR = if (bestR >= 0f) bestR else avgR
+        val rawDomG = if (bestG >= 0f) bestG else avgG
+        val rawDomB = if (bestB >= 0f) bestB else avgB
+        val domLuma = (0.2126f * rawDomR + 0.7152f * rawDomG + 0.0722f * rawDomB) / 255f
+        val domClamp = if (domLuma > 0.58f) 0.58f / domLuma else 1f
+        val domR = (rawDomR * domClamp).roundToInt().coerceIn(0, 255)
+        val domG = (rawDomG * domClamp).roundToInt().coerceIn(0, 255)
+        val domB = (rawDomB * domClamp).roundToInt().coerceIn(0, 255)
+        val rawSecR = avgR * 1.18f
+        val rawSecG = avgG * 1.18f
+        val rawSecB = avgB * 1.18f
+        val secLuma = (0.2126f * rawSecR + 0.7152f * rawSecG + 0.0722f * rawSecB) / 255f
+        val secClamp = if (secLuma > 0.50f) 0.50f / secLuma else 1f
+        val secR = (rawSecR * secClamp).roundToInt().coerceIn(0, 255)
+        val secG = (rawSecG * secClamp).roundToInt().coerceIn(0, 255)
+        val secB = (rawSecB * secClamp).roundToInt().coerceIn(0, 255)
         val deepR = (avgR * 0.14f).roundToInt().coerceIn(8, 255)
         val deepG = (avgG * 0.14f).roundToInt().coerceIn(8, 255)
         val deepB = (avgB * 0.14f).roundToInt().coerceIn(8, 255)
@@ -278,6 +288,20 @@ private suspend fun createBlurredBackdropBitmap(
             alpha = (0.86f * 255f).roundToInt()
             colorFilter = android.graphics.ColorMatrixColorFilter(satMatrix)
         }
+        val coverSamples = IntArray(targetSize * targetSize)
+        blurredCover.getPixels(coverSamples, 0, targetSize, 0, 0, targetSize, targetSize)
+        var lumaSum = 0f
+        var lumaCount = 0
+        for (i in coverSamples.indices step 16) {
+            val px = coverSamples[i]
+            lumaSum += (0.2126f * android.graphics.Color.red(px) +
+                0.7152f * android.graphics.Color.green(px) +
+                0.0722f * android.graphics.Color.blue(px)) / 255f
+            lumaCount++
+        }
+        val avgCoverLuma = if (lumaCount > 0) lumaSum / lumaCount else 0f
+        // Guardrail for white/bright pastel covers so soft-white lyrics and controls stay legible.
+        val brightBoost = ((avgCoverLuma - 0.50f) / 0.50f).coerceIn(0f, 1f) * 0.36f
         canvas.save()
         canvas.scale(1.22f, 1.22f, sizeF * 0.5f, sizeF * 0.5f)
         canvas.drawBitmap(blurredCover, 0f, 0f, coverPaint)
@@ -292,9 +316,9 @@ private suspend fun createBlurredBackdropBitmap(
                 0f,
                 sizeF,
                 intArrayOf(
-                    android.graphics.Color.argb((0.24f * 255f).roundToInt(), 0, 0, 0),
-                    android.graphics.Color.argb((0.18f * 255f).roundToInt(), 0, 0, 0),
-                    android.graphics.Color.argb((0.42f * 255f).roundToInt(), 0, 0, 0),
+                    android.graphics.Color.argb(((0.24f + brightBoost) * 255f).roundToInt().coerceIn(0, 255), 0, 0, 0),
+                    android.graphics.Color.argb(((0.18f + brightBoost) * 255f).roundToInt().coerceIn(0, 255), 0, 0, 0),
+                    android.graphics.Color.argb(((0.42f + brightBoost * 0.7f) * 255f).roundToInt().coerceIn(0, 255), 0, 0, 0),
                 ),
                 floatArrayOf(0f, 0.48f, 1f),
                 android.graphics.Shader.TileMode.CLAMP,

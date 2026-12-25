@@ -356,6 +356,8 @@
     <string name="ft_artist_photo_auto_no_match">No suitable photo found</string>
     <string name="ft_artist_photo_search">Search photo candidates</string>
     <string name="ft_artist_photo_candidates">Photo candidates</string>
+    <string name="ft_artist_photo_apply">Use photo</string>
+    <string name="ft_artist_photo_preview_badge">Preview</string>
     <string name="ft_artist_photo_empty">No photo candidates.</string>
     <string name="ft_artist_photo_error">Could not load or update the artist photo.</string>
     <string name="ft_artist_photo_conflict">Artist photo changed. Reloaded the latest version.</string>

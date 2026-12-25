@@ -77,6 +77,14 @@
     <string name="ft_song_sort_duration">再生時間</string>
     <string name="ft_song_sort_reversed">逆順</string>
     <string name="ft_quick_sort_by_name">名前順</string>
+    <string name="ft_shelf_quick_sort">クイック並べ替え</string>
+    <string name="ft_shelf_sort_name_asc">名前順 (A → Z)</string>
+    <string name="ft_shelf_sort_name_desc">名前順 (Z → A)</string>
+    <string name="ft_shelf_sort_oldest_added">追加が古い順</string>
+    <string name="ft_shelf_sort_by_type">種類順</string>
+    <string name="ft_expand">展開</string>
+    <string name="ft_collapse">折りたたむ</string>
+    <string name="ft_edit">編集</string>
     <string name="ft_quick_sort_by_count">曲数順</string>
     <string name="ft_quick_sort_by_recent">最近更新順</string>
     <string name="ft_listening_drag_playlist">ドラッグして%1$sの順番を変更</string>

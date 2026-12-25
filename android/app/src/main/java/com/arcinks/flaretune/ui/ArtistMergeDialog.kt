@@ -121,6 +121,7 @@ internal fun ArtistManagerDialog(
     var workspace by remember(anchorId) { mutableStateOf<ArtistPhotoWorkspace?>(null) }
     var photoQuery by remember(anchorId) { mutableStateOf("") }
     var photoCandidates by remember(anchorId) { mutableStateOf<List<ArtistPhotoCandidate>>(emptyList()) }
+    var previewCandidate by remember(anchorId) { mutableStateOf<ArtistPhotoCandidate?>(null) }
     var photoSearched by remember(anchorId) { mutableStateOf(false) }
     var photoBusy by remember(anchorId) { mutableStateOf(false) }
     var photoMessage by remember(anchorId) { mutableStateOf<Int?>(null) }
@@ -166,6 +167,7 @@ internal fun ArtistManagerDialog(
                 if (failure.httpStatus == 404) null else throw failure
             }
             photoCandidates = emptyList()
+            previewCandidate = null
             photoSearched = false
             photoMessage = null
             creditOpen = false
@@ -243,12 +245,14 @@ internal fun ArtistManagerDialog(
                 if (failure.code == "CANDIDATE_EXPIRED") {
                     error = R.string.ft_artist_photo_expired
                     photoCandidates = emptyList()
+                    previewCandidate = null
                     photoSearched = false
                     workspace = try {
                         actions.loadArtistPhotoWorkspace(targetId)
                     } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { workspace }
                 } else if (failure.httpStatus == 409 || failure.code == "ARTIST_PHOTO_CHANGED") {
                     error = R.string.ft_artist_photo_conflict
+                    previewCandidate = null
                     workspace = try {
                         actions.loadArtistPhotoWorkspace(targetId)
                     } catch (cancelled: CancellationException) { throw cancelled } catch (_: Exception) { workspace }
@@ -324,6 +328,8 @@ internal fun ArtistManagerDialog(
 
     val photoSection: @Composable (Boolean) -> Unit = { alwaysShowSearch ->
         val showSearch = alwaysShowSearch || photoPickerOpen
+        val activePreview = previewCandidate
+        val displayedPhotoUrl = activePreview?.url ?: photoUrl
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(
                 Modifier
@@ -331,15 +337,23 @@ internal fun ArtistManagerDialog(
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(14.dp))
+                    .border(
+                        width = if (activePreview != null) 2.dp else 1.dp,
+                        color = if (activePreview != null) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                    )
                     .testTag("artist_photo_preview"),
                 contentAlignment = Alignment.Center,
             ) {
-                if (loader != null && !photoUrl.isNullOrBlank()) {
+                if (loader != null && !displayedPhotoUrl.isNullOrBlank()) {
                     SessionArtwork(
-                        model = photoUrl,
+                        model = displayedPhotoUrl,
                         imageLoader = loader,
-                        contentDescription = artist.name,
+                        contentDescription = activePreview?.albumTitle ?: artist.name,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -347,8 +361,28 @@ internal fun ArtistManagerDialog(
                     Icon(ClientIcons.Artist, null, Modifier.size(34.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
-                // Subtle top-left source pill; expands attribution on tap.
-                if (photoAttribution != null) {
+                // Subtle top-left source pill; reflects live preview state or expands attribution on tap.
+                if (activePreview != null) {
+                    Row(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .padding(10.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC18181B))
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .testTag("artist_photo_preview_badge"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            "${stringResource(R.string.ft_artist_photo_preview_badge)} · ${artistPhotoSourceLabel(activePreview.source)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else if (photoAttribution != null) {
                     val pillText = artistPhotoSourceLabel(workspace?.photo?.source)
                     Row(
                         Modifier
@@ -387,6 +421,7 @@ internal fun ArtistManagerDialog(
                                     val revision = workspace?.revision ?: 0L
                                     val result = actions.automaticArtistPhoto(photoTargetId, revision)
                                     workspace = ArtistPhotoWorkspace(result.revision, result.managed, result.photo, result.mode)
+                                    previewCandidate = null
                                     creditOpen = false
                                     photoMessage = when (result.outcome) {
                                         "updated" -> R.string.ft_artist_photo_auto_updated
@@ -416,7 +451,11 @@ internal fun ArtistManagerDialog(
                                 .size(32.dp)
                                 .clip(CircleShape)
                                 .background(if (photoPickerOpen) Color.White else Color.Transparent)
-                                .clickable(enabled = pickEnabled) { photoPickerOpen = !photoPickerOpen }
+                                .clickable(enabled = pickEnabled) {
+                                    val nextOpen = !photoPickerOpen
+                                    photoPickerOpen = nextOpen
+                                    if (!nextOpen) previewCandidate = null
+                                }
                                 .testTag("artist_photo_picker_toggle"),
                             contentAlignment = Alignment.Center,
                         ) {
@@ -432,7 +471,58 @@ internal fun ArtistManagerDialog(
                 }
             }
 
-            AnimatedVisibility(visible = creditOpen && photoAttribution != null) {
+            // Explicit preview-before-save action bar matching Web: Cancel restores original, Apply commits.
+            AnimatedVisibility(visible = activePreview != null) {
+                activePreview?.let { candidate ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                            .padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                            .testTag("artist_photo_preview_actions"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            artistPhotoSourceLabel(candidate.source),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = { previewCandidate = null },
+                            enabled = !saving && !photoBusy,
+                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("artist_photo_preview_cancel"),
+                        ) {
+                            Text(stringResource(R.string.ft_cancel))
+                        }
+                        Button(
+                            onClick = {
+                                val revision = workspace?.revision ?: 0L
+                                runPhotoMutation {
+                                    val selected = actions.selectArtistPhoto(photoTargetId, candidate, revision)
+                                    workspace = selected
+                                    previewCandidate = null
+                                    creditOpen = false
+                                    photoMessage = null
+                                }
+                            },
+                            enabled = !saving && !photoBusy && workspace?.managed == true,
+                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("artist_photo_preview_apply"),
+                        ) {
+                            InlineBusyButtonContent(
+                                busy = photoBusy,
+                                label = stringResource(R.string.ft_artist_photo_apply),
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = activePreview == null && creditOpen && photoAttribution != null) {
                 photoAttribution?.let { attribution ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -466,6 +556,7 @@ internal fun ArtistManagerDialog(
                     val triggerPhotoSearch = {
                         runPhotoMutation {
                             photoCandidates = actions.loadArtistPhotoCandidates(photoTargetId, photoQuery.trim().takeIf(String::isNotEmpty))
+                            previewCandidate = null
                             photoSearched = true
                         }
                     }
@@ -495,20 +586,24 @@ internal fun ArtistManagerDialog(
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     rowItems.forEachIndexed { colIdx, candidate ->
                                         val index = rowIdx * 3 + colIdx
+                                        val isSelected = activePreview?.id == candidate.id
                                         Box(
                                             Modifier
                                                 .weight(1f)
                                                 .aspectRatio(16f / 9f)
                                                 .clip(RoundedCornerShape(8.dp))
                                                 .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .then(
+                                                    if (isSelected) {
+                                                        Modifier.border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
+                                                    } else {
+                                                        Modifier
+                                                    },
+                                                )
                                                 .clickable(enabled = !saving && !photoBusy && workspace?.managed == true) {
-                                                    val revision = workspace?.revision ?: 0L
-                                                    runPhotoMutation {
-                                                        val selected = actions.selectArtistPhoto(photoTargetId, candidate, revision)
-                                                        workspace = selected
-                                                        creditOpen = false
-                                                        photoMessage = null
-                                                    }
+                                                    previewCandidate = candidate
+                                                    creditOpen = false
+                                                    photoMessage = null
                                                 }
                                                 .testTag("artist_photo_candidate_$index"),
                                             contentAlignment = Alignment.Center,
@@ -523,6 +618,24 @@ internal fun ArtistManagerDialog(
                                                 )
                                             } else {
                                                 Icon(ClientIcons.Artist, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            if (isSelected) {
+                                                Box(
+                                                    Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(4.dp)
+                                                        .size(18.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primary),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        ClientIcons.Check,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                                        modifier = Modifier.size(12.dp),
+                                                    )
+                                                }
                                             }
                                             Box(
                                                 Modifier
@@ -967,6 +1080,7 @@ internal fun ArtistManagerDialog(
                                         }
                                         workspace = null
                                         photoCandidates = emptyList()
+                                        previewCandidate = null
                                         photoSearched = false
                                         memberQuery = artist.name
                                         onSaved()

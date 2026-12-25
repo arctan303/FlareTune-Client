@@ -149,7 +149,7 @@ private fun resolveClassicPlayerMetrics(
         val pageWidth = screenMaxWidth.coerceAtMost(1680.dp)
         val rawSpaceFactor = minOf(screenMaxWidth.value / 1200f, bodyHeight.value / 740f)
         val rawLyricScale = (1.15f + (rawSpaceFactor - 1f) * 0.55f).coerceIn(1.12f, 1.48f)
-        val lyricScale = 1f + (rawLyricScale - 1f) * fontHeadroom
+        val lyricScale = (1f + (rawLyricScale - 1f) * fontHeadroom).coerceAtMost(1.25f)
         val controlScale = (1f + (rawLyricScale - 1f) * 0.36f).coerceIn(1f, 1.22f)
         val controlsAllowance = (140.dp * controlScale) + (64.dp * controlScale * safeFontScale)
         val wideArtSize = minOf(
@@ -180,7 +180,7 @@ private fun resolveClassicPlayerMetrics(
         (1f - (1f - rawFactor) * 0.35f).coerceAtLeast(0.86f)
     }
     val lyricScale = if (dampedFactor > 1f) {
-        1f + (dampedFactor - 1f) * fontHeadroom
+        (1f + (dampedFactor - 1f) * fontHeadroom).coerceAtMost(1.25f)
     } else {
         dampedFactor
     }
@@ -1237,7 +1237,7 @@ private fun ClassicArtwork(
     val restingScaleState = animateFloatAsState(
         targetValue = targetRestScale,
         animationSpec = if (activePlaying) {
-            spring(dampingRatio = 0.78f, stiffness = 220f)
+            FlareMotion.HeroSpring
         } else {
             spring(dampingRatio = 0.90f, stiffness = 260f)
         },

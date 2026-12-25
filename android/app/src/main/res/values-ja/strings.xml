@@ -352,6 +352,8 @@
     <string name="ft_artist_photo_auto_no_match">適切な写真が見つかりません</string>
     <string name="ft_artist_photo_search">写真候補を検索</string>
     <string name="ft_artist_photo_candidates">写真候補</string>
+    <string name="ft_artist_photo_apply">この写真を使用</string>
+    <string name="ft_artist_photo_preview_badge">プレビュー</string>
     <string name="ft_artist_photo_empty">写真候補がありません。</string>
     <string name="ft_artist_photo_error">アーティスト写真を取得または変更できませんでした。</string>
     <string name="ft_artist_photo_conflict">アーティスト写真が変更されました。最新の状態を読み込みました。</string>

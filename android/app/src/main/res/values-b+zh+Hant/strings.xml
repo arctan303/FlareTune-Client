@@ -352,6 +352,8 @@
     <string name="ft_artist_photo_auto_no_match">未找到合適的照片</string>
     <string name="ft_artist_photo_search">搜尋照片候選</string>
     <string name="ft_artist_photo_candidates">照片候選</string>
+    <string name="ft_artist_photo_apply">使用此照片</string>
+    <string name="ft_artist_photo_preview_badge">預覽</string>
     <string name="ft_artist_photo_empty">沒有照片候選。</string>
     <string name="ft_artist_photo_error">暫時無法讀取或修改歌手照片。</string>
     <string name="ft_artist_photo_conflict">歌手照片已變更，已重新載入最新版本。</string>

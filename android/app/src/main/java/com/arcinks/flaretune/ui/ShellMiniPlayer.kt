@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -546,7 +547,9 @@ internal fun MiniPlayerLyricSlotContent(
 /**
  * Docked/floating mini player bar aligned with the bottom navigation (compact mode renders as an
  * edge-to-edge solid strip docked directly above navigation; wide mode keeps a floating capsule):
- * - Play/Pause button only (no next button)
+ * - Progressive button disclosure guaranteeing >= 160.dp lyric slot:
+ *   - Compact (~88dp overhead): <344dp Play; 344–391dp Play+Next; >=392dp Prev+Play+Next
+ *   - Wide (~96dp overhead): <352dp Play; 352–399dp Play+Next; >=400dp Prev+Play+Next
  * - Horizontal swipe gesture to skip Next (swipe left) / Previous (swipe right)
  * - Dual-line lyric/metadata slot ready for synced lyrics
  */
@@ -693,7 +696,7 @@ internal fun ShellMiniPlayer(
     val miniArtCornerDp = if (wideStyle) 0.dp else 10.dp
     val miniArtShape = RoundedCornerShape(miniArtCornerDp)
 
-    Box(
+    BoxWithConstraints(
         modifier
             .fillMaxWidth()
             .height(dockHeight)
@@ -811,8 +814,10 @@ internal fun ShellMiniPlayer(
             .clickable(onClick = openPlayer)
             .testTag("mini_player"),
     ) {
+        val showNextButton = if (wideStyle) maxWidth >= 352.dp else maxWidth >= 344.dp
+        val showPreviousButton = if (wideStyle) maxWidth >= 400.dp else maxWidth >= 392.dp
         Row(
-            Modifier.fillMaxSize().padding(start = if (wideStyle) 0.dp else 8.dp, end = if (wideStyle) 8.dp else 6.dp),
+            Modifier.fillMaxSize().padding(start = if (wideStyle) 0.dp else 8.dp, end = if (wideStyle) 4.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Only the inner song slot scrolls horizontally between tracks; outer dock and controls stay anchored without an extra card frame.
@@ -896,7 +901,7 @@ internal fun ShellMiniPlayer(
                                     decodeSize = cardArtSize,
                                 )
                             }
-                            Spacer(Modifier.width(if (wideStyle) 12.dp else 10.dp))
+                            Spacer(Modifier.width(if (wideStyle) 10.dp else 10.dp))
                             // Two-line slot matching web PlayerBarLyricPreview (word karaoke / synced line / title+artist).
                             AnimatedContent(
                                 targetState = slot.lyricTarget,
@@ -949,24 +954,45 @@ internal fun ShellMiniPlayer(
                     }
                 }
             }
-            Spacer(Modifier.width(if (wideStyle) 4.dp else 2.dp))
-            val playTint = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
+            Spacer(Modifier.width(if (wideStyle) 2.dp else 2.dp))
+            val controlTint = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
             val playDesc = stringResource(if (playing) R.string.ft_pause else R.string.ft_play)
+            val controlsCollapseModifier = Modifier.graphicsLayer {
+                val p = playerExpandProgress().coerceIn(0f, 1f)
+                val fadeP = if (p <= 0.001f) 0f else (p / 0.30f).coerceIn(0f, 1f)
+                alpha = 1f - fadeP
+                if (fadeP > 0f) {
+                    translationY = 22.dp.toPx() * fadeP
+                }
+            }
+            if (showPreviousButton) {
+                val prevDesc = stringResource(R.string.ft_previous)
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        actions.previous()
+                    },
+                    modifier = Modifier
+                        .size(FlareTokens.TouchTargetMin)
+                        .then(controlsCollapseModifier)
+                        .testTag("mini_previous"),
+                ) {
+                    Icon(
+                        ClientIcons.Previous,
+                        contentDescription = prevDesc,
+                        modifier = Modifier.size(24.dp),
+                        tint = controlTint,
+                    )
+                }
+            }
             IconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     actions.togglePlay()
                 },
                 modifier = Modifier
-                    .size(if (wideStyle) 52.dp else 48.dp)
-                    .graphicsLayer {
-                        val p = playerExpandProgress().coerceIn(0f, 1f)
-                        val fadeP = if (p <= 0.001f) 0f else (p / 0.30f).coerceIn(0f, 1f)
-                        alpha = 1f - fadeP
-                        if (fadeP > 0f) {
-                            translationY = 22.dp.toPx() * fadeP
-                        }
-                    }
+                    .size(FlareTokens.TouchTargetMin)
+                    .then(controlsCollapseModifier)
                     .testTag("mini_play"),
             ) {
                 AnimatedContent(
@@ -981,7 +1007,28 @@ internal fun ShellMiniPlayer(
                         if (isPlaying) ClientIcons.Pause else ClientIcons.Play,
                         contentDescription = playDesc,
                         modifier = Modifier.size(24.dp),
-                        tint = playTint,
+                        tint = controlTint,
+                    )
+                }
+            }
+            if (showNextButton) {
+                val nextDesc = stringResource(R.string.ft_next)
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        actions.next()
+                    },
+                    enabled = canGoNext,
+                    modifier = Modifier
+                        .size(FlareTokens.TouchTargetMin)
+                        .then(controlsCollapseModifier)
+                        .testTag("mini_next"),
+                ) {
+                    Icon(
+                        ClientIcons.Next,
+                        contentDescription = nextDesc,
+                        modifier = Modifier.size(24.dp),
+                        tint = controlTint.copy(alpha = if (canGoNext) 1f else 0.38f),
                     )
                 }
             }

@@ -691,8 +691,7 @@ internal fun DiscoverScreen(
                             warnings = state.discoverSourceWarnings,
                             onRetry = actions::refresh,
                             testTag = "discover_source_filter",
-                            compact = true,
-                            modifier = Modifier.padding(start = 6.dp),
+                            modifier = Modifier.padding(start = 2.dp),
                         )
                     }
                 }
@@ -852,8 +851,13 @@ internal fun LanguageFilterRow(
             }
         }
     } else {
+        val rowState = rememberLazyListState()
         LazyRow(
-            modifier,
+            state = rowState,
+            modifier = modifier.horizontalFadingEdge(
+                fadeLeft = rowState.canScrollBackward,
+                fadeRight = rowState.canScrollForward,
+            ),
             contentPadding = contentPadding,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2116,7 +2120,7 @@ internal data class ContinueListeningTileMetrics(
 internal fun resolveContinueListeningTileMetrics(tileSize: Dp): ContinueListeningTileMetrics {
     val sizeDp = tileSize.value.coerceAtLeast(80f)
     val t = ((sizeDp - 96f) / (196f - 96f)).coerceIn(0f, 1f)
-    val fontSp = lerp(11.5f, 16.0f, t)
+    val fontSp = lerp(13.0f, 17.5f, t)
     return ContinueListeningTileMetrics(
         fontSize = fontSp.sp,
         lineHeight = (fontSp * 1.25f).sp,
@@ -2168,24 +2172,6 @@ internal fun ContinueListeningGridTile(
                     ),
                 ),
         )
-        if (highlighted) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.48f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                TrackPlayingStateIndicator(
-                    playing = playing,
-                    buffering = buffering,
-                    color = Color.White,
-                    size = 12.dp,
-                )
-            }
-        }
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
@@ -2193,6 +2179,15 @@ internal fun ContinueListeningGridTile(
                 .padding(horizontal = metrics.horizontalPadding, vertical = metrics.verticalPadding),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (highlighted) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Color.White),
+                )
+                Spacer(Modifier.width(6.dp))
+            }
             Text(
                 title,
                 modifier = Modifier.weight(1f),
@@ -2201,7 +2196,7 @@ internal fun ContinueListeningGridTile(
                     lineHeight = metrics.lineHeight,
                     fontWeight = if (highlighted) FontWeight.Bold else FontWeight.SemiBold,
                 ),
-                color = Color.White,
+                color = if (highlighted) Color.White else Color.White.copy(alpha = 0.90f),
                 maxLines = metrics.maxLines,
                 overflow = TextOverflow.Ellipsis,
             )
