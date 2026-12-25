@@ -138,8 +138,9 @@ class ClientViewModel(
     private var artistJob: Job? = null
     private var artistReopenJob: Job? = null
     private var pendingArtistVisitId: String? = null
-    private var artistLinksJob: Job? = null
-    private var artistLinksRevision = -1L
+    private var pendingArtistSourceFilter: String? = null
+    private var artistGroupsJob: Job? = null
+    private var artistGroupsRevision = -1L
     private var artistAlbumsOffset = 0
     private var artistAlbumsRevision = 0L
     private var artistAlbumsJob: Job? = null
@@ -151,6 +152,14 @@ class ClientViewModel(
     private var songsNextCursor: String? = null
     private var retrySongContinuation = false
     private var songSourceGap = false
+    private var searchSongWarnings: List<SourceWarning> = emptyList()
+    private var searchArtistWarnings: List<SourceWarning> = emptyList()
+    private var searchAlbumWarnings: List<SourceWarning> = emptyList()
+    private var discoverSongWarnings: List<SourceWarning> = emptyList()
+    private var discoverArtistWarnings: List<SourceWarning> = emptyList()
+    private var discoverAlbumWarnings: List<SourceWarning> = emptyList()
+    private fun mergeSourceWarnings(vararg lists: List<SourceWarning>): List<SourceWarning> =
+        lists.flatMap { it }.distinctBy { it.source }
     private val songPages = BrowsePages(Song::id)
     private val albumPages = BrowsePages(Album::id)
     private val albumSearchPages = BrowsePages(Album::id)
@@ -371,6 +380,8 @@ class ClientViewModel(
         initialCheckpointSyncCompleted = false
         mutable.value = mutable.value.copy(
             syncedQueueSourceLabel = null,
+            musicSources = emptyList(),
+            searchSourceFilter = "",
         )
         personalLibraryRequest++
         personalLibraryJob?.cancel()
@@ -389,8 +400,9 @@ class ClientViewModel(
         pickerRevision++; pickerJob?.cancel()
         artistsRevision++; artistsJob?.cancel(); artistRevision++; artistJob?.cancel()
         pendingArtistVisitId = null
-        artistLinksJob?.cancel()
-        artistLinksRevision = -1L
+        pendingArtistSourceFilter = null
+        artistGroupsJob?.cancel()
+        artistGroupsRevision = -1L
         artistAlbumsRevision++; artistAlbumsJob?.cancel()
         statsRevision++; statsJob?.cancel()
         historyReadVersion++
@@ -2223,9 +2235,12 @@ class ClientViewModel(
             songsNextCursor = null
             songSourceGap = false
             mutable.value = mutable.value.copy(query = normalized, songs = emptyList(), hasMore = false, loadingMore = false,
-                searchPlaylists = emptyList(), notice = null, loading = false,
+                searchPlaylists = emptyList(), notice = null, loading = false, searchSourceWarnings = emptyList(),
                 artistsLoading = false, artistsLoadingMore = false, artistsHasMore = false, artistsNotice = null,
                 albumSearchLoading = false, albumSearchLoadingMore = false, albumSearchHasMore = false, albumSearchNotice = null)
+            searchSongWarnings = emptyList()
+            searchArtistWarnings = emptyList()
+            searchAlbumWarnings = emptyList()
             if (exact) {
                 mutable.value = mutable.value.copy(
                     artistQuery = "", artists = emptyList(), albumSearchQuery = "", searchAlbums = emptyList(),
@@ -2241,9 +2256,44 @@ class ClientViewModel(
             return
         }
         load(true)
+        if (mutable.value.musicSources.isEmpty()) loadMusicSources()
         if (!exact) {
             refreshArtists(normalized)
             searchAlbums(normalized)
+        }
+    }
+
+    override fun selectSearchSourceFilter(source: String) {
+        val normalized = source.trim()
+        if (mutable.value.searchSourceFilter == normalized) return
+        mutable.value = mutable.value.copy(searchSourceFilter = normalized)
+        val q = mutable.value.query
+        if (mutable.value.destination == MainDestination.SEARCH && q.isNotBlank()) {
+            val exact = SongIdSearch.isExact(q)
+            browseDetailJob?.cancel()
+            requestRevision++; requestJob?.cancel()
+            artistsRevision++; artistsJob?.cancel()
+            albumSearchRevision++; albumSearchJob?.cancel()
+            offset = 0
+            songsNextCursor = null
+            songSourceGap = false
+            artistsOffset = 0
+            artistsCursor = null
+            albumSearchOffset = 0
+            albumSearchCursor = null
+            searchSongWarnings = emptyList()
+            searchArtistWarnings = emptyList()
+            searchAlbumWarnings = emptyList()
+            mutable.value = mutable.value.copy(
+                songs = emptyList(), hasMore = false, loadingMore = false, notice = null, searchSourceWarnings = emptyList(),
+                artists = emptyList(), artistsHasMore = false, artistsLoadingMore = false, artistsNotice = null,
+                searchAlbums = emptyList(), albumSearchHasMore = false, albumSearchLoadingMore = false, albumSearchNotice = null,
+            )
+            load(true)
+            if (!exact) {
+                refreshArtists(q)
+                searchAlbums(q)
+            }
         }
     }
 
@@ -2313,7 +2363,7 @@ class ClientViewModel(
             selectedPlaylist = null, playlistSongs = emptyList(), selectedPlaylistEntries = emptyList(),
             playlistLoading = false, playlistNotice = null,
             selectedArtist = null, artistSongs = emptyList(), artistLoading = false,
-            artistAliases = emptyList(),
+            artistGroup = null,
             artistLoadingMore = false, artistHasMore = false, artistNotice = null,
             artistAlbums = emptyList(), artistAlbumsLoading = false, artistAlbumsLoadingMore = false,
             artistAlbumsHasMore = false, artistAlbumsNotice = null,
@@ -2546,10 +2596,11 @@ class ClientViewModel(
 
     private fun refreshHomeReads(refreshFavoritesOnHome: Boolean = true, fullStats: Boolean = false) {
         if (!fullStats) current()?.let { refreshAccountHistory(it, force = true) }
+        loadMusicSources()
         loadHomeLibrarySongs()
         if (refreshFavoritesOnHome) refreshFavorites()
         if (fullStats) refreshPlayStats() else refreshHomeStats()
-        refreshArtistLinkIndex()
+        refreshArtistGroups()
         loadDiscovery(force = false, revalidate = true)
     }
 
@@ -2756,6 +2807,7 @@ class ClientViewModel(
     }
 
     private fun refreshLibraryReads(homeAlreadyRefreshed: Boolean) {
+        loadMusicSources()
         refreshPlaylists()
         loadAlbums(true)
         loadArtists(true)
@@ -2850,9 +2902,9 @@ class ClientViewModel(
             attemptedLibraryEpoch = accountSyncEpoch
             refreshPlaylists()
         }
-        if ((ui.destination == MainDestination.HOME || browsing.artistLinksRevision != null) &&
-            artistLinksJob?.isActive != true && startCatalogSlice(ARTIST_LINKS_SLICE)) {
-            refreshArtistLinkIndex()
+        if ((ui.destination == MainDestination.HOME || browsing.artistGroupsRevision != null) &&
+            artistGroupsJob?.isActive != true && startCatalogSlice(ARTIST_GROUPS_SLICE)) {
+            refreshArtistGroups()
         }
         if (ui.selectedArtist != null) {
             if (artistJob?.isActive != true && artistReopenJob?.isActive != true &&
@@ -2905,43 +2957,58 @@ class ClientViewModel(
     private fun prepareSongCatalog(loadIfStale: Boolean) {
         val ui = mutable.value
         if (ui.query.isNotBlank() || ui.tab != LibraryTab.CATALOG || requestJob?.isActive == true) return
+        val sourceFilter = ui.discoverSourceFilter
         val key = songCatalogSlice(ui.songLanguage, ui.songSort)
-        val saved = browsing.catalogSlices[key]
-        if (saved != null) {
-            offset = saved.nextOffset
-            songsNextCursor = saved.nextCursor
-            mutable.value = ui.copy(songs = ui.songs.ifEmpty { browsing.songsByLanguage[ui.songLanguage].orEmpty() },
-                hasMore = songsNextCursor != null)
+        if (sourceFilter.isEmpty()) {
+            val saved = browsing.catalogSlices[key]
+            if (saved != null) {
+                offset = saved.nextOffset
+                songsNextCursor = saved.nextCursor
+                mutable.value = ui.copy(songs = ui.songs.ifEmpty { browsing.songsByLanguage[ui.songLanguage].orEmpty() },
+                    hasMore = songsNextCursor != null)
+            }
+            if (loadIfStale && startCatalogSlice(key)) load(true)
+        } else if (loadIfStale) {
+            load(true)
         }
-        if (loadIfStale && startCatalogSlice(key)) load(true)
     }
 
     private fun prepareAlbumCatalog(loadIfStale: Boolean = true) {
         if (albumJob?.isActive == true) return
         val ui = mutable.value
+        val sourceFilter = ui.discoverSourceFilter
         val key = "album:${ui.albumLanguage}"
-        val saved = browsing.catalogSlices[key]
-        if (saved != null) {
-            albumOffset = saved.nextOffset
-            albumCursor = saved.nextCursor
-            mutable.value = ui.copy(albums = ui.albums.ifEmpty { browsing.albumsByLanguage[ui.albumLanguage].orEmpty() },
-                albumsHasMore = albumCursor != null)
+        if (sourceFilter.isEmpty()) {
+            val saved = browsing.catalogSlices[key]
+            if (saved != null) {
+                albumOffset = saved.nextOffset
+                albumCursor = saved.nextCursor
+                mutable.value = ui.copy(albums = ui.albums.ifEmpty { browsing.albumsByLanguage[ui.albumLanguage].orEmpty() },
+                    albumsHasMore = albumCursor != null)
+            }
+            if (loadIfStale && startCatalogSlice(key)) loadAlbums(true)
+        } else if (loadIfStale) {
+            loadAlbums(true)
         }
-        if (loadIfStale && startCatalogSlice(key)) loadAlbums(true)
     }
 
     private fun prepareArtistCatalog(loadIfStale: Boolean = true) {
         if (artistsJob?.isActive == true) return
         val ui = mutable.value
+        val sourceFilter = ui.discoverSourceFilter
         val key = "artist:${ui.discoverLanguage}"
-        val saved = browsing.catalogSlices[key]
-        if (saved != null) {
-            artistsOffset = saved.nextOffset
-            artistsCursor = saved.nextCursor
-            mutable.value = ui.copy(artists = ui.artists.ifEmpty { browsing.artistsByLanguage[ui.discoverLanguage].orEmpty() },
-                artistsHasMore = artistsCursor != null)
+        if (sourceFilter.isEmpty()) {
+            val saved = browsing.catalogSlices[key]
+            if (saved != null) {
+                artistsOffset = saved.nextOffset
+                artistsCursor = saved.nextCursor
+                mutable.value = ui.copy(artists = ui.artists.ifEmpty { browsing.artistsByLanguage[ui.discoverLanguage].orEmpty() },
+                    artistsHasMore = artistsCursor != null)
+            }
+            if (loadIfStale && startCatalogSlice(key)) loadArtists(true)
+        } else if (loadIfStale) {
+            loadArtists(true)
         }
-        if (loadIfStale && startCatalogSlice(key)) loadArtists(true)
     }
 
     private fun songCatalogSlice(language: String, sort: String) = "song:$language:$sort"
@@ -2957,10 +3024,14 @@ class ClientViewModel(
         requestRevision++; requestJob?.cancel(); offset = 0; songsNextCursor = null
         albumRevision++; albumJob?.cancel(); albumOffset = 0
         artistsRevision++; artistsJob?.cancel(); artistsOffset = 0
+        discoverSongWarnings = emptyList()
+        discoverArtistWarnings = emptyList()
+        discoverAlbumWarnings = emptyList()
         mutable.value = mutable.value.copy(
             discoverLanguage = language,
             songLanguage = language,
             albumLanguage = language,
+            discoverSourceWarnings = emptyList(),
             songs = emptyList(), hasMore = false, loading = false, loadingMore = false, notice = null,
             albums = emptyList(), albumsHasMore = false, albumsLoading = false, albumsLoadingMore = false, albumsNotice = null,
             artists = emptyList(), artistsHasMore = false, artistsLoading = false, artistsLoadingMore = false, artistsNotice = null,
@@ -2972,6 +3043,30 @@ class ClientViewModel(
         prepareAlbumCatalog()
         prepareArtistCatalog()
         checkAccountSync()
+    }
+
+    override fun selectDiscoverSourceFilter(source: String) {
+        val normalized = source.trim()
+        if (mutable.value.discoverSourceFilter == normalized) return
+        requestRevision++; requestJob?.cancel(); offset = 0; songsNextCursor = null; songSourceGap = false
+        albumRevision++; albumJob?.cancel(); albumOffset = 0; albumCursor = null
+        artistsRevision++; artistsJob?.cancel(); artistsOffset = 0; artistsCursor = null
+        discoverSongWarnings = emptyList()
+        discoverArtistWarnings = emptyList()
+        discoverAlbumWarnings = emptyList()
+        mutable.value = mutable.value.copy(
+            discoverSourceFilter = normalized,
+            discoverSourceWarnings = emptyList(),
+            songs = emptyList(), hasMore = false, loading = false, loadingMore = false, notice = null,
+            albums = emptyList(), albumsHasMore = false, albumsLoading = false, albumsLoadingMore = false, albumsNotice = null,
+            artists = emptyList(), artistsHasMore = false, artistsLoading = false, artistsLoadingMore = false, artistsNotice = null,
+        )
+        requestJob = null
+        albumJob = null
+        artistsJob = null
+        load(true)
+        loadAlbums(true)
+        loadArtists(true)
     }
 
     override fun selectSongLanguage(language: String) {
@@ -3011,22 +3106,25 @@ class ClientViewModel(
         val requestedOffset = if (reset) 0 else albumOffset
         val cursor = albumCursor.takeUnless { reset }
         val language = mutable.value.albumLanguage
+        val sourceFilter = mutable.value.discoverSourceFilter.takeIf(String::isNotBlank)
         val key = "album:$language"
         val catalogRevision = if (reset) browsing.observedSync?.catalogRevision else browsing.catalogSlices[key]?.revision
         albumJob?.cancel()
         mutable.value = mutable.value.copy(albumsLoading = reset, albumsLoadingMore = !reset, albumsNotice = null)
         albumJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val page = withContext(ioDispatcher) { connection.api.albums(requestedOffset, language, cursor) }
+                val page = withContext(ioDispatcher) { connection.api.albums(requestedOffset, language, cursor, sourceFilter) }
                 if (!valid(ticket, connection) || revision != albumRevision) return@launchRefreshWork
                 albumOffset = page.nextOffset
                 albumCursor = page.nextCursor
+                discoverAlbumWarnings = page.sourceWarnings
                 val albums = albumPages.merge(mutable.value.albums, page.albums, reset, preserveCached = false)
                 mutable.value = mutable.value.copy(
                     albums = albums,
                     albumsLoading = false, albumsLoadingMore = false, albumsHasMore = page.hasMore,
+                    discoverSourceWarnings = mergeSourceWarnings(discoverSongWarnings, discoverArtistWarnings, discoverAlbumWarnings),
                     albumsNotice = if (page.capped) ClientNotice.PAGE_LIMIT else null)
-                cacheBrowsing(connection) { saved ->
+                if (sourceFilter == null) cacheBrowsing(connection) { saved ->
                     val retained = saved.albumsByLanguage[language].orEmpty().takeIf { page.hasMore || page.capped }.orEmpty()
                     saved.copy(albumsByLanguage = saved.albumsByLanguage + (language to (albums + retained).distinctBy { it.id }),
                         catalogSlices = saved.catalogSlices + (key to CatalogSlice(catalogRevision, page.nextCursor, page.nextOffset)))
@@ -3151,6 +3249,12 @@ class ClientViewModel(
         retrySongContinuation = false
         mutable.value = snapshot.copy(loading = reset, loadingMore = !reset,
             notice = ClientNotice.SOME_SOURCES_UNAVAILABLE.takeIf { songSourceGap })
+        val activeSource = if (snapshot.destination == MainDestination.SEARCH) {
+            snapshot.searchSourceFilter.takeIf(String::isNotBlank)
+        } else {
+            snapshot.discoverSourceFilter.takeIf(String::isNotBlank)
+        }
+        val isSearchRequest = snapshot.destination == MainDestination.SEARCH && query.isNotBlank()
         requestJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
                 val page = withContext(ioDispatcher) {
@@ -3163,7 +3267,7 @@ class ClientViewModel(
                                 null
                             }
                         }
-                        SongPage(listOfNotNull(song), 0, false)
+                        SongPage(listOfNotNull(song).filter { activeSource == null || it.source == activeSource }, 0, false)
                     } else if (tab == LibraryTab.FAVORITES) {
                         val songs = connection.api.favorites().filter {
                             (language == "all" || it.language == language) &&
@@ -3171,21 +3275,33 @@ class ClientViewModel(
                         }
                         SongPage(songs, 0, false)
                     } else if (requestedCursor != null) {
-                        connection.api.songs(query, requestedOffset, language, snapshot.songSort, cursor = requestedCursor)
+                        connection.api.songs(query, requestedOffset, language, snapshot.songSort, cursor = requestedCursor, source = activeSource)
                     } else {
-                        connection.api.songs(query, requestedOffset, language, snapshot.songSort)
+                        connection.api.songs(query, requestedOffset, language, snapshot.songSort, cursor = null, source = activeSource)
                     }
                 }
                 if (!valid(ticket, connection) || revision != requestRevision) return@launchRefreshWork
+                if (isSearchRequest) {
+                    searchSongWarnings = page.sourceWarnings
+                } else if (query.isBlank() && tab == LibraryTab.CATALOG) {
+                    discoverSongWarnings = page.sourceWarnings
+                }
                 // A short continuation can finish on the next page. An unavailable source can
                 // leave a hole behind the shared offset, which only a fresh search can fill.
                 val newSourceGap = query.isNotBlank() && page.partialSources && !page.retryContinuation
                 if (page.partialSources) {
-                    if (reset && query.isBlank() && tab == LibraryTab.CATALOG) attemptedCatalogSlices[key] = accountSyncEpoch
+                    if (reset && query.isBlank() && tab == LibraryTab.CATALOG && activeSource == null) {
+                        attemptedCatalogSlices[key] = accountSyncEpoch
+                    }
                     LibraryRefresh.fail()
                     if (reset && LibraryRefresh.run.get() != null && mutable.value.songs.isNotEmpty()) {
                         songSourceGap = songSourceGap || newSourceGap
-                        mutable.value = mutable.value.copy(loading = false, notice = ClientNotice.SOME_SOURCES_UNAVAILABLE)
+                        mutable.value = mutable.value.copy(
+                            loading = false,
+                            notice = ClientNotice.SOME_SOURCES_UNAVAILABLE,
+                            searchSourceWarnings = if (isSearchRequest) mergeSourceWarnings(searchSongWarnings, searchArtistWarnings, searchAlbumWarnings) else mutable.value.searchSourceWarnings,
+                            discoverSourceWarnings = if (!isSearchRequest && query.isBlank()) mergeSourceWarnings(discoverSongWarnings, discoverArtistWarnings, discoverAlbumWarnings) else mutable.value.discoverSourceWarnings,
+                        )
                         return@launchRefreshWork
                     }
                 }
@@ -3198,10 +3314,12 @@ class ClientViewModel(
                 mutable.value = mutable.value.copy(
                     songs = songs,
                     loading = false, loadingMore = false, hasMore = page.hasMore,
+                    searchSourceWarnings = if (isSearchRequest) mergeSourceWarnings(searchSongWarnings, searchArtistWarnings, searchAlbumWarnings) else mutable.value.searchSourceWarnings,
+                    discoverSourceWarnings = if (!isSearchRequest && query.isBlank()) mergeSourceWarnings(discoverSongWarnings, discoverArtistWarnings, discoverAlbumWarnings) else mutable.value.discoverSourceWarnings,
                     notice = when { page.partialSources || songSourceGap -> ClientNotice.SOME_SOURCES_UNAVAILABLE
                         page.capped -> ClientNotice.PAGE_LIMIT
                         else -> null })
-                if (tab == LibraryTab.CATALOG && query.isBlank()) cacheBrowsing(connection) { saved ->
+                if (tab == LibraryTab.CATALOG && query.isBlank() && activeSource == null) cacheBrowsing(connection) { saved ->
                     val retained = saved.songsByLanguage[language].orEmpty().takeIf { incomplete }.orEmpty()
                     val slices = saved.catalogSlices.filterKeys { it == key || !it.startsWith("song:$language:") }
                     saved.copy(songsByLanguage = saved.songsByLanguage + (language to (songs + retained).distinctBy { it.id }),
@@ -3621,7 +3739,7 @@ class ClientViewModel(
         val artistNameCovers = buildMap {
             snapshot.artists.forEach { a -> a.coverUrl?.takeIf(String::isNotBlank)?.let { put(a.name.lowercase(), it) } }
             snapshot.spotlightArtist?.let { s ->
-                (s.photoUrl ?: s.coverUrl)?.takeIf(String::isNotBlank)?.let { put(s.artist.lowercase(), it) }
+                (s.coverUrl ?: s.photoUrl)?.takeIf(String::isNotBlank)?.let { put(s.artist.lowercase(), it) }
             }
         }
         val artistIdCovers = buildMap {
@@ -4243,15 +4361,21 @@ class ClientViewModel(
         val cursor = albumSearchCursor.takeUnless { reset }
         albumSearchJob?.cancel()
         mutable.value = mutable.value.copy(albumSearchLoading = reset, albumSearchLoadingMore = !reset, albumSearchNotice = null)
+        val searchSource = if (mutable.value.destination == MainDestination.SEARCH && query.isNotBlank()) {
+            mutable.value.searchSourceFilter.takeIf(String::isNotBlank)
+        } else null
         albumSearchJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val page = withContext(ioDispatcher) { connection.api.browseAlbums(query, nextOffset, "all", null, cursor) }
+                val page = withContext(ioDispatcher) { connection.api.browseAlbums(query, nextOffset, "all", null, cursor, searchSource) }
                 if (!valid(ticket, connection) || revision != albumSearchRevision) return@launchRefreshWork
                 albumSearchOffset = page.nextOffset
                 albumSearchCursor = page.nextCursor
                 val albums = albumSearchPages.merge(mutable.value.searchAlbums, page.albums, reset, preserveCached = false)
+                val isSearchAlbum = query.isNotBlank()
+                if (isSearchAlbum) searchAlbumWarnings = page.sourceWarnings
                 mutable.value = mutable.value.copy(searchAlbums = albums,
                     albumSearchLoading = false, albumSearchLoadingMore = false, albumSearchHasMore = page.hasMore,
+                    searchSourceWarnings = if (isSearchAlbum) mergeSourceWarnings(searchSongWarnings, searchArtistWarnings, searchAlbumWarnings) else mutable.value.searchSourceWarnings,
                     albumSearchNotice = if (page.capped) ClientNotice.PAGE_LIMIT else null)
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -4291,19 +4415,29 @@ class ClientViewModel(
         val cursor = artistsCursor.takeUnless { reset }
         artistsJob?.cancel()
         mutable.value = mutable.value.copy(artistsLoading = reset, artistsLoadingMore = !reset, artistsNotice = null)
+        val isSearchArtist = mutable.value.destination == MainDestination.SEARCH && query.isNotBlank()
+        val activeSource = if (isSearchArtist) {
+            mutable.value.searchSourceFilter.takeIf(String::isNotBlank)
+        } else {
+            mutable.value.discoverSourceFilter.takeIf(String::isNotBlank)
+        }
         artistsJob = launchRefreshWork(LibraryRefreshSection.CATALOG) {
             try {
-                val page = withContext(ioDispatcher) { connection.api.artists(query, nextOffset, language, cursor) }
+                val page = withContext(ioDispatcher) { connection.api.artists(query, nextOffset, language, cursor, activeSource) }
                 if (!valid(ticket, connection) || revision != artistsRevision) return@launchRefreshWork
                 artistsOffset = page.nextOffset
                 artistsCursor = page.nextCursor
+                if (isSearchArtist) searchArtistWarnings = page.sourceWarnings
+                else if (query.isBlank()) discoverArtistWarnings = page.sourceWarnings
                 val pageArtists = page.artists.map { it.canonicalDisplay() }
                 val artists = artistPages.merge(mutable.value.artists, pageArtists, reset, preserveCached = false)
                     .distinctBy { it.canonicalArtistId ?: it.id ?: it.libraryRef().key }
                 mutable.value = mutable.value.copy(artists = artists,
                     artistsLoading = false, artistsLoadingMore = false, artistsHasMore = page.hasMore,
+                    searchSourceWarnings = if (isSearchArtist) mergeSourceWarnings(searchSongWarnings, searchArtistWarnings, searchAlbumWarnings) else mutable.value.searchSourceWarnings,
+                    discoverSourceWarnings = if (!isSearchArtist && query.isBlank()) mergeSourceWarnings(discoverSongWarnings, discoverArtistWarnings, discoverAlbumWarnings) else mutable.value.discoverSourceWarnings,
                     artistsNotice = if (page.capped) ClientNotice.PAGE_LIMIT else null)
-                if (query.isBlank()) cacheBrowsing(connection) { saved ->
+                if (query.isBlank() && activeSource == null) cacheBrowsing(connection) { saved ->
                     val retained = saved.artistsByLanguage[language].orEmpty().takeIf { page.hasMore || page.capped }.orEmpty()
                     saved.copy(artistsByLanguage = saved.artistsByLanguage + (language to (artists + retained).distinctBy { it.libraryRef().key }),
                         catalogSlices = saved.catalogSlices + (key to CatalogSlice(catalogRevision, page.nextCursor, page.nextOffset)))
@@ -4321,7 +4455,7 @@ class ClientViewModel(
 
     override fun openArtist(artist: Artist) = openArtistInternal(artist, recordSearchEntity = true)
 
-    private suspend fun <T> artistLinksRequest(request: (AccountApi) -> T): T {
+    private suspend fun <T> artistCatalogRequest(request: (AccountApi) -> T): T {
         val connection = current() ?: throw ApiFailure(Failure.RETIRED)
         if (!online(connection)) throw ApiFailure(Failure.NETWORK)
         val ticket = identity
@@ -4330,60 +4464,295 @@ class ClientViewModel(
         return result
     }
 
-    override suspend fun loadArtistLinks(query: String): ArtistLinkIndex =
-        artistLinksRequest { it.artistLinks(query) }.also(::publishArtistLinkIndex)
+    override suspend fun loadArtistGroups(): ArtistGroupList =
+        artistCatalogRequest { it.artistGroups() }.also(::publishArtistGroupList)
 
-    private fun publishArtistLinkIndex(index: ArtistLinkIndex) {
-        if (index.revision < artistLinksRevision) return
-        artistLinksRevision = index.revision
-        mutable.value = mutable.value.copy(artistLinks = index.links)
+    private fun publishArtistGroupList(list: ArtistGroupList) {
+        if (list.revision < artistGroupsRevision) return
+        artistGroupsRevision = list.revision
+        mutable.value = mutable.value.copy(artistGroups = list.groups, artistGroupsRevision = list.revision)
         current()?.let { connection ->
-            cacheBrowsing(connection) { it.copy(artistLinksRevision = index.revision) }
+            cacheBrowsing(connection) { it.copy(artistGroups = list.groups, artistGroupsRevision = list.revision) }
         }
     }
 
-    private fun refreshArtistLinkIndex() {
+    override suspend fun loadArtistGroupCandidates(query: String): ArtistGroupCandidates =
+        artistCatalogRequest { it.artistGroupCandidates(query) }
+
+    override fun refreshMusicSources() = loadMusicSources()
+
+    private fun loadMusicSources() {
         val connection = current() ?: return
         if (!online(connection)) return
-        val existing = artistLinksJob?.takeIf { it.isActive }
+        val ticket = identity
+        viewModelScope.launch {
+            try {
+                val sources = withContext(ioDispatcher) { connection.api.sources() }
+                if (valid(ticket, connection)) mutable.value = mutable.value.copy(musicSources = sources)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // Source metadata is a display hint; catalog browsing still works without it.
+            }
+        }
+    }
+
+    private fun refreshArtistGroups() {
+        val connection = current() ?: return
+        if (!online(connection)) return
+        val existing = artistGroupsJob?.takeIf { it.isActive }
         if (existing != null) {
             LibraryRefresh.run.get()?.joinExisting(LibraryRefreshSection.LISTENING, existing)
             return
         }
         val ticket = identity
         val catalogRevision = browsing.observedSync?.catalogRevision
-        artistLinksJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
+        artistGroupsJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
             try {
-                val index = artistLinksRequest { it.artistLinkMap() }
-                if (!valid(ticket, connection) || index.revision < artistLinksRevision) return@launchRefreshWork
-                publishArtistLinkIndex(index)
+                val list = artistCatalogRequest { it.artistGroups() }
+                if (!valid(ticket, connection) || list.revision < artistGroupsRevision) return@launchRefreshWork
+                publishArtistGroupList(list)
                 cacheBrowsing(connection) { it.copy(catalogSlices = it.catalogSlices +
-                    (ARTIST_LINKS_SLICE to CatalogSlice(catalogRevision))) }
+                    (ARTIST_GROUPS_SLICE to CatalogSlice(catalogRevision))) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: ApiFailure) {
-                if (valid(ticket, connection)) attemptedCatalogSlices[ARTIST_LINKS_SLICE] = accountSyncEpoch
+                if (valid(ticket, connection)) attemptedCatalogSlices[ARTIST_GROUPS_SLICE] = accountSyncEpoch
                 if (error.httpStatus != 404) LibraryRefresh.fail(error)
             }
         }
     }
 
-    override suspend fun previewArtistLink(artistId: String): List<Song> = artistLinksRequest {
-        it.artist(artistId, 0, null).songs.take(3)
+    private fun artistDetailGroupId(artist: Artist): String? =
+        artist.canonicalArtistId?.takeIf(::isGroupArtistId) ?: artist.id?.takeIf(::isGroupArtistId)
+
+    private fun invalidateArtistDetails(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        browsing = browsing.copy(
+            artistDetails = browsing.artistDetails.filterValues { detail ->
+                val groupId = artistDetailGroupId(detail.artist)
+                detail.artist.id !in ids && detail.artist.canonicalArtistId !in ids &&
+                    (groupId == null || groupId !in ids) && detail.members.none { it.id in ids }
+            },
+        )
     }
 
-    override suspend fun saveArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex {
-        val index = artistLinksRequest { it.updateArtistLink(artistId, canonicalArtistId, expectedRevision) }
-        publishArtistLinkIndex(index)
-        val ui = mutable.value
-        if (ui.selectedArtist != null) loadArtist(true)
-        if (ui.destination == MainDestination.DISCOVER || (ui.destination == MainDestination.SEARCH && ui.query.isNotBlank())) {
+    private fun invalidateArtistPhotoEntries(vararg ids: String) {
+        ids.forEach { id ->
+            artistPhotoRequests.remove(id)?.cancel()
+            artistPhotoCache.remove(id)
+        }
+    }
+
+    private fun refreshArtistListIfVisible() {
+        val destination = mutable.value.destination
+        if (destination == MainDestination.DISCOVER ||
+            (destination == MainDestination.SEARCH && mutable.value.query.isNotBlank())) {
             loadArtists(true)
         }
-        return index
     }
 
-    override suspend fun loadCatalogArtist(artistId: String): CatalogArtistDetail = artistLinksRequest {
+    private fun applyArtistGroupMutation(
+        mutation: ArtistGroupMutation,
+        targetGroupId: String,
+        previous: ArtistGroup?,
+        dissolved: Boolean = mutation.dissolved,
+    ) {
+        val group = mutation.group
+        val ui = mutable.value
+        val groups = when {
+            dissolved -> ui.artistGroups.filterNot { it.id == targetGroupId }
+            group != null -> if (ui.artistGroups.any { it.id == group.id }) {
+                ui.artistGroups.map { if (it.id == group.id) group else it }
+            } else ui.artistGroups + group
+            else -> ui.artistGroups
+        }
+        val revision = maxOf(artistGroupsRevision, mutation.revision).also { artistGroupsRevision = it }
+        val affected = buildSet {
+            add(targetGroupId)
+            previous?.let { add(it.id); it.members.forEach { member -> add(member.id) } }
+            group?.let { add(it.id); it.members.forEach { member -> add(member.id) } }
+        }
+        if (dissolved) {
+            artistCoverCache.remove("id:$targetGroupId")
+            invalidateArtistPhotoEntries(targetGroupId)
+        } else if (group != null) {
+            val cover = group.coverUrl
+            if (cover.isNullOrBlank()) artistCoverCache.remove("id:${group.id}")
+            else artistCoverCache["id:${group.id}"] = cover
+        }
+        invalidateArtistDetails(affected)
+        fun Artist.withGroupChanges(): Artist {
+            if (id !in affected && canonicalArtistId !in affected) return this
+            if (dissolved) {
+                val leftGroup = id == targetGroupId || canonicalArtistId == targetGroupId
+                if (!leftGroup) return this
+                return copy(
+                    canonicalArtistId = if (id == targetGroupId) canonicalArtistId else null,
+                    canonicalSource = if (id == targetGroupId) canonicalSource else null,
+                    merged = false,
+                    sources = emptyList(),
+                    coverUrl = if (id == targetGroupId) coverUrl else null,
+                    photo = if (id == targetGroupId) photo else null,
+                    photoAttribution = if (id == targetGroupId) photoAttribution else null,
+                )
+            }
+            val renamedGroup = if (id == group?.id || canonicalArtistId == group?.id) group else null
+            if (renamedGroup == null) return this
+            return copy(
+                name = renamedGroup.name.takeIf(String::isNotBlank) ?: name,
+                coverUrl = renamedGroup.coverUrl ?: coverUrl,
+                photo = renamedGroup.photo ?: photo,
+                photoAttribution = renamedGroup.photo?.attribution ?: photoAttribution,
+                merged = true,
+                sources = renamedGroup.sources.takeIf { it.isNotEmpty() } ?: sources,
+            )
+        }
+        val updatedSelected = ui.selectedArtist?.withGroupChanges()
+        val updatedGroup = when {
+            dissolved && ui.artistGroup?.id == targetGroupId -> null
+            !dissolved && group != null && ui.artistGroup?.id == group.id -> group
+            else -> ui.artistGroup
+        }
+        mutable.value = ui.copy(
+            selectedArtist = updatedSelected,
+            artists = ui.artists.map { it.withGroupChanges() },
+            continueListeningArtists = ui.continueListeningArtists.map { it.withGroupChanges() },
+            artistGroup = updatedGroup,
+            artistGroups = groups,
+            artistGroupsRevision = revision,
+        )
+        current()?.let { connection ->
+            cacheBrowsing(connection) { it.copy(artistGroups = groups, artistGroupsRevision = revision) }
+        }
+        if (dissolved && ui.selectedArtist?.id == targetGroupId) {
+            closeArtist()
+        } else if (updatedSelected != null && (updatedSelected.id in affected || updatedSelected.canonicalArtistId in affected)) {
+            loadArtist(true)
+        }
+        if (historyExtras != null) renderHistoryExtras()
+        refreshArtistListIfVisible()
+    }
+
+    override suspend fun createArtistGroup(
+        expectedRevision: Long,
+        memberIds: List<String>,
+        name: String?,
+        aliases: List<String>,
+    ): ArtistGroupMutation {
+        val mutation = artistCatalogRequest { it.createArtistGroup(expectedRevision, memberIds, name, aliases) }
+        applyArtistGroupMutation(mutation, mutation.group?.id.orEmpty(), previous = null)
+        return mutation
+    }
+
+    override suspend fun updateArtistGroup(
+        groupId: String,
+        expectedRevision: Long,
+        name: String?,
+        aliases: List<String>?,
+    ): ArtistGroupMutation {
+        val previous = mutable.value.artistGroups.firstOrNull { it.id == groupId }
+            ?: mutable.value.artistGroup?.takeIf { it.id == groupId }
+        val mutation = artistCatalogRequest { it.updateArtistGroup(groupId, expectedRevision, name, aliases) }
+        applyArtistGroupMutation(mutation, groupId, previous)
+        return mutation
+    }
+
+    override suspend fun dissolveArtistGroup(groupId: String, expectedRevision: Long) {
+        val previous = mutable.value.artistGroups.firstOrNull { it.id == groupId }
+            ?: mutable.value.artistGroup?.takeIf { it.id == groupId }
+        val result = artistCatalogRequest { it.dissolveArtistGroup(groupId, expectedRevision) }
+        applyArtistGroupMutation(ArtistGroupMutation(revision = result.revision, group = null, dissolved = true),
+            groupId, previous, dissolved = true)
+    }
+
+    override suspend fun addArtistGroupMember(groupId: String, expectedRevision: Long, artistId: String): ArtistGroupMutation {
+        val previous = mutable.value.artistGroups.firstOrNull { it.id == groupId }
+            ?: mutable.value.artistGroup?.takeIf { it.id == groupId }
+        val mutation = artistCatalogRequest { it.addArtistGroupMember(groupId, expectedRevision, artistId) }
+        applyArtistGroupMutation(mutation, groupId, previous)
+        return mutation
+    }
+
+    override suspend fun removeArtistGroupMember(groupId: String, expectedRevision: Long, artistId: String): ArtistGroupMutation {
+        val previous = mutable.value.artistGroups.firstOrNull { it.id == groupId }
+            ?: mutable.value.artistGroup?.takeIf { it.id == groupId }
+        val mutation = artistCatalogRequest { it.removeArtistGroupMember(groupId, expectedRevision, artistId) }
+        applyArtistGroupMutation(mutation, groupId, previous)
+        return mutation
+    }
+
+    override suspend fun loadArtistPhotoWorkspace(artistId: String): ArtistPhotoWorkspace =
+        artistCatalogRequest { it.artistPhotoWorkspace(artistId) }
+
+    override suspend fun loadArtistPhotoCandidates(artistId: String, query: String?): List<ArtistPhotoCandidate> =
+        artistCatalogRequest { it.artistPhotoCandidates(artistId, query) }
+
+    override suspend fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult {
+        val result = artistCatalogRequest { it.automaticArtistPhoto(artistId, expectedRevision) }
+        applyArtistPhotoWorkspace(artistId, ArtistPhotoWorkspace(result.revision, result.managed, result.photo, result.mode))
+        return result
+    }
+
+    override suspend fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace {
+        val workspace = artistCatalogRequest { it.selectArtistPhoto(artistId, candidateId, expectedRevision) }
+        applyArtistPhotoWorkspace(artistId, workspace)
+        return workspace
+    }
+
+    private fun applyArtistPhotoWorkspace(targetId: String, workspace: ArtistPhotoWorkspace) {
+        val photo = workspace.photo
+        val cover = photo?.url
+        invalidateArtistPhotoEntries(targetId)
+        if (cover.isNullOrBlank()) artistCoverCache.remove("id:$targetId") else artistCoverCache["id:$targetId"] = cover
+        if (photo != null) {
+            artistPhotoCache[targetId] = (System.currentTimeMillis() + 5 * 60_000) to photo
+        }
+        val groupHint = mutable.value.artistGroup?.takeIf { it.id == targetId }
+            ?: mutable.value.artistGroups.firstOrNull { it.id == targetId }
+        val affected = buildSet {
+            add(targetId)
+            groupHint?.members?.forEach { add(it.id) }
+        }
+        invalidateArtistDetails(affected)
+        val ui = mutable.value
+        fun Artist.withPhoto(): Artist = if (id == targetId || canonicalArtistId == targetId) copy(
+            coverUrl = cover?.takeIf(String::isNotBlank) ?: coverUrl,
+            photo = photo ?: photo,
+            photoAttribution = if (photo != null) photo.attribution else photoAttribution,
+        ) else this
+        val updatedGroup = ui.artistGroup?.let { group ->
+            if (group.id != targetId) group else group.copy(
+                coverUrl = cover?.takeIf(String::isNotBlank) ?: group.coverUrl,
+                photo = photo ?: group.photo,
+            )
+        }
+        val updatedGroups = ui.artistGroups.map { group ->
+            if (group.id != targetId) group else group.copy(
+                coverUrl = cover?.takeIf(String::isNotBlank) ?: group.coverUrl,
+                photo = photo ?: group.photo,
+            )
+        }
+        mutable.value = ui.copy(
+            selectedArtist = ui.selectedArtist?.withPhoto(),
+            artists = ui.artists.map { it.withPhoto() },
+            continueListeningArtists = ui.continueListeningArtists.map { it.withPhoto() },
+            artistGroup = updatedGroup,
+            artistGroups = updatedGroups,
+        )
+        current()?.let { connection ->
+            cacheBrowsing(connection) { it.copy(artistGroups = updatedGroups) }
+        }
+        if (historyExtras != null) renderHistoryExtras()
+        val selected = mutable.value.selectedArtist
+        if (selected != null && (selected.id == targetId || selected.canonicalArtistId == targetId)) {
+            loadArtist(true)
+        } else {
+            refreshArtistListIfVisible()
+        }
+    }
+
+    override suspend fun loadCatalogArtist(artistId: String): CatalogArtistDetail = artistCatalogRequest {
         it.getCatalogArtist(artistId)
     }
 
@@ -4392,7 +4761,7 @@ class ClientViewModel(
         displayName: String,
         expectedUpdatedAt: String,
     ): CatalogArtistDetail {
-        val updated = artistLinksRequest { it.updateCatalogArtistDisplayName(artistId, displayName, expectedUpdatedAt) }
+        val updated = artistCatalogRequest { it.updateCatalogArtistDisplayName(artistId, displayName, expectedUpdatedAt) }
         val resolvedName = updated.displayName.ifBlank { updated.originalName }
         browsing = browsing.copy(
             artistDetails = browsing.artistDetails.filterValues { detail ->
@@ -4414,12 +4783,12 @@ class ClientViewModel(
         return updated
     }
 
-    override suspend fun loadCatalogTrack(trackId: String): CatalogTrackDetail = artistLinksRequest {
+    override suspend fun loadCatalogTrack(trackId: String): CatalogTrackDetail = artistCatalogRequest {
         it.getCatalogTrack(trackId)
     }
 
     override suspend fun saveCatalogTrack(trackId: String, patch: CatalogTrackPatch): Song {
-        val updated = artistLinksRequest { it.updateCatalogTrack(trackId, patch) }
+        val updated = artistCatalogRequest { it.updateCatalogTrack(trackId, patch) }
         fun Song.mergeEdited(): Song = if (id != updated.id) this else copy(
             title = updated.title.ifBlank { title },
             artist = updated.artist,
@@ -4459,31 +4828,33 @@ class ClientViewModel(
         return updated
     }
 
-    override suspend fun searchLocalCatalogArtists(query: String): List<CatalogEntityCandidate> = artistLinksRequest {
+    override suspend fun searchLocalCatalogArtists(query: String): List<CatalogEntityCandidate> = artistCatalogRequest {
         it.searchLocalCatalogArtists(query)
     }
 
-    override suspend fun searchLocalCatalogAlbums(query: String): List<CatalogEntityCandidate> = artistLinksRequest {
+    override suspend fun searchLocalCatalogAlbums(query: String): List<CatalogEntityCandidate> = artistCatalogRequest {
         it.searchLocalCatalogAlbums(query)
     }
 
-    override suspend fun createLocalCatalogArtist(name: String): CatalogEntityCandidate = artistLinksRequest {
+    override suspend fun createLocalCatalogArtist(name: String): CatalogEntityCandidate = artistCatalogRequest {
         it.createLocalCatalogArtist(name)
     }
 
-    override suspend fun createLocalCatalogAlbum(title: String, artistId: String?): CatalogEntityCandidate = artistLinksRequest {
+    override suspend fun createLocalCatalogAlbum(title: String, artistId: String?): CatalogEntityCandidate = artistCatalogRequest {
         it.createLocalCatalogAlbum(title, artistId)
     }
 
-    override suspend fun uploadCatalogCover(bytes: ByteArray, mimeType: String): String = artistLinksRequest {
+    override suspend fun uploadCatalogCover(bytes: ByteArray, mimeType: String): String = artistCatalogRequest {
         it.uploadCatalogCover(bytes, mimeType)
     }
 
     override suspend fun loadArtistPhoto(artistId: String): ArtistPhoto? {
         val connection = current() ?: return null
         val isLocal = artistId.isLocalArtistPhotoId()
-        if ((!isLocal && !artistId.isYouTubeArtistId()) || !online(connection)) return null
-        val now = android.os.SystemClock.elapsedRealtime()
+        val isExternal = artistId.isExternalArtistId()
+        val isGroup = isGroupArtistId(artistId)
+        if (!(isLocal || isExternal || isGroup) || !artistId.isArtistPhotoEntityId() || !online(connection)) return null
+        val now = System.currentTimeMillis()
         artistPhotoCache.remove(artistId)?.let { cached ->
             if (cached.first > now) {
                 artistPhotoCache[artistId] = cached
@@ -4498,20 +4869,17 @@ class ClientViewModel(
                 artistPhotoSlots.withPermit {
                     if (!valid(ticket, connection) || !online(connection)) return@withPermit null
                     val photo = withContext(ioDispatcher) {
-                        val result = try {
-                            connection.api.artistPhotosById(artistId)
+                        val workspace = try {
+                            connection.api.artistPhotoWorkspace(artistId)
                         } catch (failure: ApiFailure) {
-                            if (isLocal || failure.httpStatus !in setOf(400, 404)) throw failure
-                            null
+                            if (isExternal && failure.httpStatus in setOf(400, 404)) null else throw failure
                         }
-                        result?.primary?.let { primary ->
-                            result.photos.firstOrNull { it.url == primary } ?: ArtistPhoto(primary)
-                        } ?: result?.photos?.firstOrNull() ?: if (!isLocal) {
+                        workspace?.photo ?: if (isExternal) {
                             connection.api.artistCoverById(artistId)?.let { ArtistPhoto(it) }
                         } else null
                     }
                     if (!valid(ticket, connection)) return@withPermit null
-                    artistPhotoCache[artistId] = (android.os.SystemClock.elapsedRealtime() + 5 * 60_000) to photo
+                    artistPhotoCache[artistId] = (System.currentTimeMillis() + 5 * 60_000) to photo
                     if (artistPhotoCache.size > 80) artistPhotoCache.remove(artistPhotoCache.keys.first())
                     if (photo != null && artistCoverCache.put("id:$artistId", photo.url) != photo.url &&
                         historyExtrasSnapshot.artists.any { it.id == artistId }) renderHistoryExtras()
@@ -4537,9 +4905,17 @@ class ClientViewModel(
         val searchOrigin = recordSearchEntity && isSearchRootActive(mutable.value)
         val visitId = artist.visitId()
         val artistId = artist.id?.takeIf(::validOpaqueEntityId)
+        // A member pin opens the group page filtered to that member's source; group pages open all.
+        val requestedSource = if (artistId != null && !isGroupArtistId(artistId) && artist.canonicalArtistId == null) {
+            artist.source?.trim().orEmpty()
+        } else ""
         if (artistId != null) {
-            val key = artist.libraryRef().key
-            val same = mutable.value.selectedArtist?.libraryRef()?.key == key
+            val same = mutable.value.selectedArtist?.libraryRef()?.key == artist.libraryRef().key &&
+                mutable.value.selectedArtist?.source == artist.source &&
+                mutable.value.artistSourceFilter == requestedSource
+            val sourceFilter = if (same) mutable.value.artistSourceFilter else requestedSource
+            val key = artistDetailKey(artist, sourceFilter)
+            pendingArtistSourceFilter = sourceFilter
             val reopenRevision = if (same) {
                 val revision = ++artistRevision
                 artistJob?.cancel()
@@ -4551,18 +4927,26 @@ class ClientViewModel(
                 if (same) return
                 closeAlbum(); closePlaylist(); closeArtist()
                 pendingArtistVisitId = visitId
-                mutable.value = mutable.value.copy(selectedArtist = artist)
+                pendingArtistSourceFilter = sourceFilter
+                mutable.value = mutable.value.copy(selectedArtist = artist, artistSourceFilter = sourceFilter)
             }
             var recordedVisit = false
+            var prepared = false
+            if (!same && browsing.artistDetails[key] == null && online(connection)) {
+                prepare()
+                mutable.value = mutable.value.copy(artistLoading = true)
+                prepared = true
+            }
             val job = openBrowsingDetail(connection, browsing.artistDetails[key].takeUnless { same }, same, explicit = true,
                 fetch = {
-                    connection.api.artist(artistId, 0, null, visit = artistId == visitId).also {
+                    connection.api.artist(artistId, 0, null, visit = artistId == visitId,
+                        source = sourceFilter.takeIf { it.isNotEmpty() }).also {
                         if (it.artist.id != artistId) throw ApiFailure(Failure.INVALID_RESPONSE)
                     }
                 },
                 show = { detail, cached ->
                     if (reopenRevision != null && reopenRevision != artistRevision) return@openBrowsingDetail
-                    if (!recordedVisit) prepare()
+                    if (!prepared && !recordedVisit) { prepare(); prepared = true }
                     applyArtistPage(detail, reset = true, cached = cached)
                     if (!recordedVisit && searchOrigin) rememberSearchEntity(SearchEntity.fromArtist(detail.artist.name, detail.artist.canonicalArtistId ?: detail.artist.id), allowed = true)
                     recordedVisit = true
@@ -4574,7 +4958,7 @@ class ClientViewModel(
                 },
                 fail = { warning ->
                     if (reopenRevision != null && reopenRevision != artistRevision) return@openBrowsingDetail
-                    if (warning != null && !recordedVisit) prepare()
+                    if (warning != null && !prepared && !recordedVisit) { prepare(); prepared = true }
                     mutable.value = mutable.value.copy(artistLoading = false, artistNotice = warning)
                 },
             )
@@ -4584,17 +4968,31 @@ class ClientViewModel(
         if (searchOrigin) rememberSearchEntity(SearchEntity.fromArtist(artist.name, artist.id), allowed = true)
         closeAlbum(); closePlaylist(); closeArtist()
         pendingArtistVisitId = visitId
-        mutable.value = mutable.value.copy(selectedArtist = artist)
+        pendingArtistSourceFilter = ""
+        mutable.value = mutable.value.copy(selectedArtist = artist, artistSourceFilter = "")
         loadArtist(true)
         if (artist.id == null) loadArtistAlbums(true)
     }
+    override fun selectArtistSourceFilter(source: String) {
+        val normalized = source.trim()
+        if (mutable.value.artistSourceFilter == normalized) return
+        mutable.value = mutable.value.copy(artistSourceFilter = normalized)
+        if (mutable.value.selectedArtist != null) loadArtist(true)
+    }
+
+    private fun artistDetailKey(artist: Artist, sourceFilter: String): String {
+        val base = artist.libraryRef().key
+        return if (sourceFilter.isEmpty()) base else "$base#source:$sourceFilter"
+    }
+
     override fun closeArtist() {
         browseDetailJob?.cancel()
         artistRevision++; artistJob?.cancel(); artistOffset = 0
         pendingArtistVisitId = null
+        pendingArtistSourceFilter = null
         artistAlbumsRevision++; artistAlbumsJob?.cancel(); artistAlbumsOffset = 0
         mutable.value = mutable.value.copy(selectedArtist = null, artistSongs = emptyList(), artistLoading = false,
-            artistAliases = emptyList(),
+            artistGroup = null, artistSourceFilter = "",
             artistLoadingMore = false, artistHasMore = false, artistNotice = null, artistAlbums = emptyList(),
             artistAlbumsLoading = false, artistAlbumsLoadingMore = false, artistAlbumsHasMore = false, artistAlbumsNotice = null)
     }
@@ -4616,7 +5014,8 @@ class ClientViewModel(
         val nextOffset = if (reset) 0 else artistOffset
         val cursor = artistCursor.takeUnless { reset }
         val visitId = pendingArtistVisitId?.takeIf { reset && it == selected.id }
-        val key = selected.libraryRef().key
+        val sourceFilter = mutable.value.artistSourceFilter.trim()
+        val key = artistDetailKey(selected, sourceFilter)
         val detailKey = "artist-detail:$key"
         val catalogRevision = if (reset) browsing.observedSync?.catalogRevision else browsing.catalogSlices[detailKey]?.revision
         if (reset) artistReopenJob?.cancel()
@@ -4625,15 +5024,19 @@ class ClientViewModel(
         artistJob = launchRefreshWork(LibraryRefreshSection.DETAIL) {
             try {
                 val detail = withContext(ioDispatcher) {
-                    connection.api.artist(selected.id ?: selected.name, nextOffset, cursor, visit = visitId != null)
+                    connection.api.artist(selected.id ?: selected.name, nextOffset, cursor, visit = visitId != null,
+                        source = sourceFilter.takeIf { it.isNotEmpty() })
                 }
                 if (!valid(ticket, connection) || revision != artistRevision || mutable.value.selectedArtist?.name != selected.name ||
                     mutable.value.selectedArtist?.id != selected.id) return@launchRefreshWork
                 if (pendingArtistVisitId == visitId) pendingArtistVisitId = null
                 applyArtistPage(detail, reset)
                 rememberArtistDetail(connection, key, detail)
-                cacheBrowsing(connection) { it.copy(catalogSlices = it.catalogSlices + (detailKey to CatalogSlice(catalogRevision)) +
-                    ("artist-detail:${detail.artist.libraryRef().key}" to CatalogSlice(catalogRevision))) }
+                cacheBrowsing(connection) {
+                    val slices = it.catalogSlices + (detailKey to CatalogSlice(catalogRevision))
+                    it.copy(catalogSlices = if (sourceFilter.isEmpty()) slices +
+                        ("artist-detail:${detail.artist.libraryRef().key}" to CatalogSlice(catalogRevision)) else slices)
+                }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (valid(ticket, connection) && revision == artistRevision) {
@@ -4649,15 +5052,37 @@ class ClientViewModel(
         artistOffset = detail.nextOffset
         artistCursor = detail.nextCursor.takeUnless { cached }
         val ui = mutable.value
-        val aliases = if (reset) detail.artistAliases else detail.artistAliases.ifEmpty { ui.artistAliases }
-        val incoming = detail.artist.canonicalDisplay(aliases)
-        val previous = ui.selectedArtist?.takeIf {
-            !reset && aliases.isNotEmpty() && it.id == incoming.id && it.canonicalArtistId == incoming.canonicalArtistId
+        val incoming = detail.artist.canonicalDisplay()
+        val groupId = incoming.canonicalArtistId?.takeIf(::isGroupArtistId)
+            ?: incoming.id?.takeIf(::isGroupArtistId)
+        val detailGroup = groupId?.let { id ->
+            ArtistGroup(
+                id = id,
+                name = incoming.name,
+                aliases = detail.aliases.ifEmpty { incoming.aliases },
+                coverUrl = incoming.coverUrl,
+                photo = incoming.photo,
+                sources = detail.sources.ifEmpty { detail.members.mapNotNull { it.source }.distinct() },
+                members = detail.members,
+            )
         }
-        val canUpgradePortrait = incoming.hasDurablePortrait(aliases) && previous?.hasDurablePortrait(ui.artistAliases) == false
-        val artist = if (previous != null && !previous.coverUrl.isNullOrBlank() && !canUpgradePortrait) {
-            incoming.copy(coverUrl = previous.coverUrl, photoAttribution = previous.photoAttribution)
+        val requestedFilter = pendingArtistSourceFilter
+        if (reset) pendingArtistSourceFilter = null
+        val mergedArtist = incoming.merged || detailGroup != null
+        val sourceFilter = when {
+            !reset -> ui.artistSourceFilter
+            !mergedArtist -> ""
+            requestedFilter != null -> requestedFilter
+            else -> ui.artistSourceFilter
+        }
+        val previous = ui.selectedArtist?.takeIf {
+            !reset && it.id == incoming.id && it.canonicalArtistId == incoming.canonicalArtistId
+        }
+        val artist = if (previous != null && incoming.coverUrl.isNullOrBlank() && !previous.coverUrl.isNullOrBlank()) {
+            incoming.copy(coverUrl = previous.coverUrl, photo = previous.photo ?: incoming.photo,
+                photoAttribution = previous.photoAttribution ?: incoming.photoAttribution)
         } else incoming
+        val group = detailGroup ?: if (reset) null else ui.artistGroup
         val entry = VisitedArtistEntry(id = artist.id, name = artist.name,
             source = artist.source.orEmpty(), visitedAtMs = System.currentTimeMillis())
         val coverChanged = artist.preferredArtistCover()?.let { cover ->
@@ -4670,22 +5095,23 @@ class ClientViewModel(
             else -> (ui.artistAlbums + detail.albums).distinctBy { it.id }
         }
         val songs = if (cached) detail.songs else artistSongPages.merge(ui.artistSongs, detail.songs, reset, preserveCached = detail.hasMore)
-        mutable.value = ui.copy(selectedArtist = artist, artistSongs = songs, artistAliases = aliases,
+        val groups = if (group != null && (reset || group.members.isNotEmpty())) {
+            if (ui.artistGroups.any { it.id == group.id }) ui.artistGroups.map { if (it.id == group.id) group else it }
+            else ui.artistGroups + group
+        } else ui.artistGroups
+        mutable.value = ui.copy(selectedArtist = artist, artistSongs = songs,
+            artistGroup = group, artistGroups = groups,
+            artistSourceFilter = sourceFilter,
             artistLoading = false, artistLoadingMore = false, artistHasMore = !cached && detail.hasMore,
             artistNotice = if (!cached && detail.capped) ClientNotice.PAGE_LIMIT else null,
             artistAlbums = albums,
             artistAlbumsLoading = !includedAlbums && ui.artistAlbumsLoading,
             artistAlbumsLoadingMore = !includedAlbums && ui.artistAlbumsLoadingMore,
             artistAlbumsHasMore = !includedAlbums && ui.artistAlbumsHasMore)
+        if (group != null && (reset || group.members.isNotEmpty())) {
+            current()?.let { connection -> cacheBrowsing(connection) { it.copy(artistGroups = groups) } }
+        }
         if (coverChanged && historyExtras != null) renderHistoryExtras()
-    }
-
-    private fun Artist.hasDurablePortrait(aliases: List<Artist>): Boolean {
-        val cover = coverUrl?.takeIf(String::isNotBlank) ?: return false
-        val path = android.net.Uri.parse(cover).path.orEmpty()
-        return photoAttribution != null || path.startsWith("/media/artist-photos/") ||
-            (path.startsWith("/media/covers/") && path != "/media/covers/youtube" &&
-                aliases.any { it.id == canonicalArtistId && it.source == "youtube" && it.coverUrl == cover })
     }
 
     private fun rememberArtistDetail(connection: ActiveConnection, key: String, detail: ArtistDetail) {
@@ -4697,9 +5123,9 @@ class ClientViewModel(
                 artist = ui.selectedArtist ?: detail.artist,
                 songs = (ui.artistSongs + retained).distinctBy { it.id },
                 albums = if (detail.artist.id != null) ui.artistAlbums else ui.artistAlbums.ifEmpty { previous?.albums.orEmpty() },
-                artistAliases = ui.artistAliases,
             )
-            saved.copy(artistDetails = saved.artistDetails + (key to complete) + (complete.artist.libraryRef().key to complete))
+            // Keyed views with a source filter must not overwrite the unfiltered group cache entry.
+            saved.copy(artistDetails = saved.artistDetails + (key to complete))
         }
     }
     override fun loadMoreArtistAlbums() {
@@ -6106,7 +6532,7 @@ class ClientViewModel(
         const val KEY_GOOGLE_STARTED_AT = "ft.pending_google_started_at"
         const val PENDING_GOOGLE_TTL_MS = 15 * 60 * 1000L
         const val HOME_CATALOG_SLICE = "home"
-        const val ARTIST_LINKS_SLICE = "artist-links"
+        const val ARTIST_GROUPS_SLICE = "artist-links"
         const val ACCOUNT_SYNC_INTERVAL_MS = 5 * 60_000L
         const val RECOVERY_TIMEOUT_MS = 35_000L
         const val REFRESH_JOIN_TIMEOUT_MS = 35_000L

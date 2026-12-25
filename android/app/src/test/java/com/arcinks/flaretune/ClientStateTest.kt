@@ -726,8 +726,8 @@ class ClientStateTest {
             var failRecent = false
             val statReads = mutableListOf<Boolean>()
             override fun syncState(): AccountSyncState = AccountSyncState(catalogRevision, 1).also { checks++ }
-            override fun artistLinkMap(): ArtistLinkIndex = ArtistLinkIndex(catalogRevision,
-                mapOf("art_other" to "art_current_$catalogRevision")).also { artistMapReads++ }
+            override fun artistGroups(): ArtistGroupList = ArtistGroupList(catalogRevision,
+                listOf(ArtistGroup(id = "art_grp_1", name = "Group $catalogRevision"))).also { artistMapReads++ }
             override fun recentLibrarySongs(): SongPage {
                 recentReads++
                 if (failRecent) throw ApiFailure(Failure.REQUEST)
@@ -759,7 +759,8 @@ class ClientStateTest {
             assertEquals((untagged + en + zh).map { it.id }, homeIds)
             assertEquals(1, api.recentReads)
             assertEquals(listOf(true), api.statReads)
-            assertEquals("art_current_1", model.state.value.artistLinks["art_other"])
+            assertEquals("Group 1", model.state.value.artistGroups.single().name)
+            assertEquals(1L, model.state.value.artistGroupsRevision)
             model.navigate(MainDestination.LIBRARY)
             model.navigate(MainDestination.HOME)
             advanceUntilIdle()
@@ -784,7 +785,8 @@ class ClientStateTest {
             advanceUntilIdle()
             assertEquals(2, api.recentReads)
             assertEquals(2, api.artistMapReads)
-            assertEquals("art_current_2", model.state.value.artistLinks["art_other"])
+            assertEquals("Group 2", model.state.value.artistGroups.single().name)
+            assertEquals(2L, model.state.value.artistGroupsRevision)
 
             api.failRecent = true
             model.refreshHome()
@@ -986,7 +988,7 @@ private open class FakeAccountApi(private val songs: List<Song>) : AccountApi {
         lastArtistLanguage = language
         return ArtistPage(listOf(Artist("FlareTune", songs.size, 1)), 0, false, 1)
     }
-    override fun artistLinkMap() = ArtistLinkIndex(0, emptyMap())
+    override fun artistGroups() = ArtistGroupList(0)
     override fun randomSongs(limit: Int, exclude: List<String>) = songs.filterNot { it.id in exclude }.take(limit)
     override fun favorites(): List<Song> {
         requests++

@@ -5,4 +5,9 @@
     <string name="ft_settings_song_tap_replace">從此曲播放目前清單</string>
     <string name="ft_settings_lyric_interludes">顯示歌詞間奏指示器</string>
     <string name="ft_settings_listening_preferences_local">目前使用這台裝置的偏好</string>
+    <string name="ft_audio_quality_title">線上來源音質</string>
+    <string name="ft_audio_quality_description">僅儲存於本裝置。作用於線上來源，不支援時自動向下相容；切換後從下一首生效，本機檔案始終依原檔案播放。</string>
+    <string name="ft_audio_quality_standard">標準</string>
+    <string name="ft_audio_quality_high">高品質</string>
+    <string name="ft_audio_quality_lossless">無損</string>
 </resources>

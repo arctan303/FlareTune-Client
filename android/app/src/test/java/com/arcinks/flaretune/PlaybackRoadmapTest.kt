@@ -783,35 +783,29 @@ class PlaybackRoadmapTest {
         assertEquals(2_000_000.0, outSample24.toDouble(), 5_000.0)
     }
 
-    @Test fun adaptiveLoudnessNormalizesTracksWithoutReplayGainAndBypassesWhenDisabled() {
-        val sampleRate = 48_000
-        val quietSine = ShortArray(sampleRate * 2) { i ->
-            (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 2_000.0).toInt().toShort()
-        }
-        val loudSine = ShortArray(sampleRate * 2) { i ->
-            (kotlin.math.sin(2.0 * Math.PI * 440.0 * i / sampleRate) * 24_000.0).toInt().toShort()
-        }
+    @Test fun trackWithoutReplayGainStaysBitExactAndReplayGainRemainsConstantAcrossDynamics() {
         val processor = PlaybackAudioProcessor().apply {
             parameters = PlaybackAudioParameters(normalizeVolume = true, preset = AudioEffectPreset.ORIGINAL)
             adoptRenderedSong(track("no-rg"))
-            configure(AudioFormat(sampleRate, 1, C.ENCODING_PCM_16BIT))
+            configure(AudioFormat(48_000, 1, C.ENCODING_PCM_16BIT))
             flush(StreamMetadata.DEFAULT)
         }
-        val quietOut = processor.process(quietSine)
-        assertFalse(processor.lastQueueInputBypassed)
-        val quietTail = quietOut.takeLast(4_800).maxOf { abs(it.toInt()) }
-        assertTrue("Expected adaptive normalizer to boost quiet track, peak=$quietTail", quietTail > 3_000)
-
-        processor.adoptRenderedSong(track("no-rg-loud"))
-        val loudOut = processor.process(loudSine)
-        val loudTail = loudOut.takeLast(4_800).maxOf { abs(it.toInt()) }
-        assertTrue("Expected adaptive normalizer to attenuate loud track, peak=$loudTail", loudTail < 14_000)
-
-        processor.parameters = PlaybackAudioParameters(normalizeVolume = false, preset = AudioEffectPreset.ORIGINAL)
-        processor.process(ShortArray(20_000) { 0 })
-        val probe = shortArrayOf(Short.MIN_VALUE, Short.MAX_VALUE, 123, -123)
-        assertArrayEquals(probe, processor.process(probe))
+        val quiet = shortArrayOf(1_000, -1_000, 2_000, -2_000)
+        val loud = shortArrayOf(24_000, -24_000, 20_000, -20_000)
+        assertArrayEquals(quiet, processor.process(quiet))
         assertTrue(processor.lastQueueInputBypassed)
+        assertArrayEquals(loud, processor.process(loud))
+        assertTrue(processor.lastQueueInputBypassed)
+
+        // When ReplayGain is present, gain must stay strictly constant across quiet and loud passages (no pumping).
+        processor.adoptRenderedSong(track("with-rg").copy(trackGainDb = -6.020599913279624, trackPeak = 1.0))
+        processor.flush(StreamMetadata.DEFAULT)
+        val quietOut = processor.process(ShortArray(4_800) { if (it % 2 == 0) 2_000 else -2_000 })
+        val loudOut = processor.process(ShortArray(4_800) { if (it % 2 == 0) 20_000 else -20_000 })
+        val quietAgainOut = processor.process(ShortArray(4_800) { if (it % 2 == 0) 2_000 else -2_000 })
+        assertEquals(1_000, quietOut.last().toInt().let(::abs))
+        assertEquals(10_000, loudOut.last().toInt().let(::abs))
+        assertEquals(1_000, quietAgainOut.last().toInt().let(::abs))
     }
 
     @Test fun loadErrorPolicyRetriesOnlyMidStreamTransientDropsWhileOnline() {

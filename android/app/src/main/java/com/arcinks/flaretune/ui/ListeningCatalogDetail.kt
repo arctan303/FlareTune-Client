@@ -21,12 +21,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -51,8 +55,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,6 +92,8 @@ import com.arcinks.flaretune.model.isCurrentAlbumTrack
 import com.arcinks.flaretune.model.libraryRef
 import com.arcinks.flaretune.model.listeningOrigin
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 
 @Composable
 internal fun CatalogScreen(
@@ -287,7 +295,7 @@ internal fun CatalogScreen(
                         }
                         itemsIndexed(state.playlistSongs, key = { index, song -> "$index:${song.id}" }) { _, song ->
                             val canClick = song.canPlay
-                            val unplayableSub = if (canClick) null else song.unavailableSubtitle()
+                            val unavailableReason = if (canClick) null else song.unavailableReason()
                             SongRow(
                                 song = song,
                                 imageLoader = loader,
@@ -295,7 +303,7 @@ internal fun CatalogScreen(
                                 playing = state.playback.playing,
                                 buffering = state.playback.buffering,
                                 clickEnabled = canClick,
-                                subtitleOverride = unplayableSub,
+                                unavailableReason = unavailableReason,
                             ) { actions.playSong(song) }
                         }
                     }
@@ -660,15 +668,17 @@ internal fun SongFeed(
                 } else {
                     Modifier.fillMaxSize()
                 }
+                val listState = rememberLazyListState()
                 LazyColumn(
                     listModifier.testTag("song_list"),
+                    state = listState,
                     contentPadding = PaddingValues(bottom = bottomInset + bottomExtraPadding),
                 ) {
                     if (headerContent != null) {
                         item(key = "library-shortcuts") { headerContent() }
                     }
                     items(state.songs, key = { it.id }) { song ->
-                        val unplayableLabel = if (song.canPlay) null else song.unavailableSubtitle()
+                        val unavailableReason = if (song.canPlay) null else song.unavailableReason()
                         SongRow(
                             song = song,
                             imageLoader = loader,
@@ -676,7 +686,7 @@ internal fun SongFeed(
                             playing = state.playback.playing,
                             buffering = state.playback.buffering,
                             clickEnabled = song.canPlay,
-                            subtitleOverride = unplayableLabel,
+                            unavailableReason = unavailableReason,
                             selectionActive = selectionActive,
                             selected = song.id in selectedIds,
                             onLongClick = onLongSelect?.let { { it(song) } },
@@ -687,7 +697,17 @@ internal fun SongFeed(
                         }
                     }
                     if (state.hasMore) {
-                        item(key = "more") { LoadMore(state.loadingMore, !state.loading, actions::loadMore, "load_more") }
+                        item(key = "more") {
+                            AutoLoadMore(
+                                listState = listState,
+                                hasMore = state.hasMore,
+                                loading = state.loading,
+                                loadingMore = state.loadingMore,
+                                failed = state.notice.blocksAutoLoadMore(),
+                                load = actions::loadMore,
+                                tag = "load_more",
+                            )
+                        }
                     }
                 }
             }
@@ -716,8 +736,10 @@ internal fun AlbumGrid(
                 Modifier.fillMaxSize().testTag("albums_empty"),
             )
             else -> Box(Modifier.fillMaxSize()) {
+                val gridState = rememberLazyGridState()
                 LazyVerticalGrid(
                     columns = GridCells.Adaptive(148.dp),
+                    state = gridState,
                     modifier = Modifier.fillMaxSize().testTag("album_grid"),
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottomInset),
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -727,7 +749,15 @@ internal fun AlbumGrid(
                         AlbumCard(album, loader, Modifier.testTag("album_" + album.id)) { actions.openAlbum(album) }
                     }
                     if (state.albumsHasMore) item(span = { GridItemSpan(maxLineSpan) }) {
-                        LoadMore(state.albumsLoadingMore, !state.albumsLoading, actions::loadMoreAlbums, "albums_load_more")
+                        AutoLoadMore(
+                            gridState = gridState,
+                            hasMore = state.albumsHasMore,
+                            loading = state.albumsLoading,
+                            loadingMore = state.albumsLoadingMore,
+                            failed = state.albumsNotice.blocksAutoLoadMore(),
+                            load = actions::loadMoreAlbums,
+                            tag = "albums_load_more",
+                        )
                     }
                 }
                 if (state.albumsLoading) {
@@ -832,7 +862,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
         listTestTag = "album_song_list",
     ) {
         itemsIndexed(state.albumSongs, key = { _, song -> song.id }) { index, song ->
-            val unplayableLabel = if (song.canPlay) null else song.unavailableSubtitle()
+            val unavailableReason = if (song.canPlay) null else song.unavailableReason()
             SongRow(
                 song = song,
                 imageLoader = loader,
@@ -840,7 +870,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                 playing = state.playback.playing,
                 buffering = state.playback.buffering,
                 clickEnabled = song.canPlay,
-                subtitleOverride = unplayableLabel,
+                unavailableReason = unavailableReason,
                 selectionActive = multiSelect.active,
                 selected = song.id in multiSelect.selectedIds,
                 onLongClick = { multiSelect.enter(song.id) },
@@ -944,19 +974,97 @@ private fun LoadingContent(modifier: Modifier) {
     }
 }
 
+/** 距列表尾部多少项内自动触发下一页。 */
+private const val AUTO_LOAD_MORE_DISTANCE = 4
+
+/**
+ * 列表尾部无感加载：滚动到距尾部 [AUTO_LOAD_MORE_DISTANCE] 项内自动调用 [load]；
+ * [failed] 时停止自动触发并原位给出「重试」按钮（点重试前不再自动请求）。
+ */
 @Composable
-internal fun LoadMore(loading: Boolean, enabled: Boolean, load: () -> Unit, tag: String? = null) {
+internal fun AutoLoadMore(
+    listState: LazyListState,
+    hasMore: Boolean,
+    loading: Boolean,
+    loadingMore: Boolean,
+    failed: Boolean,
+    load: () -> Unit,
+    tag: String? = null,
+) {
+    AutoLoadMoreEffect(hasMore, loading, loadingMore, failed, load) {
+        val info = listState.layoutInfo
+        nearListEnd(info.totalItemsCount, info.visibleItemsInfo.lastOrNull()?.index)
+    }
+    AutoLoadMoreFooter(loading, loadingMore, failed, load, tag)
+}
+
+@Composable
+internal fun AutoLoadMore(
+    gridState: LazyGridState,
+    hasMore: Boolean,
+    loading: Boolean,
+    loadingMore: Boolean,
+    failed: Boolean,
+    load: () -> Unit,
+    tag: String? = null,
+) {
+    AutoLoadMoreEffect(hasMore, loading, loadingMore, failed, load) {
+        val info = gridState.layoutInfo
+        nearListEnd(info.totalItemsCount, info.visibleItemsInfo.lastOrNull()?.index)
+    }
+    AutoLoadMoreFooter(loading, loadingMore, failed, load, tag)
+}
+
+private fun nearListEnd(totalItemsCount: Int, lastVisibleIndex: Int?): Boolean =
+    totalItemsCount > 0 && lastVisibleIndex != null && lastVisibleIndex >= totalItemsCount - AUTO_LOAD_MORE_DISTANCE
+
+@Composable
+private fun AutoLoadMoreEffect(
+    hasMore: Boolean,
+    loading: Boolean,
+    loadingMore: Boolean,
+    failed: Boolean,
+    load: () -> Unit,
+    nearEnd: () -> Boolean,
+) {
+    val currentLoad by rememberUpdatedState(load)
+    val currentNearEnd by rememberUpdatedState(nearEnd)
+    LaunchedEffect(hasMore, loading, loadingMore, failed) {
+        if (!hasMore || loading || loadingMore || failed) return@LaunchedEffect
+        snapshotFlow { currentNearEnd() }
+            .distinctUntilChanged()
+            .filter { it }
+            .collect { currentLoad() }
+    }
+}
+
+@Composable
+private fun AutoLoadMoreFooter(
+    loading: Boolean,
+    loadingMore: Boolean,
+    failed: Boolean,
+    load: () -> Unit,
+    tag: String?,
+) {
+    if (!loadingMore && !(failed && !loading)) return
     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-        TextButton(
-            onClick = load,
-            enabled = enabled && !loading,
-            modifier = Modifier.heightIn(min = 48.dp).then(if (tag != null) Modifier.testTag(tag) else Modifier),
-        ) {
-            if (loading) {
+        if (loadingMore) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(8.dp))
+                Text(
+                    stringResource(R.string.ft_loading_more),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
-            Text(stringResource(if (loading) R.string.ft_loading_more else R.string.ft_load_more))
+        } else {
+            TextButton(
+                onClick = load,
+                modifier = Modifier.heightIn(min = 48.dp).then(if (tag != null) Modifier.testTag(tag) else Modifier),
+            ) {
+                Text(stringResource(R.string.ft_retry))
+            }
         }
     }
 }

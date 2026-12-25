@@ -137,7 +137,8 @@ internal class PlaybackCrossfade(
         }
 
     fun adopt(next: AudioPlaybackSettings) {
-        if (next.crossfadeEnabled != settings.crossfadeEnabled || next.crossfadeSeconds != settings.crossfadeSeconds) invalidate()
+        if (next.crossfadeEnabled != settings.crossfadeEnabled || next.crossfadeSeconds != settings.crossfadeSeconds ||
+            next.onlineQuality != settings.onlineQuality) invalidate()
         settings = next
         applyAudio()
         onTickRequested()

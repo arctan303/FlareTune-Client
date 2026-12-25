@@ -2,6 +2,7 @@ package com.arcinks.flaretune.data
 
 import com.arcinks.flaretune.model.PlaylistSong
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.sourceFromEntityId
 import com.arcinks.flaretune.ui.PlaylistSongSortMode
 import java.text.Normalizer
 import java.util.Locale
@@ -12,7 +13,7 @@ internal data class PlaylistSongView(
 )
 
 private fun Song.playlistSource(): String = source?.trim()?.takeIf { it.isNotEmpty() }
-    ?: if (id.startsWith("yt:") || id.startsWith("trk_youtube_")) "youtube" else "local"
+    ?: sourceFromEntityId(id) ?: "local"
 
 private fun normalized(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
 

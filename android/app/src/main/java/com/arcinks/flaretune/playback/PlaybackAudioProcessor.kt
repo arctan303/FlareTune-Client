@@ -44,11 +44,6 @@ internal fun normalizationGain(song: Song?, enabled: Boolean): Float {
 }
 
 private const val TRUE_PEAK_HEADROOM = 0.98
-private const val TARGET_ADAPTIVE_RMS = 0.17782794f // ~ -15 dBFS (~ -14 LUFS for music)
-private const val TARGET_ADAPTIVE_RMS_SQ = TARGET_ADAPTIVE_RMS * TARGET_ADAPTIVE_RMS
-private const val SILENCE_GATE_SQ = 0.00562341f * 0.00562341f // -45 dBFS
-private const val ADAPTIVE_GAIN_MIN = 0.35f // ~ -9.1 dB
-private const val ADAPTIVE_GAIN_MAX = 2.20f // ~ +6.8 dB
 
 private class BiquadCoeffs(
     val b0: Float,
@@ -99,21 +94,15 @@ private class BiquadCoeffs(
 internal class PlaybackAudioProcessor : BaseAudioProcessor() {
     @Volatile var parameters = PlaybackAudioParameters()
     private var trackGain = 1f
-    private var adaptiveLoudnessActive = false
 
     private var gain = 1f
     private var bass = 0f
     private var vocal = 0f
     private var width = 0f
     private var limiterGain = 1f
-    private var adaptiveGain = 1f
-    private var rmsPower = TARGET_ADAPTIVE_RMS_SQ
 
     private var smoothing = 0f
     private var limiterRelease = 0f
-    private var rmsAlpha = 0f
-    private var adaptiveAttack = 0f
-    private var adaptiveRelease = 0f
 
     private var bassCoeffs = BiquadCoeffs.IDENTITY
     private var vocalPeakCoeffs = BiquadCoeffs.IDENTITY
@@ -141,12 +130,7 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
     }
 
     fun adoptRenderedSong(song: Song?) {
-        val hasReplayGain = song?.trackGainDb?.let { it.isFinite() && it in -60.0..30.0 } == true &&
-            song.trackPeak?.let { it.isFinite() && it > 0.0 } == true
-        trackGain = if (hasReplayGain) normalizationGain(song, enabled = true) else 1f
-        adaptiveLoudnessActive = song != null && !hasReplayGain
-        adaptiveGain = 1f
-        rmsPower = TARGET_ADAPTIVE_RMS_SQ
+        trackGain = normalizationGain(song, enabled = true)
     }
 
     override fun onFlush(streamMetadata: StreamMetadata) {
@@ -165,9 +149,6 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
         lastQueueInputBypassed = false
         smoothing = (1.0 - exp(-1.0 / (0.008 * rate))).toFloat()
         limiterRelease = (1.0 - exp(-1.0 / (0.060 * rate))).toFloat()
-        rmsAlpha = (1.0 - exp(-1.0 / (0.600 * rate))).toFloat()
-        adaptiveAttack = (1.0 - exp(-1.0 / (0.250 * rate))).toFloat()
-        adaptiveRelease = (1.0 - exp(-1.0 / (1.500 * rate))).toFloat()
         bassCoeffs = BiquadCoeffs.lowShelf(rate, freqHz = 110.0, q = 0.707, gainDb = 6.5)
         vocalPeakCoeffs = BiquadCoeffs.peaking(rate, freqHz = 2_200.0, q = 0.80, gainDb = 5.5)
         vocalLowCutCoeffs = BiquadCoeffs.lowShelf(rate, freqHz = 160.0, q = 0.707, gainDb = -2.5)
@@ -175,9 +156,7 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
         bass = bassAmount(current)
         vocal = vocalAmount(current)
         width = widthAmount(current)
-        adaptiveGain = 1f
-        rmsPower = TARGET_ADAPTIVE_RMS_SQ
-        gain = trackAndEffectGain(current, bass, vocal, width, adaptiveGain)
+        gain = trackAndEffectGain(current, bass, vocal, width)
         limiterGain = 1f
     }
 
@@ -196,10 +175,9 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
         val targetBass = bassAmount(current)
         val targetVocal = vocalAmount(current)
         val targetWidth = widthAmount(current)
-        val useAdaptive = current.normalizeVolume && adaptiveLoudnessActive
-        val staticTargetGain = trackAndEffectGain(current, targetBass, targetVocal, targetWidth, 1f)
+        val targetGain = trackAndEffectGain(current, targetBass, targetVocal, targetWidth)
 
-        if (!useAdaptive && isUnityBypass(staticTargetGain, targetBass, targetVocal, targetWidth)) {
+        if (isUnityBypass(targetGain, targetBass, targetVocal, targetWidth)) {
             if (filterStateDirty) {
                 clearFilterStates()
                 filterStateDirty = false
@@ -220,26 +198,9 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
         lastQueueInputBypassed = false
         filterStateDirty = true
         repeat(frames) {
-            var framePower = 0f
             for (channel in frame.indices) {
-                val sample = readSample(inputBuffer, encoding)
-                frame[channel] = sample
-                framePower += sample * sample
+                frame[channel] = readSample(inputBuffer, encoding)
             }
-            if (useAdaptive) {
-                val meanPower = framePower / channels
-                if (meanPower > SILENCE_GATE_SQ) {
-                    rmsPower += (meanPower - rmsPower) * rmsAlpha
-                }
-                val desiredAdaptive = (TARGET_ADAPTIVE_RMS / sqrt(rmsPower.coerceAtLeast(SILENCE_GATE_SQ)))
-                    .coerceIn(ADAPTIVE_GAIN_MIN, ADAPTIVE_GAIN_MAX)
-                val step = if (desiredAdaptive < adaptiveGain) adaptiveAttack else adaptiveRelease
-                adaptiveGain += (desiredAdaptive - adaptiveGain) * step
-            } else if (adaptiveGain != 1f) {
-                adaptiveGain = approach(adaptiveGain, 1f)
-            }
-
-            val targetGain = trackAndEffectGain(current, targetBass, targetVocal, targetWidth, if (useAdaptive) adaptiveGain else 1f)
             gain = approach(gain, targetGain)
             bass = approach(bass, targetBass)
             vocal = approach(vocal, targetVocal)
@@ -308,8 +269,6 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
         vocalLowZ2.fill(0f)
         bassFilterDirty = false
         vocalFilterDirty = false
-        adaptiveGain = 1f
-        rmsPower = TARGET_ADAPTIVE_RMS_SQ
     }
 
     private fun isUnityBypass(targetGain: Float, targetBass: Float, targetVocal: Float, targetWidth: Float): Boolean =
@@ -317,7 +276,6 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
             bass == 0f && targetBass == 0f &&
             vocal == 0f && targetVocal == 0f &&
             width == 0f && targetWidth == 0f &&
-            adaptiveGain == 1f &&
             limiterGain == 1f
 
     private fun approach(current: Float, target: Float): Float {
@@ -331,9 +289,8 @@ internal class PlaybackAudioProcessor : BaseAudioProcessor() {
         bassAmt: Float,
         vocalAmt: Float,
         widthAmt: Float,
-        adaptive: Float,
     ): Float {
-        val norm = if (values.normalizeVolume) trackGain * adaptive else 1f
+        val norm = if (values.normalizeVolume) trackGain else 1f
         val headroom = 1f - maxOf(bassAmt * 0.16f, vocalAmt * 0.14f, widthAmt * 0.16f)
         return norm * headroom
     }
@@ -431,6 +388,7 @@ private class PlaybackAudioRenderer(
     }
     private val period = Timeline.Period()
     private val window = Timeline.Window()
+    private var latestStreamOffsetUs: Long = C.TIME_UNSET
 
     override fun onStreamChanged(formats: Array<out Format>, startPositionUs: Long, offsetUs: Long, mediaPeriodId: MediaSource.MediaPeriodId) {
         val timeline = getTimeline()
@@ -438,11 +396,24 @@ private class PlaybackAudioRenderer(
         val song = if (periodIndex == C.INDEX_UNSET) null else
             timeline.getWindow(timeline.getPeriod(periodIndex, period).windowIndex, window).mediaItem.song()
         songsByStream[offsetUs] = song
+        latestStreamOffsetUs = offsetUs
         super.onStreamChanged(formats, startPositionUs, offsetUs, mediaPeriodId)
+    }
+
+    override fun onPositionReset(positionUs: Long, joining: Boolean, sampleStreamIsResetToKeyFrame: Boolean) {
+        if (latestStreamOffsetUs != C.TIME_UNSET) {
+            processor.adoptRenderedSong(songsByStream[latestStreamOffsetUs])
+        }
+        super.onPositionReset(positionUs, joining, sampleStreamIsResetToKeyFrame)
     }
 
     override fun onOutputStreamOffsetUsChanged(outputStreamOffsetUs: Long) {
         processor.adoptRenderedSong(songsByStream[outputStreamOffsetUs])
         super.onOutputStreamOffsetUsChanged(outputStreamOffsetUs)
+    }
+
+    override fun onDisabled() {
+        latestStreamOffsetUs = C.TIME_UNSET
+        super.onDisabled()
     }
 }

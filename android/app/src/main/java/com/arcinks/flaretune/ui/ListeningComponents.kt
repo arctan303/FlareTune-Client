@@ -1017,7 +1017,7 @@ private fun UnifiedSongSectionListContent(
                 columnSongs.forEachIndexed { rowIdx, song ->
                     val flatIndex = colIdx * safeRows + rowIdx
                     val current = song.id == currentSongId
-                    val unplayableSub = if (song.availability.isAvailable) null else song.unavailableSubtitle()
+                    val unavailableReason = if (song.availability.isAvailable) null else song.unavailableReason()
                     SongRow(
                         song = song,
                         imageLoader = loader,
@@ -1029,7 +1029,7 @@ private fun UnifiedSongSectionListContent(
                         selectionActive = selectionActive,
                         selected = song.id in selectedIds,
                         onLongClick = onLongSelect?.let { { it(song) } },
-                        subtitleOverride = unplayableSub,
+                        unavailableReason = unavailableReason,
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .testTag(tagPrefix + song.id),
@@ -1749,7 +1749,7 @@ internal fun PlayHistoryPage(
                     val artistCoverLookup = remember(state.artists, state.songs, historyItems) {
                         buildMap {
                             state.artists.forEach { artist ->
-                                val url = artist.photoUrl ?: artist.coverUrl
+                                val url = artist.coverUrl ?: artist.photo?.url
                                 if (!url.isNullOrBlank()) {
                                     artist.id?.let { put("id:$it", url) }
                                     put("name:${artist.name.lowercase()}", url)
@@ -2608,8 +2608,7 @@ internal fun Song.availabilityStatusRes(defaultRes: Int = R.string.ft_listening_
         AvailabilityStatus.AVAILABLE -> defaultRes
     }
 
+/** 不可播原因只进无障碍语义（TalkBack 的 stateDescription），列表行仅置灰、不改副标题。 */
 @Composable
-internal fun Song.unavailableSubtitle(defaultRes: Int = R.string.ft_listening_unplayable): String {
-    val label = stringResource(availabilityStatusRes(defaultRes))
-    return listOfNotNull(artist.takeIf { it.isNotBlank() }, label).joinToString(" · ")
-}
+internal fun Song.unavailableReason(defaultRes: Int = R.string.ft_listening_unplayable): String =
+    stringResource(availabilityStatusRes(defaultRes))

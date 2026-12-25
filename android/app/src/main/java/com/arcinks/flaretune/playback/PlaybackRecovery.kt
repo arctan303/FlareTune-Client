@@ -24,7 +24,10 @@ import com.arcinks.flaretune.data.DiagnosticOperation
 import com.arcinks.flaretune.data.DiagnosticResult
 import com.arcinks.flaretune.data.PLAYBACK_VERIFICATION_HEADER
 import com.arcinks.flaretune.model.AvailabilityStatus
+import com.arcinks.flaretune.model.OnlineAudioQuality
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.stripOnlineAudioQuality
+import com.arcinks.flaretune.model.withOnlineAudioQuality
 import java.io.FileNotFoundException
 import java.io.IOException
 import org.json.JSONObject
@@ -75,6 +78,23 @@ internal class PlaybackLoadErrorPolicy(
     }
 }
 
+/**
+ * Maps the URI the player actually requested (including any active tier parameter) to the
+ * refreshed locator with the current tier applied. Without a tier provider the stored URL is
+ * used unchanged.
+ */
+internal fun refreshedSourceUris(
+    previous: Song,
+    refreshed: Song,
+    item: MediaItem,
+    quality: OnlineAudioQuality?,
+): Pair<String, String> {
+    if (quality == null) return previous.audioUrl to refreshed.audioUrl
+    val original = item.localConfiguration?.uri?.toString() ?: previous.audioUrl
+    val updated = withOnlineAudioQuality(stripOnlineAudioQuality(refreshed.audioUrl), refreshed, quality)
+    return original to updated
+}
+
 /** Service-owned playback intent. All state and player calls are confined to the application looper. */
 @androidx.annotation.OptIn(markerClass = [UnstableApi::class])
 internal class PlaybackRecovery(
@@ -86,6 +106,7 @@ internal class PlaybackRecovery(
     private val onTrackFailed: (Song) -> Unit,
     private val refreshSource: (original: String, refreshed: String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val quality: (() -> OnlineAudioQuality)? = null,
 ) : Player.Listener, AutoCloseable {
     private data class Failure(val windowUid: Any, val item: MediaItem, val error: PlaybackException, val needsVerification: Boolean)
 
@@ -209,11 +230,14 @@ internal class PlaybackRecovery(
                         val index = player.currentMediaItemIndex
                         val position = player.currentPosition.coerceAtLeast(0L)
                         // An unresolved queue entry has never played. Adopt the resolved item's immutable version.
-                        player.replaceMediaItem(index, refreshed.item().withListeningRequest(failure.item.listeningRequest()))
+                        player.replaceMediaItem(index, refreshed.item(quality?.invoke() ?: OnlineAudioQuality.DEFAULT).withListeningRequest(failure.item.listeningRequest()))
                         player.seekTo(index, position)
                         attemptUid = player.windowUid()
                     } else {
-                        refreshSource(previous.audioUrl, refreshed.audioUrl)
+                        val (originalUri, refreshedUri) = refreshedSourceUris(
+                            previous, refreshed, failure.item, quality?.invoke(),
+                        )
+                        refreshSource(originalUri, refreshedUri)
                     }
                 }
                 ResolveOutcome.None -> Unit

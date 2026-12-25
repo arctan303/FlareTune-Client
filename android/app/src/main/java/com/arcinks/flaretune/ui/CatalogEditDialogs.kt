@@ -64,141 +64,19 @@ import coil.ImageLoader
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.model.Artist
+import com.arcinks.flaretune.model.ArtistGroup
 import com.arcinks.flaretune.model.CatalogArtistDetail
 import com.arcinks.flaretune.model.CatalogEntityCandidate
 import com.arcinks.flaretune.model.CatalogTrackDetail
 import com.arcinks.flaretune.model.CatalogTrackPatch
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.isGroupArtistId
 import com.arcinks.flaretune.ui.theme.FlareTokens
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-@Composable
-internal fun EditArtistDisplayNameDialog(
-    artist: Artist,
-    actions: ClientActions,
-    onSaved: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val targetId = artist.canonicalArtistId ?: artist.id ?: return
-    var detail by remember(targetId) { mutableStateOf<CatalogArtistDetail?>(null) }
-    var draft by remember(targetId) { mutableStateOf(artist.name) }
-    var loading by remember(targetId) { mutableStateOf(true) }
-    var saving by remember(targetId) { mutableStateOf(false) }
-    var error by remember(targetId) { mutableStateOf<Int?>(null) }
-    var readVersion by remember(targetId) { mutableIntStateOf(0) }
-    val scope = rememberCoroutineScope()
-
-    LaunchedEffect(targetId, readVersion) {
-        loading = true
-        try {
-            val loaded = actions.loadCatalogArtist(targetId)
-            detail = loaded
-            draft = loaded.displayName.ifBlank { loaded.originalName }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            detail = null
-            error = R.string.ft_catalog_edit_error
-        } finally {
-            loading = false
-        }
-    }
-
-    val maxHeight = (LocalConfiguration.current.screenHeightDp.dp - 48.dp).coerceAtLeast(200.dp)
-    FlareDialog(
-        onDismissRequest = { if (!saving) onDismiss() },
-        dismissOnBackPress = !saving,
-        dismissOnClickOutside = !saving,
-    ) { dismissDialog ->
-        Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight).testTag("edit_artist_name_dialog"),
-        ) {
-            Column(
-                Modifier.padding(FlareTokens.SpaceXl).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
-            ) {
-                Text(stringResource(R.string.ft_catalog_edit_artist_name), style = MaterialTheme.typography.headlineSmall)
-                if (loading && detail == null) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                        CircularProgressIndicator(Modifier.size(28.dp))
-                    }
-                } else {
-                    detail?.let { current ->
-                        Text(
-                            stringResource(R.string.ft_catalog_original_name, current.originalName),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = {
-                            if (it.length <= 256) {
-                                draft = it
-                                error = null
-                            }
-                        },
-                        label = { Text(stringResource(R.string.ft_catalog_display_name_label)) },
-                        singleLine = true,
-                        enabled = !saving && detail != null,
-                        modifier = Modifier.fillMaxWidth().testTag("artist_display_name_input"),
-                    )
-                }
-                error?.let { message ->
-                    Text(
-                        stringResource(message),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.testTag("catalog_edit_error"),
-                    )
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(
-                        onClick = { dismissDialog(onDismiss) },
-                        enabled = !saving,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) { Text(stringResource(R.string.ft_cancel)) }
-                    Button(
-                        onClick = {
-                            val current = detail ?: return@Button
-                            scope.launch {
-                                saving = true
-                                error = null
-                                try {
-                                    actions.saveCatalogArtistDisplayName(current.id, draft.trim(), current.updatedAt)
-                                    onSaved()
-                                    dismissDialog(onDismiss)
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (failure: ApiFailure) {
-                                    error = if (failure.httpStatus == 409) {
-                                        readVersion++
-                                        R.string.ft_catalog_edit_conflict
-                                    } else {
-                                        R.string.ft_catalog_edit_error
-                                    }
-                                } catch (_: Exception) {
-                                    error = R.string.ft_catalog_edit_error
-                                } finally {
-                                    saving = false
-                                }
-                            }
-                        },
-                        enabled = !saving && !loading && detail != null,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("catalog_edit_save"),
-                    ) { Text(stringResource(R.string.ft_library_save)) }
-                }
-            }
-        }
-    }
-}
 
 private val catalogLanguageOptions = listOf(
     "" to R.string.ft_catalog_language_untagged,

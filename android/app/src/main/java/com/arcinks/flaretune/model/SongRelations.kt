@@ -36,14 +36,20 @@ fun Song.relatedArtists(): List<Artist> {
 fun Song.relatedAlbum(): Album? {
     val target = albumId?.takeIf(::validOpaqueEntityId) ?: return null
     // A recording can be reassigned across sources. Only the placeholder label uses
-    // known album namespaces. Navigation still passes the entire server ID unchanged.
-    fun hasPrefix(prefix: String) = target.length > prefix.length && target.startsWith(prefix)
-    val albumSource = when {
-        hasPrefix("alb_loc_") -> "local"
-        hasPrefix("alb_youtube_") || hasPrefix("yt:album:") -> "youtube"
-        else -> source
-    }
-    return Album(target, album, artist, coverUrl, knownTrackCount = null, source = albumSource)
+    // the opaque ID namespace. Navigation still passes the entire server ID unchanged.
+    return Album(target, album, artist, coverUrl, knownTrackCount = null, source = sourceFromEntityId(target) ?: source)
+}
+
+private val entityIdSourcePattern = Regex("^(?:trk|art|alb)_([a-z0-9-]+)_[A-Za-z0-9]")
+
+/** Derives a display hint from unified IDs (`trk_kugou_1`, `alb_loc_1`, legacy `yt:`). */
+internal fun sourceFromEntityId(id: String?): String? {
+    val raw = id?.trim().orEmpty()
+    if (raw.isEmpty() || isGroupArtistId(raw)) return null
+    if (raw.startsWith("yt:")) return "youtube"
+    val match = entityIdSourcePattern.find(raw) ?: return null
+    val token = match.groupValues[1]
+    return if (token == "loc") "local" else token
 }
 
 /** Fresh media remains authoritative. Only a same-song reference can fill omitted relationships. */

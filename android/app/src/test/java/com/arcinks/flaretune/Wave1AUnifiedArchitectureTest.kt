@@ -3,6 +3,9 @@ package com.arcinks.flaretune
 import android.app.Application
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -201,9 +204,13 @@ class Wave1AUnifiedArchitectureTest {
         val disabledText = rule.activity.getString(R.string.ft_availability_source_disabled)
         val authExpiredText = rule.activity.getString(R.string.ft_availability_auth_expired)
         rule.onNodeWithTag("playlist_song_trk_disabled").assertIsDisplayed().assertIsNotEnabled()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, disabledText))
         rule.onNodeWithTag("playlist_song_trk_auth").assertIsDisplayed().assertIsNotEnabled()
-        rule.onNodeWithText(disabledText, substring = true).assertIsDisplayed()
-        rule.onNodeWithText(authExpiredText, substring = true).assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, authExpiredText))
+        // 与 Web 一致：只置灰、不显示常驻原因文案，副标题保留歌手；原因仅进无障碍语义。
+        rule.onNodeWithText(disabledText, substring = true).assertDoesNotExist()
+        rule.onNodeWithText(authExpiredText, substring = true).assertDoesNotExist()
+        rule.onNodeWithText("Artist A", substring = true).assertIsDisplayed()
 
         // Source recovers: same opaque track id becomes playable in-place.
         val recovered = disabled.copy(

@@ -1,23 +1,296 @@
 package com.arcinks.flaretune.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import com.arcinks.flaretune.R
+import com.arcinks.flaretune.model.Album
+import com.arcinks.flaretune.model.Artist
+import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.model.SourceWarning
+import com.arcinks.flaretune.model.sourceFromEntityId
+import com.arcinks.flaretune.ui.theme.FlareTokens
 
-/** Source is a display hint only. Identity and routing always use the host ID. */
+/** Display names reported by `GET /api/sources`; unknown providers fall back to their ID. */
+internal val LocalMusicSourceNames = staticCompositionLocalOf<Map<String, String>> { emptyMap() }
+
+/** Full display name for settings, filter menus, and detail rows (never overridden by raw "local"). */
 @Composable
-internal fun musicSourceName(source: String?): String = when (source) {
-    "local" -> stringResource(R.string.ft_playlist_source_local)
-    "youtube" -> "YouTube Music"
-    else -> source.orEmpty().uppercase()
+internal fun musicSourceName(source: String?): String {
+    val key = source?.trim().orEmpty()
+    if (key.isEmpty()) return ""
+    if (key == "local" || key == "r2") return stringResource(R.string.ft_playlist_source_local)
+    LocalMusicSourceNames.current[key]?.takeIf(String::isNotBlank)?.let { return it }
+    return when (key) {
+        "youtube" -> "YouTube Music"
+        "kugou" -> stringResource(R.string.ft_source_kugou)
+        else -> key.uppercase()
+    }
+}
+
+/** Language-invariant short source badge for dense feeds (`R2`, `YT`, `KG`). */
+@Composable
+internal fun shortMusicSourceLabel(source: String?): String {
+    val key = source?.trim().orEmpty()
+    if (key.isEmpty()) return ""
+    return when (key) {
+        "local", "r2" -> "R2"
+        "youtube" -> "YT"
+        "kugou" -> "KG"
+        else -> key.uppercase()
+    }
 }
 
 @Composable
 internal fun withMusicSource(text: String, source: String?): String {
-    val label = musicSourceName(source)
+    val label = shortMusicSourceLabel(source)
     return when {
         label.isBlank() -> text
         text.isBlank() -> label
         else -> "$text · $label"
+    }
+}
+
+/** Source key for catalog rows; falls back to unified ID prefixes when the server omits `source`. */
+internal fun Song.catalogSourceKey(): String? =
+    source?.trim()?.takeIf(String::isNotEmpty) ?: sourceFromEntityId(id)
+
+internal fun Album.catalogSourceKey(): String? =
+    source?.trim()?.takeIf(String::isNotEmpty) ?: sourceFromEntityId(id)
+
+internal fun Artist.catalogSourceKeys(): List<String> = buildList {
+    sources.forEach { raw -> raw.trim().takeIf(String::isNotEmpty)?.let(::add) }
+    (source?.trim()?.takeIf(String::isNotEmpty) ?: sourceFromEntityId(id))?.let(::add)
+    canonicalSource?.trim()?.takeIf(String::isNotEmpty)?.let(::add)
+}
+
+/**
+ * Sources offered by catalog filters: enabled providers plus every source visible in the loaded
+ * catalog data, and the active selection. Disabling a source only stops online search and
+ * playback; tracks already ingested from it stay browsable, searchable, and filterable, so the
+ * filter list must not depend on `/api/sources` (enabled providers) alone.
+ */
+internal fun catalogFilterSourceIds(
+    enabledIds: List<String>,
+    selected: String,
+    present: Iterable<String?>,
+): List<String> = buildList {
+    val seen = HashSet<String>()
+    fun include(raw: String?) {
+        val id = raw?.trim().orEmpty()
+        if (id.isNotEmpty() && seen.add(id)) add(id)
+    }
+    enabledIds.forEach(::include)
+    present.forEach(::include)
+    include(selected)
+}
+
+private val SourceWarningAmber = Color(0xFFF59E0B)
+
+/**
+ * Unified compact source filter trigger + dropdown menu shared by Discover, Search, and Artist Detail.
+ * Displays an icon when unfiltered and a highlighted short badge (`R2`/`YT`/`KG`) when active.
+ */
+@Composable
+internal fun SourceFilterMenuButton(
+    sourceIds: List<String>,
+    selectedSource: String,
+    onSelect: (String) -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    warnings: List<SourceWarning> = emptyList(),
+    onRetry: (() -> Unit)? = null,
+    onHero: Boolean = false,
+    compact: Boolean = false,
+    idleSurfaceColor: Color = Color.Transparent,
+    idleIconTint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+) {
+    val uniqueIds = remember(sourceIds) { sourceIds.map(String::trim).filter(String::isNotEmpty).distinct() }
+    if (uniqueIds.size < 2) return
+    var menuOpen by remember(testTag) { mutableStateOf(false) }
+    val active = selectedSource.isNotEmpty()
+    val warningsBySource = remember(warnings, uniqueIds) {
+        warnings.filter { it.source in uniqueIds }.associateBy { it.source }
+    }
+    val hasWarnings = warningsBySource.isNotEmpty()
+    val triggerSize = if (compact) 40.dp else FlareTokens.TouchTargetMin
+    val iconSize = if (compact) 18.dp else 22.dp
+
+    Box(modifier) {
+        if (active) {
+            val containerColor = if (onHero) Color.White.copy(alpha = 0.28f) else MaterialTheme.colorScheme.primaryContainer
+            val contentColor = if (onHero) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
+            Surface(
+                color = containerColor,
+                shape = CircleShape,
+                modifier = Modifier.height(if (compact) 32.dp else 36.dp)
+                    .clip(CircleShape)
+                    .clickable { menuOpen = true }
+                    .testTag(testTag)
+                    .semantics { selected = true },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Row(
+                        Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            shortMusicSourceLabel(selectedSource),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = contentColor,
+                            maxLines = 1,
+                        )
+                    }
+                    if (hasWarnings) {
+                        Box(
+                            Modifier.size(6.dp)
+                                .align(Alignment.TopEnd)
+                                .padding(0.dp)
+                                .clip(CircleShape)
+                                .background(SourceWarningAmber),
+                        )
+                    }
+                }
+            }
+        } else {
+            Surface(color = idleSurfaceColor, shape = CircleShape) {
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(triggerSize)
+                        .testTag(testTag)
+                        .semantics { selected = false },
+                ) {
+                    Box {
+                        Icon(
+                            ClientIcons.Sort,
+                            stringResource(R.string.ft_artist_source_filter),
+                            Modifier.size(iconSize),
+                            tint = idleIconTint,
+                        )
+                        if (hasWarnings) {
+                            Box(
+                                Modifier.size(7.dp)
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(SourceWarningAmber),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        DropdownMenu(
+            expanded = menuOpen,
+            onDismissRequest = { menuOpen = false },
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.ft_all)) },
+                trailingIcon = if (!active) {
+                    { Icon(ClientIcons.Check, null, Modifier.size(18.dp)) }
+                } else null,
+                onClick = {
+                    onSelect("")
+                    menuOpen = false
+                },
+                modifier = Modifier.testTag("${testTag}_all"),
+            )
+            uniqueIds.forEach { src ->
+                val warning = warningsBySource[src]
+                val displayName = musicSourceName(src).ifEmpty { src }
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (warning != null) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(SourceWarningAmber))
+                                    Text(
+                                        stringResource(
+                                            if (warning.isTimeout) R.string.ft_source_status_timeout
+                                            else R.string.ft_source_status_unavailable,
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SourceWarningAmber,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                    trailingIcon = if (selectedSource == src) {
+                        { Icon(ClientIcons.Check, null, Modifier.size(18.dp)) }
+                    } else null,
+                    onClick = {
+                        onSelect(src)
+                        menuOpen = false
+                    },
+                    modifier = Modifier.testTag("${testTag}_$src"),
+                )
+            }
+            if (hasWarnings && onRetry != null) {
+                val singleSource = warningsBySource.keys.singleOrNull()
+                val retryLabel = if (singleSource != null) {
+                    stringResource(R.string.ft_retry_source, musicSourceName(singleSource).ifEmpty { singleSource })
+                } else {
+                    stringResource(R.string.ft_retry_failed_sources)
+                }
+                HorizontalDivider(color = FlareTokens.dividerColor())
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            retryLabel,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    leadingIcon = { Icon(ClientIcons.Refresh, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) },
+                    onClick = {
+                        menuOpen = false
+                        onRetry()
+                    },
+                    modifier = Modifier.testTag("${testTag}_retry"),
+                )
+            }
+        }
     }
 }

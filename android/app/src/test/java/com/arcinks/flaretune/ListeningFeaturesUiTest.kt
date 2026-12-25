@@ -528,7 +528,7 @@ class ListeningFeaturesUiTest {
 
     @Test fun searchArtistAndSavedArtistUseTheSamePhotoLookupAsDetail() {
         val local = Artist("Phoenix Legend", id = "art_loc_phoenix", source = "local")
-        val remote = Artist("Provider Artist", id = "art_youtube_fixture", source = "youtube")
+        val remote = Artist("Provider Artist", id = "art_youtube_fixture", coverUrl = "https://fixture.invalid/media/covers/provider-fixture.webp", source = "youtube")
         val recentRemoteId = "art_youtube_UCphoenix"
         val attribution = ArtistPhotoAttribution("Portrait Author", "CC BY 4.0",
             "https://creativecommons.org/licenses/by/4.0/", "https://commons.wikimedia.org/wiki/File:Portrait.webp")
@@ -542,52 +542,59 @@ class ListeningFeaturesUiTest {
         searchCard.performClick()
         rule.onNodeWithTag("artist_photo_original").performScrollTo().assertIsDisplayed()
         rule.runOnIdle {
-            assertEquals(listOf(local.id, local.id), controller.artistPhotoLookups.toList())
+            // The visit detail response already carries the fixed photo; no removed legacy lookup is needed.
+            assertEquals(listOf(local.id), controller.artistPhotoLookups.toList())
             val saved = LibraryItem(local.libraryRef(), local.name, null, null, 1)
             controller.state.value = initial.copy(destination = MainDestination.LIBRARY,
                 personalLibrary = PersonalLibrary(1, listOf(saved)))
         }
         rule.onNodeWithTag("library_item_${local.libraryRef().key}").performScrollTo().assertIsDisplayed()
         rule.runOnIdle {
-            assertEquals(listOf(local.id, local.id, local.id), controller.artistPhotoLookups.toList())
+            assertEquals(listOf(local.id, local.id), controller.artistPhotoLookups.toList())
             controller.state.value = initial.copy(query = "", recentSearches = listOf(
                 SearchEntity.fromArtist(local.name, local.id), SearchEntity.fromArtist(local.name, recentRemoteId),
             ))
         }
         rule.onAllNodesWithText(local.name).assertCountEquals(2)
         rule.runOnIdle {
-            assertEquals(5, controller.artistPhotoLookups.size)
+            assertEquals(4, controller.artistPhotoLookups.size)
             assertEquals(setOf(local.id, recentRemoteId), controller.artistPhotoLookups.takeLast(2).toSet())
         }
     }
 
-    @Test fun artistOverflowConfirmsSharedMergeAndCanUndoThroughTheSameDialog() {
+    @Test fun artistOverflowManagesGroupCreationMembersAndRemovalThroughUnifiedDialog() {
         val local = Artist("Phoenix Legend", id = "art_loc_phoenix", source = "local")
         val remote = Artist("Phoenix Legend", id = "art_youtube_UCphoenix", source = "youtube")
         val thirdSource = Artist("Phoenix Legend", id = "art_future_phoenix", source = "Future Provider")
         val sameSource = Artist("Phoenix Legend", id = "art_loc_another_phoenix", source = "local")
-        render(fixture(MainDestination.SEARCH).copy(selectedArtist = local, artistAliases = listOf(remote)))
+        render(fixture(MainDestination.SEARCH).copy(selectedArtist = local))
         rule.runOnIdle {
-            controller.availableArtistLinks = ArtistLinkIndex(7, emptyMap(), listOf(remote, thirdSource, sameSource))
+            controller.availableArtistGroups = ArtistGroupList(7L, emptyList())
+            controller.availableGroupCandidates = ArtistGroupCandidates(7L, listOf(
+                ArtistGroupCandidate(remote.id!!, remote.source, remote.name, registered = true),
+                ArtistGroupCandidate(thirdSource.id!!, thirdSource.source, thirdSource.name, registered = true),
+                ArtistGroupCandidate(sameSource.id!!, sameSource.source, sameSource.name, registered = true),
+            ))
         }
-        fun openMerge() {
-            rule.onNodeWithTag("artist_more").performClick()
-            rule.onNodeWithTag("artist_merge_action").performClick()
-        }
-        openMerge()
+        rule.onNodeWithTag("artist_more").performClick()
+        rule.onNodeWithTag("artist_merge_action").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("artist_merge_candidate_${remote.id}").performClick()
-        rule.runOnIdle { assertNull(controller.lastArtistLinkChange) }
-        rule.onNodeWithTag("artist_merge_confirm").performClick()
-        rule.runOnIdle { assertEquals(Triple(remote.id, local.id, 7L), controller.lastArtistLinkChange) }
-
-        openMerge()
+        rule.runOnIdle { assertNull(controller.lastGroupCreation) }
+        rule.onNodeWithTag("artist_merge_confirm").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals(Triple(7L, listOf(local.id, remote.id), null), controller.lastGroupCreation)
+        }
         rule.onNodeWithTag("artist_merge_linked_${remote.id}").assertExists()
         rule.onNodeWithTag("artist_merge_candidate_${sameSource.id}").performScrollTo().assertExists()
         rule.onNodeWithTag("artist_merge_candidate_${thirdSource.id}").performScrollTo().assertExists()
-        rule.onNodeWithText("Future Provider").assertExists()
-        rule.onNodeWithText("Undo merge").performClick()
-        rule.onNodeWithTag("artist_merge_confirm").performClick()
-        rule.runOnIdle { assertEquals(Triple(remote.id, null, 8L), controller.lastArtistLinkChange) }
+        rule.onNodeWithTag("artist_group_member_remove_${remote.id}").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals("art_grp_created", controller.lastGroupMemberRemove?.first)
+            assertEquals(remote.id, controller.lastGroupMemberRemove?.second)
+        }
     }
 
     @Test fun preSearchShowsSplitRecentTermsAndDirectPicksWithoutQuickAccess() {
@@ -1663,22 +1670,77 @@ private class FeatureActions(
         searchAlbums(query)
     }
     var availableArtistPhotos: Map<String, ArtistPhoto> = emptyMap()
-    var availableArtistLinks = ArtistLinkIndex(0, emptyMap())
-    var lastArtistLinkChange: Triple<String, String?, Long>? = null
-    override suspend fun loadArtistLinks(query: String): ArtistLinkIndex = availableArtistLinks
-    override suspend fun saveArtistLink(artistId: String, canonicalArtistId: String?, expectedRevision: Long): ArtistLinkIndex {
-        lastArtistLinkChange = Triple(artistId, canonicalArtistId, expectedRevision)
-        val links = if (canonicalArtistId == null) availableArtistLinks.links - artistId
-            else availableArtistLinks.links + (artistId to canonicalArtistId)
-        availableArtistLinks = availableArtistLinks.copy(revision = expectedRevision + 1L, links = links)
-        return availableArtistLinks
+    var availablePhotoWorkspaces: Map<String, ArtistPhotoWorkspace> = emptyMap()
+    var availableArtistGroups = ArtistGroupList(0, emptyList())
+    var availableGroupCandidates = ArtistGroupCandidates(0, emptyList())
+    var lastGroupCreation: Triple<Long, List<String>, String?>? = null
+    var lastGroupMemberAdd: Triple<String, String, Long>? = null
+    var lastGroupMemberRemove: Triple<String, String, Long>? = null
+    override suspend fun loadArtistGroups(): ArtistGroupList = availableArtistGroups
+    override suspend fun loadArtistGroupCandidates(query: String): ArtistGroupCandidates = availableGroupCandidates
+    override suspend fun loadArtistPhotoWorkspace(artistId: String): ArtistPhotoWorkspace =
+        availablePhotoWorkspaces[artistId] ?: ArtistPhotoWorkspace(0L, managed = true)
+    override suspend fun loadArtistPhotoCandidates(artistId: String, query: String?): List<ArtistPhotoCandidate> = emptyList()
+    override suspend fun automaticArtistPhoto(artistId: String, expectedRevision: Long): ArtistPhotoAutomaticResult =
+        ArtistPhotoAutomaticResult(expectedRevision, true, null, null, "no_match")
+    override suspend fun selectArtistPhoto(artistId: String, candidateId: String, expectedRevision: Long): ArtistPhotoWorkspace =
+        availablePhotoWorkspaces[artistId] ?: ArtistPhotoWorkspace(expectedRevision, true)
+    override suspend fun createArtistGroup(
+        expectedRevision: Long,
+        memberIds: List<String>,
+        name: String?,
+        aliases: List<String>,
+    ): ArtistGroupMutation {
+        lastGroupCreation = Triple(expectedRevision, memberIds, name)
+        val group = ArtistGroup(
+            id = "art_grp_created",
+            name = name ?: availableGroupCandidates.candidates.firstOrNull { it.id == memberIds.firstOrNull() }?.name ?: "Merged",
+            aliases = aliases,
+            sources = memberIds.mapNotNull { id -> availableGroupCandidates.candidates.firstOrNull { it.id == id }?.source }.distinct(),
+            members = memberIds.mapIndexed { index, id ->
+                ArtistGroupMember(id = id, source = availableGroupCandidates.candidates.firstOrNull { it.id == id }?.source,
+                    name = availableGroupCandidates.candidates.firstOrNull { it.id == id }?.name ?: id, position = index)
+            },
+        )
+        availableArtistGroups = ArtistGroupList(expectedRevision + 1L, availableArtistGroups.groups + group)
+        state.value = state.value.copy(artistGroup = group, artistGroups = availableArtistGroups.groups,
+            selectedArtist = state.value.selectedArtist?.copy(canonicalArtistId = group.id, merged = true))
+        return ArtistGroupMutation(expectedRevision + 1L, group)
+    }
+    override suspend fun addArtistGroupMember(groupId: String, expectedRevision: Long, artistId: String): ArtistGroupMutation {
+        lastGroupMemberAdd = Triple(groupId, artistId, expectedRevision)
+        val group = availableArtistGroups.groups.first { it.id == groupId }
+        val updated = group.copy(members = group.members + ArtistGroupMember(id = artistId, position = group.members.size))
+        availableArtistGroups = ArtistGroupList(expectedRevision + 1L, availableArtistGroups.groups.map { if (it.id == groupId) updated else it })
+        state.value = state.value.copy(artistGroup = updated, artistGroups = availableArtistGroups.groups)
+        return ArtistGroupMutation(expectedRevision + 1L, updated)
+    }
+    override suspend fun removeArtistGroupMember(groupId: String, expectedRevision: Long, artistId: String): ArtistGroupMutation {
+        lastGroupMemberRemove = Triple(groupId, artistId, expectedRevision)
+        val group = availableArtistGroups.groups.first { it.id == groupId }
+        val remaining = group.members.filterNot { it.id == artistId }
+        val updated = if (remaining.isEmpty()) null else group.copy(members = remaining)
+        availableArtistGroups = ArtistGroupList(expectedRevision + 1L,
+            availableArtistGroups.groups.mapNotNull { if (it.id == groupId) updated else it })
+        state.value = state.value.copy(artistGroup = updated, artistGroups = availableArtistGroups.groups)
+        return ArtistGroupMutation(expectedRevision + 1L, updated, dissolved = updated == null)
+    }
+    override suspend fun dissolveArtistGroup(groupId: String, expectedRevision: Long) {
+        availableArtistGroups = ArtistGroupList(expectedRevision + 1L, availableArtistGroups.groups.filterNot { it.id == groupId })
+        state.value = state.value.copy(artistGroup = null, artistGroups = availableArtistGroups.groups)
     }
     val artistPhotoLookups = mutableListOf<String>()
     override suspend fun loadArtistPhoto(artistId: String): ArtistPhoto? {
         artistPhotoLookups.add(artistId)
         return availableArtistPhotos[artistId]
     }
-    override fun openArtist(artist:Artist) { state.value=state.value.copy(selectedArtist=artist,artistSongs=songs.filter { it.canPlay }) }
+    override fun openArtist(artist:Artist) {
+        val cover = availableArtistPhotos[artist.id]
+        state.value=state.value.copy(
+            selectedArtist = if (cover != null) artist.copy(coverUrl = cover.url, photo = cover, photoAttribution = cover.attribution) else artist,
+            artistSongs = songs.filter { it.canPlay },
+        )
+    }
     override fun closeArtist() { state.value=state.value.copy(selectedArtist=null) }
     override fun openPlaylist(playlist:PlaylistSummary) { state.value=state.value.copy(selectedPlaylist=playlist,selectedPlaylistEntries=songs.map { PlaylistSong(it) },playlistSongs=songs.filter { it.canPlay }) }
     override fun closePlaylist() { state.value=state.value.copy(selectedPlaylist=null,selectedPlaylistEntries=emptyList()) }

@@ -112,9 +112,9 @@ class BrowsingSnapshotStore(private val storage: HistoryStorage) {
             customCoverUrl = sanitizeSnapshotMediaUrl(playlist.customCoverUrl, origin),
         )
         fun cleanArtist(artist: Artist): Artist = artist.copy(
-            photoUrl = sanitizeSnapshotMediaUrl(artist.photoUrl, origin),
             coverUrl = sanitizeSnapshotMediaUrl(artist.coverUrl, origin),
             thumbnailUrl = sanitizeSnapshotMediaUrl(artist.thumbnailUrl, origin),
+            photo = null,
             photoAttribution = null,
         )
         val favoriteDetail = snapshot.playlistDetails.firstOrNull { it.playlist.kind == "favorite" }
@@ -293,7 +293,6 @@ class BrowsingSnapshotStore(private val storage: HistoryStorage) {
         .put("source", artist.source ?: JSONObject.NULL)
         .put("songCount", artist.songCount)
         .put("albumCount", artist.albumCount)
-        .put("photoUrl", sanitizeSnapshotMediaUrl(artist.photoUrl, origin) ?: JSONObject.NULL)
         .put("coverUrl", sanitizeSnapshotMediaUrl(artist.coverUrl, origin) ?: JSONObject.NULL)
 
     private fun decodeArtistList(array: JSONArray, origin: String, limit: Int): List<Artist> {
@@ -304,7 +303,6 @@ class BrowsingSnapshotStore(private val storage: HistoryStorage) {
                 name = localString(row, "name"),
                 songCount = row.optInt("songCount", 0).coerceAtLeast(0),
                 albumCount = row.optInt("albumCount", 0).coerceAtLeast(0),
-                photoUrl = if (row.isNull("photoUrl")) null else sanitizeSnapshotMediaUrl(row.optString("photoUrl"), origin),
                 coverUrl = if (row.isNull("coverUrl")) null else sanitizeSnapshotMediaUrl(row.optString("coverUrl"), origin),
                 id = if (row.isNull("id")) null else row.optString("id").takeIf { it.isNotBlank() },
                 source = if (row.isNull("source")) null else row.optString("source").takeIf { it.isNotBlank() },
@@ -388,18 +386,24 @@ class BrowsingSnapshotStore(private val storage: HistoryStorage) {
         private const val MAX_PLAYLIST_DETAIL_ENTRIES = 100
 
         /**
-         * Only persists non-signed, same-origin /media/ paths without query strings or fragments.
-         * Strips temporary signed URLs and external tokens so snapshots never retain expiring secrets.
+         * Only persists non-signed, same-origin /media/ paths without fragments. Fixed artist photo
+         * paths keep their non-secret `?v=<revision>` cache-buster; every other query is dropped.
          */
         internal fun sanitizeSnapshotMediaUrl(raw: String?, origin: String): String? {
             val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= 1024 } ?: return null
-            if ('?' in trimmed || '#' in trimmed || trimmed.any { it.code < 0x20 || it.code == 0x7f }) return null
+            if ('#' in trimmed || trimmed.any { it.code < 0x20 || it.code == 0x7f }) return null
+            // Fixed artist photo URLs carry only a non-secret revision cache-buster (`?v=N`).
+            val queryStart = trimmed.indexOf('?')
+            val base = if (queryStart >= 0) trimmed.substring(0, queryStart) else trimmed
+            val query = if (queryStart >= 0) trimmed.substring(queryStart) else ""
+            if (query.isNotEmpty() && !Regex("\\?v=\\d{1,18}").matches(query)) return null
             val normalizedOrigin = runCatching { InstanceAddress.parse(origin).origin }.getOrNull() ?: return null
-            return when {
-                trimmed.startsWith("/media/") -> "$normalizedOrigin$trimmed"
-                trimmed.startsWith("$normalizedOrigin/media/") -> trimmed
+            val normalized = when {
+                base.startsWith("/media/") -> "$normalizedOrigin$base"
+                base.startsWith("$normalizedOrigin/media/") -> base
                 else -> null
-            }
+            } ?: return null
+            return normalized + query
         }
     }
 }

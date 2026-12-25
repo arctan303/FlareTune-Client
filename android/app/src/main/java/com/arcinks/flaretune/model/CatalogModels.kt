@@ -26,7 +26,11 @@ data class PersonalLibrary(val revision: Long, val items: List<LibraryItem>) {
 
 internal fun Album.libraryRef() = LibraryItemRef(LibraryItemKind.ALBUM, id, source)
 
-internal fun Artist.libraryRef() = LibraryItemRef(LibraryItemKind.ARTIST, canonicalArtistId ?: id ?: name, canonicalSource ?: source)
+internal fun Artist.libraryRef(): LibraryItemRef {
+    val target = canonicalArtistId ?: id ?: name
+    val resolvedSource = if (isGroupArtistId(target)) null else canonicalSource ?: source
+    return LibraryItemRef(LibraryItemKind.ARTIST, target, resolvedSource)
+}
 data class PlaylistTarget(val playlistId: String, val expectedRevision: Long)
 data class PlaylistMutationResult(
     val playlist: PlaylistSummary,
@@ -58,7 +62,6 @@ data class Artist(
     val name: String,
     val songCount: Int = 0,
     val albumCount: Int = 0,
-    val photoUrl: String? = null,
     val coverUrl: String? = null,
     val id: String? = null,
     val knownSongCount: Int? = songCount,
@@ -70,6 +73,8 @@ data class Artist(
     val canonicalSource: String? = null,
     val merged: Boolean = false,
     val sources: List<String> = emptyList(),
+    val photo: ArtistPhoto? = null,
+    val aliases: List<String> = emptyList(),
 ) {
     val isMergedMultiSource: Boolean get() = merged || sources.distinct().size > 1
 }
@@ -78,21 +83,29 @@ data class Artist(
 internal fun Artist.canonicalDisplay(aliases: List<Artist> = emptyList()): Artist {
     val target = canonicalArtistId?.takeIf(::validOpaqueEntityId) ?: return this
     val resolvedSource = canonicalSource ?: aliases.firstOrNull { it.id == target }?.source
-    return copy(id = target, source = resolvedSource ?: source)
+    return copy(id = target, source = if (isGroupArtistId(target)) null else resolvedSource ?: source)
 }
 
 private val localArtistPhotoIdPattern = Regex("art_loc_[A-Za-z0-9_-]{1,120}")
-private val youtubeArtistIdPattern = Regex("art_youtube_UC[A-Za-z0-9_-]{1,126}")
+private val opaqueArtistIdPattern = Regex("art_[A-Za-z0-9_-]{1,252}")
 
 internal fun String.isLocalArtistPhotoId(): Boolean = localArtistPhotoIdPattern.matches(this)
-internal fun String.isYouTubeArtistId(): Boolean = youtubeArtistIdPattern.matches(this)
 
-internal fun Artist.localPhotoId(): String? = id?.takeIf {
-    (source == null || source == "local") && it.isLocalArtistPhotoId()
-}
+/** Any registered non-local, non-group artist ID (`art_<source>_...`). */
+internal fun String.isExternalArtistId(): Boolean =
+    opaqueArtistIdPattern.matches(this) && !startsWith("art_loc_") && !isGroupArtistId(this)
+
+internal fun Artist.localPhotoId(): String? = id?.takeIf { it.isLocalArtistPhotoId() }
 
 internal fun Artist.preferredArtistCover(): String? =
-    photoUrl?.takeIf(String::isNotBlank) ?: coverUrl?.takeIf(String::isNotBlank) ?: thumbnailUrl?.takeIf(String::isNotBlank)
+    coverUrl?.takeIf(String::isNotBlank) ?: photo?.url?.takeIf(String::isNotBlank) ?: thumbnailUrl?.takeIf(String::isNotBlank)
+
+/** Photo entity IDs share one opaque shape; group IDs are valid photo targets too. */
+internal fun String.isArtistPhotoEntityId(): Boolean = matches(Regex("[A-Za-z0-9_-]{1,160}"))
+
+/** Registered artist IDs accepted by group membership endpoints (`art_*`, never `art_grp_*`). */
+internal fun String.isRegisteredArtistId(): Boolean =
+    matches(Regex("art_[A-Za-z0-9_-]{1,252}")) && !isGroupArtistId(this)
 
 data class ArtistPage(
     val artists: List<Artist>,
@@ -101,6 +114,7 @@ data class ArtistPage(
     val total: Int = 0,
     val capped: Boolean = false,
     val nextCursor: String? = null,
+    val sourceWarnings: List<SourceWarning> = emptyList(),
 )
 data class ArtistDetail(
     val artist: Artist,
@@ -110,9 +124,11 @@ data class ArtistDetail(
     val capped: Boolean = false,
     val albums: List<Album> = emptyList(),
     val nextCursor: String? = null,
-    val artistAliases: List<Artist> = emptyList(),
+    /** Top-level group fields present on group and member detail responses. */
+    val members: List<ArtistGroupMember> = emptyList(),
+    val aliases: List<String> = emptyList(),
+    val sources: List<String> = emptyList(),
 )
-data class ArtistLinkIndex(val revision: Long, val links: Map<String, String>, val artists: List<Artist> = emptyList())
 data class SpotlightArtist(val artist: String, val songCount: Int, val songs: List<Song>, val photoUrl: String? = null, val coverUrl: String? = null)
 data class RankedSong(val song: Song, val playCount: Long, val lastPlayedAt: Long)
 data class PlayStatsWindow(val days: Int, val fromMs: Long, val toMs: Long)
@@ -143,7 +159,45 @@ data class PlayEventReceipt(
 data class UserImage(val id: String, val url: String, val width: Int, val height: Int, val byteSize: Int)
 data class ImageSlot(val imageId: String? = null, val url: String? = null, val revision: Long = 0)
 
-data class ArtistPhoto(val url: String, val artistName: String? = null, val type: String? = null, val label: String? = null,
-    val source: String? = null, val sourceName: String? = null, val width: Int? = null, val height: Int? = null,
-    val isRealArtist: Boolean? = null, val is169: Boolean? = null, val attribution: ArtistPhotoAttribution? = null)
-data class ArtistPhotos(val artist: String, val artistNames: List<String>, val primary: String?, val photos: List<ArtistPhoto>)
+/** Single fixed artist/group photo (`GET /api/artists/:id/photos` and `photo` fields on artist/group payloads). */
+data class ArtistPhoto(
+    val url: String,
+    val source: String? = null,
+    val credit: String? = null,
+    val license: String? = null,
+    val licenseUrl: String? = null,
+    val pageUrl: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val temporary: Boolean = false,
+    val attribution: ArtistPhotoAttribution? = null,
+)
+
+data class ArtistPhotoWorkspace(
+    val revision: Long,
+    val managed: Boolean,
+    val photo: ArtistPhoto? = null,
+    val mode: String? = null,
+)
+
+data class ArtistPhotoAutomaticResult(
+    val revision: Long,
+    val managed: Boolean,
+    val photo: ArtistPhoto? = null,
+    val mode: String? = null,
+    val outcome: String,
+)
+
+data class ArtistPhotoCandidate(
+    val id: String,
+    val url: String,
+    val source: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val credit: String? = null,
+    val license: String? = null,
+    val licenseUrl: String? = null,
+    val pageUrl: String? = null,
+    val albumTitle: String? = null,
+    val attribution: ArtistPhotoAttribution? = null,
+)

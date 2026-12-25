@@ -230,10 +230,14 @@ fun ClientApp(
     systemSplashRemoved: Boolean = true,
     onSplashFirstFrameDrawn: (Boolean) -> Unit = {},
 ) {
+    val sourceNames = remember(state.musicSources) {
+        state.musicSources.associate { it.id to it.displayName }
+    }
     CompositionLocalProvider(
         LocalPlaybackPositionMs provides positionMsFlow,
         LocalSleepTimer provides sleepTimerFlow,
         LocalLyricState provides lyricStateFlow,
+        LocalMusicSourceNames provides sourceNames,
     ) {
         ClientAppContent(
             state = state,
@@ -1143,14 +1147,14 @@ internal fun SongRow(
     onLongClick: (() -> Unit)? = null,
     menuSource: SongMenuSource = SongMenuSource.Browse,
     leadingRank: Int? = null,
-    subtitleOverride: String? = null,
+    unavailableReason: String? = null,
     trailingMeta: String? = null,
     showMenu: Boolean = true,
     onClick: () -> Unit,
 ) {
     val interaction = LocalListeningInteractions.current
     val status = stringResource(if (buffering) R.string.ft_buffering else if (playing) R.string.ft_playing else R.string.ft_paused)
-    val contentAlpha = if (!clickEnabled && !selectionActive) 0.56f else 1f
+    val contentAlpha = if (!clickEnabled) 0.55f else 1f
     val rowInteraction = remember { MutableInteractionSource() }
     val rowClickable = when {
         selectionActive -> Modifier.toggleable(
@@ -1199,7 +1203,7 @@ internal fun SongRow(
         label = "song_row_bg",
     )
     val titleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha)
-    val baseSubtitle = withMusicSource(subtitleOverride ?: song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) }, song.source)
+    val baseSubtitle = withMusicSource(song.artist.ifBlank { stringResource(R.string.ft_unknown_artist) }, song.source)
     val durationText = song.durationSeconds.takeIf { it > 0 }?.let { formatTime((it * 1000).toLong()) }
     val inlineSubtitle = if (trailingMeta.isNullOrBlank() && durationText != null) {
         "$baseSubtitle · $durationText"
@@ -1230,7 +1234,8 @@ internal fun SongRow(
             }
             .then(rowClickable)
             .semantics {
-                if (current) stateDescription = status
+                if (unavailableReason != null) stateDescription = unavailableReason
+                else if (current) stateDescription = status
                 if (selectionActive) this.selected = selected
             }
             .padding(horizontal = horizontalPadding, vertical = 9.dp),
