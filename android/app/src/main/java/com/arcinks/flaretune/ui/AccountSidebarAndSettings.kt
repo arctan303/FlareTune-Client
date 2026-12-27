@@ -2147,6 +2147,17 @@ private fun SettingsDetailPane(
                         showOnlineQuality = state.musicSources.any { it.isExternal },
                     )
                     state.audioSettingsNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                    if (state.musicSources.count { it.status != "disabled" } >= 2) {
+                        SettingsDivider()
+                        SettingsSwitchRow(
+                            icon = ClientIcons.Filter,
+                            title = stringResource(R.string.ft_settings_show_source_badges),
+                            subtitle = null,
+                            checked = state.showSourceBadges,
+                            onCheckedChange = actions::setShowSourceBadges,
+                            tag = "settings_show_source_badges_switch",
+                        )
+                    }
                     SettingsDivider()
                     SettingsSwitchRow(
                         icon = ClientIcons.Translate,

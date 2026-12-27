@@ -81,4 +81,21 @@ class TranslationPreferencesTest {
         backing.edit().putString("bluetooth_lyrics_mode", "CORRUPT_VALUE").commit()
         assertEquals(BluetoothLyricsMode.OFF, AndroidTranslationPreferences(context).readBluetoothLyricsMode())
     }
+
+    @Test fun showSourceBadgesDefaultsTrueAndPersistsIndependently() {
+        val context = RuntimeEnvironment.getApplication()
+        val backing = context.getSharedPreferences("playback_display_v1", Context.MODE_PRIVATE)
+        backing.edit().clear().commit()
+        val first = AndroidTranslationPreferences(context)
+        assertTrue(first.readShowSourceBadges())
+        assertTrue(ClientUiState().showSourceBadges)
+
+        first.writeShowSourceBadges(false)
+        assertFalse(AndroidTranslationPreferences(context).readShowSourceBadges())
+        assertEquals(false, backing.all["show_source_badges"])
+        assertTrue(first.readKeepScreenOn())
+
+        first.writeShowSourceBadges(true)
+        assertTrue(AndroidTranslationPreferences(context).readShowSourceBadges())
+    }
 }

@@ -18,6 +18,8 @@ interface TranslationPreferences {
     fun writeBluetoothLyricsMode(mode: BluetoothLyricsMode) {}
     fun readIncludePrereleases(): Boolean = false
     fun writeIncludePrereleases(enabled: Boolean) {}
+    fun readShowSourceBadges(): Boolean = true
+    fun writeShowSourceBadges(enabled: Boolean) {}
 }
 
 class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
@@ -86,6 +88,16 @@ class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
     override fun writeIncludePrereleases(enabled: Boolean) {
         try {
             if (!preferences.edit().putBoolean("include_prerelease_updates", enabled).commit()) throw ApiFailure(Failure.STORAGE)
+        } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
+    }
+
+    override fun readShowSourceBadges(): Boolean = try {
+        preferences.getBoolean("show_source_badges", true)
+    } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
+
+    override fun writeShowSourceBadges(enabled: Boolean) {
+        try {
+            if (!preferences.edit().putBoolean("show_source_badges", enabled).commit()) throw ApiFailure(Failure.STORAGE)
         } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
     }
 

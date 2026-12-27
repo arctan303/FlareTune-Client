@@ -207,6 +207,7 @@
     <string name="ft_settings_bluetooth_lyrics_bluetooth_audio">Bluetooth audio only</string>
     <string name="ft_settings_bluetooth_lyrics_always">Always on</string>
     <string name="ft_settings_keep_screen_on_title">Keep screen on while playing</string>
+    <string name="ft_settings_show_source_badges">Show source badges</string>
     <string name="ft_settings_keep_screen_on_desc">Prevent display sleep in the full-screen player.</string>
     <string name="ft_settings_sleep_fade_note">Sleep timer gently fades playback out before pausing.</string>
     <string name="ft_settings_section_storage">Storage &amp; tools</string>

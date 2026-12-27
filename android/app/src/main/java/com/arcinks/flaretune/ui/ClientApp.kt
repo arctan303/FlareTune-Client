@@ -238,6 +238,7 @@ fun ClientApp(
         LocalSleepTimer provides sleepTimerFlow,
         LocalLyricState provides lyricStateFlow,
         LocalMusicSourceNames provides sourceNames,
+        LocalShowSourceBadges provides state.showSourceBadges,
     ) {
         ClientAppContent(
             state = state,

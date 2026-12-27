@@ -205,6 +205,7 @@
     <string name="ft_settings_bluetooth_lyrics_bluetooth_audio">블루투스 오디오에서만</string>
     <string name="ft_settings_bluetooth_lyrics_always">항상 켜기</string>
     <string name="ft_settings_keep_screen_on_title">재생 중 화면 켜짐 유지</string>
+    <string name="ft_settings_show_source_badges">음원 배지 표시</string>
     <string name="ft_settings_keep_screen_on_desc">전체 화면 플레이어에서 화면이 꺼지지 않게 합니다.</string>
     <string name="ft_settings_sleep_fade_note">취침 타이머는 일시정지 전에 재생 음량을 부드럽게 줄입니다.</string>
     <string name="ft_settings_section_storage">저장 공간 및 도구</string>

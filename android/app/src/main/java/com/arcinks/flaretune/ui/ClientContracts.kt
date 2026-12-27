@@ -91,6 +91,7 @@ data class ClientUiState(
     val addingAccount: Boolean = false,
     val splashNonce: Int = 0,
     val keepScreenOnEnabled: Boolean = true,
+    val showSourceBadges: Boolean = true,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val languageChangeToken: Long = 0L,
@@ -338,6 +339,7 @@ interface ClientActions {
     fun setSleepTimerFinishCurrentTrack(enabled: Boolean) {}
     fun cancelSleepTimer() {}
     fun setKeepScreenOnEnabled(enabled: Boolean) {}
+    fun setShowSourceBadges(enabled: Boolean) {}
     fun setThemeMode(mode: AppThemeMode) {}
     fun setAppLanguage(language: AppLanguage) {}
     fun setBluetoothLyricsMode(mode: BluetoothLyricsMode) {}

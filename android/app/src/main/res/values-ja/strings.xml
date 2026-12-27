@@ -205,6 +205,7 @@
     <string name="ft_settings_bluetooth_lyrics_bluetooth_audio">Bluetooth オーディオのみ</string>
     <string name="ft_settings_bluetooth_lyrics_always">常にオン</string>
     <string name="ft_settings_keep_screen_on_title">再生中は画面をオフにしない</string>
+    <string name="ft_settings_show_source_badges">音源バッジを表示</string>
     <string name="ft_settings_keep_screen_on_desc">全画面プレーヤーで画面のスリープを防止します。</string>
     <string name="ft_settings_sleep_fade_note">スリープタイマーは停止前に再生を徐々にフェードアウトします。</string>
     <string name="ft_settings_section_storage">ストレージとツール</string>

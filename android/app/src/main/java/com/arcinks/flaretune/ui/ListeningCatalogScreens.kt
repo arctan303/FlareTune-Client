@@ -317,7 +317,7 @@ internal fun ListeningArtistCard(artist: Artist, loader: ImageLoader?, modifier:
 
 @Composable
 private fun ArtistSourceLabel(artist: Artist) {
-    if (artist.isMergedMultiSource) return
+    if (!LocalShowSourceBadges.current || artist.isMergedMultiSource) return
     val label = shortMusicSourceLabel(artist.canonicalSource ?: artist.source)
     if (label.isNotEmpty()) Text(
         label,
@@ -2032,6 +2032,7 @@ internal fun ListeningSearchPage(
                 }
             } else {
                 // POST-SEARCH: Web-aligned horizontal multi-section overview + View All subviews.
+                CompositionLocalProvider(LocalShowSourceBadges provides true) {
                 AnimatedContent(
                     targetState = sectionDetail,
                     transitionSpec = {
@@ -2312,6 +2313,7 @@ internal fun ListeningSearchPage(
                             }
                         }
                     }
+                }
                 }
                 }
             }

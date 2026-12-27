@@ -31,6 +31,7 @@ import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.SavedAccountSummary
 import com.arcinks.flaretune.model.Album
+import com.arcinks.flaretune.model.MusicSource
 import com.arcinks.flaretune.model.PlayStats
 import com.arcinks.flaretune.model.RankedSong
 import com.arcinks.flaretune.model.Song
@@ -46,11 +47,13 @@ import com.arcinks.flaretune.ui.ClientScreen
 import com.arcinks.flaretune.ui.ClientUiState
 import com.arcinks.flaretune.ui.ImageCacheClearResult
 import com.arcinks.flaretune.ui.LibraryTab
+import com.arcinks.flaretune.ui.LocalShowSourceBadges
 import com.arcinks.flaretune.ui.MainDestination
 import com.arcinks.flaretune.ui.NowPlayingScreen
 import com.arcinks.flaretune.ui.PlaybackSnapshot
 import com.arcinks.flaretune.ui.SettingsScreen
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
+import com.arcinks.flaretune.ui.withMusicSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -111,6 +114,7 @@ class SidebarAndSettingsUiTest {
         var sleepFinishCurrentTrackSet: Boolean? = null
         var sleepCancelledCalls = 0
         var keepScreenOnSet: Boolean? = null
+        var showSourceBadgesSet: Boolean? = null
         var themeModeSet: AppThemeMode? = null
         var appLanguageSet: AppLanguage? = null
         var bluetoothLyricsModeSet: BluetoothLyricsMode? = null
@@ -159,6 +163,10 @@ class SidebarAndSettingsUiTest {
 
         override fun setKeepScreenOnEnabled(enabled: Boolean) {
             keepScreenOnSet = enabled
+        }
+
+        override fun setShowSourceBadges(enabled: Boolean) {
+            showSourceBadgesSet = enabled
         }
 
         override fun setThemeMode(mode: AppThemeMode) {
@@ -955,5 +963,66 @@ class SidebarAndSettingsUiTest {
         rule.waitForIdle()
         assertTrue(rule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isEmpty())
         rule.onNodeWithTag("dock_compact").assertIsDisplayed()
+    }
+
+    @Test
+    fun showSourceBadgesSwitchVisibilityFollowsEnabledSourcesAndUpdatesCallback() {
+        val actions = FakeSidebarActions()
+        var sources by mutableStateOf(
+            listOf(
+                MusicSource(id = "local", displayName = "Local", isExternal = false, status = "ready"),
+                MusicSource(id = "youtube", displayName = "YouTube Music", isExternal = true, status = "disabled"),
+            ),
+        )
+        rule.setContent {
+            FlareTuneTheme {
+                SettingsScreen(
+                    state = ClientUiState(
+                        screen = ClientScreen.LIBRARY,
+                        instanceUrl = "https://tune.example.com",
+                        username = "alice",
+                        accountName = "Alice",
+                        musicSources = sources,
+                        showSourceBadges = true,
+                    ),
+                    actions = actions,
+                    topInset = 0.dp,
+                    bottomInset = 0.dp,
+                    onBack = {},
+                    onOpenSleepTimer = {},
+                )
+            }
+        }
+        rule.onNodeWithTag("settings_category_playback").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodesWithTag("settings_show_source_badges_switch").fetchSemanticsNodes().isEmpty())
+
+        sources = listOf(
+            MusicSource(id = "local", displayName = "Local", isExternal = false, status = "ready"),
+            MusicSource(id = "youtube", displayName = "YouTube Music", isExternal = true, status = "ready"),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_show_source_badges_switch").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(false, actions.showSourceBadgesSet)
+    }
+
+    @Test
+    fun withMusicSourceRespectsLocalShowSourceBadgesAndForceShow() {
+        var enabledValue = ""
+        var disabledValue = ""
+        var forcedValue = ""
+        rule.setContent {
+            CompositionLocalProvider(LocalShowSourceBadges provides true) {
+                enabledValue = withMusicSource("Artist", "youtube")
+            }
+            CompositionLocalProvider(LocalShowSourceBadges provides false) {
+                disabledValue = withMusicSource("Artist", "youtube")
+                forcedValue = withMusicSource("Artist", "youtube", forceShow = true)
+            }
+        }
+        rule.waitForIdle()
+        assertEquals("Artist · YT", enabledValue)
+        assertEquals("Artist", disabledValue)
+        assertEquals("Artist · YT", forcedValue)
     }
 }

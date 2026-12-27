@@ -46,6 +46,9 @@ import com.arcinks.flaretune.ui.theme.FlareTokens
 /** Display names reported by `GET /api/sources`; unknown providers fall back to their ID. */
 internal val LocalMusicSourceNames = staticCompositionLocalOf<Map<String, String>> { emptyMap() }
 
+/** Controls whether dense consumption feeds show `R2`/`YT`/`KG` source badges. */
+internal val LocalShowSourceBadges = staticCompositionLocalOf { true }
+
 /** Full display name for settings, filter menus, and detail rows (never overridden by raw "local"). */
 @Composable
 internal fun musicSourceName(source: String?): String {
@@ -74,7 +77,8 @@ internal fun shortMusicSourceLabel(source: String?): String {
 }
 
 @Composable
-internal fun withMusicSource(text: String, source: String?): String {
+internal fun withMusicSource(text: String, source: String?, forceShow: Boolean = false): String {
+    if (!forceShow && !LocalShowSourceBadges.current) return text
     val label = shortMusicSourceLabel(source)
     return when {
         label.isBlank() -> text
