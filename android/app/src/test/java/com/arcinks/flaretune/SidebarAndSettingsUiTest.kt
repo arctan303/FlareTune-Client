@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import com.arcinks.flaretune.data.AppLanguage
+import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.SavedAccountSummary
@@ -116,6 +117,7 @@ class SidebarAndSettingsUiTest {
         var keepScreenOnSet: Boolean? = null
         var showSourceBadgesSet: Boolean? = null
         var themeModeSet: AppThemeMode? = null
+        var surfaceStyleSet: AppSurfaceStyle? = null
         var appLanguageSet: AppLanguage? = null
         var bluetoothLyricsModeSet: BluetoothLyricsMode? = null
         var translationSet: Boolean? = null
@@ -171,6 +173,10 @@ class SidebarAndSettingsUiTest {
 
         override fun setThemeMode(mode: AppThemeMode) {
             themeModeSet = mode
+        }
+
+        override fun setSurfaceStyle(style: AppSurfaceStyle) {
+            surfaceStyleSet = style
         }
 
         override fun setAppLanguage(language: AppLanguage) {
@@ -425,6 +431,18 @@ class SidebarAndSettingsUiTest {
         rule.onNodeWithTag("settings_theme_system").performClick()
         rule.waitForIdle()
         assertEquals(AppThemeMode.SYSTEM, actions.themeModeSet)
+        scrollAboveDockAndClick("settings_surface_style_trigger")
+        rule.onNodeWithTag("settings_surface_clear").performClick()
+        rule.waitForIdle()
+        assertEquals(AppSurfaceStyle.CLEAR, actions.surfaceStyleSet)
+        scrollAboveDockAndClick("settings_surface_style_trigger")
+        rule.onNodeWithTag("settings_surface_solid").performClick()
+        rule.waitForIdle()
+        assertEquals(AppSurfaceStyle.SOLID, actions.surfaceStyleSet)
+        scrollAboveDockAndClick("settings_surface_style_trigger")
+        rule.onNodeWithTag("settings_surface_frosted").performClick()
+        rule.waitForIdle()
+        assertEquals(AppSurfaceStyle.FROSTED, actions.surfaceStyleSet)
         rule.onNodeWithText(rule.activity.getString(R.string.ft_settings_language_title)).assertIsDisplayed()
         scrollAboveDockAndClick("settings_language_trigger")
         rule.onNodeWithTag("settings_language_ja").performClick()
@@ -760,6 +778,7 @@ class SidebarAndSettingsUiTest {
         rule.onNodeWithTag("settings_category_playback").assertIsSelected()
         rule.onNodeWithTag("settings_language").assertIsDisplayed()
         rule.onNodeWithTag("settings_theme").assertIsDisplayed()
+        rule.onNodeWithTag("settings_surface_style").assertIsDisplayed()
         rule.onNodeWithTag("settings_category_general").assertDoesNotExist()
         rule.onNodeWithTag("settings_category_appearance").assertDoesNotExist()
         rule.onNodeWithTag("settings_bluetooth_lyrics").performScrollTo().assertIsDisplayed()
@@ -914,6 +933,12 @@ class SidebarAndSettingsUiTest {
         assertTrue("Theme title must not be squeezed at 200% fontScale (width=${themeTitleBounds.width})", themeTitleBounds.width >= 220.dp)
         assertTrue(rule.onNodeWithTag("settings_theme_trigger").getBoundsInRoot().height >= 48.dp)
         assertTrue(rule.onNodeWithTag("settings_theme").getBoundsInRoot().right <= 390.dp)
+
+        rule.onNodeWithTag("settings_surface_style").performScrollTo()
+        val surfaceTitleBounds = rule.onNodeWithTag("settings_surface_style_title").getBoundsInRoot()
+        assertTrue("Surface title must not be squeezed at 200% fontScale (width=${surfaceTitleBounds.width})", surfaceTitleBounds.width >= 220.dp)
+        assertTrue(rule.onNodeWithTag("settings_surface_style_trigger").getBoundsInRoot().height >= 48.dp)
+        assertTrue(rule.onNodeWithTag("settings_surface_style").getBoundsInRoot().right <= 390.dp)
     }
 
     @Test

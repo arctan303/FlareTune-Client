@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -74,17 +76,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp as lerpDp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import coil.ImageLoader
 import com.arcinks.flaretune.R
+import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.model.LyricInterlude
 import com.arcinks.flaretune.model.LyricLine
 import com.arcinks.flaretune.model.LyricState
 import com.arcinks.flaretune.model.LyricStatus
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
-import com.arcinks.flaretune.ui.theme.floatingDockSurface
+import com.arcinks.flaretune.ui.theme.LocalFlareBackdropState
+import com.arcinks.flaretune.ui.theme.currentSurfaceStyle
+import com.arcinks.flaretune.ui.theme.flareGlassSurface
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
@@ -558,6 +564,12 @@ private data class MiniPlayerTrackCardState(
     val lyricTarget: MiniPlayerLyricTarget,
 )
 
+internal fun morphSmoothstep(e0: Float, e1: Float, x: Float): Float {
+    if (e1 <= e0) return if (x >= e1) 1f else 0f
+    val t = ((x - e0) / (e1 - e0)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
 @Composable
 internal fun ShellMiniPlayer(
     playback: PlaybackSnapshot,
@@ -577,6 +589,11 @@ internal fun ShellMiniPlayer(
     onExpandDragDelta: (Float) -> Float = { 0f },
     onExpandDragEnd: (Float) -> Unit = {},
     syncedQueueSourceLabel: String? = null,
+    searchMorphProgress: Float = 0f,
+    searchMorphCornerRadius: Dp = FlareTokens.CompactMiniRadius,
+    searchMorphRestingWidth: Dp = Dp.Unspecified,
+    searchMorphDiscAngleProvider: () -> Float = { 0f },
+    searchMorphOrbSize: Dp = FlareTokens.CompactNavHeight,
 ) {
     val song = playback.current ?: return
     val playing = playback.playing || playback.buffering
@@ -617,18 +634,45 @@ internal fun ShellMiniPlayer(
         }
     }
     val useCoverTint = wideStyle
-    val miniCornerDp = if (wideStyle) 16.dp else 0.dp
+    val surfaceStyle = currentSurfaceStyle()
+    val backdropState = LocalFlareBackdropState.current
+    val liveBlurActive = backdropState?.active == true
+    val morphP = if (wideStyle) 0f else searchMorphProgress.coerceIn(0f, 1f)
+    // Restore interactive controls promptly once the spring settles within 3% of resting geometry.
+    val isSearchMorphing = !wideStyle && morphP > 0.03f
+    val miniCornerDp = when {
+        wideStyle -> FlareTokens.WideDockRadius
+        isSearchMorphing -> searchMorphCornerRadius
+        else -> FlareTokens.CompactMiniRadius
+    }
     val compactShape = RoundedCornerShape(miniCornerDp)
     val miniSurfaceColor = if (wideStyle) {
         targetPalette.primary
     } else {
         MaterialTheme.colorScheme.surfaceContainer
     }
+    val wideCoverTintAlpha = when {
+        surfaceStyle == AppSurfaceStyle.SOLID || !liveBlurActive -> 1f
+        surfaceStyle == AppSurfaceStyle.CLEAR -> 0.52f
+        else -> 0.74f
+    }
     val surfaceModifier = if (wideStyle) {
-        Modifier.floatingDockSurface(shape = compactShape, dark = dark, elevation = 14.dp)
-            .then(rememberMiniPlayerAuroraBackdrop(targetPalette))
+        Modifier.flareGlassSurface(
+            shape = compactShape,
+            style = surfaceStyle,
+            dark = dark,
+            elevation = 14.dp,
+            backdrop = backdropState,
+            useSolidTint = false,
+        ).then(rememberMiniPlayerAuroraBackdrop(targetPalette, alpha = wideCoverTintAlpha, backdrop = backdropState))
     } else {
-        Modifier.background(miniSurfaceColor)
+        Modifier.flareGlassSurface(
+            shape = compactShape,
+            style = surfaceStyle,
+            dark = dark,
+            elevation = 12.dp,
+            backdrop = backdropState,
+        )
     }
     val context = LocalContext.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
@@ -693,7 +737,7 @@ internal fun ShellMiniPlayer(
     val latestOnExpandStart by rememberUpdatedState(onExpandDragStart)
     val latestOnExpandDelta by rememberUpdatedState(onExpandDragDelta)
     val latestOnExpandEnd by rememberUpdatedState(onExpandDragEnd)
-    val miniArtCornerDp = if (wideStyle) 0.dp else 10.dp
+    val miniArtCornerDp = if (wideStyle) 0.dp else 12.dp
     val miniArtShape = RoundedCornerShape(miniArtCornerDp)
 
     BoxWithConstraints(
@@ -706,125 +750,262 @@ internal fun ShellMiniPlayer(
                 }
             }
             .graphicsLayer {
-                if (wideStyle) {
-                    val p = playerExpandProgress().coerceIn(0f, 1f)
-                    alpha = (1f - (p / 0.24f)).coerceIn(0f, 1f)
+                val p = playerExpandProgress().coerceIn(0f, 1f)
+                val expandAlpha = if (wideStyle) {
+                    (1f - (p / 0.24f)).coerceIn(0f, 1f)
+                } else {
+                    (1f - ((p - 0.10f) / 0.12f)).coerceIn(0f, 1f)
                 }
+                // Keep morphing cover crisp above the Search orb until landing, then reveal identical opaque disc underneath.
+                val morphFade = if (isSearchMorphing) 1f - morphSmoothstep(0.90f, 0.98f, morphP) else 1f
+                alpha = expandAlpha * morphFade
             }
             .then(surfaceModifier)
-            .pointerInput(
-                trackCarousel,
-                swipeThresholdPx,
-                maxOffsetPx,
-                flingVelocityPx,
-            ) {
-                val touchSlop = viewConfiguration.touchSlop
-                val velocityTracker = VelocityTracker()
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    val startPos = down.position
-                    var mode = 0 // 0 = undecided, 1 = horizontal track swipe, 2 = vertical expand drag
-                    var lastPos = startPos
-                    velocityTracker.resetTracking()
-                    velocityTracker.addPosition(down.uptimeMillis, startPos)
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Main)
-                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) {
-                                if (mode == 1) {
-                                    change.consume()
-                                    val velX = velocityTracker.calculateVelocity().x
-                                    val commitDist = minOf(swipeThresholdPx, trackCarousel.spanPx * 0.25f)
-                                    trackCarousel.finishHorizontalDrag(
-                                        velocityX = velX,
-                                        canGoPrevious = latestCanGoPrev(),
-                                        canGoNext = latestCanGoNext,
-                                        isPreviousRestartOnly = latestRestartOnly(),
-                                        commitDistancePx = commitDist,
-                                        flingVelocityPx = flingVelocityPx,
-                                        directionTracker = directionTracker,
-                                        onCommitHaptic = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
-                                        onNext = { latestActions.next() },
-                                        onPrevious = { latestActions.previous() },
-                                    )
-                                } else if (mode == 2) {
-                                    change.consume()
-                                    val velY = velocityTracker.calculateVelocity().y
-                                    latestOnExpandEnd(velY)
-                                }
-                                break
-                            }
-                            val curPos = change.position
-                            val dx = curPos.x - lastPos.x
-                            val dy = curPos.y - lastPos.y
-                            lastPos = curPos
-                            velocityTracker.addPosition(change.uptimeMillis, curPos)
-
-                            if (mode == 0) {
-                                val totalDx = curPos.x - startPos.x
-                                val totalDy = curPos.y - startPos.y
-                                val dist = hypot(totalDx, totalDy)
-                                if (dist > touchSlop) {
-                                    // YTM §4.3 directional angle lock (±45°..±135°): vertical drag never fights track swipes.
-                                    if (abs(totalDy) >= abs(totalDx)) {
-                                        if (!latestWideStyle && totalDy < 0f) {
-                                            mode = 2
+            .then(
+                if (isSearchMorphing) {
+                    Modifier
+                } else {
+                    Modifier.pointerInput(
+                        trackCarousel,
+                        swipeThresholdPx,
+                        maxOffsetPx,
+                        flingVelocityPx,
+                    ) {
+                        val touchSlop = viewConfiguration.touchSlop
+                        val velocityTracker = VelocityTracker()
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val startPos = down.position
+                            var mode = 0 // 0 = undecided, 1 = horizontal track swipe, 2 = vertical expand drag
+                            var lastPos = startPos
+                            velocityTracker.resetTracking()
+                            velocityTracker.addPosition(down.uptimeMillis, startPos)
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (mode == 1) {
                                             change.consume()
-                                            latestOnExpandStart()
-                                            latestOnExpandDelta(totalDy)
-                                        } else {
-                                            break
+                                            val velX = velocityTracker.calculateVelocity().x
+                                            val commitDist = minOf(swipeThresholdPx, trackCarousel.spanPx * 0.25f)
+                                            trackCarousel.finishHorizontalDrag(
+                                                velocityX = velX,
+                                                canGoPrevious = latestCanGoPrev(),
+                                                canGoNext = latestCanGoNext,
+                                                isPreviousRestartOnly = latestRestartOnly(),
+                                                commitDistancePx = commitDist,
+                                                flingVelocityPx = flingVelocityPx,
+                                                directionTracker = directionTracker,
+                                                onCommitHaptic = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+                                                onNext = { latestActions.next() },
+                                                onPrevious = { latestActions.previous() },
+                                            )
+                                        } else if (mode == 2) {
+                                            change.consume()
+                                            val velY = velocityTracker.calculateVelocity().y
+                                            latestOnExpandEnd(velY)
                                         }
-                                    } else {
-                                        mode = 1
+                                        break
+                                    }
+                                    val curPos = change.position
+                                    val dx = curPos.x - lastPos.x
+                                    val dy = curPos.y - lastPos.y
+                                    lastPos = curPos
+                                    velocityTracker.addPosition(change.uptimeMillis, curPos)
+
+                                    if (mode == 0) {
+                                        val totalDx = curPos.x - startPos.x
+                                        val totalDy = curPos.y - startPos.y
+                                        val dist = hypot(totalDx, totalDy)
+                                        if (dist > touchSlop) {
+                                            // YTM §4.3 directional angle lock (±45°..±135°): vertical drag never fights track swipes.
+                                            if (abs(totalDy) >= abs(totalDx)) {
+                                                if (!latestWideStyle && totalDy < 0f) {
+                                                    mode = 2
+                                                    change.consume()
+                                                    latestOnExpandStart()
+                                                    latestOnExpandDelta(totalDy)
+                                                } else {
+                                                    break
+                                                }
+                                            } else {
+                                                mode = 1
+                                                change.consume()
+                                                trackCarousel.startHorizontalDrag()
+                                                trackCarousel.dragHorizontalBy(
+                                                    dx = totalDx,
+                                                    canGoPrevious = latestCanGoPrev(),
+                                                    canGoNext = latestCanGoNext,
+                                                    edgeResistanceLimitPx = maxOffsetPx,
+                                                )
+                                            }
+                                        }
+                                    } else if (mode == 1) {
                                         change.consume()
-                                        trackCarousel.startHorizontalDrag()
                                         trackCarousel.dragHorizontalBy(
-                                            dx = totalDx,
+                                            dx = dx,
                                             canGoPrevious = latestCanGoPrev(),
                                             canGoNext = latestCanGoNext,
                                             edgeResistanceLimitPx = maxOffsetPx,
                                         )
+                                    } else {
+                                        change.consume()
+                                        latestOnExpandDelta(dy)
                                     }
                                 }
-                            } else if (mode == 1) {
-                                change.consume()
-                                trackCarousel.dragHorizontalBy(
-                                    dx = dx,
-                                    canGoPrevious = latestCanGoPrev(),
-                                    canGoNext = latestCanGoNext,
-                                    edgeResistanceLimitPx = maxOffsetPx,
-                                )
-                            } else {
-                                change.consume()
-                                latestOnExpandDelta(dy)
+                            } catch (cancelled: CancellationException) {
+                                if (mode == 1) {
+                                    trackCarousel.cancelHorizontalDrag()
+                                } else if (mode == 2) {
+                                    latestOnExpandEnd(0f)
+                                }
+                                throw cancelled
                             }
                         }
-                    } catch (cancelled: CancellationException) {
-                        if (mode == 1) {
-                            trackCarousel.cancelHorizontalDrag()
-                        } else if (mode == 2) {
-                            latestOnExpandEnd(0f)
-                        }
-                        throw cancelled
                     }
-                }
-            }
-            .clickable(onClick = openPlayer)
+                    .clickable(onClick = openPlayer)
+                },
+            )
             .testTag("mini_player"),
     ) {
-        val showNextButton = if (wideStyle) maxWidth >= 352.dp else maxWidth >= 344.dp
-        val showPreviousButton = if (wideStyle) maxWidth >= 400.dp else maxWidth >= 392.dp
+        val showNextButton = if (wideStyle) {
+            maxWidth >= 336.dp
+        } else {
+            (if (isSearchMorphing && searchMorphRestingWidth != Dp.Unspecified) searchMorphRestingWidth else maxWidth) >= 344.dp
+        }
+        val showPreviousButton = if (wideStyle) {
+            maxWidth >= 384.dp
+        } else {
+            (if (isSearchMorphing && searchMorphRestingWidth != Dp.Unspecified) searchMorphRestingWidth else maxWidth) >= 392.dp
+        }
+        val controlTint = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
+        val playDesc = stringResource(if (playing) R.string.ft_pause else R.string.ft_play)
+        val progressColor = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
+        if (isSearchMorphing) {
+            // Apple-fluid Scheme A morph interior: fixed-width fading body + continuous cover riding inside the shrinking capsule.
+            val restingW = searchMorphRestingWidth.takeIf { it != Dp.Unspecified } ?: maxWidth
+            val bodyT = morphSmoothstep(0f, 0.28f, morphP)
+            val coverT = morphSmoothstep(0.06f, 0.88f, morphP)
+            val coverSize = lerpDp(48.dp, 44.dp, coverT)
+            val coverRadius = lerpDp(12.dp, 22.dp, morphSmoothstep(0.08f, 0.86f, morphP))
+            val coverEndPad = ((searchMorphOrbSize - 44.dp) / 2).coerceAtLeast(4.dp)
+            val coverStartPad = lerpDp(10.dp, coverEndPad, coverT)
+            val holeT = morphSmoothstep(0.56f, 0.92f, morphP)
+            val progressT = morphSmoothstep(0f, 0.28f, morphP)
+
+            Box(Modifier.fillMaxSize().clip(compactShape)) {
+                Row(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .width(restingW)
+                        .fillMaxHeight()
+                        .padding(start = 10.dp, end = 6.dp)
+                        .graphicsLayer {
+                            alpha = 1f - bodyT
+                            translationX = (-10).dp.toPx() * bodyT
+                            val sc = lerp(1f, 0.94f, bodyT)
+                            scaleX = sc
+                            scaleY = sc
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Spacer(Modifier.width(58.dp))
+                    Box(Modifier.weight(1f).padding(end = 6.dp)) {
+                        MiniPlayerLyricSlotContent(
+                            lineSlot = lyricTarget,
+                            positionMs = playback.positionMs,
+                            playing = playback.playing,
+                            buffering = playback.buffering,
+                            miniPlayerActive = miniPlayerActive,
+                            wideStyle = false,
+                            dark = dark,
+                            coverTinted = false,
+                        )
+                    }
+                    Spacer(Modifier.width(2.dp))
+                    if (showPreviousButton) {
+                        Box(Modifier.size(FlareTokens.TouchTargetMin), contentAlignment = Alignment.Center) {
+                            Icon(ClientIcons.Previous, contentDescription = null, modifier = Modifier.size(24.dp), tint = controlTint)
+                        }
+                    }
+                    Box(Modifier.size(FlareTokens.TouchTargetMin), contentAlignment = Alignment.Center) {
+                        Icon(if (playing) ClientIcons.Pause else ClientIcons.Play, contentDescription = null, modifier = Modifier.size(24.dp), tint = controlTint)
+                    }
+                    if (showNextButton) {
+                        Box(Modifier.size(FlareTokens.TouchTargetMin), contentAlignment = Alignment.Center) {
+                            Icon(ClientIcons.Next, contentDescription = null, modifier = Modifier.size(24.dp), tint = controlTint.copy(alpha = if (canGoNext) 1f else 0.38f))
+                        }
+                    }
+                }
+                Box(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = coverStartPad)
+                        .size(coverSize)
+                        .graphicsLayer {
+                            val angle = searchMorphDiscAngleProvider()
+                            val rem = ((angle % 360f) + 360f) % 360f
+                            val signedAngle = if (rem > 180f) rem - 360f else rem
+                            rotationZ = signedAngle * morphSmoothstep(0.62f, 0.95f, morphP)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Artwork(
+                        song,
+                        loader,
+                        Modifier.fillMaxSize().clip(RoundedCornerShape(coverRadius)),
+                        radius = coverRadius,
+                        placeholderSize = 20.dp,
+                        decodeSize = 48.dp,
+                    )
+                    if (holeT > 0.01f) {
+                        Box(
+                            Modifier
+                                .size(9.dp)
+                                .graphicsLayer {
+                                    alpha = holeT
+                                    val sc = lerp(0.2f, 1f, holeT)
+                                    scaleX = sc
+                                    scaleY = sc
+                                }
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f))
+                                .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                        )
+                    }
+                }
+                MiniPlayerProgressBar(
+                    fallbackPositionMs = playback.positionMs,
+                    durationMs = playback.durationMs,
+                    trackColor = progressColor.copy(alpha = 0.12f),
+                    fillColor = progressColor.copy(alpha = 0.62f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(start = 22.dp, end = 22.dp, bottom = 2.dp)
+                        .height(2.dp)
+                        .clip(RoundedCornerShape(1.dp))
+                        .graphicsLayer {
+                            alpha = 1f - progressT
+                            scaleX = (1f - progressT).coerceAtLeast(0.001f)
+                        },
+                )
+            }
+            return@BoxWithConstraints
+        }
         Row(
-            Modifier.fillMaxSize().padding(start = if (wideStyle) 0.dp else 8.dp, end = if (wideStyle) 4.dp else 4.dp),
+            Modifier.fillMaxSize().padding(
+                start = if (wideStyle) 0.dp else 10.dp,
+                end = if (wideStyle) 4.dp else 6.dp,
+            ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Only the inner song slot scrolls horizontally between tracks; outer dock and controls stay anchored without an extra card frame.
             val cardArtSize = if (wideStyle) dockHeight else 48.dp
-            val cardFontOverflowScale = if (density.fontScale > 1.3f) ((density.fontScale - 1f).coerceAtMost(1f)) else 0f
-            val cardOuterVerticalPad = if (wideStyle) 0.dp else lerp(4f, 2f, cardFontOverflowScale).dp
-            val cardInnerVerticalPad = if (wideStyle) 0.dp else lerp(4f, 2f, cardFontOverflowScale).dp
+            val cardOuterVerticalPad = 0.dp
+            val cardInnerVerticalPad = 0.dp
             TrackCarouselViewport(
                 controller = trackCarousel,
                 songId = song.id,
@@ -847,8 +1028,10 @@ internal fun ShellMiniPlayer(
                             .padding(vertical = cardOuterVerticalPad)
                             .testTag(if (isActiveSlot) "mini_player_card_current" else "mini_player_card_preview_${slot.song.id}")
                             .padding(
-                                horizontal = if (wideStyle) 0.dp else 8.dp,
-                                vertical = cardInnerVerticalPad,
+                                start = 0.dp,
+                                end = if (wideStyle) 0.dp else 6.dp,
+                                top = cardInnerVerticalPad,
+                                bottom = cardInnerVerticalPad,
                             ),
                     ) {
                         Row(
@@ -908,7 +1091,7 @@ internal fun ShellMiniPlayer(
                                 modifier = Modifier.weight(1f).graphicsLayer {
                                     if (!wideStyle && isActiveSlot) {
                                         val p = playerExpandProgress().coerceIn(0f, 1f)
-                                        val fadeP = if (p <= 0.001f) 0f else (p / 0.30f).coerceIn(0f, 1f)
+                                        val fadeP = if (p <= 0.02f) 0f else ((p - 0.02f) / 0.16f).coerceIn(0f, 1f)
                                         alpha = 1f - fadeP
                                         if (fadeP > 0f) {
                                             translationY = 22.dp.toPx() * fadeP
@@ -955,11 +1138,9 @@ internal fun ShellMiniPlayer(
                 }
             }
             Spacer(Modifier.width(if (wideStyle) 2.dp else 2.dp))
-            val controlTint = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
-            val playDesc = stringResource(if (playing) R.string.ft_pause else R.string.ft_play)
             val controlsCollapseModifier = Modifier.graphicsLayer {
                 val p = playerExpandProgress().coerceIn(0f, 1f)
-                val fadeP = if (p <= 0.001f) 0f else (p / 0.30f).coerceIn(0f, 1f)
+                val fadeP = if (p <= 0.02f) 0f else ((p - 0.02f) / 0.16f).coerceIn(0f, 1f)
                 alpha = 1f - fadeP
                 if (fadeP > 0f) {
                     translationY = 22.dp.toPx() * fadeP
@@ -1033,17 +1214,25 @@ internal fun ShellMiniPlayer(
                 }
             }
         }
-        // Subtle hairline progress indicator flush inside the bottom edge (drawn without per-tick re-layout).
-        val progressColor = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
+        // Subtle hairline progress indicator inside the bottom edge (drawn without per-tick re-layout).
         MiniPlayerProgressBar(
             fallbackPositionMs = playback.positionMs,
             durationMs = playback.durationMs,
-            trackColor = progressColor.copy(alpha = 0.08f),
-            fillColor = progressColor.copy(alpha = 0.58f),
+            trackColor = progressColor.copy(alpha = 0.12f),
+            fillColor = progressColor.copy(alpha = 0.62f),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .height(2.dp)
+                .then(
+                    if (wideStyle) {
+                        Modifier.height(2.dp)
+                    } else {
+                        Modifier
+                            .padding(start = 22.dp, end = 22.dp, bottom = 2.dp)
+                            .height(2.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                    },
+                )
                 .graphicsLayer {
                     val p = playerExpandProgress().coerceIn(0f, 1f)
                     alpha = if (p <= 0.001f) 1f else (1f - (p / 0.24f)).coerceIn(0f, 1f)

@@ -8,10 +8,14 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -20,6 +24,8 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
@@ -27,12 +33,17 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -49,6 +60,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -57,6 +69,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -75,6 +88,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,14 +107,20 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -114,15 +134,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp as lerpDp
 import androidx.compose.ui.unit.max
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.ui.theme.FlareTokens
-import com.arcinks.flaretune.ui.theme.floatingDockSurface
+import com.arcinks.flaretune.ui.theme.LocalFlareBackdropState
+import com.arcinks.flaretune.ui.theme.flareBackdropSource
+import com.arcinks.flaretune.ui.theme.flareGlassSurface
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
+import com.arcinks.flaretune.ui.theme.rememberFlareBackdropState
 import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 
 private enum class HomeSubpage { NONE, ALL_SONGS, ALL_ALBUMS, ALL_ARTISTS, FAVORITES }
 
@@ -196,7 +224,7 @@ internal fun ListeningShell(
     val safeTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
     val topInset = max(safeTopInset, 24.dp)
     val bottomSystemInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val compactBottomClearance = max(bottomSystemInset, 14.dp)
+    val compactBottomClearance = max(bottomSystemInset + 10.dp, 20.dp)
 
     val openStats: () -> Unit = remember(actions) {
         {
@@ -235,6 +263,7 @@ internal fun ListeningShell(
     }
 
     val dockMultiSelectHost = remember { DockMultiSelectHost() }
+    val backdropState = rememberFlareBackdropState()
     val openAccountDrawer: () -> Unit = remember {
         {
             pendingDrawerTarget = null
@@ -247,6 +276,7 @@ internal fun ListeningShell(
         LocalAccountImageLoader provides imageLoader,
         LocalListeningInteractions provides updatedInteractions,
         LocalDockMultiSelectHost provides dockMultiSelectHost,
+        LocalFlareBackdropState provides backdropState,
     ) {
     BoxWithConstraints(
         Modifier.fillMaxSize()
@@ -367,11 +397,13 @@ internal fun ListeningShell(
         val compactMiniExtraHeight = if (!wideLayout) 28.dp * fontOverflowScale else 0.dp
         val wideDockExtraHeight = if (wideLayout) 26.dp * fontOverflowScale else 0.dp
         val dockHeight = if (wideLayout) FlareTokens.WideDockHeight + wideDockExtraHeight else FlareTokens.CompactNavHeight + compactNavExtraHeight
+        val compactNavOnlyBottomInset = (FlareTokens.CompactNavHeight + 16.dp) + compactNavExtraHeight + compactBottomClearance
         val contentBottomInset = when {
-            wideLayout -> 114.dp + wideDockExtraHeight + bottomSystemInset
-            // 72.dp mini player + 56.dp compact nav + 12.dp breathing clearance = 140.dp.
-            state.playback.current != null -> 140.dp + compactNavExtraHeight + compactMiniExtraHeight + compactBottomClearance
-            else -> 66.dp + compactNavExtraHeight + compactBottomClearance
+            wideLayout -> 106.dp + wideDockExtraHeight + bottomSystemInset
+            state.playback.current != null ->
+                (FlareTokens.CompactMiniPlayerHeight + FlareTokens.CompactDockGap + FlareTokens.CompactNavHeight + 16.dp) +
+                    compactNavExtraHeight + compactMiniExtraHeight + compactBottomClearance
+            else -> compactNavOnlyBottomInset
         }
         val initialDestination = remember { state.destination }
         var homeScrollNonce by rememberSaveable { mutableIntStateOf(0) }
@@ -454,6 +486,80 @@ internal fun ListeningShell(
             else -> null
         }
         val hasOverlay = overlayRouteKey != null
+        val context = LocalContext.current
+        val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
+        val collapseMiniIntoSearchOrb = !wideLayout &&
+            state.destination == MainDestination.SEARCH &&
+            !hasOverlay &&
+            state.playback.current != null &&
+            dockMultiSelectHost.activeConfig == null
+        val searchMorphAnim = remember { Animatable(if (collapseMiniIntoSearchOrb) 1f else 0f) }
+        LaunchedEffect(collapseMiniIntoSearchOrb, animatorsEnabled) {
+            val target = if (collapseMiniIntoSearchOrb) 1f else 0f
+            if (!animatorsEnabled) {
+                searchMorphAnim.snapTo(target)
+            } else {
+                searchMorphAnim.animateTo(
+                    targetValue = target,
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 26f, visibilityThreshold = 0.001f),
+                )
+            }
+        }
+        val currentSongId = state.playback.current?.id
+        var discBaseAngle by remember(currentSongId) { mutableFloatStateOf(0f) }
+        val lastDiscAngle = remember(currentSongId) { FloatArray(1) }
+        val shouldSpinDisc = animatorsEnabled &&
+            state.playback.playing &&
+            !state.playback.buffering &&
+            collapseMiniIntoSearchOrb &&
+            miniPlayerActive()
+        val spinDelta: androidx.compose.runtime.State<Float>? = if (shouldSpinDisc) {
+            key(currentSongId) {
+                val spinTransition = rememberInfiniteTransition(label = "search_disc_spin")
+                spinTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 20_000, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart,
+                    ),
+                    label = "search_disc_angle",
+                )
+            }
+        } else {
+            null
+        }
+        val spinRamp = remember { Animatable(1f) }
+        LaunchedEffect(shouldSpinDisc, currentSongId) {
+            if (shouldSpinDisc) {
+                spinRamp.snapTo(0f)
+                spinRamp.animateTo(1f, tween(durationMillis = 360, easing = FastOutSlowInEasing))
+            }
+        }
+        LaunchedEffect(collapseMiniIntoSearchOrb, currentSongId) {
+            snapshotFlow { playerExpandProgress() >= 0.18f }.collect { covered ->
+                if (covered && collapseMiniIntoSearchOrb) {
+                    discBaseAngle = 0f
+                    lastDiscAngle[0] = 0f
+                }
+            }
+        }
+        DisposableEffect(shouldSpinDisc, currentSongId) {
+            onDispose {
+                if (playerExpandProgress() < 0.18f) {
+                    discBaseAngle = lastDiscAngle[0]
+                }
+            }
+        }
+        val discAngleProvider: () -> Float = {
+            if (shouldSpinDisc && spinDelta != null && miniPlayerActive()) {
+                val next = (discBaseAngle + spinDelta.value * spinRamp.value) % 360f
+                lastDiscAngle[0] = next
+                next
+            } else {
+                lastDiscAngle[0]
+            }
+        }
         val overlayTransition = updateTransition(overlayRouteKey, label = "shell_overlay_route")
         val overlayBackdropProgress = overlayTransition.animateFloat(
             transitionSpec = {
@@ -515,6 +621,7 @@ internal fun ListeningShell(
         // Main content spans full height and scrolls underneath both the status bar and the floating dock.
         Box(
             Modifier.fillMaxSize()
+                .flareBackdropSource(backdropState)
                 .then(if (drawerOpen) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
             Box(
@@ -649,7 +756,7 @@ internal fun ListeningShell(
                                     actions = actions,
                                     loader = imageLoader,
                                     topInset = topInset,
-                                    bottomInset = contentBottomInset,
+                                    bottomInset = if (collapseMiniIntoSearchOrb) compactNavOnlyBottomInset else contentBottomInset,
                                     scrollToTopNonce = searchScrollNonce,
                                     isActiveTab = isActiveTab,
                                 )
@@ -812,24 +919,24 @@ internal fun ListeningShell(
                     contentAlignment = Alignment.BottomCenter,
                 ) {
                     val coldRevealFinished = LocalColdHomeRevealFinished.current
-                    val wideDockTotalWidth = ((shellMaxWidth - 40.dp) * 0.86f).coerceIn(760.dp, 1020.dp)
+                    val wideDockTotalWidth = ((shellMaxWidth - 40.dp) * 0.80f).coerceIn(720.dp, 940.dp)
                     val wideDockGap = 12.dp
                     val wideMiniMinWidth = 352.dp
-                    val wideNavMaxWithMini = (wideDockTotalWidth - wideDockGap - wideMiniMinWidth).coerceAtLeast(360.dp)
-                    val wideNavWithMiniWidth = ((wideDockTotalWidth - wideDockGap) * 0.58f)
-                        .coerceIn(360.dp, 580.dp)
+                    val wideNavMaxWithMini = (wideDockTotalWidth - wideDockGap - wideMiniMinWidth).coerceAtLeast(350.dp)
+                    val wideNavWithMiniWidth = ((wideDockTotalWidth - wideDockGap) * 0.57f)
+                        .coerceIn(350.dp, 530.dp)
                         .coerceAtMost(wideNavMaxWithMini)
                     val wideNavTargetWidth = if (state.playback.current != null) {
                         wideNavWithMiniWidth
                     } else {
-                        ((shellMaxWidth - 40.dp) * 0.52f).coerceIn(440.dp, 580.dp)
+                        ((shellMaxWidth - 40.dp) * 0.48f).coerceIn(400.dp, 530.dp)
                     }
                     val wideNavWidth by animateDpAsState(
                         targetValue = wideNavTargetWidth,
                         animationSpec = if (coldRevealFinished) FlareMotion.gentleSpring() else snap(),
                         label = "wide_nav_width",
                     )
-                    val wideMiniWidth = (wideDockTotalWidth - wideDockGap - wideNavWithMiniWidth).coerceIn(wideMiniMinWidth, 428.dp)
+                    val wideMiniWidth = (wideDockTotalWidth - wideDockGap - wideNavWithMiniWidth).coerceIn(wideMiniMinWidth, 410.dp)
                     Row(
                         Modifier
                             .graphicsLayer {
@@ -884,63 +991,28 @@ internal fun ListeningShell(
                     }
                 }
             } else {
-                // Compact / floating-window dock: edge-to-edge full-width mini player strip stacked cleanly
-                // over the opaque bottom navigation bar with strict 1:1 vertical slide synchronization.
-                val darkDock = isFlareDarkTheme()
-                val compactDockBg = if (darkDock) Color(0xFF181818) else Color(0xFFF6F6F8)
-                val dividerColor = FlareTokens.dividerColor(darkDock)
-                Column(
+                // Compact / floating-window dock: split [Home · Discover · Library] capsule + circular Search/vinyl glass orb.
+                val compactHorizontalMargin = if (shellMaxWidth < 360.dp) 10.dp else FlareTokens.CompactDockHorizontalMargin
+                val compactBottomClearancePx = with(density) { compactBottomClearance.toPx() }
+                val miniRestingHeight = FlareTokens.CompactMiniPlayerHeight + compactMiniExtraHeight
+                val navTopYOffset = compactBottomClearance + dockHeight + FlareTokens.CompactDockGap
+                val morphP = searchMorphAnim.value.coerceIn(0f, 1f)
+                BoxWithConstraints(
                     Modifier.fillMaxWidth()
+                        .padding(horizontal = compactHorizontalMargin)
                         .testTag("dock_compact"),
-                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    AnimatedVisibility(
-                        visible = state.playback.current != null,
-                        enter = fadeIn(FlareMotion.standardTween()) + expandVertically(FlareMotion.standardTween(), expandFrom = Alignment.Bottom),
-                        exit = fadeOut(FlareMotion.fastTween()) + shrinkVertically(FlareMotion.standardTween(), shrinkTowards = Alignment.Bottom),
-                    ) {
-                        Column(Modifier.fillMaxWidth()) {
-                            Box(
-                                Modifier.fillMaxWidth()
-                                    .height(0.6.dp)
-                                    .graphicsLayer {
-                                        alpha = 1f - (playerExpandProgress() / 0.24f).coerceIn(0f, 1f)
-                                    }
-                                    .background(dividerColor),
-                            )
-                            ShellMiniPlayer(
-                                playback = state.playback,
-                                translationEnabled = state.translationEnabled,
-                                syncedQueueSourceLabel = state.syncedQueueSourceLabel,
-                                actions = actions,
-                                loader = imageLoader,
-                                openPlayer = openPlayer,
-                                dockHeight = FlareTokens.CompactMiniPlayerHeight + compactMiniExtraHeight,
-                                wideStyle = false,
-                                miniPlayerActive = miniPlayerActive,
-                                playerTransitionRegistry = playerTransitionRegistry,
-                                playerExpandProgress = playerExpandProgress,
-                                playerSheetMounted = playerSheetMounted,
-                                onExpandDragStart = onExpandDragStart,
-                                onExpandDragDelta = onExpandDragDelta,
-                                onExpandDragEnd = onExpandDragEnd,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                    val navDividerAlpha by animateFloatAsState(
-                        targetValue = if (state.playback.current != null) 0.06f else 0.08f,
-                        animationSpec = FlareMotion.fastTween(),
-                        label = "compact_nav_divider_alpha",
-                    )
+                    val fullDockWidth = maxWidth
                     Column(
                         Modifier.fillMaxWidth()
+                            .align(Alignment.BottomCenter)
+                            .zIndex(1f)
                             .graphicsLayer {
                                 val p = playerExpandProgress().coerceIn(0f, 1f)
-                                translationY = size.height * p
+                                translationY = (size.height + compactBottomClearancePx) * p
+                                alpha = 1f - (p / 0.36f).coerceIn(0f, 1f)
                             }
-                            .background(compactDockBg)
-                            // Consume taps on divider, inter-tab padding, and bottom gesture clearance without merging child semantics.
+                            // Consume taps on the capsule chrome, inter-tab padding, and bottom gesture clearance without merging child semantics.
                             .pointerInput(Unit) {
                                 awaitPointerEventScope {
                                     while (true) {
@@ -950,15 +1022,6 @@ internal fun ListeningShell(
                                 }
                             },
                     ) {
-                        Box(
-                            Modifier.fillMaxWidth()
-                                .height(0.6.dp)
-                                .drawBehind {
-                                    drawRect(
-                                        (if (darkDock) Color.White else Color.Black).copy(alpha = navDividerAlpha),
-                                    )
-                                },
-                        )
                         ShellNavigationOrMultiSelectDock(
                             dockMultiSelectHost = dockMultiSelectHost,
                             destination = state.destination,
@@ -966,8 +1029,55 @@ internal fun ListeningShell(
                             navigate = navigateMain,
                             dockHeight = dockHeight,
                             wideStyle = false,
+                            playback = state.playback,
+                            imageLoader = imageLoader,
+                            openPlayer = openPlayer,
+                            searchMorphProgress = { searchMorphAnim.value.coerceIn(0f, 1f) },
+                            discAngleProvider = discAngleProvider,
+                            playerTransitionRegistry = playerTransitionRegistry,
+                            playerExpandProgress = playerExpandProgress,
+                            playerSheetMounted = playerSheetMounted,
                         )
                         Spacer(Modifier.height(compactBottomClearance))
+                    }
+                    if (state.playback.current != null && morphP < 0.985f) {
+                        // Single strictly-reversible function of morphP: gathers horizontally first & dives last on 0→1,
+                        // and lifts vertically first & unfurls horizontally last on 1→0, with zero jump on mid-flight reversal.
+                        val widthEase = morphSmoothstep(0.04f, 0.80f, morphP)
+                        val dropEase = morphSmoothstep(0.14f, 0.92f, morphP)
+                        val radiusEase = morphSmoothstep(0.06f, 0.84f, morphP)
+                        val currentWidth = lerpDp(fullDockWidth, dockHeight, widthEase)
+                        val currentHeight = lerpDp(miniRestingHeight, dockHeight, widthEase)
+                        val currentBottomPad = lerpDp(navTopYOffset, compactBottomClearance, dropEase)
+                        val currentCorner = lerpDp(FlareTokens.CompactMiniRadius, dockHeight / 2, radiusEase)
+                        ShellMiniPlayer(
+                            playback = state.playback,
+                            translationEnabled = state.translationEnabled,
+                            syncedQueueSourceLabel = state.syncedQueueSourceLabel,
+                            actions = actions,
+                            loader = imageLoader,
+                            openPlayer = openPlayer,
+                            dockHeight = currentHeight,
+                            wideStyle = false,
+                            miniPlayerActive = miniPlayerActive,
+                            playerTransitionRegistry = playerTransitionRegistry,
+                            playerExpandProgress = playerExpandProgress,
+                            playerSheetMounted = playerSheetMounted,
+                            onExpandDragStart = onExpandDragStart,
+                            onExpandDragDelta = onExpandDragDelta,
+                            onExpandDragEnd = onExpandDragEnd,
+                            searchMorphProgress = morphP,
+                            searchMorphCornerRadius = currentCorner,
+                            searchMorphRestingWidth = fullDockWidth,
+                            searchMorphDiscAngleProvider = discAngleProvider,
+                            searchMorphOrbSize = dockHeight,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .zIndex(2f)
+                                .padding(bottom = currentBottomPad)
+                                .width(currentWidth)
+                                .height(currentHeight),
+                        )
                     }
                 }
             }
@@ -1059,6 +1169,14 @@ private fun ShellNavigationOrMultiSelectDock(
     modifier: Modifier = Modifier,
     dockHeight: Dp = FlareTokens.CompactNavHeight,
     wideStyle: Boolean = false,
+    playback: PlaybackSnapshot? = null,
+    imageLoader: ImageLoader? = null,
+    openPlayer: () -> Unit = {},
+    searchMorphProgress: () -> Float = { 0f },
+    discAngleProvider: () -> Float = { 0f },
+    playerTransitionRegistry: PlayerTransitionRegistry? = null,
+    playerExpandProgress: () -> Float = { 0f },
+    playerSheetMounted: () -> Boolean = { false },
 ) {
     val activeConfig = dockMultiSelectHost.activeConfig
     var lastConfig by remember { mutableStateOf<DockMultiSelectConfig?>(null) }
@@ -1084,6 +1202,14 @@ private fun ShellNavigationOrMultiSelectDock(
                 navigate = navigate,
                 dockHeight = dockHeight,
                 wideStyle = wideStyle,
+                playback = playback,
+                imageLoader = imageLoader,
+                openPlayer = openPlayer,
+                searchMorphProgress = searchMorphProgress,
+                discAngleProvider = discAngleProvider,
+                playerTransitionRegistry = playerTransitionRegistry,
+                playerExpandProgress = playerExpandProgress,
+                playerSheetMounted = playerSheetMounted,
             )
         }
     }
@@ -1097,65 +1223,736 @@ private fun MainNavigation(
     modifier: Modifier = Modifier,
     dockHeight: Dp = FlareTokens.CompactNavHeight,
     wideStyle: Boolean = false,
+    playback: PlaybackSnapshot? = null,
+    imageLoader: ImageLoader? = null,
+    openPlayer: () -> Unit = {},
+    searchMorphProgress: () -> Float = { 0f },
+    discAngleProvider: () -> Float = { 0f },
+    playerTransitionRegistry: PlayerTransitionRegistry? = null,
+    playerExpandProgress: () -> Float = { 0f },
+    playerSheetMounted: () -> Boolean = { false },
 ) {
-    val containerModifier = if (wideStyle) {
-        modifier
-            .fillMaxWidth()
-            .height(dockHeight)
-            .floatingDockSurface(shape = RoundedCornerShape(16.dp), elevation = 14.dp)
-    } else {
-        modifier
-            .fillMaxWidth()
-            .height(dockHeight)
+    if (!wideStyle) {
+        CompactSplitNavigation(
+            destination = destination,
+            mixedLibrary = mixedLibrary,
+            navigate = navigate,
+            dockHeight = dockHeight,
+            playback = playback,
+            imageLoader = imageLoader,
+            openPlayer = openPlayer,
+            searchMorphProgress = searchMorphProgress,
+            discAngleProvider = discAngleProvider,
+            playerTransitionRegistry = playerTransitionRegistry,
+            playerExpandProgress = playerExpandProgress,
+            playerSheetMounted = playerSheetMounted,
+            modifier = modifier,
+        )
+        return
     }
+    val dark = isFlareDarkTheme()
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val destinations = MainDestination.entries
+    val navShape = RoundedCornerShape(FlareTokens.WideDockRadius)
+    val horizontalPad = 6.dp
+    val verticalPad = 5.dp
+    val tabIndex = destination.ordinal.coerceIn(0, destinations.lastIndex)
+    val indicatorShape = RoundedCornerShape(23.dp)
     Box(
-        containerModifier,
+        modifier
+            .fillMaxWidth()
+            .height(dockHeight)
+            .flareGlassSurface(
+                shape = navShape,
+                dark = dark,
+                elevation = 14.dp,
+            ),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            Modifier.fillMaxSize().padding(horizontal = if (wideStyle) 8.dp else 4.dp, vertical = if (wideStyle) 4.dp else 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        BoxWithConstraints(
+            Modifier.fillMaxSize().padding(horizontal = horizontalPad, vertical = verticalPad),
         ) {
-            NavItem(
-                item = MainDestination.HOME,
-                selected = destination,
-                selectedIcon = ClientIcons.Home,
-                unselectedIcon = ClientIcons.HomeOutlined,
-                label = stringResource(R.string.ft_home),
-                tag = "nav_home",
-                wideStyle = wideStyle,
-                navigate = navigate,
+            val slotWidth = maxWidth / destinations.size
+            val slotWidthPx = with(density) { slotWidth.toPx() }.coerceAtLeast(1f)
+            val maxIndicatorXPx = slotWidthPx * (destinations.size - 1)
+            var scrubbing by remember { mutableStateOf(false) }
+            var scrubHoverIndex by remember { mutableIntStateOf(tabIndex) }
+            var scrubOffsetXPx by remember { mutableFloatStateOf(tabIndex * slotWidthPx) }
+            var lastSlotWidthPx by remember { mutableFloatStateOf(0f) }
+            var wasScrubbing by remember { mutableStateOf(false) }
+            val indicatorXPx = remember { Animatable(tabIndex * slotWidthPx) }
+            val latestTabIndex by rememberUpdatedState(tabIndex)
+            val latestNavigate by rememberUpdatedState(navigate)
+            val latestSlotWidthPx by rememberUpdatedState(slotWidthPx)
+            val latestMaxIndicatorXPx by rememberUpdatedState(maxIndicatorXPx)
+            LaunchedEffect(tabIndex, slotWidthPx, scrubbing) {
+                val targetX = tabIndex * slotWidthPx
+                if (scrubbing) {
+                    wasScrubbing = true
+                    return@LaunchedEffect
+                }
+                if (lastSlotWidthPx != slotWidthPx) {
+                    lastSlotWidthPx = slotWidthPx
+                    wasScrubbing = false
+                    indicatorXPx.snapTo(targetX)
+                } else {
+                    if (wasScrubbing) {
+                        wasScrubbing = false
+                        indicatorXPx.snapTo(scrubOffsetXPx.coerceIn(0f, maxIndicatorXPx))
+                    }
+                    indicatorXPx.animateTo(
+                        targetValue = targetX,
+                        animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
+                    )
+                }
+            }
+            val bubbleScaleX by animateFloatAsState(
+                targetValue = if (scrubbing) 1.08f else 1f,
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
+                label = "nav_bubble_scale_x",
             )
-            NavItem(
-                item = MainDestination.DISCOVER,
-                selected = destination,
-                selectedIcon = ClientIcons.Discover,
-                unselectedIcon = ClientIcons.Discover,
-                label = stringResource(R.string.ft_discover_page),
-                tag = "nav_discover",
-                wideStyle = wideStyle,
-                navigate = navigate,
+            val bubbleScaleY by animateFloatAsState(
+                targetValue = if (scrubbing) 1.07f else 1f,
+                animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
+                label = "nav_bubble_scale_y",
             )
-            NavItem(
-                item = MainDestination.SEARCH,
-                selected = destination,
-                selectedIcon = ClientIcons.Search,
-                unselectedIcon = ClientIcons.Search,
-                label = stringResource(R.string.ft_search_page),
-                tag = "nav_search",
-                wideStyle = wideStyle,
-                navigate = navigate,
+            val indicatorFill by animateColorAsState(
+                targetValue = when {
+                    scrubbing && dark -> Color.White.copy(alpha = 0.24f)
+                    scrubbing -> Color.Black.copy(alpha = 0.15f)
+                    dark -> Color.White.copy(alpha = 0.14f)
+                    else -> Color.Black.copy(alpha = 0.085f)
+                },
+                animationSpec = tween(140),
+                label = "nav_bubble_fill",
             )
-            NavItem(
-                item = MainDestination.LIBRARY,
-                selected = destination,
-                selectedIcon = ClientIcons.Library,
-                unselectedIcon = ClientIcons.Library,
-                label = stringResource(if (mixedLibrary) R.string.ft_mixed_personal_library else R.string.ft_library_page),
-                tag = "nav_library",
-                wideStyle = wideStyle,
-                navigate = navigate,
+            val indicatorBorder by animateColorAsState(
+                targetValue = when {
+                    scrubbing && dark -> Color.White.copy(alpha = 0.44f)
+                    scrubbing -> Color.White.copy(alpha = 0.90f)
+                    dark -> Color.White.copy(alpha = 0.24f)
+                    else -> Color.White.copy(alpha = 0.65f)
+                },
+                animationSpec = tween(140),
+                label = "nav_bubble_border",
             )
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val latestIsRtl by rememberUpdatedState(isRtl)
+            val dragModifier = Modifier.pointerInput(Unit) {
+                val longPressTimeoutMs = 160L
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val startX = down.position.x
+                    var lastX = startX
+                    var activeScrub = false
+                    val downTime = down.uptimeMillis
+                    var currentHover = latestTabIndex
+
+                    fun toLogicalX(rawX: Float, slotW: Float): Float {
+                        val totalW = slotW * destinations.size
+                        return if (latestIsRtl) (totalW - rawX).coerceIn(0f, totalW) else rawX.coerceIn(0f, totalW)
+                    }
+
+                    fun enterScrub(x: Float) {
+                        activeScrub = true
+                        val slotW = latestSlotWidthPx
+                        val maxX = latestMaxIndicatorXPx
+                        val logicalX = toLogicalX(x, slotW)
+                        val idx = (logicalX / slotW).toInt().coerceIn(0, destinations.lastIndex)
+                        currentHover = idx
+                        scrubHoverIndex = idx
+                        scrubOffsetXPx = (logicalX - slotW * 0.5f).coerceIn(0f, maxX)
+                        scrubbing = true
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
+
+                    try {
+                        while (true) {
+                            if (!activeScrub) {
+                                val elapsed = currentEvent.changes.firstOrNull { it.id == down.id }?.uptimeMillis?.let { it - downTime } ?: 0L
+                                val remainingMs = (longPressTimeoutMs - elapsed).coerceAtLeast(1L)
+                                val event = withTimeoutOrNull(remainingMs) {
+                                    awaitPointerEvent(PointerEventPass.Initial)
+                                }
+                                if (event == null) {
+                                    enterScrub(lastX)
+                                    continue
+                                }
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                lastX = change.position.x
+                                if (abs(lastX - startX) > touchSlop) {
+                                    change.consume()
+                                    enterScrub(lastX)
+                                }
+                            } else {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                if (!change.pressed) {
+                                    val target = destinations[currentHover]
+                                    scrubbing = false
+                                    if (currentHover != latestTabIndex) {
+                                        latestNavigate(target)
+                                    }
+                                    break
+                                }
+                                lastX = change.position.x
+                                val slotW = latestSlotWidthPx
+                                val maxX = latestMaxIndicatorXPx
+                                val logicalX = toLogicalX(lastX, slotW)
+                                scrubOffsetXPx = (logicalX - slotW * 0.5f).coerceIn(0f, maxX)
+                                val nextHover = (logicalX / slotW).toInt().coerceIn(0, destinations.lastIndex)
+                                if (nextHover != currentHover) {
+                                    currentHover = nextHover
+                                    scrubHoverIndex = nextHover
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                            }
+                        }
+                    } finally {
+                        if (activeScrub) {
+                            scrubbing = false
+                        }
+                    }
+                }
+            }
+            Box(
+                Modifier
+                    .width(slotWidth)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        val logicalOffset = if (scrubbing) scrubOffsetXPx else indicatorXPx.value
+                        translationX = if (isRtl) -logicalOffset else logicalOffset
+                        scaleX = bubbleScaleX
+                        scaleY = bubbleScaleY
+                    }
+                    .clip(indicatorShape)
+                    .background(indicatorFill)
+                    .border(0.5.dp, indicatorBorder, indicatorShape),
+            )
+            Row(
+                Modifier.fillMaxSize().then(dragModifier),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                NavItem(
+                    item = MainDestination.HOME,
+                    selected = destination,
+                    selectedIcon = ClientIcons.Home,
+                    unselectedIcon = ClientIcons.HomeOutlined,
+                    label = stringResource(R.string.ft_home),
+                    tag = "nav_home",
+                    wideStyle = wideStyle,
+                    scrubbing = scrubbing,
+                    scrubHovered = scrubbing && scrubHoverIndex == MainDestination.HOME.ordinal,
+                    navigate = navigate,
+                )
+                NavItem(
+                    item = MainDestination.DISCOVER,
+                    selected = destination,
+                    selectedIcon = ClientIcons.Discover,
+                    unselectedIcon = ClientIcons.Discover,
+                    label = stringResource(R.string.ft_discover_page),
+                    tag = "nav_discover",
+                    wideStyle = wideStyle,
+                    scrubbing = scrubbing,
+                    scrubHovered = scrubbing && scrubHoverIndex == MainDestination.DISCOVER.ordinal,
+                    navigate = navigate,
+                )
+                NavItem(
+                    item = MainDestination.SEARCH,
+                    selected = destination,
+                    selectedIcon = ClientIcons.Search,
+                    unselectedIcon = ClientIcons.Search,
+                    label = stringResource(R.string.ft_search_page),
+                    tag = "nav_search",
+                    wideStyle = wideStyle,
+                    scrubbing = scrubbing,
+                    scrubHovered = scrubbing && scrubHoverIndex == MainDestination.SEARCH.ordinal,
+                    navigate = navigate,
+                )
+                NavItem(
+                    item = MainDestination.LIBRARY,
+                    selected = destination,
+                    selectedIcon = ClientIcons.Library,
+                    unselectedIcon = ClientIcons.Library,
+                    label = stringResource(if (mixedLibrary) R.string.ft_mixed_personal_library else R.string.ft_library_page),
+                    tag = "nav_library",
+                    wideStyle = wideStyle,
+                    scrubbing = scrubbing,
+                    scrubHovered = scrubbing && scrubHoverIndex == MainDestination.LIBRARY.ordinal,
+                    navigate = navigate,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactSplitNavigation(
+    destination: MainDestination,
+    mixedLibrary: Boolean,
+    navigate: (MainDestination) -> Unit,
+    dockHeight: Dp,
+    playback: PlaybackSnapshot?,
+    imageLoader: ImageLoader?,
+    openPlayer: () -> Unit,
+    searchMorphProgress: () -> Float,
+    discAngleProvider: () -> Float,
+    playerTransitionRegistry: PlayerTransitionRegistry?,
+    playerExpandProgress: () -> Float,
+    playerSheetMounted: () -> Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val dark = isFlareDarkTheme()
+    val context = LocalContext.current
+    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val primaryTabs = remember { listOf(MainDestination.HOME, MainDestination.DISCOVER, MainDestination.LIBRARY) }
+    val primaryTabIndex = primaryTabs.indexOf(destination)
+    var lastPrimaryIndex by remember { mutableIntStateOf(if (primaryTabIndex >= 0) primaryTabIndex else 0) }
+    if (primaryTabIndex >= 0) lastPrimaryIndex = primaryTabIndex
+    val navShape = RoundedCornerShape(FlareTokens.CompactNavRadius)
+    val indicatorShape = RoundedCornerShape(27.dp)
+    val surfaceContainerColor = MaterialTheme.colorScheme.surfaceContainer
+
+    Row(
+        modifier.fillMaxWidth().height(dockHeight),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Left 3-tab floating glass capsule: [Home · Discover · Library]
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .flareGlassSurface(shape = navShape, dark = dark, elevation = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            BoxWithConstraints(
+                Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp),
+            ) {
+                val slotWidth = maxWidth / primaryTabs.size
+                val slotWidthPx = with(density) { slotWidth.toPx() }.coerceAtLeast(1f)
+                val maxIndicatorXPx = slotWidthPx * (primaryTabs.size - 1)
+                var scrubbing by remember { mutableStateOf(false) }
+                var scrubHoverIndex by remember { mutableIntStateOf(lastPrimaryIndex) }
+                var scrubOffsetXPx by remember { mutableFloatStateOf(lastPrimaryIndex * slotWidthPx) }
+                var lastSlotWidthPx by remember { mutableFloatStateOf(0f) }
+                var wasScrubbing by remember { mutableStateOf(false) }
+                var wasHiddenOnSearch by remember { mutableStateOf(primaryTabIndex < 0) }
+                val indicatorXPx = remember { Animatable(lastPrimaryIndex * slotWidthPx) }
+                val latestPrimaryIndex by rememberUpdatedState(primaryTabIndex)
+                val latestLastPrimaryIndex by rememberUpdatedState(lastPrimaryIndex)
+                val latestNavigate by rememberUpdatedState(navigate)
+                val latestSlotWidthPx by rememberUpdatedState(slotWidthPx)
+                val latestMaxIndicatorXPx by rememberUpdatedState(maxIndicatorXPx)
+
+                LaunchedEffect(primaryTabIndex, slotWidthPx, scrubbing) {
+                    if (primaryTabIndex < 0) {
+                        if (!scrubbing) wasHiddenOnSearch = true
+                        return@LaunchedEffect
+                    }
+                    val targetX = primaryTabIndex * slotWidthPx
+                    if (scrubbing) {
+                        wasScrubbing = true
+                        return@LaunchedEffect
+                    }
+                    if (lastSlotWidthPx != slotWidthPx || wasHiddenOnSearch) {
+                        lastSlotWidthPx = slotWidthPx
+                        wasHiddenOnSearch = false
+                        wasScrubbing = false
+                        indicatorXPx.snapTo(targetX)
+                    } else {
+                        if (wasScrubbing) {
+                            wasScrubbing = false
+                            indicatorXPx.snapTo(scrubOffsetXPx.coerceIn(0f, maxIndicatorXPx))
+                        }
+                        indicatorXPx.animateTo(
+                            targetValue = targetX,
+                            animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
+                        )
+                    }
+                }
+                val bubbleAlpha by animateFloatAsState(
+                    targetValue = if (primaryTabIndex >= 0 || scrubbing) 1f else 0f,
+                    animationSpec = tween(180),
+                    label = "compact_nav_bubble_alpha",
+                )
+                val bubbleScaleX by animateFloatAsState(
+                    targetValue = if (scrubbing) 1.07f else 1f,
+                    animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
+                    label = "compact_nav_bubble_scale_x",
+                )
+                val bubbleScaleY by animateFloatAsState(
+                    targetValue = if (scrubbing) 1.06f else 1f,
+                    animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
+                    label = "compact_nav_bubble_scale_y",
+                )
+                val indicatorFill by animateColorAsState(
+                    targetValue = when {
+                        scrubbing && dark -> Color.White.copy(alpha = 0.24f)
+                        scrubbing -> Color.Black.copy(alpha = 0.15f)
+                        dark -> Color.White.copy(alpha = 0.14f)
+                        else -> Color.Black.copy(alpha = 0.085f)
+                    },
+                    animationSpec = tween(140),
+                    label = "compact_nav_bubble_fill",
+                )
+                val indicatorBorder by animateColorAsState(
+                    targetValue = when {
+                        scrubbing && dark -> Color.White.copy(alpha = 0.44f)
+                        scrubbing -> Color.White.copy(alpha = 0.90f)
+                        dark -> Color.White.copy(alpha = 0.24f)
+                        else -> Color.White.copy(alpha = 0.65f)
+                    },
+                    animationSpec = tween(140),
+                    label = "compact_nav_bubble_border",
+                )
+                val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                val latestIsRtl by rememberUpdatedState(isRtl)
+                val dragModifier = Modifier.pointerInput(Unit) {
+                    val longPressTimeoutMs = 160L
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        val startX = down.position.x
+                        var lastX = startX
+                        var activeScrub = false
+                        val downTime = down.uptimeMillis
+                        var currentHover = if (latestPrimaryIndex >= 0) latestPrimaryIndex else latestLastPrimaryIndex
+
+                        fun toLogicalX(rawX: Float, slotW: Float): Float {
+                            val totalW = slotW * primaryTabs.size
+                            return if (latestIsRtl) (totalW - rawX).coerceIn(0f, totalW) else rawX.coerceIn(0f, totalW)
+                        }
+
+                        fun enterScrub(x: Float) {
+                            activeScrub = true
+                            val slotW = latestSlotWidthPx
+                            val maxX = latestMaxIndicatorXPx
+                            val logicalX = toLogicalX(x, slotW)
+                            val idx = (logicalX / slotW).toInt().coerceIn(0, primaryTabs.lastIndex)
+                            currentHover = idx
+                            scrubHoverIndex = idx
+                            scrubOffsetXPx = (logicalX - slotW * 0.5f).coerceIn(0f, maxX)
+                            scrubbing = true
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+
+                        try {
+                            while (true) {
+                                if (!activeScrub) {
+                                    val elapsed = currentEvent.changes.firstOrNull { it.id == down.id }?.uptimeMillis?.let { it - downTime } ?: 0L
+                                    val remainingMs = (longPressTimeoutMs - elapsed).coerceAtLeast(1L)
+                                    val event = withTimeoutOrNull(remainingMs) {
+                                        awaitPointerEvent(PointerEventPass.Initial)
+                                    }
+                                    if (event == null) {
+                                        enterScrub(lastX)
+                                        continue
+                                    }
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) break
+                                    lastX = change.position.x
+                                    if (abs(lastX - startX) > touchSlop) {
+                                        change.consume()
+                                        enterScrub(lastX)
+                                    }
+                                } else {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    change.consume()
+                                    if (!change.pressed) {
+                                        val target = primaryTabs[currentHover]
+                                        scrubbing = false
+                                        if (currentHover != latestPrimaryIndex) {
+                                            latestNavigate(target)
+                                        }
+                                        break
+                                    }
+                                    lastX = change.position.x
+                                    val slotW = latestSlotWidthPx
+                                    val maxX = latestMaxIndicatorXPx
+                                    val logicalX = toLogicalX(lastX, slotW)
+                                    scrubOffsetXPx = (logicalX - slotW * 0.5f).coerceIn(0f, maxX)
+                                    val nextHover = (logicalX / slotW).toInt().coerceIn(0, primaryTabs.lastIndex)
+                                    if (nextHover != currentHover) {
+                                        currentHover = nextHover
+                                        scrubHoverIndex = nextHover
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                            }
+                        } finally {
+                            if (activeScrub) {
+                                scrubbing = false
+                            }
+                        }
+                    }
+                }
+                Box(
+                    Modifier
+                        .width(slotWidth)
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            alpha = bubbleAlpha
+                            val logicalOffset = if (scrubbing) scrubOffsetXPx else indicatorXPx.value
+                            translationX = if (isRtl) -logicalOffset else logicalOffset
+                            scaleX = bubbleScaleX
+                            scaleY = bubbleScaleY
+                        }
+                        .clip(indicatorShape)
+                        .background(indicatorFill)
+                        .border(0.5.dp, indicatorBorder, indicatorShape),
+                )
+                Row(
+                    Modifier.fillMaxSize().then(dragModifier),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    NavItem(
+                        item = MainDestination.HOME,
+                        selected = destination,
+                        selectedIcon = ClientIcons.Home,
+                        unselectedIcon = ClientIcons.HomeOutlined,
+                        label = stringResource(R.string.ft_home),
+                        tag = "nav_home",
+                        wideStyle = false,
+                        scrubbing = scrubbing,
+                        scrubHovered = scrubbing && scrubHoverIndex == 0,
+                        navigate = navigate,
+                    )
+                    NavItem(
+                        item = MainDestination.DISCOVER,
+                        selected = destination,
+                        selectedIcon = ClientIcons.Discover,
+                        unselectedIcon = ClientIcons.Discover,
+                        label = stringResource(R.string.ft_discover_page),
+                        tag = "nav_discover",
+                        wideStyle = false,
+                        scrubbing = scrubbing,
+                        scrubHovered = scrubbing && scrubHoverIndex == 1,
+                        navigate = navigate,
+                    )
+                    NavItem(
+                        item = MainDestination.LIBRARY,
+                        selected = destination,
+                        selectedIcon = ClientIcons.Library,
+                        unselectedIcon = ClientIcons.Library,
+                        label = stringResource(if (mixedLibrary) R.string.ft_mixed_personal_library else R.string.ft_library_page),
+                        tag = "nav_library",
+                        wideStyle = false,
+                        scrubbing = scrubbing,
+                        scrubHovered = scrubbing && scrubHoverIndex == 2,
+                        navigate = navigate,
+                    )
+                }
+            }
+        }
+
+        // Right circular glass Search orb (morphs cleanly into spinning vinyl disc in compact Search with active track)
+        val p = searchMorphProgress().coerceIn(0f, 1f)
+        val currentSong = playback?.current
+        val morphedActive = currentSong != null && p >= 0.45f
+        val orbInteraction = remember { MutableInteractionSource() }
+        val orbPressed by orbInteraction.collectIsPressedAsState()
+        val orbPressScale by animateFloatAsState(
+            targetValue = if (orbPressed) 0.92f else 1f,
+            animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+            label = "search_orb_press_scale",
+        )
+        val searchSelected = destination == MainDestination.SEARCH
+        val searchLabel = stringResource(R.string.ft_search_page)
+        val nowPlayingLabel = stringResource(R.string.ft_now_playing)
+        val playLabel = currentSong?.title?.takeIf { it.isNotBlank() }?.let { "$nowPlayingLabel · $it" } ?: nowPlayingLabel
+        val orbSelectedFill = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.085f)
+        val orbSelectedBorder = if (dark) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.65f)
+        val ringColor = MaterialTheme.colorScheme.onSurface
+        val sOut = morphSmoothstep(0.04f, 0.40f, p)
+        val ringSweepScale = morphSmoothstep(0.60f, 0.99f, p)
+        val livePositionMs = if (currentSong != null && p > 0.01f) {
+            rememberPlaybackPositionMsState(playback.positionMs)
+        } else {
+            null
+        }
+        val durationMs = playback?.durationMs ?: 0L
+
+        Box(
+            Modifier
+                .size(dockHeight)
+                .onGloballyPositioned { coords ->
+                    if (morphedActive && p >= 0.95f && playerExpandProgress() <= 0.001f) {
+                        playerTransitionRegistry?.updateMiniBar(coords, dockHeight / 2, surfaceContainerColor)
+                    }
+                }
+                .graphicsLayer {
+                    val catchWave = if (p in 0.66f..0.995f) {
+                        sin(((p - 0.66f) / 0.335f).coerceIn(0f, 1f) * PI.toFloat())
+                    } else {
+                        0f
+                    }
+                    scaleX = orbPressScale * (1f + 0.045f * catchWave)
+                    scaleY = orbPressScale * (1f - 0.038f * catchWave)
+                }
+                .flareGlassSurface(shape = CircleShape, dark = dark, elevation = 12.dp)
+                .drawWithContent {
+                    drawContent()
+                    if (p in 0.50f..0.90f) {
+                        val flash = sin(((p - 0.50f) / 0.40f).coerceIn(0f, 1f) * PI.toFloat())
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.48f * flash),
+                            style = Stroke(width = 0.9.dp.toPx()),
+                        )
+                    }
+                }
+                .then(
+                    if (morphedActive) {
+                        Modifier
+                            .clickable(
+                                interactionSource = orbInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = openPlayer,
+                            )
+                            .semantics { contentDescription = playLabel }
+                    } else {
+                        Modifier
+                            .selectable(
+                                selected = searchSelected,
+                                interactionSource = orbInteraction,
+                                indication = null,
+                                role = Role.Tab,
+                                onClick = { navigate(MainDestination.SEARCH) },
+                            )
+                            .semantics { contentDescription = searchLabel }
+                    },
+                )
+                .testTag("nav_search"),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (searchSelected && sOut < 0.99f) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .padding(4.dp)
+                        .graphicsLayer { alpha = 1f - sOut }
+                        .clip(CircleShape)
+                        .background(orbSelectedFill)
+                        .border(0.5.dp, orbSelectedBorder, CircleShape),
+                )
+            }
+            Icon(
+                ClientIcons.Search,
+                contentDescription = null,
+                modifier = Modifier
+                    .size(23.dp)
+                    .graphicsLayer {
+                        alpha = 1f - sOut
+                        translationY = (-3).dp.toPx() * sOut
+                        val sc = lerp(1f, 0.48f, sOut)
+                        scaleX = sc
+                        scaleY = sc
+                        rotationZ = -36f * sOut
+                    },
+                tint = if (searchSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (currentSong != null && p > 0.01f) {
+                if (ringSweepScale >= 0.02f) {
+                    Canvas(Modifier.size(54.dp)) {
+                        val strokePx = 2.dp.toPx()
+                        val progress = if (durationMs > 0L && livePositionMs != null) {
+                            (livePositionMs.value.toFloat() / durationMs).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
+                        drawCircle(
+                            color = ringColor.copy(alpha = 0.22f * ringSweepScale),
+                            style = Stroke(width = strokePx),
+                        )
+                        if (progress > 0f) {
+                            drawArc(
+                                color = ringColor,
+                                startAngle = -90f,
+                                sweepAngle = 360f * progress * ringSweepScale,
+                                useCenter = false,
+                                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                            )
+                        }
+                    }
+                }
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .onGloballyPositioned { coords ->
+                            if (morphedActive && p >= 0.95f && playerExpandProgress() <= 0.001f) {
+                                playerTransitionRegistry?.updateMiniArtwork(coords, 22.dp, isCircularDisc = true)
+                            }
+                        }
+                        .graphicsLayer {
+                            val pExp = playerExpandProgress().coerceIn(0f, 1f)
+                            val heroVisible = playerTransitionRegistry?.hasBothArtworkBounds() == true &&
+                                (pExp > 0.001f || playerSheetMounted())
+                            val heroFade = if (heroVisible) {
+                                1f - ((pExp - 0.10f) / 0.06f).coerceIn(0f, 1f)
+                            } else {
+                                1f
+                            }
+                            alpha = (if (p >= 0.86f) 1f else 0f) * heroFade
+                        }
+                        .clip(CircleShape)
+                        .then(if (morphedActive) Modifier.testTag("search_mini_disc") else Modifier),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedContent(
+                        targetState = currentSong,
+                        contentKey = { it.id },
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                        transitionSpec = {
+                            if (!animatorsEnabled) {
+                                fadeIn(snap()) togetherWith fadeOut(snap())
+                            } else {
+                                (fadeIn(tween(260, delayMillis = 40, easing = FlareMotion.StandardDecelerate)) +
+                                    scaleIn(tween(280, delayMillis = 40, easing = FlareMotion.StandardDecelerate), initialScale = 0.88f)) togetherWith
+                                    (fadeOut(tween(200, easing = FlareMotion.StandardDecelerate)) +
+                                        scaleOut(tween(200, easing = FlareMotion.StandardDecelerate), targetScale = 0.84f))
+                            }
+                        },
+                        label = "search_disc_track_swap",
+                    ) { slotSong ->
+                        val frozenExitAngle = remember(slotSong.id) { FloatArray(1) }
+                        val isCurrentSlot = slotSong.id == currentSong.id
+                        Artwork(
+                            slotSong,
+                            imageLoader,
+                            Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    rotationZ = if (isCurrentSlot) {
+                                        val live = discAngleProvider()
+                                        frozenExitAngle[0] = live
+                                        live
+                                    } else {
+                                        frozenExitAngle[0]
+                                    }
+                                }
+                                .clip(CircleShape),
+                            radius = 22.dp,
+                            placeholderSize = 18.dp,
+                            decodeSize = 44.dp,
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(surfaceContainerColor.copy(alpha = 0.92f))
+                            .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                    )
+                }
+            }
         }
     }
 }
@@ -1169,31 +1966,55 @@ private fun RowScope.NavItem(
     label: String,
     tag: String,
     wideStyle: Boolean = false,
+    scrubbing: Boolean = false,
+    scrubHovered: Boolean = false,
     navigate: (MainDestination) -> Unit,
 ) {
     val active = selected == item
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val highlighted = if (scrubbing) scrubHovered else active
     val color by animateColorAsState(
-        targetValue = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-        animationSpec = tween(180),
+        targetValue = if (highlighted) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(160),
         label = "nav_tint",
     )
-    val activeFill by animateColorAsState(
-        targetValue = if (wideStyle && active) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f) else Color.Transparent,
-        animationSpec = tween(180),
-        label = "nav_fill",
+    val itemScale by animateFloatAsState(
+        targetValue = when {
+            scrubHovered -> 1.08f
+            pressed && !scrubbing -> 0.92f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+        label = "nav_item_scale",
+    )
+    val liftY by animateDpAsState(
+        targetValue = if (scrubHovered) (-1.5).dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
+        label = "nav_item_lift",
     )
     Column(
         Modifier.weight(1f)
             .fillMaxHeight()
-            .then(if (wideStyle) Modifier.clip(RoundedCornerShape(10.dp)).background(activeFill) else Modifier)
-            .selectable(active, role = Role.Tab, onClick = { navigate(item) })
+            .selectable(
+                selected = active,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Tab,
+                onClick = { navigate(item) },
+            )
+            .graphicsLayer {
+                scaleX = itemScale
+                scaleY = itemScale
+                translationY = liftY.toPx()
+            }
             .padding(horizontal = 4.dp, vertical = if (wideStyle) 4.dp else 2.dp)
             .testTag(tag),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(if (active) selectedIcon else unselectedIcon, null, Modifier.size(24.dp), tint = color)
-        Spacer(Modifier.height(if (wideStyle) 3.dp else 3.dp))
+        Spacer(Modifier.height(2.dp))
         Text(
             label,
             style = MaterialTheme.typography.labelMedium.let {

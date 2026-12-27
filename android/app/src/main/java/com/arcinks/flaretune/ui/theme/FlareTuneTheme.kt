@@ -25,6 +25,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.data.AppThemeMode
 
 internal val LocalIsDarkTheme = staticCompositionLocalOf { false }
@@ -56,10 +57,15 @@ object FlareTokens {
     val RadiusGlass = 20.dp
     val RadiusDock = 20.dp
     val DockHeight = 72.dp
-    val WideDockHeight = 80.dp
-    // Intentional compact height for single-hand phone density; keep labels >= 12.sp and icons >= 24.dp.
-    val CompactNavHeight = 56.dp
-    val CompactMiniPlayerHeight = 72.dp
+    val WideDockHeight = 74.dp
+    // Balanced floating capsule proportions for phone (62dp nav + 68dp mini) and tablet (74dp dual islands).
+    val CompactNavHeight = 62.dp
+    val CompactMiniPlayerHeight = 68.dp
+    val CompactDockHorizontalMargin = 16.dp
+    val CompactDockGap = 8.dp
+    val CompactNavRadius = 31.dp
+    val CompactMiniRadius = 22.dp
+    val WideDockRadius = 28.dp
 
     val TouchTargetMin = 48.dp
     val FloatingDockMaxWidth = 392.dp
@@ -125,20 +131,11 @@ fun Modifier.floatingDockSurface(
     shape: Shape = RoundedCornerShape(FlareTokens.RadiusDock),
     dark: Boolean = isFlareDarkTheme(),
     elevation: Dp = 8.dp,
-): Modifier {
-    val fill = if (dark) Color(0xFF181818) else Color(0xFFF3F4F6)
-    val rim = if (dark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.06f)
-    return this
-        .shadow(
-            elevation = elevation,
-            shape = shape,
-            ambientColor = Color.Black.copy(alpha = if (dark) 0.36f else 0.12f),
-            spotColor = Color.Black.copy(alpha = if (dark) 0.44f else 0.14f),
-        )
-        .clip(shape)
-        .background(fill)
-        .border(0.6.dp, rim, shape)
-}
+): Modifier = flareGlassSurface(
+    shape = shape,
+    dark = dark,
+    elevation = elevation,
+)
 
 private val FlareTypography = Typography(
     headlineLarge = TextStyle(fontSize = 30.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold),
@@ -209,6 +206,7 @@ private val DarkColors = darkColorScheme(
 @Composable
 fun FlareTuneTheme(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    surfaceStyle: AppSurfaceStyle = AppSurfaceStyle.FROSTED,
     content: @Composable () -> Unit,
 ) {
     val dark = when (themeMode) {
@@ -216,7 +214,10 @@ fun FlareTuneTheme(
         AppThemeMode.LIGHT -> false
         AppThemeMode.DARK -> true
     }
-    CompositionLocalProvider(LocalIsDarkTheme provides dark) {
+    CompositionLocalProvider(
+        LocalIsDarkTheme provides dark,
+        LocalSurfaceStyle provides surfaceStyle,
+    ) {
         MaterialTheme(
             colorScheme = if (dark) DarkColors else LightColors,
             typography = FlareTypography,

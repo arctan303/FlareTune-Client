@@ -1,7 +1,6 @@
 package com.arcinks.flaretune.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -28,7 +27,7 @@ import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.ListeningOrigin
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
-import com.arcinks.flaretune.ui.theme.floatingDockSurface
+import com.arcinks.flaretune.ui.theme.flareGlassSurface
 
 internal enum class BatchRemoveMode { NONE, PLAYLIST, FAVORITE, HISTORY }
 
@@ -320,18 +319,16 @@ internal fun DockMultiSelectBar(
     dockHeight: Dp = FlareTokens.CompactNavHeight,
     wideStyle: Boolean = false,
 ) {
-    val containerModifier = if (wideStyle) {
-        modifier
-            .fillMaxWidth()
-            .height(dockHeight)
-            .floatingDockSurface(shape = RoundedCornerShape(22.dp), elevation = 14.dp)
-    } else {
-        modifier
-            .fillMaxWidth()
-            .height(dockHeight)
-    }
+    val barShape = RoundedCornerShape(if (wideStyle) FlareTokens.WideDockRadius else FlareTokens.CompactNavRadius)
     Box(
-        containerModifier.testTag("batch_song_action_bar"),
+        modifier
+            .fillMaxWidth()
+            .height(dockHeight)
+            .flareGlassSurface(
+                shape = barShape,
+                elevation = if (wideStyle) 14.dp else 12.dp,
+            )
+            .testTag("batch_song_action_bar"),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -359,13 +356,13 @@ internal fun DockMultiSelectBar(
                         .heightIn(min = FlareTokens.TouchTargetMin)
                         .flarePressScale(
                             enabled = action.enabled,
-                            pressedScale = 0.96f,
+                            pressedScale = 0.93f,
                             interactionSource = itemInteraction,
                         )
                         .clip(RoundedCornerShape(if (wideStyle) 16.dp else 12.dp))
                         .clickable(
                             interactionSource = itemInteraction,
-                            indication = LocalIndication.current,
+                            indication = null,
                             enabled = action.enabled,
                             role = Role.Button,
                             onClick = { onAction(action.tag) },

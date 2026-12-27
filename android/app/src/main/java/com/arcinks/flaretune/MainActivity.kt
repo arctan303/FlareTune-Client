@@ -173,7 +173,7 @@ class MainActivity : ComponentActivity() {
                     recreate()
                 }
             }
-            FlareTuneTheme(themeMode = state.themeMode) {
+            FlareTuneTheme(themeMode = state.themeMode, surfaceStyle = state.surfaceStyle) {
                 ClientApp(
                     state = state,
                     actions = model,

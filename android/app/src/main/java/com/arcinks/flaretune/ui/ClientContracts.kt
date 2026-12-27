@@ -7,6 +7,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.arcinks.flaretune.model.*
 import com.arcinks.flaretune.data.AppLanguage
+import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.data.AppUpdateError
 import com.arcinks.flaretune.data.AppUpdateRelease
@@ -93,6 +94,7 @@ data class ClientUiState(
     val keepScreenOnEnabled: Boolean = true,
     val showSourceBadges: Boolean = true,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    val surfaceStyle: AppSurfaceStyle = AppSurfaceStyle.FROSTED,
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val languageChangeToken: Long = 0L,
     val bluetoothLyricsMode: BluetoothLyricsMode = BluetoothLyricsMode.OFF,
@@ -341,6 +343,7 @@ interface ClientActions {
     fun setKeepScreenOnEnabled(enabled: Boolean) {}
     fun setShowSourceBadges(enabled: Boolean) {}
     fun setThemeMode(mode: AppThemeMode) {}
+    fun setSurfaceStyle(style: AppSurfaceStyle) {}
     fun setAppLanguage(language: AppLanguage) {}
     fun setBluetoothLyricsMode(mode: BluetoothLyricsMode) {}
     fun clearImageCache() {}

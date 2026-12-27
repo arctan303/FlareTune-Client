@@ -131,6 +131,7 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.AppLanguage
+import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.data.AppUpdateError
 import com.arcinks.flaretune.data.BluetoothLyricsMode
@@ -2137,6 +2138,11 @@ private fun SettingsDetailPane(
                     selected = state.themeMode,
                     onSelect = actions::setThemeMode,
                 )
+                SettingsDivider()
+                SettingsSurfaceStyleSelectorRow(
+                    selected = state.surfaceStyle,
+                    onSelect = actions::setSurfaceStyle,
+                )
                 if (!unauthenticated) {
                     SettingsDivider()
                     ListeningPreferenceRows(state, actions)
@@ -2594,6 +2600,39 @@ private fun SettingsThemeSelectorRow(
         options = options,
         rowTag = "settings_theme",
         triggerTag = "settings_theme_trigger",
+        onSelect = onSelect,
+    )
+}
+
+@Composable
+private fun SettingsSurfaceStyleSelectorRow(
+    selected: AppSurfaceStyle,
+    onSelect: (AppSurfaceStyle) -> Unit,
+) {
+    val options = listOf(
+        SettingsDropdownOption(
+            value = AppSurfaceStyle.FROSTED,
+            label = stringResource(R.string.ft_settings_surface_frosted),
+            tag = "settings_surface_frosted",
+        ),
+        SettingsDropdownOption(
+            value = AppSurfaceStyle.CLEAR,
+            label = stringResource(R.string.ft_settings_surface_clear),
+            tag = "settings_surface_clear",
+        ),
+        SettingsDropdownOption(
+            value = AppSurfaceStyle.SOLID,
+            label = stringResource(R.string.ft_settings_surface_solid),
+            tag = "settings_surface_solid",
+        ),
+    )
+    SettingsDropdownRow(
+        icon = ClientIcons.Theme,
+        title = stringResource(R.string.ft_settings_surface_title),
+        selected = selected,
+        options = options,
+        rowTag = "settings_surface_style",
+        triggerTag = "settings_surface_style_trigger",
         onSelect = onSelect,
     )
 }

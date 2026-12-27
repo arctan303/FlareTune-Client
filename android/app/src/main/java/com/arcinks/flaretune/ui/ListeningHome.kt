@@ -2021,8 +2021,9 @@ private fun ContinueListeningMixedShelf(
                                 }
 
                                 is ContinueListeningCardItem.PlaylistCard -> {
+                                    val playlistTitle = item.playlist.displayName()
                                     ContinueListeningGridTile(
-                                        title = item.playlist.name,
+                                        title = playlistTitle,
                                         showChevron = true,
                                         highlighted = false,
                                         size = itemWidth,
@@ -2030,10 +2031,10 @@ private fun ContinueListeningMixedShelf(
                                         modifier = Modifier.testTag(item.testTag),
                                         artwork = {
                                             PlaylistCoverArt(
-                                                name = item.playlist.name,
+                                                name = playlistTitle,
                                                 customCoverUrl = item.playlist.customCoverUrl,
                                                 previewCovers = item.playlist.previewCovers,
-                                                isFavorite = false,
+                                                isFavorite = item.playlist.kind == "favorite",
                                                 loader = rowLoader,
                                                 modifier = Modifier.fillMaxSize(),
                                                 radius = 8.dp,

@@ -220,10 +220,12 @@ class ClientUiTest {
         ))
         rule.onNodeWithTag("dock_compact").assertExists()
         val dockBounds = rule.onNodeWithTag("dock_compact").fetchSemanticsNode().boundsInRoot
+        val miniBounds = rule.onNodeWithTag("mini_player").fetchSemanticsNode().boundsInRoot
         val rootBounds = rule.onNodeWithTag("home_page").fetchSemanticsNode().boundsInRoot
         val density = rule.density.density
-        assertTrue("Compact dock should flush to left/right/bottom edges", dockBounds.left <= 1f && kotlin.math.abs(dockBounds.right - rootBounds.right) <= 1f && kotlin.math.abs(dockBounds.bottom - rootBounds.bottom) <= 1f)
-        assertTrue("Compact dock should keep enlarged balanced height (134..146dp), was ${dockBounds.height / density}dp", dockBounds.height / density in 134f..146f)
+        assertTrue("Compact floating dock should sit at the bottom and float inset from screen edges", dockBounds.left / density >= 7f && (rootBounds.right - dockBounds.right) / density >= 7f && kotlin.math.abs(dockBounds.left - (rootBounds.right - dockBounds.right)) <= 1f && kotlin.math.abs(dockBounds.bottom - rootBounds.bottom) <= 1f)
+        assertTrue("Compact mini player capsule should float inset from screen edges", miniBounds.left / density >= 7f && (rootBounds.right - miniBounds.right) / density >= 7f)
+        assertTrue("Compact dock should keep balanced floating height (134..168dp), was ${dockBounds.height / density}dp", dockBounds.height / density in 134f..168f)
         rule.onNodeWithTag("home_featured_cards").assertExists()
         rule.onNodeWithTag("home_favorites").assertIsDisplayed()
         rule.onNodeWithTag("home_featured_dots").assertIsDisplayed()
@@ -238,6 +240,104 @@ class ClientUiTest {
         rule.onNodeWithTag("discover_lang_zh").assertExists()
         rule.onNodeWithTag("discover_artist_shelf").assertExists()
         rule.onNodeWithTag("album_album0").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w390dp-h844dp-night-mdpi")
+    fun draggingAcrossGlassNavBarScrubsToTargetTab() {
+        render(fixture())
+        val homeBounds = rule.onNodeWithTag("nav_home").fetchSemanticsNode().boundsInRoot
+        val libraryBounds = rule.onNodeWithTag("nav_library").fetchSemanticsNode().boundsInRoot
+        rule.onNodeWithTag("nav_home").assertIsSelected()
+        val dragDistanceX = libraryBounds.center.x - homeBounds.center.x
+        rule.onNodeWithTag("nav_home").performTouchInput {
+            down(center)
+            moveBy(Offset(dragDistanceX * 0.5f, 0f))
+            moveBy(Offset(dragDistanceX * 0.5f, 0f))
+            up()
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("nav_library").assertIsSelected()
+        rule.onNodeWithTag("nav_discover").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("nav_discover").assertIsSelected()
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w390dp-h844dp-night-mdpi")
+    fun compactSearchCollapsesMiniPlayerIntoOrbAndOpensPlayerOnTap() {
+        val state = fixture(MainDestination.SEARCH)
+        render(state)
+        rule.waitForIdle()
+        rule.onNodeWithTag("mini_player").assertDoesNotExist()
+        rule.onNodeWithTag("search_mini_disc", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("nav_search").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("player_mode").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w390dp-h844dp-night-mdpi")
+    fun compactSearchWithoutTrackKeepsSearchOrbWithoutDisc() {
+        render(fixture(MainDestination.SEARCH).copy(playback = PlaybackSnapshot()))
+        rule.waitForIdle()
+        rule.onNodeWithTag("nav_search").assertIsDisplayed().assertIsSelected()
+        rule.onNodeWithTag("search_mini_disc", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithTag("mini_player").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w390dp-h844dp-night-mdpi")
+    fun compactSearchDetailOverlayRestoresMiniPlayerAboveDock() {
+        val album = Album("alb-1", "Night Drive", "FlareTune", null, 10)
+        render(fixture(MainDestination.SEARCH).copy(selectedAlbum = album))
+        rule.waitForIdle()
+        rule.onNodeWithTag("mini_player").assertIsDisplayed()
+        rule.onNodeWithTag("search_mini_disc", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w390dp-h844dp-night-mdpi")
+    fun compactSearchMorphReversesCleanlyOnRapidTabToggling() {
+        render(fixture(MainDestination.HOME))
+        rule.waitForIdle()
+        rule.onNodeWithTag("mini_player").assertIsDisplayed()
+        // Rapid back-and-forth toggling must remain strictly continuous and settle cleanly on the final destination.
+        rule.mainClock.autoAdvance = false
+        try {
+            rule.onNodeWithTag("nav_search").performClick()
+            rule.mainClock.advanceTimeBy(180L)
+            rule.onNodeWithTag("nav_home").performClick()
+            rule.mainClock.advanceTimeBy(120L)
+            rule.onNodeWithTag("nav_search").performClick()
+            rule.mainClock.advanceTimeBy(2000L)
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("search_mini_disc", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNodeWithTag("mini_player").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w1280dp-h800dp-night-mdpi")
+    fun continueListeningFavoritePlaylistUsesLocalizedTitleAndStarCover() {
+        val fav = PlaylistSummary("fav-1", "Favorites", kind = "favorite", songCount = 22)
+        render(fixture(MainDestination.HOME).copy(
+            playlists = listOf(fav),
+            continueListeningPlaylists = listOf(fav),
+        ))
+        rule.waitForIdle()
+        val tile = hasTestTag("home_continue_playlist_fav-1")
+        rule.onNodeWithTag("home_continue_shelf").performScrollToNode(tile)
+        rule.onNode(
+            hasText(rule.activity.getString(R.string.ft_liked_songs)) and hasAnyAncestor(tile),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        rule.onNode(
+            hasTestTag("favorite_heart_cover") and hasAnyAncestor(tile),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
     }
 
     @Test
@@ -298,6 +398,33 @@ class ClientUiTest {
     }
 
     @Test
+    @Config(qualifiers = "zh-rCN-w390dp-h844dp-mdpi")
+    fun draggingDownPastMiniPlayerRestKeepsMiniPlayerLyricsVisibleWhileHeld() {
+        val state = fixture()
+        val currentTitle = state.playback.current!!.title
+        render(state)
+        rule.onNodeWithTag("mini_player").assertIsDisplayed()
+        // Start expanding upward, then drag back down past the resting height without releasing the finger.
+        rule.onNodeWithTag("mini_player").performTouchInput {
+            down(center)
+            moveBy(Offset(0f, -120f))
+            moveBy(Offset(0f, 240f))
+        }
+        rule.waitForIdle()
+        rule.onNodeWithTag("mini_player_card_current", useUnmergedTree = true).assertIsDisplayed()
+        rule.onNode(
+            hasText(currentTitle) and hasAnyAncestor(hasTestTag("mini_player_card_current")),
+            useUnmergedTree = true,
+        ).assertIsDisplayed()
+        // While held, the full-player host stays mounted offscreen at alpha=0 to keep the active drag alive.
+        rule.onNodeWithTag("player_mode").assertIsNotDisplayed()
+        rule.onNodeWithTag("mini_player").performTouchInput { up() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("player_mode").assertDoesNotExist()
+        rule.onNodeWithTag("mini_player").assertIsDisplayed()
+    }
+
+    @Test
     @Config(qualifiers = "zh-rCN-w393dp-h851dp-night-xxhdpi")
     fun compactLyricsModePersistsAcrossPlayerCloseAndReopen() {
         render(fixture())
@@ -337,10 +464,12 @@ class ClientUiTest {
         render(fixture())
         rule.onNodeWithTag("dock_compact").assertExists()
         val dockBounds = rule.onNodeWithTag("dock_compact").fetchSemanticsNode().boundsInRoot
+        val miniBounds = rule.onNodeWithTag("mini_player").fetchSemanticsNode().boundsInRoot
         val rootBounds = rule.onNodeWithTag("home_page").fetchSemanticsNode().boundsInRoot
         val density = rule.density.density
-        assertTrue("Compact dock should flush to left/right/bottom edges", dockBounds.left <= 1f && kotlin.math.abs(dockBounds.right - rootBounds.right) <= 1f && kotlin.math.abs(dockBounds.bottom - rootBounds.bottom) <= 1f)
-        assertTrue("Compact dock should keep enlarged balanced height (134..146dp), was ${dockBounds.height / density}dp", dockBounds.height / density in 134f..146f)
+        assertTrue("Compact floating dock should sit at the bottom and float inset from screen edges", dockBounds.left / density >= 7f && (rootBounds.right - dockBounds.right) / density >= 7f && kotlin.math.abs(dockBounds.left - (rootBounds.right - dockBounds.right)) <= 1f && kotlin.math.abs(dockBounds.bottom - rootBounds.bottom) <= 1f)
+        assertTrue("Compact mini player capsule should float inset from screen edges", miniBounds.left / density >= 7f && (rootBounds.right - miniBounds.right) / density >= 7f)
+        assertTrue("Compact dock should keep balanced floating height (134..168dp), was ${dockBounds.height / density}dp", dockBounds.height / density in 134f..168f)
         rule.onNodeWithTag("account_menu").assertIsEnabled()
         rule.onNodeWithTag("nav_discover").performClick()
         rule.onNodeWithTag("discover_page").assertExists()
@@ -1117,44 +1246,6 @@ class ClientUiTest {
         assertEquals(moreBounds.center.x, queueBounds.center.x, 1.5f)
     }
 
-    @Test fun unifiedExpandTransitionStripRemainsPopulatedWhileHoldingMidDragNearMiniPlayer() {
-        val snap = fixture()
-        val progress = mutableFloatStateOf(0.08f)
-        val registry = PlayerTransitionRegistry().apply {
-            miniBarBounds = androidx.compose.ui.geometry.Rect(0f, 1800f, 1080f, 1992f)
-            miniArtworkBounds = androidx.compose.ui.geometry.Rect(36f, 1830f, 168f, 1962f)
-            miniBarSurfaceColor = androidx.compose.ui.graphics.Color(0xFFF3F4F7)
-        }
-        rule.setContent {
-            FlareTuneTheme {
-                NowPlayingScreen(
-                    state = snap.playback,
-                    lyricState = LyricState(),
-                    translationEnabled = false,
-                    actions = actions,
-                    imageLoader = null,
-                    onClose = {},
-                    onQueue = {},
-                    expandProgress = { progress.floatValue },
-                    isWideTransition = false,
-                    onCollapseDragStart = {},
-                    onCollapseDragDelta = { 0f },
-                    onCollapseDragEnd = {},
-                    transitionRegistry = registry,
-                    sheetVisible = false,
-                )
-            }
-        }
-        rule.onNodeWithTag("player_mini_transition_strip").assertExists()
-        rule.onNode(
-            hasText(songs[0].title) and hasAnyAncestor(hasTestTag("player_mini_transition_strip")),
-            useUnmergedTree = true,
-        ).assertExists()
-
-        rule.runOnIdle { progress.floatValue = 0.55f }
-        rule.onNodeWithTag("player_mini_transition_strip").assertDoesNotExist()
-    }
-
     @Test fun queuePanelCentersCurrentTrackOnOpen() {
         val longQueue = (0 until 24).map { idx ->
             Song(
@@ -1590,45 +1681,6 @@ class ClientUiTest {
         rule.onNodeWithTag("nav_home").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("home_page").assertIsDisplayed()
-    }
-
-    @Test
-    @Config(qualifiers = "zh-rCN-w390dp-h844dp-mdpi")
-    fun prewarmedTransitionStripAppearsWhenSheetBecomesVisibleAtZeroProgress() {
-        val snap = fixture()
-        var sheetVisible by mutableStateOf(false)
-        val progress = mutableFloatStateOf(0f)
-        val registry = PlayerTransitionRegistry().apply {
-            miniBarBounds = androidx.compose.ui.geometry.Rect(0f, 1800f, 1080f, 1992f)
-            miniArtworkBounds = androidx.compose.ui.geometry.Rect(36f, 1830f, 168f, 1962f)
-            miniBarSurfaceColor = androidx.compose.ui.graphics.Color(0xFFF3F4F7)
-        }
-        rule.setContent {
-            FlareTuneTheme {
-                NowPlayingScreen(
-                    state = snap.playback,
-                    lyricState = LyricState(),
-                    translationEnabled = false,
-                    actions = actions,
-                    imageLoader = null,
-                    onClose = {},
-                    onQueue = {},
-                    expandProgress = { progress.floatValue },
-                    isWideTransition = false,
-                    onCollapseDragStart = {},
-                    onCollapseDragDelta = { 0f },
-                    onCollapseDragEnd = {},
-                    transitionRegistry = registry,
-                    sheetVisible = sheetVisible,
-                )
-            }
-        }
-        rule.waitForIdle()
-        rule.onNodeWithTag("player_mini_transition_strip").assertDoesNotExist()
-
-        sheetVisible = true
-        rule.waitForIdle()
-        rule.onNodeWithTag("player_mini_transition_strip").assertExists()
     }
 }
 

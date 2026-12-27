@@ -793,10 +793,18 @@ private fun ClientAppContent(
                             if (isWideMode) {
                                 translationY = (1f - p) * size.height
                                 clip = false
+                                alpha = 1f
+                                compositingStrategy = CompositingStrategy.Auto
                             } else {
                                 translationY = (1f - p) * slideStartY
                                 shape = if (isRest) RectangleShape else compactSheetShape
                                 clip = !isRest
+                                alpha = (p / 0.14f).coerceIn(0f, 1f)
+                                compositingStrategy = if (p in 0.001f..0.139f) {
+                                    CompositingStrategy.Offscreen
+                                } else {
+                                    CompositingStrategy.Auto
+                                }
                             }
                         },
                 ) {

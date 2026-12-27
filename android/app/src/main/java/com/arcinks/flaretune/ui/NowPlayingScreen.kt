@@ -52,7 +52,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -114,7 +113,6 @@ import com.arcinks.flaretune.model.LyricTimelineSave
 import com.arcinks.flaretune.model.LyricTranslationStatus
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
-import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
@@ -479,44 +477,7 @@ internal fun NowPlayingScreen(
             .then(if (unifiedMode) Modifier else Modifier.graphicsLayer { translationY = dismissDragY.value })
             .then(if (isMotionActive) Modifier.testTag("full_player") else Modifier),
     ) {
-        // Layer solid mini-bar surface under the atmospheric backdrop through p = 0.22 so combined opacity is always 1.0 (zero bleed-through).
-        if (unifiedMode && !isWideTransition) {
-            val startSurface = transitionRegistry?.miniBarSurfaceColor ?: Color(0xFF232428)
-            Box(
-                Modifier.fillMaxSize()
-                    .graphicsLayer {
-                        val p = expandProgress().coerceIn(0f, 1f)
-                        alpha = if (p <= 0.22f) {
-                            1f
-                        } else {
-                            (1f - (p - 0.22f) / 0.10f).coerceIn(0f, 1f)
-                        }
-                    }
-                    .background(startSurface),
-            )
-        }
-        Box(
-            Modifier.fillMaxSize().graphicsLayer {
-                alpha = if (!unifiedMode || isWideTransition) 1f else (expandProgress() / 0.22f).coerceIn(0f, 1f)
-            },
-        ) {
-            ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isMotionActive)
-        }
-        if (unifiedMode && !isWideTransition) {
-            val peekVisible by remember(unifiedMode, sheetVisible, expandProgress) {
-                derivedStateOf { isMotionActive && expandProgress() < 0.34f }
-            }
-            if (peekVisible) {
-                MiniPlayerTransitionStrip(
-                    song = song,
-                    state = state,
-                    lyricState = resolvedLyricState,
-                    translationEnabled = translationEnabled,
-                    transitionRegistry = transitionRegistry,
-                    expandProgress = expandProgress,
-                )
-            }
-        }
+        ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isMotionActive)
         BoxWithConstraints(
             Modifier.fillMaxSize()
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
@@ -1585,104 +1546,5 @@ private fun ClassicLyricsTopRow(
                 PlayerMoreMenu(song = song, controlScale = controlScale, interactionEnabled = interactionEnabled)
             }
         }
-    }
-}
-
-@Composable
-private fun MiniPlayerTransitionStrip(
-    song: Song,
-    state: PlaybackSnapshot,
-    lyricState: LyricState,
-    translationEnabled: Boolean,
-    transitionRegistry: PlayerTransitionRegistry?,
-    expandProgress: () -> Float,
-) {
-    val density = LocalDensity.current
-    val dark = isFlareDarkTheme()
-    val barBounds = transitionRegistry?.miniBarBounds
-    val barHeightDp = with(density) {
-        (barBounds?.height ?: FlareTokens.CompactMiniPlayerHeight.toPx())
-            .coerceAtLeast(48.dp.toPx())
-            .toDp()
-    }
-    val lyricTarget = resolveMiniPlayerLyricTarget(
-        song = song,
-        buffering = state.buffering,
-        lyricState = lyricState,
-        translationEnabled = translationEnabled,
-    )
-    val startGapDp = 44.dp + 10.dp
-    val playTouchSize = 48.dp
-
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(barHeightDp)
-            .clipToBounds()
-            .testTag("player_mini_transition_strip"),
-    ) {
-        Row(
-            Modifier.fillMaxSize().padding(start = 12.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Spacer(Modifier.width(startGapDp))
-            MiniPlayerLyricSlotContent(
-                lineSlot = lyricTarget,
-                positionMs = state.positionMs,
-                playing = state.playing,
-                buffering = state.buffering,
-                miniPlayerActive = { false },
-                wideStyle = false,
-                dark = dark,
-                modifier = Modifier
-                    .weight(1f)
-                    .graphicsLayer {
-                        val p = expandProgress().coerceIn(0f, 1f)
-                        val fadeP = ((p - 0.08f) / 0.24f).coerceIn(0f, 1f)
-                        alpha = 1f - fadeP
-                        translationY = 22.dp.toPx() * fadeP
-                    },
-            )
-            Box(
-                Modifier
-                    .size(playTouchSize)
-                    .graphicsLayer {
-                        val p = expandProgress().coerceIn(0f, 1f)
-                        val fadeP = ((p - 0.08f) / 0.24f).coerceIn(0f, 1f)
-                        alpha = 1f - fadeP
-                        translationY = 22.dp.toPx() * fadeP
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (state.buffering) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (state.playing) ClientIcons.Pause else ClientIcons.Play,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-        }
-        MiniPlayerProgressBar(
-            fallbackPositionMs = state.positionMs,
-            durationMs = state.durationMs,
-            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-            fillColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(2.dp)
-                .graphicsLayer {
-                    val p = expandProgress().coerceIn(0f, 1f)
-                    alpha = 1f - ((p - 0.08f) / 0.20f).coerceIn(0f, 1f)
-                },
-        )
     }
 }

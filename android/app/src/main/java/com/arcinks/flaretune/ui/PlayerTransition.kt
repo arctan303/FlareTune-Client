@@ -145,6 +145,7 @@ internal class PlayerTransitionRegistry {
 
     var miniArtworkBounds by mutableStateOf<Rect?>(null)
     var miniArtworkCornerDp: Dp = 8.dp
+    var miniArtworkIsCircularDisc: Boolean = false
 
     var fullArtworkBounds by mutableStateOf<Rect?>(null)
     var fullArtworkCornerDp: Dp = FlareTokens.RadiusLg
@@ -160,6 +161,7 @@ internal class PlayerTransitionRegistry {
         if (sizeChanged) {
             miniBarBounds = null
             miniArtworkBounds = null
+            miniArtworkIsCircularDisc = false
             fullArtworkBounds = null
             fullArtworkModeKey = null
         }
@@ -189,9 +191,10 @@ internal class PlayerTransitionRegistry {
         }
     }
 
-    fun updateMiniArtwork(coords: LayoutCoordinates, cornerDp: Dp) {
+    fun updateMiniArtwork(coords: LayoutCoordinates, cornerDp: Dp, isCircularDisc: Boolean = false) {
         toRootLocalRect(coords)?.let { rect ->
             miniArtworkCornerDp = cornerDp
+            miniArtworkIsCircularDisc = isCircularDisc
             if (rectsDiffer(miniArtworkBounds, rect)) {
                 miniArtworkBounds = rect
             }
@@ -286,10 +289,10 @@ internal fun fallbackMiniBarRect(rootSize: IntSize, density: Density): Rect {
  */
 internal fun fallbackWideMiniBarRect(size: Size, density: Density): Rect {
     val widthDp = with(density) { size.width.toDp() }
-    val dockTotalDp = ((widthDp - 40.dp) * 0.86f).coerceIn(760.dp, 1020.dp)
+    val dockTotalDp = ((widthDp - 40.dp) * 0.80f).coerceIn(720.dp, 940.dp)
     val gapDp = 12.dp
-    val navWidthDp = ((dockTotalDp - gapDp) * 0.58f).coerceIn(440.dp, 580.dp)
-    val miniWidthDp = (dockTotalDp - gapDp - navWidthDp).coerceIn(308.dp, 428.dp)
+    val navWidthDp = ((dockTotalDp - gapDp) * 0.57f).coerceIn(350.dp, 530.dp)
+    val miniWidthDp = (dockTotalDp - gapDp - navWidthDp).coerceIn(352.dp, 410.dp)
     val miniHeightDp = FlareTokens.WideDockHeight
     val rightMarginPx = with(density) { ((widthDp - dockTotalDp) * 0.5f).coerceAtLeast(20.dp).toPx() }
     val bottomMarginPx = with(density) { 10.dp.toPx() }
@@ -424,6 +427,14 @@ internal fun Modifier.playerHeaderReveal(
 }
 
 /**
+ * Soft takeoff opacity ramp when expanding from the spinning circular Search vinyl disc:
+ * keeps the flying hero cover completely upright (0°) and gently blends it in over the
+ * first 10% of travel so the handoff from the spinning disc never hard-cuts or rotates the big cover.
+ */
+internal fun computeCircularDiscTakeoffAlpha(isCircularDisc: Boolean, progress: Float): Float =
+    if (!isCircularDisc) 1f else (progress.coerceIn(0f, 1f) / 0.10f).coerceIn(0f, 1f)
+
+/**
  * GPU-only interpolated cover overlay between MiniPlayer artwork (0f) and Full-screen player
  * artwork (1f). Compact mode tracks [progress] 1:1 so the cover stays locked inside the sliding
  * sheet during drags and ease-out settles (instead of lagging behind during close); wide mode
@@ -514,7 +525,8 @@ internal fun FlyingArtworkOverlay(
                         scaleY = startScaleY + (1f - startScaleY) * geoP
                         translationX = curCx - end.width * 0.5f
                         translationY = curCy - end.height * 0.5f
-                        alpha = 1f + (registry.fullArtworkAlpha - 1f) * p
+                        alpha = (1f + (registry.fullArtworkAlpha - 1f) * p) *
+                            computeCircularDiscTakeoffAlpha(registry.miniArtworkIsCircularDisc, p)
                         shape = morphShape
                         clip = true
                     }

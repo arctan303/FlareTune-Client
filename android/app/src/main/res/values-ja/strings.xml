@@ -195,6 +195,10 @@
     <string name="ft_settings_theme_light">ライト</string>
     <string name="ft_settings_theme_dark">ダーク</string>
     <string name="ft_settings_theme_system">システム</string>
+    <string name="ft_settings_surface_title">サーフェス質感</string>
+    <string name="ft_settings_surface_frosted">フロスト</string>
+    <string name="ft_settings_surface_clear">クリア</string>
+    <string name="ft_settings_surface_solid">ソリッド</string>
     <string name="ft_settings_current_instance">現在のインスタンス</string>
     <string name="ft_settings_section_playback">再生と外観</string>
     <string name="ft_settings_translation_title">歌詞の翻訳を既定で表示</string>

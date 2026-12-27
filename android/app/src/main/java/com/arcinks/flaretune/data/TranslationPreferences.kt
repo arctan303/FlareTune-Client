@@ -4,6 +4,8 @@ import android.content.Context
 
 enum class AppThemeMode { SYSTEM, LIGHT, DARK }
 
+enum class AppSurfaceStyle { FROSTED, CLEAR, SOLID }
+
 enum class BluetoothLyricsMode { OFF, BLUETOOTH_AUDIO, ALWAYS }
 
 /** Device display and language preferences. */
@@ -14,6 +16,8 @@ interface TranslationPreferences {
     fun writeKeepScreenOn(enabled: Boolean) {}
     fun readThemeMode(): AppThemeMode = AppThemeMode.SYSTEM
     fun writeThemeMode(mode: AppThemeMode) {}
+    fun readSurfaceStyle(): AppSurfaceStyle = AppSurfaceStyle.FROSTED
+    fun writeSurfaceStyle(style: AppSurfaceStyle) {}
     fun readBluetoothLyricsMode(): BluetoothLyricsMode = BluetoothLyricsMode.OFF
     fun writeBluetoothLyricsMode(mode: BluetoothLyricsMode) {}
     fun readIncludePrereleases(): Boolean = false
@@ -59,6 +63,25 @@ class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
         }
         try {
             if (!preferences.edit().putString("theme_mode", raw).commit()) throw ApiFailure(Failure.STORAGE)
+        } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
+    }
+
+    override fun readSurfaceStyle(): AppSurfaceStyle = try {
+        when (preferences.getString("surface_style", "frosted")) {
+            "clear" -> AppSurfaceStyle.CLEAR
+            "solid" -> AppSurfaceStyle.SOLID
+            else -> AppSurfaceStyle.FROSTED
+        }
+    } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
+
+    override fun writeSurfaceStyle(style: AppSurfaceStyle) {
+        val raw = when (style) {
+            AppSurfaceStyle.FROSTED -> "frosted"
+            AppSurfaceStyle.CLEAR -> "clear"
+            AppSurfaceStyle.SOLID -> "solid"
+        }
+        try {
+            if (!preferences.edit().putString("surface_style", raw).commit()) throw ApiFailure(Failure.STORAGE)
         } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
     }
 
