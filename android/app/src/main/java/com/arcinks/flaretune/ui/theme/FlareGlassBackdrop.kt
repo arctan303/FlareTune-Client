@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.BlurMaskFilter
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.RenderEffect as AndroidRenderEffect
@@ -11,6 +12,7 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader as AndroidShader
 import android.os.Build
 import android.os.PowerManager
+import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -31,13 +33,18 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSimple
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -55,6 +62,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.arcinks.flaretune.data.AppSurfaceStyle
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -95,37 +103,37 @@ internal data class FlareGlassSpec(
 internal fun resolveFlareGlassSpec(style: AppSurfaceStyle, dark: Boolean): FlareGlassSpec = when (style) {
     AppSurfaceStyle.FROSTED -> if (dark) {
         FlareGlassSpec(
-            blurRadius = 18.dp,
-            saturation = 1.70f,
-            tintColor = Color(0xFF242428).copy(alpha = 0.58f),
-            fallbackColor = Color(0xFF1C1C20).copy(alpha = 0.94f),
-            sheenTopAlpha = 0.11f,
-            sheenMidAlpha = 0.02f,
-            innerGlowTopAlpha = 0.10f,
-            rimTopColor = Color.White.copy(alpha = 0.28f),
-            rimBottomColor = Color.White.copy(alpha = 0.09f),
-            topSpecularColor = Color.White.copy(alpha = 0.44f),
-            bottomSpecularColor = Color.White.copy(alpha = 0.08f),
-            shadowAmbientAlpha = 0.38f,
-            shadowSpotAlpha = 0.48f,
+            blurRadius = 22.dp,
+            saturation = 1.00f,
+            tintColor = Color(0xFF262628).copy(alpha = 0.60f),
+            fallbackColor = Color(0xFF262628).copy(alpha = 0.94f),
+            sheenTopAlpha = 0f,
+            sheenMidAlpha = 0f,
+            innerGlowTopAlpha = 0f,
+            rimTopColor = Color.White.copy(alpha = 0.20f),
+            rimBottomColor = Color.White.copy(alpha = 0.20f),
+            topSpecularColor = Color.Transparent,
+            bottomSpecularColor = Color.Transparent,
+            shadowAmbientAlpha = 0.14f,
+            shadowSpotAlpha = 0.18f,
             refractionBezelDp = 0.dp,
             refractionMaxDispDp = 0.dp,
         )
     } else {
         FlareGlassSpec(
-            blurRadius = 18.dp,
-            saturation = 1.70f,
-            tintColor = Color(0xFFF5F5F7).copy(alpha = 0.56f),
-            fallbackColor = Color(0xFFF3F4F6).copy(alpha = 0.95f),
-            sheenTopAlpha = 0.14f,
-            sheenMidAlpha = 0.025f,
-            innerGlowTopAlpha = 0.28f,
-            rimTopColor = Color.White.copy(alpha = 0.86f),
-            rimBottomColor = Color.Black.copy(alpha = 0.09f),
-            topSpecularColor = Color.White.copy(alpha = 0.96f),
-            bottomSpecularColor = Color.Black.copy(alpha = 0.07f),
-            shadowAmbientAlpha = 0.14f,
-            shadowSpotAlpha = 0.18f,
+            blurRadius = 22.dp,
+            saturation = 1.00f,
+            tintColor = Color(0xFFF5F5F7).copy(alpha = 0.55f),
+            fallbackColor = Color(0xFFF5F5F7).copy(alpha = 0.94f),
+            sheenTopAlpha = 0f,
+            sheenMidAlpha = 0f,
+            innerGlowTopAlpha = 0f,
+            rimTopColor = Color.Black.copy(alpha = 0.10f),
+            rimBottomColor = Color.Black.copy(alpha = 0.10f),
+            topSpecularColor = Color.Transparent,
+            bottomSpecularColor = Color.Transparent,
+            shadowAmbientAlpha = 0.08f,
+            shadowSpotAlpha = 0.10f,
             refractionBezelDp = 0.dp,
             refractionMaxDispDp = 0.dp,
         )
@@ -135,37 +143,37 @@ internal fun resolveFlareGlassSpec(style: AppSurfaceStyle, dark: Boolean): Flare
         FlareGlassSpec(
             blurRadius = 8.dp,
             saturation = 1.50f,
-            tintColor = Color(0xFF101014).copy(alpha = 0.34f),
-            fallbackColor = Color(0xFF1A1A1E).copy(alpha = 0.88f),
-            sheenTopAlpha = 0.07f,
-            sheenMidAlpha = 0.01f,
-            innerGlowTopAlpha = 0.16f,
-            rimTopColor = Color.White.copy(alpha = 0.28f),
-            rimBottomColor = Color.White.copy(alpha = 0.12f),
-            topSpecularColor = Color.White.copy(alpha = 0.62f),
-            bottomSpecularColor = Color.White.copy(alpha = 0.14f),
-            shadowAmbientAlpha = 0.34f,
-            shadowSpotAlpha = 0.44f,
-            refractionBezelDp = 12.dp,
-            refractionMaxDispDp = 12.dp,
+            tintColor = Color(0xFF121212).copy(alpha = 0.40f),
+            fallbackColor = Color(0xFF1A1A1E).copy(alpha = 0.90f),
+            sheenTopAlpha = 0f,
+            sheenMidAlpha = 0f,
+            innerGlowTopAlpha = 0f,
+            rimTopColor = Color.Transparent,
+            rimBottomColor = Color.Transparent,
+            topSpecularColor = Color.Transparent,
+            bottomSpecularColor = Color.Transparent,
+            shadowAmbientAlpha = 0.12f,
+            shadowSpotAlpha = 0.16f,
+            refractionBezelDp = 24.dp,
+            refractionMaxDispDp = 24.dp,
         )
     } else {
         FlareGlassSpec(
             blurRadius = 8.dp,
             saturation = 1.50f,
-            tintColor = Color(0xFFFAFAFC).copy(alpha = 0.38f),
-            fallbackColor = Color(0xFFF6F6F8).copy(alpha = 0.90f),
-            sheenTopAlpha = 0.10f,
-            sheenMidAlpha = 0.015f,
-            innerGlowTopAlpha = 0.34f,
-            rimTopColor = Color.White.copy(alpha = 0.88f),
-            rimBottomColor = Color.Black.copy(alpha = 0.10f),
-            topSpecularColor = Color.White.copy(alpha = 0.98f),
-            bottomSpecularColor = Color.Black.copy(alpha = 0.08f),
-            shadowAmbientAlpha = 0.12f,
-            shadowSpotAlpha = 0.16f,
-            refractionBezelDp = 12.dp,
-            refractionMaxDispDp = 12.dp,
+            tintColor = Color(0xFFFAFAFA).copy(alpha = 0.40f),
+            fallbackColor = Color(0xFFF6F6F8).copy(alpha = 0.92f),
+            sheenTopAlpha = 0f,
+            sheenMidAlpha = 0f,
+            innerGlowTopAlpha = 0f,
+            rimTopColor = Color.Transparent,
+            rimBottomColor = Color.Transparent,
+            topSpecularColor = Color.Transparent,
+            bottomSpecularColor = Color.Transparent,
+            shadowAmbientAlpha = 0.10f,
+            shadowSpotAlpha = 0.12f,
+            refractionBezelDp = 24.dp,
+            refractionMaxDispDp = 24.dp,
         )
     }
 }
@@ -374,8 +382,8 @@ half4 main(float2 fragCoord) {
         if (gl > 0.0001) {
             g /= gl;
             float inv = clamp(1.0 - depth / uBezel, 0.0, 1.0);
-            float p2 = inv * inv;
-            float prof = p2 * (0.85 + 0.15 * inv);
+            // Kyant Backdrop lens curve: circleMap(1 - depth / height).
+            float prof = 1.0 - sqrt(max(0.0, 1.0 - inv * inv));
             float disp = prof * uMaxDisp * uStrength;
             float2 uv = clamp(fragCoord - g * disp, float2(0.5), max(uSize - float2(0.5), float2(0.5)));
             return content.eval(uv);
@@ -383,6 +391,47 @@ half4 main(float2 fragCoord) {
     }
     float2 safeUv = clamp(fragCoord, float2(0.5), max(uSize - float2(0.5), float2(0.5)));
     return content.eval(safeUv);
+}
+"""
+
+// Kyant Backdrop Highlight.Default: a thin 45-degree directional edge highlight, not a full rim.
+private const val CLEAR_EDGE_HIGHLIGHT_AGSL = """
+uniform float2 size;
+uniform float4 cornerRadii;
+layout(color) uniform half4 color;
+uniform float angle;
+uniform float falloff;
+
+float radiusAt(float2 coord, float4 radii) {
+    if (coord.x >= 0.0) {
+        if (coord.y <= 0.0) return radii.y;
+        else return radii.z;
+    } else {
+        if (coord.y <= 0.0) return radii.x;
+        else return radii.w;
+    }
+}
+
+float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
+    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+    if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
+        return sign(coord) * normalize(max(cornerCoord, 0.0));
+    } else {
+        float gradX = step(cornerCoord.y, cornerCoord.x);
+        return sign(coord) * float2(gradX, 1.0 - gradX);
+    }
+}
+
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 centeredCoord = coord - halfSize;
+    float radius = radiusAt(centeredCoord, cornerRadii);
+    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
+    float2 normal = float2(cos(angle), sin(angle));
+    float d = dot(grad, normal);
+    float intensity = pow(abs(d), falloff);
+    return color * intensity;
 }
 """
 
@@ -396,6 +445,61 @@ private class RefractionEffectCache {
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private fun createEdgeRefractionShader(): RuntimeShader = RuntimeShader(EDGE_REFRACTION_AGSL)
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun createClearHighlightShader(): RuntimeShader = RuntimeShader(CLEAR_EDGE_HIGHLIGHT_AGSL)
+
+private fun DrawScope.drawClearEdgeHighlight(
+    outline: Outline,
+    shader: RuntimeShader?,
+) {
+    if (outline !is Outline.Rounded || !outline.roundRect.isSimple) return
+    val rr = outline.roundRect
+    val minDim = minOf(size.width, size.height)
+    val widthPx = 0.5.dp.toPx()
+    val strokeWidth = ceil(widthPx.coerceAtMost(minDim / 2f)) * 2f
+    val corner = rr.topLeftCornerRadius.x
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
+        val canvas = drawContext.canvas
+        val clip = Path().apply { addOutline(outline) }
+        canvas.save()
+        canvas.clipPath(clip, ClipOp.Intersect)
+        shader.setFloatUniform("size", size.width, size.height)
+        shader.setFloatUniform("cornerRadii", corner, corner, corner, corner)
+        shader.setColorUniform("color", android.graphics.Color.WHITE)
+        shader.setFloatUniform("angle", (45f * PI / 180f).toFloat())
+        shader.setFloatUniform("falloff", 1f)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            this.strokeWidth = strokeWidth
+            this.shader = shader
+            alpha = 128
+            blendMode = android.graphics.BlendMode.PLUS
+            maskFilter = BlurMaskFilter(widthPx * 0.5f, BlurMaskFilter.Blur.NORMAL)
+        }
+        canvas.nativeCanvas.drawRoundRect(rr.left, rr.top, rr.right, rr.bottom, corner, corner, paint)
+        canvas.restore()
+    } else {
+        val brush = Brush.linearGradient(
+            colors = listOf(Color.White.copy(alpha = 0.5f), Color.Transparent),
+            start = Offset(rr.left, rr.top),
+            end = Offset(rr.right, rr.bottom),
+        )
+        val stroke = strokeWidth * 0.25f
+        val inset = stroke * 0.5f
+        drawRoundRect(
+            brush = brush,
+            topLeft = Offset(rr.left + inset, rr.top + inset),
+            size = Size(
+                (rr.width - inset * 2f).coerceAtLeast(0f),
+                (rr.height - inset * 2f).coerceAtLeast(0f),
+            ),
+            cornerRadius = CornerRadius((corner - inset).coerceAtLeast(0f), (corner - inset).coerceAtLeast(0f)),
+            style = Stroke(width = stroke),
+            blendMode = BlendMode.Plus,
+        )
+    }
+}
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private fun resolveCachedRefractionEffect(
@@ -448,8 +552,12 @@ internal fun Modifier.flareGlassSurface(
     val blurPx = with(density) { spec.blurRadius.toPx() }
     val bezelPx = with(density) { spec.refractionBezelDp.toPx() }
     val maxDispPx = with(density) { spec.refractionMaxDispDp.toPx() }
-    val elevationPx = with(density) { elevation.toPx() }
-    val strokePx = with(density) { 0.6.dp.toPx() }
+    val effectiveElevation = when (style) {
+        AppSurfaceStyle.CLEAR -> minOf(elevation, 10.dp)
+        AppSurfaceStyle.FROSTED -> minOf(elevation, 8.dp)
+    }
+    val elevationPx = with(density) { effectiveElevation.toPx() }
+    val strokePx = with(density) { (if (style == AppSurfaceStyle.FROSTED) 0.5.dp else 0.6.dp).toPx() }
     val specStrokePx = with(density) { 0.85.dp.toPx() }
     val innerGlowHeightPx = with(density) { 14.dp.toPx() }
     val localBlurLayer = if (sampleFullBackdrop) rememberGraphicsLayer() else null
@@ -460,6 +568,15 @@ internal fun Modifier.flareGlassSurface(
     val refractLayer = if (wantsRefraction) rememberGraphicsLayer() else null
     val refractShader = if (wantsRefraction && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         remember { runCatching { createEdgeRefractionShader() }.getOrNull() }
+    } else {
+        null
+    }
+    val clearHighlightShader = if (style == AppSurfaceStyle.CLEAR && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        remember {
+            runCatching { createClearHighlightShader() }
+                .onFailure { Log.w("FlareGlass", "CLEAR highlight shader unavailable; using gradient fallback", it) }
+                .getOrNull()
+        }
     } else {
         null
     }
@@ -659,7 +776,9 @@ internal fun Modifier.flareGlassSurface(
             if (useSolidTint) {
                 drawRect(if (canBlur) spec.tintColor else spec.fallbackColor)
             }
-            drawRect(sheenBrush)
+            if (spec.sheenTopAlpha > 0.001f || spec.sheenMidAlpha > 0.001f) {
+                drawRect(sheenBrush)
+            }
             if (canBlur && spec.innerGlowTopAlpha > 0.001f) {
                 drawRect(brush = innerGlowBrush, size = Size(size.width, innerGlowHeightPx.coerceAtMost(size.height)))
             }
@@ -667,7 +786,9 @@ internal fun Modifier.flareGlassSurface(
         .drawWithContent {
             drawContent()
             val outline = shape.createOutline(size, layoutDirection, this)
-            if (outline is Outline.Rounded && outline.roundRect.isSimple) {
+            if (style == AppSurfaceStyle.CLEAR) {
+                drawClearEdgeHighlight(outline, clearHighlightShader)
+            } else if (outline is Outline.Rounded && outline.roundRect.isSimple) {
                 val rr = outline.roundRect
                 val halfStroke = strokePx * 0.5f
                 val corner = (rr.topLeftCornerRadius.x - halfStroke).coerceAtLeast(0f)
@@ -681,18 +802,20 @@ internal fun Modifier.flareGlassSurface(
                     cornerRadius = CornerRadius(corner, corner),
                     style = Stroke(width = strokePx),
                 )
-                val specInset = strokePx + specStrokePx * 0.5f
-                val specCorner = (rr.topLeftCornerRadius.x - specInset).coerceAtLeast(0f)
-                drawRoundRect(
-                    brush = specRimBrush,
-                    topLeft = Offset(rr.left + specInset, rr.top + specInset),
-                    size = Size(
-                        (rr.width - specInset * 2f).coerceAtLeast(0f),
-                        (rr.height - specInset * 2f).coerceAtLeast(0f),
-                    ),
-                    cornerRadius = CornerRadius(specCorner, specCorner),
-                    style = Stroke(width = specStrokePx),
-                )
+                if (spec.topSpecularColor.alpha + spec.bottomSpecularColor.alpha > 0.001f) {
+                    val specInset = strokePx + specStrokePx * 0.5f
+                    val specCorner = (rr.topLeftCornerRadius.x - specInset).coerceAtLeast(0f)
+                    drawRoundRect(
+                        brush = specRimBrush,
+                        topLeft = Offset(rr.left + specInset, rr.top + specInset),
+                        size = Size(
+                            (rr.width - specInset * 2f).coerceAtLeast(0f),
+                            (rr.height - specInset * 2f).coerceAtLeast(0f),
+                        ),
+                        cornerRadius = CornerRadius(specCorner, specCorner),
+                        style = Stroke(width = specStrokePx),
+                    )
+                }
             } else {
                 drawOutline(
                     outline = outline,

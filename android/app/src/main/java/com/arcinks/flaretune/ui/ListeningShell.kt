@@ -106,7 +106,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -147,10 +149,12 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import com.arcinks.flaretune.R
+import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.ui.theme.FlareBackdropBand
 import com.arcinks.flaretune.ui.theme.FlareTokens
 import com.arcinks.flaretune.ui.theme.LocalBackdropFreezeProvider
 import com.arcinks.flaretune.ui.theme.LocalFlareBackdropState
+import com.arcinks.flaretune.ui.theme.currentSurfaceStyle
 import com.arcinks.flaretune.ui.theme.flareBackdropSource
 import com.arcinks.flaretune.ui.theme.flareGlassSurface
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
@@ -1258,6 +1262,7 @@ private fun MainNavigation(
         return
     }
     val dark = isFlareDarkTheme()
+    val clearGlass = currentSurfaceStyle() == AppSurfaceStyle.CLEAR
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val destinations = MainDestination.entries
@@ -1326,41 +1331,31 @@ private fun MainNavigation(
             )
             val indicatorFillTop by animateColorAsState(
                 targetValue = when {
-                    scrubbing && dark -> Color.White.copy(alpha = 0.28f)
-                    scrubbing -> Color.Black.copy(alpha = 0.16f)
-                    dark -> Color.White.copy(alpha = 0.18f)
-                    else -> Color.Black.copy(alpha = 0.105f)
+                    scrubbing && dark -> Color.White.copy(alpha = if (clearGlass) 0.16f else 0.22f)
+                    scrubbing -> Color.Black.copy(alpha = if (clearGlass) 0.14f else 0.14f)
+                    dark -> Color.White.copy(alpha = if (clearGlass) 0.10f else 0.14f)
+                    else -> Color.Black.copy(alpha = if (clearGlass) 0.10f else 0.08f)
                 },
                 animationSpec = tween(140),
                 label = "nav_bubble_fill_top",
             )
             val indicatorFillBottom by animateColorAsState(
                 targetValue = when {
-                    scrubbing && dark -> Color.White.copy(alpha = 0.18f)
-                    scrubbing -> Color.Black.copy(alpha = 0.10f)
-                    dark -> Color.White.copy(alpha = 0.10f)
-                    else -> Color.Black.copy(alpha = 0.06f)
+                    scrubbing && dark -> Color.White.copy(alpha = if (clearGlass) 0.14f else 0.16f)
+                    scrubbing -> Color.Black.copy(alpha = if (clearGlass) 0.12f else 0.10f)
+                    dark -> Color.White.copy(alpha = if (clearGlass) 0.10f else 0.08f)
+                    else -> Color.Black.copy(alpha = if (clearGlass) 0.10f else 0.05f)
                 },
                 animationSpec = tween(140),
                 label = "nav_bubble_fill_bottom",
             )
             val indicatorBorderTop by animateColorAsState(
-                targetValue = when {
-                    scrubbing && dark -> Color.White.copy(alpha = 0.50f)
-                    scrubbing -> Color.White.copy(alpha = 0.94f)
-                    dark -> Color.White.copy(alpha = 0.34f)
-                    else -> Color.White.copy(alpha = 0.80f)
-                },
+                targetValue = Color.Transparent,
                 animationSpec = tween(140),
                 label = "nav_bubble_border_top",
             )
             val indicatorBorderBottom by animateColorAsState(
-                targetValue = when {
-                    scrubbing && dark -> Color.White.copy(alpha = 0.18f)
-                    scrubbing -> Color.Black.copy(alpha = 0.12f)
-                    dark -> Color.White.copy(alpha = 0.10f)
-                    else -> Color.Black.copy(alpha = 0.08f)
-                },
+                targetValue = Color.Transparent,
                 animationSpec = tween(140),
                 label = "nav_bubble_border_bottom",
             )
@@ -1537,6 +1532,7 @@ private fun CompactSplitNavigation(
     modifier: Modifier = Modifier,
 ) {
     val dark = isFlareDarkTheme()
+    val clearGlass = currentSurfaceStyle() == AppSurfaceStyle.CLEAR
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val primaryTabs = remember { listOf(MainDestination.HOME, MainDestination.DISCOVER, MainDestination.LIBRARY) }
@@ -1621,41 +1617,31 @@ private fun CompactSplitNavigation(
                 )
                 val indicatorFillTop by animateColorAsState(
                     targetValue = when {
-                        scrubbing && dark -> Color.White.copy(alpha = 0.28f)
-                        scrubbing -> Color.Black.copy(alpha = 0.16f)
-                        dark -> Color.White.copy(alpha = 0.18f)
-                        else -> Color.Black.copy(alpha = 0.105f)
+                        scrubbing && dark -> Color.White.copy(alpha = if (clearGlass) 0.16f else 0.22f)
+                        scrubbing -> Color.Black.copy(alpha = if (clearGlass) 0.14f else 0.14f)
+                        dark -> Color.White.copy(alpha = if (clearGlass) 0.10f else 0.14f)
+                        else -> Color.Black.copy(alpha = if (clearGlass) 0.10f else 0.08f)
                     },
                     animationSpec = tween(140),
                     label = "compact_nav_bubble_fill_top",
                 )
                 val indicatorFillBottom by animateColorAsState(
                     targetValue = when {
-                        scrubbing && dark -> Color.White.copy(alpha = 0.18f)
-                        scrubbing -> Color.Black.copy(alpha = 0.10f)
-                        dark -> Color.White.copy(alpha = 0.10f)
-                        else -> Color.Black.copy(alpha = 0.06f)
+                        scrubbing && dark -> Color.White.copy(alpha = if (clearGlass) 0.14f else 0.16f)
+                        scrubbing -> Color.Black.copy(alpha = if (clearGlass) 0.12f else 0.10f)
+                        dark -> Color.White.copy(alpha = if (clearGlass) 0.10f else 0.08f)
+                        else -> Color.Black.copy(alpha = if (clearGlass) 0.10f else 0.05f)
                     },
                     animationSpec = tween(140),
                     label = "compact_nav_bubble_fill_bottom",
                 )
                 val indicatorBorderTop by animateColorAsState(
-                    targetValue = when {
-                        scrubbing && dark -> Color.White.copy(alpha = 0.50f)
-                        scrubbing -> Color.White.copy(alpha = 0.94f)
-                        dark -> Color.White.copy(alpha = 0.34f)
-                        else -> Color.White.copy(alpha = 0.80f)
-                    },
+                    targetValue = Color.Transparent,
                     animationSpec = tween(140),
                     label = "compact_nav_bubble_border_top",
                 )
                 val indicatorBorderBottom by animateColorAsState(
-                    targetValue = when {
-                        scrubbing && dark -> Color.White.copy(alpha = 0.18f)
-                        scrubbing -> Color.Black.copy(alpha = 0.12f)
-                        dark -> Color.White.copy(alpha = 0.10f)
-                        else -> Color.Black.copy(alpha = 0.08f)
-                    },
+                    targetValue = Color.Transparent,
                     animationSpec = tween(140),
                     label = "compact_nav_bubble_border_bottom",
                 )
@@ -1842,6 +1828,8 @@ private fun CompactSearchOrb(
     val currentSong = playback?.current
     val currentSongId = currentSong?.id
     val hasSong = currentSong != null
+    val discSize = (dockHeight - 10.dp).coerceAtLeast(36.dp)
+    val discRadius = discSize / 2
     val morphedActive by remember(hasSong, searchMorphProgress) {
         derivedStateOf { hasSong && searchMorphProgress() >= 0.45f }
     }
@@ -1923,13 +1911,13 @@ private fun CompactSearchOrb(
 
     var orbCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var discCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    LaunchedEffect(settledOnOrb, orbCoords, discCoords, currentSongId, surfaceContainerColor, playerTransitionRegistry) {
+    LaunchedEffect(settledOnOrb, orbCoords, discCoords, currentSongId, surfaceContainerColor, playerTransitionRegistry, discRadius) {
         if (settledOnOrb && playerExpandProgress() <= 0.001f) {
             orbCoords?.takeIf { it.isAttached }?.let { coords ->
                 playerTransitionRegistry?.updateMiniBar(coords, dockHeight / 2, surfaceContainerColor)
             }
             discCoords?.takeIf { it.isAttached }?.let { coords ->
-                playerTransitionRegistry?.updateMiniArtwork(coords, 22.dp, isCircularDisc = true)
+                playerTransitionRegistry?.updateMiniArtwork(coords, discRadius, isCircularDisc = true)
             }
         }
     }
@@ -1992,12 +1980,43 @@ private fun CompactSearchOrb(
             .drawWithContent {
                 drawContent()
                 val p = searchMorphProgress().coerceIn(0f, 1f)
+                val ringSweepScale = if (currentSong != null) {
+                    morphSmoothstep(0.60f, 0.99f, p)
+                } else {
+                    0f
+                }
+                val strokePx = 2.5.dp.toPx()
+                val ringRadius = ((size.minDimension - strokePx) / 2f - 0.5.dp.toPx()).coerceAtLeast(0f)
                 if (p in 0.50f..0.90f) {
                     val flash = sin(((p - 0.50f) / 0.40f).coerceIn(0f, 1f) * PI.toFloat())
                     drawCircle(
                         color = Color.White.copy(alpha = 0.48f * flash),
+                        radius = ringRadius,
                         style = Stroke(width = 0.9.dp.toPx()),
                     )
+                }
+                if (currentSong != null && ringSweepScale >= 0.02f) {
+                    val progress = if (durationMs > 0L && livePositionMs != null) {
+                        (livePositionMs.value.toFloat() / durationMs).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    drawCircle(
+                        color = ringColor.copy(alpha = 0.22f * ringSweepScale),
+                        radius = ringRadius,
+                        style = Stroke(width = strokePx),
+                    )
+                    if (progress > 0f) {
+                        drawArc(
+                            color = ringColor,
+                            startAngle = -90f,
+                            sweepAngle = 360f * progress * ringSweepScale,
+                            useCenter = false,
+                            topLeft = Offset(center.x - ringRadius, center.y - ringRadius),
+                            size = Size(ringRadius * 2f, ringRadius * 2f),
+                            style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                        )
+                    }
                 }
             }
             .then(
@@ -2056,38 +2075,14 @@ private fun CompactSearchOrb(
             tint = if (searchSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         if (currentSong != null) {
-            Canvas(Modifier.size(54.dp)) {
-                val p = searchMorphProgress().coerceIn(0f, 1f)
-                val ringSweepScale = morphSmoothstep(0.60f, 0.99f, p)
-                if (ringSweepScale < 0.02f) return@Canvas
-                val strokePx = 2.dp.toPx()
-                val progress = if (durationMs > 0L && livePositionMs != null) {
-                    (livePositionMs.value.toFloat() / durationMs).coerceIn(0f, 1f)
-                } else {
-                    0f
-                }
-                drawCircle(
-                    color = ringColor.copy(alpha = 0.22f * ringSweepScale),
-                    style = Stroke(width = strokePx),
-                )
-                if (progress > 0f) {
-                    drawArc(
-                        color = ringColor,
-                        startAngle = -90f,
-                        sweepAngle = 360f * progress * ringSweepScale,
-                        useCenter = false,
-                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                    )
-                }
-            }
             Box(
                 Modifier
-                    .size(44.dp)
+                    .size(discSize)
                     .onGloballyPositioned { coords ->
                         if (coords.isAttached) {
                             discCoords = coords
                             if (settledOnOrb && playerExpandProgress() <= 0.001f) {
-                                playerTransitionRegistry?.updateMiniArtwork(coords, 22.dp, isCircularDisc = true)
+                                playerTransitionRegistry?.updateMiniArtwork(coords, discRadius, isCircularDisc = true)
                             }
                         }
                     }
@@ -2142,14 +2137,14 @@ private fun CompactSearchOrb(
                                 }
                             }
                             .clip(CircleShape),
-                        radius = 22.dp,
-                        placeholderSize = 18.dp,
-                        decodeSize = 44.dp,
+                        radius = discRadius,
+                        placeholderSize = 20.dp,
+                        decodeSize = discSize,
                     )
                 }
                 Box(
                     Modifier
-                        .size(9.dp)
+                        .size(10.dp)
                         .clip(CircleShape)
                         .background(surfaceContainerColor.copy(alpha = 0.92f))
                         .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
