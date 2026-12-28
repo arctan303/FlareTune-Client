@@ -181,7 +181,7 @@ internal fun WideMiniPlayerArtwork(
     ) {
         var loadFailed by remember(coverUrl, loader) { mutableStateOf(false) }
         if (loader == null || coverUrl.isNullOrBlank() || loadFailed) {
-            DefaultAlbumCover(Modifier.fillMaxSize())
+            DefaultAlbumCover(Modifier.fillMaxSize(), dark = true)
         }
         if (loader != null && !coverUrl.isNullOrBlank()) {
             val allowHardwareForLoad = remember(coverUrl) { cachedPalette != null }

@@ -256,11 +256,17 @@ internal fun rememberFlareBackdropState(
     return state
 }
 
+internal enum class FlareBackdropBand { BOTTOM, TOP }
+
 internal val LocalFlareBackdropState = compositionLocalOf<FlareBackdropState?> { null }
+
+internal val LocalBackdropFreezeProvider = compositionLocalOf<() -> Boolean> { { false } }
 
 internal fun Modifier.flareBackdropSource(
     state: FlareBackdropState,
     bandHeight: Dp = 240.dp,
+    band: FlareBackdropBand = FlareBackdropBand.BOTTOM,
+    enabled: Boolean = true,
     freeze: () -> Boolean = { false },
 ): Modifier = this
     .onGloballyPositioned { coords ->
@@ -269,7 +275,7 @@ internal fun Modifier.flareBackdropSource(
         }
     }
     .drawWithContent {
-        val active = state.active
+        val active = enabled && state.active
         val effect = state.bandRenderEffect
         val bgColor = state.bandBgColor
         if (!active || !drawContext.canvas.nativeCanvas.isHardwareAccelerated || size.width <= 0f || size.height <= 0f) {
@@ -289,7 +295,10 @@ internal fun Modifier.flareBackdropSource(
             drawLayer(state.layer)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && effect != null) {
                 val bandH = bandHeight.toPx().coerceIn(1f, size.height)
-                val bandTop = (size.height - bandH).coerceAtLeast(0f)
+                val bandTop = when (band) {
+                    FlareBackdropBand.TOP -> 0f
+                    FlareBackdropBand.BOTTOM -> (size.height - bandH).coerceAtLeast(0f)
+                }
                 val scale = state.bandScale
                 val scaledW = ceil(size.width * scale).toInt().coerceAtLeast(1)
                 val scaledH = ceil(bandH * scale).toInt().coerceAtLeast(1)
@@ -432,6 +441,7 @@ internal fun Modifier.flareGlassSurface(
     useSolidTint: Boolean = true,
     rootOffsetProvider: (() -> Offset)? = null,
     refractionStrength: () -> Float = { 1f },
+    sampleFullBackdrop: Boolean = false,
 ): Modifier {
     val spec = remember(style, dark) { resolveFlareGlassSpec(style, dark) }
     val density = LocalDensity.current
@@ -442,6 +452,7 @@ internal fun Modifier.flareGlassSurface(
     val strokePx = with(density) { 0.6.dp.toPx() }
     val specStrokePx = with(density) { 0.85.dp.toPx() }
     val innerGlowHeightPx = with(density) { 14.dp.toPx() }
+    val localBlurLayer = if (sampleFullBackdrop) rememberGraphicsLayer() else null
     val wantsRefraction = style == AppSurfaceStyle.CLEAR &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         bezelPx > 0.5f &&
@@ -506,7 +517,8 @@ internal fun Modifier.flareGlassSurface(
             val rootOffset = rootOffsetProvider?.invoke() ?: pillRootOffset
             val relX = rootOffset.x - (backdrop?.sourceRootOffset?.x ?: 0f)
             val relY = rootOffset.y - (backdrop?.sourceRootOffset?.y ?: 0f)
-            val canBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            val canBlurBand = !sampleFullBackdrop &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 backdrop != null &&
                 backdrop.active &&
                 backdrop.hasRecorded &&
@@ -517,7 +529,84 @@ internal fun Modifier.flareGlassSurface(
                 blurPx > 0.5f &&
                 relY + size.height > backdrop.bandTopPx &&
                 relY < backdrop.bandTopPx + backdrop.bandActualHeightPx
-            if (canBlur) {
+            val canBlurFull = sampleFullBackdrop &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                backdrop != null &&
+                backdrop.active &&
+                backdrop.hasRecorded &&
+                backdrop.bandRenderEffect != null &&
+                style == backdrop.bandStyle &&
+                dark == backdrop.bandDark &&
+                drawContext.canvas.nativeCanvas.isHardwareAccelerated &&
+                blurPx > 0.5f &&
+                localBlurLayer != null &&
+                size.width >= 1f &&
+                size.height >= 1f
+            val canBlur = canBlurBand || canBlurFull
+            if (canBlurFull && localBlurLayer != null && backdrop != null) {
+                // Observe content redraws so scrolling underneath updates the sampled glass blur.
+                backdrop.frameNonce
+                val scale = backdrop.bandScale
+                val invScale = 1f / scale
+                val padPx = ceil(blurPx).coerceAtLeast(1f)
+                val scaledW = ceil((size.width + padPx * 2f) * scale).toInt().coerceAtLeast(1)
+                val scaledH = ceil((size.height + padPx * 2f) * scale).toInt().coerceAtLeast(1)
+                localBlurLayer.renderEffect = backdrop.bandRenderEffect
+                localBlurLayer.clip = true
+                localBlurLayer.record(size = IntSize(scaledW, scaledH)) {
+                    drawRect(backdrop.bandBgColor)
+                    scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero) {
+                        translate(left = -(relX - padPx), top = -(relY - padPx)) {
+                            drawLayer(backdrop.layer)
+                        }
+                    }
+                }
+                val strength = if (refractLayer != null && refractShader != null && refractCache != null) {
+                    refractionStrength().coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                if (strength > 0.001f &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    refractLayer != null &&
+                    refractShader != null &&
+                    refractCache != null
+                ) {
+                    val targetW = size.width.roundToInt().coerceAtLeast(1)
+                    val targetH = size.height.roundToInt().coerceAtLeast(1)
+                    val outline = shape.createOutline(size, layoutDirection, this)
+                    val cornerPx = if (outline is Outline.Rounded && outline.roundRect.isSimple) {
+                        outline.roundRect.topLeftCornerRadius.x
+                    } else {
+                        minOf(size.width, size.height) * 0.5f
+                    }
+                    refractLayer.renderEffect = resolveCachedRefractionEffect(
+                        shader = refractShader,
+                        cache = refractCache,
+                        width = targetW,
+                        height = targetH,
+                        radiusPx = cornerPx,
+                        bezelPx = bezelPx,
+                        maxDispPx = maxDispPx,
+                        strength = strength,
+                    )
+                    refractLayer.clip = true
+                    refractLayer.record(size = IntSize(targetW, targetH)) {
+                        translate(left = -padPx, top = -padPx) {
+                            scale(scaleX = invScale, scaleY = invScale, pivot = Offset.Zero) {
+                                drawLayer(localBlurLayer)
+                            }
+                        }
+                    }
+                    drawLayer(refractLayer)
+                } else {
+                    translate(left = -padPx, top = -padPx) {
+                        scale(scaleX = invScale, scaleY = invScale, pivot = Offset.Zero) {
+                            drawLayer(localBlurLayer)
+                        }
+                    }
+                }
+            } else if (canBlurBand && backdrop != null) {
                 // Observe content redraws so scrolling underneath updates the sampled glass blur.
                 backdrop.frameNonce
                 val invScale = 1f / backdrop.bandScale

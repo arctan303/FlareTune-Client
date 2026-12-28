@@ -148,9 +148,12 @@ internal val LocalColdHomeRevealFinished = compositionLocalOf { true }
 @Composable
 internal fun DefaultAlbumCover(
     modifier: Modifier = Modifier,
+    dark: Boolean = isFlareDarkTheme(),
 ) {
     Image(
-        painter = painterResource(R.drawable.ic_default_album_cover),
+        painter = painterResource(
+            if (dark) R.drawable.ic_default_album_cover_dark else R.drawable.ic_default_album_cover,
+        ),
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = modifier,

@@ -100,11 +100,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -2429,9 +2432,15 @@ internal fun <T> SettingsDropdownRow(
                 }
             }
             val triggerContent: @Composable () -> Unit = {
+                var anchorBounds by remember { mutableStateOf(Rect.Zero) }
                 Box(
                     Modifier
                         .heightIn(min = 48.dp)
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) {
+                                anchorBounds = coords.boundsInWindow()
+                            }
+                        }
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = enabled, role = Role.DropdownList) { expanded = true }
                         .testTag(triggerTag),
@@ -2479,15 +2488,14 @@ internal fun <T> SettingsDropdownRow(
                             )
                         }
                     }
-                    DropdownMenu(
+                    FlareGlassDropdownMenu(
                         expanded = expanded,
                         onDismissRequest = { expanded = false },
-                        shape = RoundedCornerShape(14.dp),
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        anchorBoundsInWindow = anchorBounds,
                     ) {
                         options.forEach { option ->
                             val isSelected = option.value == selected
-                            DropdownMenuItem(
+                            FlareGlassMenuItem(
                                 text = {
                                     Text(
                                         option.label,
@@ -2526,19 +2534,13 @@ internal fun <T> SettingsDropdownRow(
                                 } else {
                                     null
                                 },
+                                selected = isSelected,
                                 onClick = {
                                     expanded = false
                                     onSelect(option.value)
                                 },
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .background(
-                                        if (isSelected) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                        } else {
-                                            Color.Transparent
-                                        },
-                                    )
                                     .semantics { this.selected = isSelected }
                                     .testTag(option.tag),
                             )

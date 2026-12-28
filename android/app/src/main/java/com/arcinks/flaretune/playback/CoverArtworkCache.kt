@@ -1,6 +1,7 @@
 package com.arcinks.flaretune.playback
 
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
@@ -25,12 +26,21 @@ internal const val DEFAULT_ALBUM_ARTWORK_URI = "flaretune://default-album-cover"
 @Volatile
 private var cachedDefaultAlbumCover: Bitmap? = null
 
+@Volatile
+private var cachedDefaultAlbumCoverNightMode: Int = -1
+
 internal fun renderDefaultAlbumCoverBitmap(
     context: Context,
     sizePx: Int = PLAYER_PREWARM_ARTWORK_PX,
 ): Bitmap? {
+    val nightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
     val existing = cachedDefaultAlbumCover
-    if (existing != null && !existing.isRecycled && existing.width == sizePx && existing.height == sizePx) {
+    if (existing != null &&
+        !existing.isRecycled &&
+        existing.width == sizePx &&
+        existing.height == sizePx &&
+        cachedDefaultAlbumCoverNightMode == nightMode
+    ) {
         return toSafeSoftwareBitmap(existing)
     }
     val drawable = ContextCompat.getDrawable(context, R.drawable.ic_default_album_cover) ?: return null
@@ -42,6 +52,7 @@ internal fun renderDefaultAlbumCoverBitmap(
         bitmap
     }.getOrNull() ?: return null
     cachedDefaultAlbumCover = rendered
+    cachedDefaultAlbumCoverNightMode = nightMode
     return toSafeSoftwareBitmap(rendered)
 }
 

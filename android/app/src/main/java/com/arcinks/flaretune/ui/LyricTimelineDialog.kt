@@ -52,10 +52,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.ApiFailure
+import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.model.LyricTimeline
 import com.arcinks.flaretune.model.LyricTimelineSave
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import com.arcinks.flaretune.ui.theme.currentSurfaceStyle
+import com.arcinks.flaretune.ui.theme.flareGlassSurface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -116,6 +119,8 @@ internal fun LyricTimelineBar(
     }
 
     val shape = RoundedCornerShape(22.dp)
+    val surfaceStyle = currentSurfaceStyle()
+    val legibilityTint = Color(0xFF101116).copy(alpha = if (surfaceStyle == AppSurfaceStyle.CLEAR) 0.24f else 0.14f)
     val label = when {
         delta < 0 -> stringResource(R.string.ft_timeline_early_amount, -delta)
         delta > 0 -> stringResource(R.string.ft_timeline_late_amount, delta)
@@ -129,9 +134,8 @@ internal fun LyricTimelineBar(
         modifier = modifier
             .widthIn(max = 600.dp)
             .fillMaxWidth()
-            .clip(shape)
-            .background(Color(0xDE16171E))
-            .border(0.8.dp, Color.White.copy(alpha = 0.14f), shape)
+            .flareGlassSurface(shape = shape, dark = true, elevation = 14.dp)
+            .background(legibilityTint)
             .padding(horizontal = 14.dp, vertical = 10.dp)
             .animateContentSize(FlareMotion.fastTween())
             .testTag("lyric_timeline_bar"),
@@ -205,7 +209,7 @@ internal fun LyricTimelineBar(
                         text = label,
                         style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.SemiBold,
-                        color = if (delta != 0) MaterialTheme.colorScheme.primary else Color.White,
+                        color = if (delta != 0) Color(0xFFE4E4E7) else Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

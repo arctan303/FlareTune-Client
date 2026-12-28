@@ -106,6 +106,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -117,6 +118,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.focus.focusProperties
@@ -145,7 +147,9 @@ import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import com.arcinks.flaretune.R
+import com.arcinks.flaretune.ui.theme.FlareBackdropBand
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import com.arcinks.flaretune.ui.theme.LocalBackdropFreezeProvider
 import com.arcinks.flaretune.ui.theme.LocalFlareBackdropState
 import com.arcinks.flaretune.ui.theme.flareBackdropSource
 import com.arcinks.flaretune.ui.theme.flareGlassSurface
@@ -272,6 +276,7 @@ internal fun ListeningShell(
     }
 
     val dockMultiSelectHost = remember { DockMultiSelectHost() }
+    val glassMenuHostState = remember { FlareGlassMenuHostState() }
     val backdropState = rememberFlareBackdropState()
     val openAccountDrawer: () -> Unit = remember {
         {
@@ -280,12 +285,17 @@ internal fun ListeningShell(
         }
     }
 
+    LaunchedEffect(drawerOpen) {
+        if (drawerOpen) glassMenuHostState.dismissAll()
+    }
+
     CompositionLocalProvider(
         LocalOpenAccountDrawer provides openAccountDrawer,
         LocalAccountImageLoader provides imageLoader,
         LocalListeningInteractions provides updatedInteractions,
         LocalDockMultiSelectHost provides dockMultiSelectHost,
         LocalFlareBackdropState provides backdropState,
+        LocalFlareGlassMenuHost provides glassMenuHostState,
     ) {
     BoxWithConstraints(
         Modifier.fillMaxSize()
@@ -545,6 +555,9 @@ internal fun ListeningShell(
         LaunchedEffect(expectedMultiSelectOwner) {
             dockMultiSelectHost.retainOwner(expectedMultiSelectOwner)
         }
+        LaunchedEffect(state.destination, overlayRouteKey) {
+            glassMenuHostState.dismissAll()
+        }
         LaunchedEffect(hasOverlay, drawerOpen) {
             actions.setSecondaryOverlayActive(hasOverlay || drawerOpen)
         }
@@ -580,6 +593,14 @@ internal fun ListeningShell(
                 .background(pageBackground),
         ) {
         // Main content spans full height and scrolls underneath both the status bar and the floating dock.
+        val latestHasOverlay by rememberUpdatedState(hasOverlay)
+        val tabBackdropFreeze: () -> Boolean = remember(freezeBackdropState) {
+            { freezeBackdropState.value || latestHasOverlay }
+        }
+        val overlayBackdropFreeze: () -> Boolean = remember(freezeBackdropState) {
+            { freezeBackdropState.value }
+        }
+        val menuOpen = glassMenuHostState.active != null
         Box(
             Modifier.fillMaxSize()
                 .flareBackdropSource(
@@ -587,7 +608,8 @@ internal fun ListeningShell(
                     bandHeight = maxOf(contentBottomInset + 48.dp, 240.dp),
                     freeze = { freezeBackdropState.value },
                 )
-                .then(if (drawerOpen) Modifier.clearAndSetSemantics {} else Modifier),
+                .focusProperties { canFocus = !menuOpen }
+                .then(if (drawerOpen || menuOpen) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
             Box(
                 Modifier.fillMaxSize()
@@ -605,6 +627,7 @@ internal fun ListeningShell(
                         }
                     },
             ) {
+            CompositionLocalProvider(LocalBackdropFreezeProvider provides tabBackdropFreeze) {
             MainDestination.entries.forEach { tab ->
                 if (tab == state.destination || visitedTabs[tab] == true) {
                     key(tab) {
@@ -739,6 +762,7 @@ internal fun ListeningShell(
                 }
             }
             }
+            }
 
             val overlayTopScrim = remember(pageBackground) {
                 Brush.verticalGradient(
@@ -763,7 +787,10 @@ internal fun ListeningShell(
                     if (isCurrentPage) SideEffect { lastActiveState.value = state }
                     val pageActive = isCurrentPage && !drawerOpen
                     Box(Modifier.fillMaxSize().background(pageBackground).blockInactivePage(pageActive)) {
-                        CompositionLocalProvider(LocalSecondaryPageActive provides pageActive) {
+                        CompositionLocalProvider(
+                            LocalSecondaryPageActive provides pageActive,
+                            LocalBackdropFreezeProvider provides overlayBackdropFreeze,
+                        ) {
                             when {
                                 activeOverlay.startsWith("artist:") ->
                                     ListeningArtistPage(pageState, actions, imageLoader, topInset, contentBottomInset)
@@ -1044,6 +1071,12 @@ internal fun ListeningShell(
                 }
             }
         }
+        FlareGlassMenuHostOverlay(
+            hostState = glassMenuHostState,
+            topInset = topInset,
+            bottomInset = bottomSystemInset,
+            modifier = Modifier.fillMaxSize().zIndex(45f),
+        )
         if (drawerVisible) {
             Box(
                 Modifier
@@ -2219,32 +2252,70 @@ internal fun ShellTopHeaderRow(
 internal fun FrostedHeaderScaffold(
     topInset: Dp,
     modifier: Modifier = Modifier,
+    glassHeader: Boolean = false,
+    backdropActive: Boolean = true,
     headerContent: @Composable RowScope.() -> Unit,
     bodyContent: @Composable (topClearance: Dp) -> Unit,
 ) {
     val bgColor = MaterialTheme.colorScheme.background
-    val scrimBrush = remember(bgColor) {
-        Brush.verticalGradient(
-            0f to bgColor.copy(alpha = 0.99f),
-            0.72f to bgColor.copy(alpha = 0.94f),
-            0.88f to bgColor.copy(alpha = 0.55f),
-            1f to Color.Transparent,
-        )
+    val scrimBrush = remember(bgColor, glassHeader) {
+        if (glassHeader) {
+            Brush.verticalGradient(
+                0f to bgColor.copy(alpha = 0.48f),
+                1f to Color.Transparent,
+            )
+        } else {
+            Brush.verticalGradient(
+                0f to bgColor.copy(alpha = 0.99f),
+                0.72f to bgColor.copy(alpha = 0.94f),
+                0.88f to bgColor.copy(alpha = 0.55f),
+                1f to Color.Transparent,
+            )
+        }
     }
+    val topBackdrop = if (glassHeader) rememberFlareBackdropState() else null
+    val freezeBackdrop = LocalBackdropFreezeProvider.current
     SubcomposeLayout(modifier.fillMaxSize()) { constraints ->
         val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
         val headerPlaceables = subcompose("header") {
-            ShellTopHeaderRow(
-                topInset = topInset,
-                content = headerContent,
-            )
+            if (topBackdrop != null) {
+                CompositionLocalProvider(LocalFlareBackdropState provides topBackdrop) {
+                    ShellTopHeaderRow(
+                        topInset = topInset,
+                        content = headerContent,
+                    )
+                }
+            } else {
+                ShellTopHeaderRow(
+                    topInset = topInset,
+                    content = headerContent,
+                )
+            }
         }.map { it.measure(looseConstraints) }
         val headerHeightPx = headerPlaceables.maxOfOrNull { it.height } ?: 0
         val topClearance = headerHeightPx.toDp()
-        val scrimHeightPx = headerHeightPx + 18.dp.roundToPx()
+        val scrimHeightPx = if (glassHeader) {
+            (topInset + 14.dp).roundToPx()
+        } else {
+            headerHeightPx + 18.dp.roundToPx()
+        }
 
         val bodyPlaceables = subcompose("body") {
-            bodyContent(topClearance)
+            if (topBackdrop != null) {
+                Box(
+                    Modifier.fillMaxSize().flareBackdropSource(
+                        state = topBackdrop,
+                        bandHeight = (topClearance + 24.dp).coerceAtLeast(120.dp),
+                        band = FlareBackdropBand.TOP,
+                        enabled = backdropActive,
+                        freeze = freezeBackdrop,
+                    ),
+                ) {
+                    bodyContent(topClearance)
+                }
+            } else {
+                bodyContent(topClearance)
+            }
         }.map { it.measure(constraints) }
         val scrimPlaceables = subcompose("scrim") {
             Spacer(Modifier.fillMaxWidth().background(scrimBrush))
@@ -2287,9 +2358,16 @@ internal fun AccountAvatar(state: ClientUiState, actions: ClientActions) =
 internal fun AccountAvatar(state: AccountAvatarUiState, actions: ClientActions) {
     val openDrawer = LocalOpenAccountDrawer.current
     var expanded by remember { mutableStateOf(false) }
+    var anchorBounds by remember { mutableStateOf(Rect.Zero) }
     val label = stringResource(R.string.ft_account)
     val account = state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
-    Box {
+    Box(
+        Modifier.onGloballyPositioned { coords ->
+            if (coords.isAttached) {
+                anchorBounds = coords.boundsInWindow()
+            }
+        },
+    ) {
         Box(
             Modifier.size(44.dp).clickable {
                 if (openDrawer != null) openDrawer() else expanded = true
@@ -2305,8 +2383,12 @@ internal fun AccountAvatar(state: AccountAvatarUiState, actions: ClientActions) 
             )
         }
         if (openDrawer == null) {
-            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                Column(Modifier.widthIn(min = 200.dp, max = 300.dp).padding(horizontal = 16.dp, vertical = 12.dp)) {
+            FlareGlassDropdownMenu(
+                expanded = expanded,
+                onDismissRequest = { expanded = false },
+                anchorBoundsInWindow = anchorBounds,
+            ) {
+                Column(Modifier.widthIn(min = 200.dp, max = 300.dp).padding(horizontal = 12.dp, vertical = 10.dp)) {
                     Text(account, style = MaterialTheme.typography.titleMedium)
                     if (state.instanceUrl.isNotBlank()) Text(
                         state.instanceUrl,
@@ -2316,17 +2398,17 @@ internal fun AccountAvatar(state: AccountAvatarUiState, actions: ClientActions) 
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                HorizontalDivider()
-                DropdownMenuItem(
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp), color = FlareTokens.dividerColor())
+                FlareGlassMenuItem(
                     text = { Text(stringResource(if (state.libraryRefreshing) R.string.ft_library_refresh_running else R.string.ft_refresh)) },
-                    leadingIcon = { Icon(ClientIcons.Refresh, null) },
+                    leadingIcon = { Icon(ClientIcons.Refresh, null, Modifier.size(18.dp)) },
                     enabled = !state.libraryRefreshing,
                     onClick = { expanded = false; actions.refresh() },
                     modifier = Modifier.testTag("account_refresh"),
                 )
-                DropdownMenuItem(
+                FlareGlassMenuItem(
                     text = { Text(stringResource(R.string.ft_sign_out)) },
-                    leadingIcon = { Icon(ClientIcons.Logout, null) },
+                    leadingIcon = { Icon(ClientIcons.Logout, null, Modifier.size(18.dp)) },
                     enabled = !state.busy,
                     onClick = { expanded = false; actions.logout() },
                     modifier = Modifier.testTag("sign_out"),

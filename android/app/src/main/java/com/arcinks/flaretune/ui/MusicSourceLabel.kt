@@ -10,8 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -27,7 +25,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
@@ -42,6 +43,7 @@ import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.SourceWarning
 import com.arcinks.flaretune.model.sourceFromEntityId
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import com.arcinks.flaretune.ui.theme.flareGlassSurface
 
 /** Display names reported by `GET /api/sources`; unknown providers fall back to their ID. */
 internal val LocalMusicSourceNames = staticCompositionLocalOf<Map<String, String>> { emptyMap() }
@@ -138,12 +140,14 @@ internal fun SourceFilterMenuButton(
     onRetry: (() -> Unit)? = null,
     onHero: Boolean = false,
     compact: Boolean = false,
+    glassTrigger: Boolean = false,
     idleSurfaceColor: Color = Color.Transparent,
     idleIconTint: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     val uniqueIds = remember(sourceIds) { sourceIds.map(String::trim).filter(String::isNotEmpty).distinct() }
     if (uniqueIds.size < 2) return
     var menuOpen by remember(testTag) { mutableStateOf(false) }
+    var anchorBounds by remember { mutableStateOf(Rect.Zero) }
     val active = selectedSource.isNotEmpty()
     val warningsBySource = remember(warnings, uniqueIds) {
         warnings.filter { it.source in uniqueIds }.associateBy { it.source }
@@ -152,48 +156,124 @@ internal fun SourceFilterMenuButton(
     val triggerSize = if (compact) 40.dp else FlareTokens.TouchTargetMin
     val iconSize = if (compact) 18.dp else 24.dp
 
-    Box(modifier, contentAlignment = Alignment.Center) {
+    Box(
+        modifier.onGloballyPositioned { coords ->
+            if (coords.isAttached) {
+                anchorBounds = coords.boundsInWindow()
+            }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
         if (active) {
-            val containerColor = if (onHero) Color.White.copy(alpha = 0.28f) else MaterialTheme.colorScheme.primaryContainer
-            val contentColor = if (onHero) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
+            if (glassTrigger) {
+                Box(
+                    Modifier.height(triggerSize)
+                        .widthIn(min = triggerSize)
+                        .flareGlassSurface(shape = CircleShape, elevation = 10.dp)
+                        .clickable { menuOpen = true }
+                        .testTag(testTag)
+                        .semantics { selected = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier
+                            .padding(horizontal = 6.dp)
+                            .height(if (compact) 30.dp else 34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            shortMusicSourceLabel(selectedSource),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                        )
+                    }
+                    if (hasWarnings) {
+                        Box(
+                            Modifier.align(Alignment.TopEnd)
+                                .padding(top = if (compact) 4.dp else 6.dp, end = if (compact) 4.dp else 6.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(SourceWarningAmber),
+                        )
+                    }
+                }
+            } else {
+                val containerColor = if (onHero) Color.White.copy(alpha = 0.28f) else MaterialTheme.colorScheme.primaryContainer
+                val contentColor = if (onHero) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
+                Box(
+                    Modifier.height(triggerSize)
+                        .widthIn(min = triggerSize)
+                        .clip(CircleShape)
+                        .clickable { menuOpen = true }
+                        .testTag(testTag)
+                        .semantics { selected = true },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        color = containerColor,
+                        shape = CircleShape,
+                        modifier = Modifier.height(if (compact) 32.dp else 36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Row(
+                                Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    shortMusicSourceLabel(selectedSource),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = contentColor,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                    if (hasWarnings) {
+                        Box(
+                            Modifier.align(Alignment.TopEnd)
+                                .padding(top = if (compact) 4.dp else 6.dp, end = if (compact) 4.dp else 6.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(SourceWarningAmber),
+                        )
+                    }
+                }
+            }
+        } else if (glassTrigger) {
             Box(
-                Modifier.height(triggerSize)
-                    .widthIn(min = triggerSize)
-                    .clip(CircleShape)
-                    .clickable { menuOpen = true }
-                    .testTag(testTag)
-                    .semantics { selected = true },
+                Modifier.size(triggerSize)
+                    .flareGlassSurface(shape = CircleShape, elevation = 10.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Surface(
-                    color = containerColor,
-                    shape = CircleShape,
-                    modifier = Modifier.height(if (compact) 32.dp else 36.dp),
+                IconButton(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.size(triggerSize)
+                        .testTag(testTag)
+                        .semantics { selected = false },
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Row(
-                            Modifier.padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            Text(
-                                shortMusicSourceLabel(selectedSource),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = contentColor,
-                                maxLines = 1,
+                    Box {
+                        Icon(
+                            ClientIcons.Sort,
+                            stringResource(R.string.ft_artist_source_filter),
+                            Modifier.size(iconSize),
+                            tint = idleIconTint,
+                        )
+                        if (hasWarnings) {
+                            Box(
+                                Modifier.size(7.dp)
+                                    .align(Alignment.TopEnd)
+                                    .clip(CircleShape)
+                                    .background(SourceWarningAmber),
                             )
                         }
                     }
-                }
-                if (hasWarnings) {
-                    Box(
-                        Modifier.align(Alignment.TopEnd)
-                            .padding(top = if (compact) 4.dp else 6.dp, end = if (compact) 4.dp else 6.dp)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(SourceWarningAmber),
-                    )
                 }
             }
         } else {
@@ -223,15 +303,17 @@ internal fun SourceFilterMenuButton(
                 }
             }
         }
-        DropdownMenu(
+        FlareGlassDropdownMenu(
             expanded = menuOpen,
             onDismissRequest = { menuOpen = false },
+            anchorBoundsInWindow = anchorBounds,
         ) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.ft_all)) },
+            FlareGlassMenuItem(
+                text = { Text(stringResource(R.string.ft_all), fontWeight = if (!active) FontWeight.SemiBold else FontWeight.Medium) },
                 trailingIcon = if (!active) {
-                    { Icon(ClientIcons.Check, null, Modifier.size(18.dp)) }
+                    { Icon(ClientIcons.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
                 } else null,
+                selected = !active,
                 onClick = {
                     onSelect("")
                     menuOpen = false
@@ -241,13 +323,19 @@ internal fun SourceFilterMenuButton(
             uniqueIds.forEach { src ->
                 val warning = warningsBySource[src]
                 val displayName = musicSourceName(src).ifEmpty { src }
-                DropdownMenuItem(
+                val isSelected = selectedSource == src
+                FlareGlassMenuItem(
                     text = {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(displayName, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                displayName,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            )
                             if (warning != null) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -267,9 +355,10 @@ internal fun SourceFilterMenuButton(
                             }
                         }
                     },
-                    trailingIcon = if (selectedSource == src) {
-                        { Icon(ClientIcons.Check, null, Modifier.size(18.dp)) }
+                    trailingIcon = if (isSelected) {
+                        { Icon(ClientIcons.Check, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
                     } else null,
+                    selected = isSelected,
                     onClick = {
                         onSelect(src)
                         menuOpen = false
@@ -284,8 +373,8 @@ internal fun SourceFilterMenuButton(
                 } else {
                     stringResource(R.string.ft_retry_failed_sources)
                 }
-                HorizontalDivider(color = FlareTokens.dividerColor())
-                DropdownMenuItem(
+                HorizontalDivider(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp), color = FlareTokens.dividerColor())
+                FlareGlassMenuItem(
                     text = {
                         Text(
                             retryLabel,

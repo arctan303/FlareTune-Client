@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -55,6 +58,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -92,6 +96,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -112,7 +117,12 @@ import com.arcinks.flaretune.model.LyricStatus
 import com.arcinks.flaretune.model.LyricTimelineSave
 import com.arcinks.flaretune.model.LyricTranslationStatus
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.ui.theme.FlareBackdropBand
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import com.arcinks.flaretune.ui.theme.LocalFlareBackdropState
+import com.arcinks.flaretune.ui.theme.flareBackdropSource
+import com.arcinks.flaretune.ui.theme.rememberFlareBackdropState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
@@ -475,20 +485,41 @@ internal fun NowPlayingScreen(
         }
     }
 
+    val lyricToolActive = lyricTimelineActive || lyricWorkbenchActive
+    var lyricToolRetained by remember { mutableStateOf(lyricToolActive) }
+    LaunchedEffect(lyricToolActive) {
+        if (lyricToolActive) {
+            lyricToolRetained = true
+        } else {
+            delay(260L)
+            lyricToolRetained = false
+        }
+    }
+    val playerToolBackdropEnabled = lyricToolActive || lyricToolRetained
+    val playerToolBackdrop = rememberFlareBackdropState(dark = true)
+    val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val layoutDirection = LocalLayoutDirection.current
     Box(
         modifier.fillMaxSize()
             .onSizeChanged { containerHeightPx = it.height.toFloat() }
             .then(if (unifiedMode) Modifier else Modifier.graphicsLayer { translationY = dismissDragY.value })
             .then(if (isMotionActive) Modifier.testTag("full_player") else Modifier),
     ) {
-        ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isSheetSettled)
-        BoxWithConstraints(
-            Modifier.fillMaxSize()
-                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
-        ) {
-            val screenMaxWidth = maxWidth
-            val screenMaxHeight = maxHeight
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val insetPadding = safeInsets.asPaddingValues()
+            val screenMaxWidth = (maxWidth - insetPadding.calculateStartPadding(layoutDirection) - insetPadding.calculateEndPadding(layoutDirection))
+                .coerceAtLeast(0.dp)
+            val screenMaxHeight = (maxHeight - insetPadding.calculateTopPadding() - insetPadding.calculateBottomPadding())
+                .coerceAtLeast(0.dp)
             val twoColumns = screenMaxWidth >= 1000.dp || (screenMaxWidth >= 600.dp && screenMaxWidth > screenMaxHeight * 1.1f)
+            val toolBandHeight = (maxHeight * 0.56f).coerceAtLeast(360.dp)
+            val toolBackdropSourceModifier = Modifier.fillMaxSize().flareBackdropSource(
+                state = playerToolBackdrop,
+                bandHeight = toolBandHeight,
+                band = FlareBackdropBand.BOTTOM,
+                enabled = playerToolBackdropEnabled,
+                freeze = { !isSheetSettled },
+            )
             LaunchedEffect(lyricTimelineActive, twoColumns) {
                 if (lyricTimelineActive && !twoColumns) {
                     setMobilePane(ClassicMobilePane.LYRICS)
@@ -503,8 +534,10 @@ internal fun NowPlayingScreen(
                 fontScale = density.fontScale,
             )
 
+            val mainPlayerColumn: @Composable () -> Unit = {
             Column(
                 Modifier.fillMaxSize()
+                    .windowInsetsPadding(safeInsets)
                     .nestedScroll(sheetNestedScroll)
                     .verticalScroll(scrollState)
                     .testTag("player_scroll"),
@@ -756,30 +789,34 @@ internal fun NowPlayingScreen(
                                 ) { mode ->
                                     when (mode) {
                                         PlayerBottomMode.LYRIC_WORKBENCH -> {
-                                            LyricWorkbenchBar(
-                                                song = song,
-                                                online = online,
-                                                playing = state.playing || state.buffering,
-                                                onTogglePlay = actions::togglePlay,
-                                                actions = actions,
-                                                onPreviewStateChange = { workbenchPreview = it },
-                                                onDismiss = onDismissLyricWorkbench,
-                                                onSaved = onSavedLyricWorkbench,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
+                                            CompositionLocalProvider(LocalFlareBackdropState provides playerToolBackdrop) {
+                                                LyricWorkbenchBar(
+                                                    song = song,
+                                                    online = online,
+                                                    playing = state.playing || state.buffering,
+                                                    onTogglePlay = actions::togglePlay,
+                                                    actions = actions,
+                                                    onPreviewStateChange = { workbenchPreview = it },
+                                                    onDismiss = onDismissLyricWorkbench,
+                                                    onSaved = onSavedLyricWorkbench,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
                                         }
                                         PlayerBottomMode.LYRIC_TIMELINE -> {
-                                            LyricTimelineBar(
-                                                song = song,
-                                                playing = state.playing || state.buffering,
-                                                onTogglePlay = actions::togglePlay,
-                                                load = { actions.loadLyricTimeline(song) },
-                                                save = { delta, etag -> actions.saveLyricTimeline(song, delta, etag) },
-                                                onPreviewDeltaChange = { lyricPreviewOffsetMs = it },
-                                                onDismiss = onDismissLyricTimeline,
-                                                onSaved = onSavedLyricTimeline,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
+                                            CompositionLocalProvider(LocalFlareBackdropState provides playerToolBackdrop) {
+                                                LyricTimelineBar(
+                                                    song = song,
+                                                    playing = state.playing || state.buffering,
+                                                    onTogglePlay = actions::togglePlay,
+                                                    load = { actions.loadLyricTimeline(song) },
+                                                    save = { delta, etag -> actions.saveLyricTimeline(song, delta, etag) },
+                                                    onPreviewDeltaChange = { lyricPreviewOffsetMs = it },
+                                                    onDismiss = onDismissLyricTimeline,
+                                                    onSaved = onSavedLyricTimeline,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
                                         }
                                         PlayerBottomMode.TRANSPORT -> {
                                             ClassicPlayerTransportPanel(
@@ -816,12 +853,26 @@ internal fun NowPlayingScreen(
                     }
                 }
             }
+            }
+            if (twoColumns) {
+                Box(toolBackdropSourceModifier) {
+                    ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isSheetSettled)
+                    mainPlayerColumn()
+                }
+            } else {
+                Box(toolBackdropSourceModifier) {
+                    ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isSheetSettled)
+                }
+                mainPlayerColumn()
+            }
+            CompositionLocalProvider(LocalFlareBackdropState provides playerToolBackdrop) {
             AnimatedVisibility(
                 visible = twoColumns && lyricTimelineActive,
                 enter = slideInVertically(tween(240, easing = FlareMotion.StandardDecelerate)) { it } + fadeIn(tween(180)),
                 exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { it } + fadeOut(tween(140)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(safeInsets)
                     .padding(horizontal = 24.dp, vertical = 12.dp),
                 label = "wide_lyric_timeline_bar",
             ) {
@@ -842,6 +893,7 @@ internal fun NowPlayingScreen(
                 exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { it } + fadeOut(tween(140)),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(safeInsets)
                     .fillMaxWidth(0.56f)
                     .widthIn(max = 680.dp)
                     .imePadding()
@@ -858,6 +910,7 @@ internal fun NowPlayingScreen(
                     onDismiss = onDismissLyricWorkbench,
                     onSaved = onSavedLyricWorkbench,
                 )
+            }
             }
         }
     }
@@ -1328,7 +1381,7 @@ private fun ClassicArtwork(
         ) {
             var loadFailed by remember(artworkRequest) { mutableStateOf(false) }
             if (imageLoader == null || artworkRequest == null || loadFailed) {
-                DefaultAlbumCover(Modifier.fillMaxSize())
+                DefaultAlbumCover(Modifier.fillMaxSize(), dark = true)
             }
             if (imageLoader != null && artworkRequest != null) {
                 SessionArtwork(
