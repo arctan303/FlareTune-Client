@@ -323,16 +323,23 @@ internal fun KaraokeLyricText(
                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                         .drawWithContent {
                             drawContent()
-                            val edgePx = 14.dp.toPx().coerceAtMost(size.width * 0.16f)
-                            val edgeFrac = (edgePx / size.width.coerceAtLeast(1f)).coerceIn(0.01f, 0.25f)
+                            val leftEdgePx = 18.dp.toPx().coerceAtMost(size.width * 0.20f)
+                            val rightEdgePx = 24.dp.toPx().coerceAtMost(size.width * 0.26f)
+                            val safeW = size.width.coerceAtLeast(1f)
+                            val leftFrac = (leftEdgePx / safeW).coerceIn(0.01f, 0.22f)
+                            val rightFrac = (rightEdgePx / safeW).coerceIn(0.01f, 0.28f)
                             val currentScroll = scrollOffsetState.floatValue
                             val leftFaded = currentScroll > 1f
                             val rightFaded = currentScroll < maxScrollPx - 1f
                             drawRect(
                                 brush = Brush.horizontalGradient(
                                     0f to Color.Black.copy(alpha = if (leftFaded) 0f else 1f),
-                                    edgeFrac to Color.Black,
-                                    (1f - edgeFrac) to Color.Black,
+                                    (leftFrac * 0.35f) to Color.Black.copy(alpha = if (leftFaded) 0.22f else 1f),
+                                    (leftFrac * 0.72f) to Color.Black.copy(alpha = if (leftFaded) 0.72f else 1f),
+                                    leftFrac to Color.Black,
+                                    (1f - rightFrac) to Color.Black,
+                                    (1f - rightFrac * 0.72f) to Color.Black.copy(alpha = if (rightFaded) 0.72f else 1f),
+                                    (1f - rightFrac * 0.35f) to Color.Black.copy(alpha = if (rightFaded) 0.22f else 1f),
                                     1f to Color.Black.copy(alpha = if (rightFaded) 0f else 1f),
                                 ),
                                 blendMode = BlendMode.DstIn,

@@ -27,10 +27,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import com.arcinks.flaretune.data.AppLanguage
+import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.SavedAccountSummary
 import com.arcinks.flaretune.model.Album
+import com.arcinks.flaretune.model.MusicSource
 import com.arcinks.flaretune.model.PlayStats
 import com.arcinks.flaretune.model.RankedSong
 import com.arcinks.flaretune.model.Song
@@ -46,11 +48,13 @@ import com.arcinks.flaretune.ui.ClientScreen
 import com.arcinks.flaretune.ui.ClientUiState
 import com.arcinks.flaretune.ui.ImageCacheClearResult
 import com.arcinks.flaretune.ui.LibraryTab
+import com.arcinks.flaretune.ui.LocalShowSourceBadges
 import com.arcinks.flaretune.ui.MainDestination
 import com.arcinks.flaretune.ui.NowPlayingScreen
 import com.arcinks.flaretune.ui.PlaybackSnapshot
 import com.arcinks.flaretune.ui.SettingsScreen
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
+import com.arcinks.flaretune.ui.withMusicSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -111,7 +115,9 @@ class SidebarAndSettingsUiTest {
         var sleepFinishCurrentTrackSet: Boolean? = null
         var sleepCancelledCalls = 0
         var keepScreenOnSet: Boolean? = null
+        var showSourceBadgesSet: Boolean? = null
         var themeModeSet: AppThemeMode? = null
+        var surfaceStyleSet: AppSurfaceStyle? = null
         var appLanguageSet: AppLanguage? = null
         var bluetoothLyricsModeSet: BluetoothLyricsMode? = null
         var translationSet: Boolean? = null
@@ -161,8 +167,16 @@ class SidebarAndSettingsUiTest {
             keepScreenOnSet = enabled
         }
 
+        override fun setShowSourceBadges(enabled: Boolean) {
+            showSourceBadgesSet = enabled
+        }
+
         override fun setThemeMode(mode: AppThemeMode) {
             themeModeSet = mode
+        }
+
+        override fun setSurfaceStyle(style: AppSurfaceStyle) {
+            surfaceStyleSet = style
         }
 
         override fun setAppLanguage(language: AppLanguage) {
@@ -417,6 +431,14 @@ class SidebarAndSettingsUiTest {
         rule.onNodeWithTag("settings_theme_system").performClick()
         rule.waitForIdle()
         assertEquals(AppThemeMode.SYSTEM, actions.themeModeSet)
+        scrollAboveDockAndClick("settings_surface_style_trigger")
+        rule.onNodeWithTag("settings_surface_clear").performClick()
+        rule.waitForIdle()
+        assertEquals(AppSurfaceStyle.CLEAR, actions.surfaceStyleSet)
+        scrollAboveDockAndClick("settings_surface_style_trigger")
+        rule.onNodeWithTag("settings_surface_frosted").performClick()
+        rule.waitForIdle()
+        assertEquals(AppSurfaceStyle.FROSTED, actions.surfaceStyleSet)
         rule.onNodeWithText(rule.activity.getString(R.string.ft_settings_language_title)).assertIsDisplayed()
         scrollAboveDockAndClick("settings_language_trigger")
         rule.onNodeWithTag("settings_language_ja").performClick()
@@ -752,6 +774,7 @@ class SidebarAndSettingsUiTest {
         rule.onNodeWithTag("settings_category_playback").assertIsSelected()
         rule.onNodeWithTag("settings_language").assertIsDisplayed()
         rule.onNodeWithTag("settings_theme").assertIsDisplayed()
+        rule.onNodeWithTag("settings_surface_style").assertIsDisplayed()
         rule.onNodeWithTag("settings_category_general").assertDoesNotExist()
         rule.onNodeWithTag("settings_category_appearance").assertDoesNotExist()
         rule.onNodeWithTag("settings_bluetooth_lyrics").performScrollTo().assertIsDisplayed()
@@ -906,6 +929,12 @@ class SidebarAndSettingsUiTest {
         assertTrue("Theme title must not be squeezed at 200% fontScale (width=${themeTitleBounds.width})", themeTitleBounds.width >= 220.dp)
         assertTrue(rule.onNodeWithTag("settings_theme_trigger").getBoundsInRoot().height >= 48.dp)
         assertTrue(rule.onNodeWithTag("settings_theme").getBoundsInRoot().right <= 390.dp)
+
+        rule.onNodeWithTag("settings_surface_style").performScrollTo()
+        val surfaceTitleBounds = rule.onNodeWithTag("settings_surface_style_title").getBoundsInRoot()
+        assertTrue("Surface title must not be squeezed at 200% fontScale (width=${surfaceTitleBounds.width})", surfaceTitleBounds.width >= 220.dp)
+        assertTrue(rule.onNodeWithTag("settings_surface_style_trigger").getBoundsInRoot().height >= 48.dp)
+        assertTrue(rule.onNodeWithTag("settings_surface_style").getBoundsInRoot().right <= 390.dp)
     }
 
     @Test
@@ -955,5 +984,66 @@ class SidebarAndSettingsUiTest {
         rule.waitForIdle()
         assertTrue(rule.onAllNodesWithTag("settings_screen").fetchSemanticsNodes().isEmpty())
         rule.onNodeWithTag("dock_compact").assertIsDisplayed()
+    }
+
+    @Test
+    fun showSourceBadgesSwitchVisibilityFollowsEnabledSourcesAndUpdatesCallback() {
+        val actions = FakeSidebarActions()
+        var sources by mutableStateOf(
+            listOf(
+                MusicSource(id = "local", displayName = "Local", isExternal = false, status = "ready"),
+                MusicSource(id = "youtube", displayName = "YouTube Music", isExternal = true, status = "disabled"),
+            ),
+        )
+        rule.setContent {
+            FlareTuneTheme {
+                SettingsScreen(
+                    state = ClientUiState(
+                        screen = ClientScreen.LIBRARY,
+                        instanceUrl = "https://tune.example.com",
+                        username = "alice",
+                        accountName = "Alice",
+                        musicSources = sources,
+                        showSourceBadges = true,
+                    ),
+                    actions = actions,
+                    topInset = 0.dp,
+                    bottomInset = 0.dp,
+                    onBack = {},
+                    onOpenSleepTimer = {},
+                )
+            }
+        }
+        rule.onNodeWithTag("settings_category_playback").performScrollTo().performClick()
+        rule.waitForIdle()
+        assertTrue(rule.onAllNodesWithTag("settings_show_source_badges_switch").fetchSemanticsNodes().isEmpty())
+
+        sources = listOf(
+            MusicSource(id = "local", displayName = "Local", isExternal = false, status = "ready"),
+            MusicSource(id = "youtube", displayName = "YouTube Music", isExternal = true, status = "ready"),
+        )
+        rule.waitForIdle()
+        rule.onNodeWithTag("settings_show_source_badges_switch").performScrollTo().assertIsDisplayed().performClick()
+        assertEquals(false, actions.showSourceBadgesSet)
+    }
+
+    @Test
+    fun withMusicSourceRespectsLocalShowSourceBadgesAndForceShow() {
+        var enabledValue = ""
+        var disabledValue = ""
+        var forcedValue = ""
+        rule.setContent {
+            CompositionLocalProvider(LocalShowSourceBadges provides true) {
+                enabledValue = withMusicSource("Artist", "youtube")
+            }
+            CompositionLocalProvider(LocalShowSourceBadges provides false) {
+                disabledValue = withMusicSource("Artist", "youtube")
+                forcedValue = withMusicSource("Artist", "youtube", forceShow = true)
+            }
+        }
+        rule.waitForIdle()
+        assertEquals("Artist · YT", enabledValue)
+        assertEquals("Artist", disabledValue)
+        assertEquals("Artist · YT", forcedValue)
     }
 }

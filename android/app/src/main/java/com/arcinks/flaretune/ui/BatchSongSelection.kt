@@ -1,10 +1,10 @@
 package com.arcinks.flaretune.ui
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,7 +28,7 @@ import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.ListeningOrigin
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.theme.FlareTokens
-import com.arcinks.flaretune.ui.theme.floatingDockSurface
+import com.arcinks.flaretune.ui.theme.flareGlassSurface
 
 internal enum class BatchRemoveMode { NONE, PLAYLIST, FAVORITE, HISTORY }
 
@@ -320,18 +320,16 @@ internal fun DockMultiSelectBar(
     dockHeight: Dp = FlareTokens.CompactNavHeight,
     wideStyle: Boolean = false,
 ) {
-    val containerModifier = if (wideStyle) {
-        modifier
-            .fillMaxWidth()
-            .height(dockHeight)
-            .floatingDockSurface(shape = RoundedCornerShape(22.dp), elevation = 14.dp)
-    } else {
-        modifier
-            .fillMaxWidth()
-            .height(dockHeight)
-    }
+    val barShape = RoundedCornerShape(if (wideStyle) FlareTokens.WideDockRadius else FlareTokens.CompactNavRadius)
     Box(
-        containerModifier.testTag("batch_song_action_bar"),
+        modifier
+            .fillMaxWidth()
+            .height(dockHeight)
+            .flareGlassSurface(
+                shape = barShape,
+                elevation = if (wideStyle) 14.dp else 12.dp,
+            )
+            .testTag("batch_song_action_bar"),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -342,60 +340,141 @@ internal fun DockMultiSelectBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             config.actions.forEach { action ->
-                val targetTint = when {
-                    !action.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                    action.destructive -> MaterialTheme.colorScheme.error
-                    else -> MaterialTheme.colorScheme.onSurface
-                }
-                val tint by animateColorAsState(
-                    targetValue = targetTint,
-                    animationSpec = FlareMotion.fastTween(),
-                    label = "dock_multiselect_tint",
+                DockMultiSelectActionItem(
+                    action = action,
+                    onAction = onAction,
+                    modifier = Modifier.weight(1f),
+                    wideStyle = wideStyle,
                 )
-                val itemInteraction = remember(action.tag) { MutableInteractionSource() }
-                Column(
-                    Modifier.weight(1f)
-                        .fillMaxHeight()
-                        .heightIn(min = FlareTokens.TouchTargetMin)
-                        .flarePressScale(
-                            enabled = action.enabled,
-                            pressedScale = 0.96f,
-                            interactionSource = itemInteraction,
-                        )
-                        .clip(RoundedCornerShape(if (wideStyle) 16.dp else 12.dp))
-                        .clickable(
-                            interactionSource = itemInteraction,
-                            indication = LocalIndication.current,
-                            enabled = action.enabled,
-                            role = Role.Button,
-                            onClick = { onAction(action.tag) },
-                        )
-                        .padding(horizontal = 4.dp, vertical = if (wideStyle) 4.dp else 2.dp)
-                        .testTag(action.tag),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Icon(
-                        action.icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(if (wideStyle) 24.dp else 22.dp),
-                        tint = tint,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        text = action.label,
-                        style = MaterialTheme.typography.labelMedium.let {
-                            if (wideStyle) it.copy(fontSize = 13.sp, lineHeight = 16.sp)
-                            else it.copy(fontSize = 12.sp, lineHeight = 15.sp)
-                        },
-                        fontWeight = FontWeight.Medium,
-                        color = tint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-                }
             }
+        }
+    }
+}
+
+@Composable
+internal fun DockMultiSelectActionItem(
+    action: DockMultiSelectAction,
+    onAction: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    wideStyle: Boolean = false,
+) {
+    val targetTint = when {
+        !action.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        action.destructive -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val tint by animateColorAsState(
+        targetValue = targetTint,
+        animationSpec = FlareMotion.fastTween(),
+        label = "dock_multiselect_tint",
+    )
+    val itemInteraction = remember(action.tag) { MutableInteractionSource() }
+    Column(
+        modifier
+            .fillMaxHeight()
+            .heightIn(min = FlareTokens.TouchTargetMin)
+            .flarePressScale(
+                enabled = action.enabled,
+                pressedScale = 0.93f,
+                interactionSource = itemInteraction,
+            )
+            .clip(RoundedCornerShape(if (wideStyle) 16.dp else 12.dp))
+            .clickable(
+                interactionSource = itemInteraction,
+                indication = null,
+                enabled = action.enabled,
+                role = Role.Button,
+                onClick = { onAction(action.tag) },
+            )
+            .padding(horizontal = 4.dp, vertical = if (wideStyle) 4.dp else 2.dp)
+            .testTag(action.tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            action.icon,
+            contentDescription = null,
+            modifier = Modifier.size(if (wideStyle) 24.dp else 22.dp),
+            tint = tint,
+        )
+        Spacer(Modifier.height(3.dp))
+        Text(
+            text = action.label,
+            style = MaterialTheme.typography.labelMedium.let {
+                if (wideStyle) it.copy(fontSize = 13.sp, lineHeight = 16.sp)
+                else it.copy(fontSize = 12.sp, lineHeight = 15.sp)
+            },
+            fontWeight = FontWeight.Medium,
+            color = tint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * Compact 3+1 dock's circular primary action: same glass orb geometry as [CompactSearchOrb],
+ * swapping the search/vinyl content for the scene's primary batch action (Play).
+ */
+@Composable
+internal fun DockMultiSelectPrimaryOrb(
+    action: DockMultiSelectAction,
+    onAction: (String) -> Unit,
+    dark: Boolean,
+    dockHeight: Dp,
+) {
+    val targetTint = when {
+        !action.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        action.destructive -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val tint by animateColorAsState(
+        targetValue = targetTint,
+        animationSpec = FlareMotion.fastTween(),
+        label = "dock_multiselect_orb_tint",
+    )
+    val itemInteraction = remember(action.tag) { MutableInteractionSource() }
+    Box(
+        Modifier
+            .size(dockHeight)
+            .flareGlassSurface(shape = CircleShape, dark = dark, elevation = 12.dp)
+            .flarePressScale(
+                enabled = action.enabled,
+                pressedScale = 0.92f,
+                interactionSource = itemInteraction,
+            )
+            .clip(CircleShape)
+            .clickable(
+                interactionSource = itemInteraction,
+                indication = null,
+                enabled = action.enabled,
+                role = Role.Button,
+                onClick = { onAction(action.tag) },
+            )
+            .testTag(action.tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                action.icon,
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = tint,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = action.label,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp, lineHeight = 15.sp),
+                fontWeight = FontWeight.Medium,
+                color = tint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }

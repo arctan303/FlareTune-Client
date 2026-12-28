@@ -33,6 +33,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,10 +55,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -93,6 +96,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -113,8 +117,12 @@ import com.arcinks.flaretune.model.LyricStatus
 import com.arcinks.flaretune.model.LyricTimelineSave
 import com.arcinks.flaretune.model.LyricTranslationStatus
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.ui.theme.FlareBackdropBand
 import com.arcinks.flaretune.ui.theme.FlareTokens
-import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
+import com.arcinks.flaretune.ui.theme.LocalFlareBackdropState
+import com.arcinks.flaretune.ui.theme.flareBackdropSource
+import com.arcinks.flaretune.ui.theme.rememberFlareBackdropState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
@@ -315,6 +323,9 @@ internal fun NowPlayingScreen(
     val isMotionActive by remember(unifiedMode, sheetVisible, expandProgress) {
         derivedStateOf { !unifiedMode || sheetVisible || expandProgress() > 0.001f }
     }
+    val isSheetSettled by remember(unifiedMode, sheetVisible, expandProgress) {
+        derivedStateOf { !unifiedMode || (sheetVisible && expandProgress() >= 0.99f) }
+    }
     // The hidden player can warm its controls and artwork without shaping lyrics for an invisible rail.
     var wideLyricsMounted by remember { mutableStateOf(false) }
     val mountWideLyrics = isMotionActive || wideLyricsMounted
@@ -341,6 +352,7 @@ internal fun NowPlayingScreen(
     val directionTracker = rememberTrackDirectionTracker(state)
     val trackDirection = directionTracker.peekDirection(state)
     val revealModifier = Modifier.playerContentReveal(expandProgress, isWideMode = isWideTransition)
+    val lyricsRevealModifier = Modifier.playerContentReveal(expandProgress, isWideMode = isWideTransition, modulateAlpha = true)
     val headerRevealModifier = Modifier.playerHeaderReveal(expandProgress, isWideMode = isWideTransition, registry = transitionRegistry)
 
     val closeAnimated: () -> Unit = {
@@ -473,57 +485,41 @@ internal fun NowPlayingScreen(
         }
     }
 
+    val lyricToolActive = lyricTimelineActive || lyricWorkbenchActive
+    var lyricToolRetained by remember { mutableStateOf(lyricToolActive) }
+    LaunchedEffect(lyricToolActive) {
+        if (lyricToolActive) {
+            lyricToolRetained = true
+        } else {
+            delay(260L)
+            lyricToolRetained = false
+        }
+    }
+    val playerToolBackdropEnabled = lyricToolActive || lyricToolRetained
+    val playerToolBackdrop = rememberFlareBackdropState(dark = true)
+    val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val layoutDirection = LocalLayoutDirection.current
     Box(
         modifier.fillMaxSize()
             .onSizeChanged { containerHeightPx = it.height.toFloat() }
             .then(if (unifiedMode) Modifier else Modifier.graphicsLayer { translationY = dismissDragY.value })
             .then(if (isMotionActive) Modifier.testTag("full_player") else Modifier),
     ) {
-        // Layer solid mini-bar surface under the atmospheric backdrop through p = 0.22 so combined opacity is always 1.0 (zero bleed-through).
-        if (unifiedMode && !isWideTransition) {
-            val startSurface = transitionRegistry?.miniBarSurfaceColor ?: Color(0xFF232428)
-            Box(
-                Modifier.fillMaxSize()
-                    .graphicsLayer {
-                        val p = expandProgress().coerceIn(0f, 1f)
-                        alpha = if (p <= 0.22f) {
-                            1f
-                        } else {
-                            (1f - (p - 0.22f) / 0.10f).coerceIn(0f, 1f)
-                        }
-                    }
-                    .background(startSurface),
-            )
-        }
-        Box(
-            Modifier.fillMaxSize().graphicsLayer {
-                alpha = if (!unifiedMode || isWideTransition) 1f else (expandProgress() / 0.22f).coerceIn(0f, 1f)
-            },
-        ) {
-            ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isMotionActive)
-        }
-        if (unifiedMode && !isWideTransition) {
-            val peekVisible by remember(unifiedMode, sheetVisible, expandProgress) {
-                derivedStateOf { isMotionActive && expandProgress() < 0.34f }
-            }
-            if (peekVisible) {
-                MiniPlayerTransitionStrip(
-                    song = song,
-                    state = state,
-                    lyricState = resolvedLyricState,
-                    translationEnabled = translationEnabled,
-                    transitionRegistry = transitionRegistry,
-                    expandProgress = expandProgress,
-                )
-            }
-        }
-        BoxWithConstraints(
-            Modifier.fillMaxSize()
-                .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
-        ) {
-            val screenMaxWidth = maxWidth
-            val screenMaxHeight = maxHeight
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val insetPadding = safeInsets.asPaddingValues()
+            val screenMaxWidth = (maxWidth - insetPadding.calculateStartPadding(layoutDirection) - insetPadding.calculateEndPadding(layoutDirection))
+                .coerceAtLeast(0.dp)
+            val screenMaxHeight = (maxHeight - insetPadding.calculateTopPadding() - insetPadding.calculateBottomPadding())
+                .coerceAtLeast(0.dp)
             val twoColumns = screenMaxWidth >= 1000.dp || (screenMaxWidth >= 600.dp && screenMaxWidth > screenMaxHeight * 1.1f)
+            val toolBandHeight = (maxHeight * 0.56f).coerceAtLeast(360.dp)
+            val toolBackdropSourceModifier = Modifier.fillMaxSize().flareBackdropSource(
+                state = playerToolBackdrop,
+                bandHeight = toolBandHeight,
+                band = FlareBackdropBand.BOTTOM,
+                enabled = playerToolBackdropEnabled,
+                freeze = { !isSheetSettled },
+            )
             LaunchedEffect(lyricTimelineActive, twoColumns) {
                 if (lyricTimelineActive && !twoColumns) {
                     setMobilePane(ClassicMobilePane.LYRICS)
@@ -538,8 +534,10 @@ internal fun NowPlayingScreen(
                 fontScale = density.fontScale,
             )
 
+            val mainPlayerColumn: @Composable () -> Unit = {
             Column(
                 Modifier.fillMaxSize()
+                    .windowInsetsPadding(safeInsets)
                     .nestedScroll(sheetNestedScroll)
                     .verticalScroll(scrollState)
                     .testTag("player_scroll"),
@@ -632,7 +630,7 @@ internal fun NowPlayingScreen(
                                     translationEnabled = effectiveTranslationEnabled,
                                     translationNotice = effectiveTranslationNotice,
                                     playbackPositionMs = state.positionMs,
-                                    playing = state.playing && isMotionActive,
+                                    playing = state.playing && isSheetSettled,
                                     buffering = state.buffering,
                                     twoColumns = true,
                                     onSeekTo = actions::seekTo,
@@ -723,7 +721,7 @@ internal fun NowPlayingScreen(
                                                 translationNotice = effectiveTranslationNotice,
                                                 translationMode = translationMode,
                                                 playbackPositionMs = state.positionMs,
-                                                playing = state.playing && isMotionActive,
+                                                playing = state.playing && isSheetSettled,
                                                 buffering = state.buffering,
                                                 imageLoader = imageLoader,
                                                 actions = actions,
@@ -733,6 +731,8 @@ internal fun NowPlayingScreen(
                                                 sharedTransitionScope = sharedScope,
                                                 animatedVisibilityScope = animatedScope,
                                                 revealModifier = revealModifier,
+                                                lyricsRevealModifier = lyricsRevealModifier,
+                                                marqueeActive = isSheetSettled,
                                                 transitionRegistry = transitionRegistry,
                                                 expandProgress = expandProgress,
                                                 sheetTranslationY = sheetTranslationY,
@@ -789,30 +789,34 @@ internal fun NowPlayingScreen(
                                 ) { mode ->
                                     when (mode) {
                                         PlayerBottomMode.LYRIC_WORKBENCH -> {
-                                            LyricWorkbenchBar(
-                                                song = song,
-                                                online = online,
-                                                playing = state.playing || state.buffering,
-                                                onTogglePlay = actions::togglePlay,
-                                                actions = actions,
-                                                onPreviewStateChange = { workbenchPreview = it },
-                                                onDismiss = onDismissLyricWorkbench,
-                                                onSaved = onSavedLyricWorkbench,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
+                                            CompositionLocalProvider(LocalFlareBackdropState provides playerToolBackdrop) {
+                                                LyricWorkbenchBar(
+                                                    song = song,
+                                                    online = online,
+                                                    playing = state.playing || state.buffering,
+                                                    onTogglePlay = actions::togglePlay,
+                                                    actions = actions,
+                                                    onPreviewStateChange = { workbenchPreview = it },
+                                                    onDismiss = onDismissLyricWorkbench,
+                                                    onSaved = onSavedLyricWorkbench,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
                                         }
                                         PlayerBottomMode.LYRIC_TIMELINE -> {
-                                            LyricTimelineBar(
-                                                song = song,
-                                                playing = state.playing || state.buffering,
-                                                onTogglePlay = actions::togglePlay,
-                                                load = { actions.loadLyricTimeline(song) },
-                                                save = { delta, etag -> actions.saveLyricTimeline(song, delta, etag) },
-                                                onPreviewDeltaChange = { lyricPreviewOffsetMs = it },
-                                                onDismiss = onDismissLyricTimeline,
-                                                onSaved = onSavedLyricTimeline,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
+                                            CompositionLocalProvider(LocalFlareBackdropState provides playerToolBackdrop) {
+                                                LyricTimelineBar(
+                                                    song = song,
+                                                    playing = state.playing || state.buffering,
+                                                    onTogglePlay = actions::togglePlay,
+                                                    load = { actions.loadLyricTimeline(song) },
+                                                    save = { delta, etag -> actions.saveLyricTimeline(song, delta, etag) },
+                                                    onPreviewDeltaChange = { lyricPreviewOffsetMs = it },
+                                                    onDismiss = onDismissLyricTimeline,
+                                                    onSaved = onSavedLyricTimeline,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
                                         }
                                         PlayerBottomMode.TRANSPORT -> {
                                             ClassicPlayerTransportPanel(
@@ -849,12 +853,26 @@ internal fun NowPlayingScreen(
                     }
                 }
             }
+            }
+            if (twoColumns) {
+                Box(toolBackdropSourceModifier) {
+                    ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isSheetSettled)
+                    mainPlayerColumn()
+                }
+            } else {
+                Box(toolBackdropSourceModifier) {
+                    ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isSheetSettled)
+                }
+                mainPlayerColumn()
+            }
+            CompositionLocalProvider(LocalFlareBackdropState provides playerToolBackdrop) {
             AnimatedVisibility(
                 visible = twoColumns && lyricTimelineActive,
                 enter = slideInVertically(tween(240, easing = FlareMotion.StandardDecelerate)) { it } + fadeIn(tween(180)),
                 exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { it } + fadeOut(tween(140)),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(safeInsets)
                     .padding(horizontal = 24.dp, vertical = 12.dp),
                 label = "wide_lyric_timeline_bar",
             ) {
@@ -875,6 +893,7 @@ internal fun NowPlayingScreen(
                 exit = slideOutVertically(tween(180, easing = FlareMotion.StandardDecelerate)) { it } + fadeOut(tween(140)),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(safeInsets)
                     .fillMaxWidth(0.56f)
                     .widthIn(max = 680.dp)
                     .imePadding()
@@ -891,6 +910,7 @@ internal fun NowPlayingScreen(
                     onDismiss = onDismissLyricWorkbench,
                     onSaved = onSavedLyricWorkbench,
                 )
+            }
             }
         }
     }
@@ -916,6 +936,8 @@ private fun ClassicMobileLyricsStage(
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
     revealModifier: Modifier = Modifier,
+    lyricsRevealModifier: Modifier = revealModifier,
+    marqueeActive: Boolean = true,
     transitionRegistry: PlayerTransitionRegistry? = null,
     expandProgress: () -> Float = { 1f },
     sheetTranslationY: () -> Float = { 0f },
@@ -941,6 +963,7 @@ private fun ClassicMobileLyricsStage(
             sharedTransitionScope = sharedTransitionScope,
             animatedVisibilityScope = animatedVisibilityScope,
             revealModifier = revealModifier,
+            marqueeActive = marqueeActive,
             transitionRegistry = transitionRegistry,
             expandProgress = expandProgress,
             sheetTranslationY = sheetTranslationY,
@@ -968,7 +991,7 @@ private fun ClassicMobileLyricsStage(
             controlScale = controlScale,
             previewOffsetMs = previewOffsetMs,
             computeActiveFromPosition = computeActiveFromPosition,
-            modifier = Modifier.weight(1f).fillMaxWidth().then(revealModifier),
+            modifier = Modifier.weight(1f).fillMaxWidth().then(lyricsRevealModifier),
         )
     }
 }
@@ -1358,7 +1381,7 @@ private fun ClassicArtwork(
         ) {
             var loadFailed by remember(artworkRequest) { mutableStateOf(false) }
             if (imageLoader == null || artworkRequest == null || loadFailed) {
-                DefaultAlbumCover(Modifier.fillMaxSize())
+                DefaultAlbumCover(Modifier.fillMaxSize(), dark = true)
             }
             if (imageLoader != null && artworkRequest != null) {
                 SessionArtwork(
@@ -1390,6 +1413,7 @@ private fun ClassicLyricsTopRow(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     revealModifier: Modifier = Modifier,
+    marqueeActive: Boolean = true,
     transitionRegistry: PlayerTransitionRegistry? = null,
     expandProgress: () -> Float = { 1f },
     sheetTranslationY: () -> Float = { 0f },
@@ -1528,7 +1552,7 @@ private fun ClassicLyricsTopRow(
                             fontWeight = FontWeight.Bold,
                         ),
                         color = FlareTokens.ClassicTitle,
-                        iterations = Int.MAX_VALUE,
+                        iterations = if (marqueeActive) Int.MAX_VALUE else 0,
                     )
                     val meta = listOf(displaySong.artist.ifBlank { stringResource(R.string.ft_unknown_artist) }, displaySong.album)
                         .filter { it.isNotBlank() }
@@ -1540,7 +1564,7 @@ private fun ClassicLyricsTopRow(
                             lineHeight = 20.sp * controlScale,
                         ),
                         color = FlareTokens.ClassicSubtitle,
-                        iterations = Int.MAX_VALUE,
+                        iterations = if (marqueeActive) Int.MAX_VALUE else 0,
                     )
                 }
             }
@@ -1585,104 +1609,5 @@ private fun ClassicLyricsTopRow(
                 PlayerMoreMenu(song = song, controlScale = controlScale, interactionEnabled = interactionEnabled)
             }
         }
-    }
-}
-
-@Composable
-private fun MiniPlayerTransitionStrip(
-    song: Song,
-    state: PlaybackSnapshot,
-    lyricState: LyricState,
-    translationEnabled: Boolean,
-    transitionRegistry: PlayerTransitionRegistry?,
-    expandProgress: () -> Float,
-) {
-    val density = LocalDensity.current
-    val dark = isFlareDarkTheme()
-    val barBounds = transitionRegistry?.miniBarBounds
-    val barHeightDp = with(density) {
-        (barBounds?.height ?: FlareTokens.CompactMiniPlayerHeight.toPx())
-            .coerceAtLeast(48.dp.toPx())
-            .toDp()
-    }
-    val lyricTarget = resolveMiniPlayerLyricTarget(
-        song = song,
-        buffering = state.buffering,
-        lyricState = lyricState,
-        translationEnabled = translationEnabled,
-    )
-    val startGapDp = 44.dp + 10.dp
-    val playTouchSize = 48.dp
-
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .height(barHeightDp)
-            .clipToBounds()
-            .testTag("player_mini_transition_strip"),
-    ) {
-        Row(
-            Modifier.fillMaxSize().padding(start = 12.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Spacer(Modifier.width(startGapDp))
-            MiniPlayerLyricSlotContent(
-                lineSlot = lyricTarget,
-                positionMs = state.positionMs,
-                playing = state.playing,
-                buffering = state.buffering,
-                miniPlayerActive = { false },
-                wideStyle = false,
-                dark = dark,
-                modifier = Modifier
-                    .weight(1f)
-                    .graphicsLayer {
-                        val p = expandProgress().coerceIn(0f, 1f)
-                        val fadeP = ((p - 0.08f) / 0.24f).coerceIn(0f, 1f)
-                        alpha = 1f - fadeP
-                        translationY = 22.dp.toPx() * fadeP
-                    },
-            )
-            Box(
-                Modifier
-                    .size(playTouchSize)
-                    .graphicsLayer {
-                        val p = expandProgress().coerceIn(0f, 1f)
-                        val fadeP = ((p - 0.08f) / 0.24f).coerceIn(0f, 1f)
-                        alpha = 1f - fadeP
-                        translationY = 22.dp.toPx() * fadeP
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                if (state.buffering) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f),
-                    )
-                } else {
-                    Icon(
-                        imageVector = if (state.playing) ClientIcons.Pause else ClientIcons.Play,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-        }
-        MiniPlayerProgressBar(
-            fallbackPositionMs = state.positionMs,
-            durationMs = state.durationMs,
-            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-            fillColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .height(2.dp)
-                .graphicsLayer {
-                    val p = expandProgress().coerceIn(0f, 1f)
-                    alpha = 1f - ((p - 0.08f) / 0.20f).coerceIn(0f, 1f)
-                },
-        )
     }
 }

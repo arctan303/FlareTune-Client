@@ -220,4 +220,14 @@ class PlayerTransitionTest {
         assertEquals(arbitraryKey, findBestCoverMemoryCacheKey(loader, coverUrl, PlayerPrewarmArtworkPx))
         assertNull(findBestCoverMemoryCacheKey(loader, "https://music.example/media/cover/other", PlayerPrewarmArtworkPx))
     }
+
+    @Test
+    fun computeCircularDiscTakeoffAlphaBlendsOnlyForCircularDiscOverFirstTenPercent() {
+        assertEquals(1f, computeCircularDiscTakeoffAlpha(isCircularDisc = false, progress = 0f), 0.001f)
+        assertEquals(1f, computeCircularDiscTakeoffAlpha(isCircularDisc = false, progress = 0.05f), 0.001f)
+        assertEquals(0f, computeCircularDiscTakeoffAlpha(isCircularDisc = true, progress = 0f), 0.001f)
+        assertEquals(0.5f, computeCircularDiscTakeoffAlpha(isCircularDisc = true, progress = 0.05f), 0.001f)
+        assertEquals(1f, computeCircularDiscTakeoffAlpha(isCircularDisc = true, progress = 0.10f), 0.001f)
+        assertEquals(1f, computeCircularDiscTakeoffAlpha(isCircularDisc = true, progress = 0.5f), 0.001f)
+    }
 }

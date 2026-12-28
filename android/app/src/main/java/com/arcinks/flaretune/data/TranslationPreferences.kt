@@ -4,6 +4,8 @@ import android.content.Context
 
 enum class AppThemeMode { SYSTEM, LIGHT, DARK }
 
+enum class AppSurfaceStyle { FROSTED, CLEAR }
+
 enum class BluetoothLyricsMode { OFF, BLUETOOTH_AUDIO, ALWAYS }
 
 /** Device display and language preferences. */
@@ -14,10 +16,14 @@ interface TranslationPreferences {
     fun writeKeepScreenOn(enabled: Boolean) {}
     fun readThemeMode(): AppThemeMode = AppThemeMode.SYSTEM
     fun writeThemeMode(mode: AppThemeMode) {}
+    fun readSurfaceStyle(): AppSurfaceStyle = AppSurfaceStyle.FROSTED
+    fun writeSurfaceStyle(style: AppSurfaceStyle) {}
     fun readBluetoothLyricsMode(): BluetoothLyricsMode = BluetoothLyricsMode.OFF
     fun writeBluetoothLyricsMode(mode: BluetoothLyricsMode) {}
     fun readIncludePrereleases(): Boolean = false
     fun writeIncludePrereleases(enabled: Boolean) {}
+    fun readShowSourceBadges(): Boolean = true
+    fun writeShowSourceBadges(enabled: Boolean) {}
 }
 
 class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
@@ -60,6 +66,23 @@ class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
         } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
     }
 
+    override fun readSurfaceStyle(): AppSurfaceStyle = try {
+        when (preferences.getString("surface_style", "frosted")) {
+            "clear" -> AppSurfaceStyle.CLEAR
+            else -> AppSurfaceStyle.FROSTED
+        }
+    } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
+
+    override fun writeSurfaceStyle(style: AppSurfaceStyle) {
+        val raw = when (style) {
+            AppSurfaceStyle.FROSTED -> "frosted"
+            AppSurfaceStyle.CLEAR -> "clear"
+        }
+        try {
+            if (!preferences.edit().putString("surface_style", raw).commit()) throw ApiFailure(Failure.STORAGE)
+        } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
+    }
+
     override fun readBluetoothLyricsMode(): BluetoothLyricsMode = try {
         when (preferences.getString("bluetooth_lyrics_mode", "off")) {
             "bluetooth_audio" -> BluetoothLyricsMode.BLUETOOTH_AUDIO
@@ -86,6 +109,16 @@ class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
     override fun writeIncludePrereleases(enabled: Boolean) {
         try {
             if (!preferences.edit().putBoolean("include_prerelease_updates", enabled).commit()) throw ApiFailure(Failure.STORAGE)
+        } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
+    }
+
+    override fun readShowSourceBadges(): Boolean = try {
+        preferences.getBoolean("show_source_badges", true)
+    } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
+
+    override fun writeShowSourceBadges(enabled: Boolean) {
+        try {
+            if (!preferences.edit().putBoolean("show_source_badges", enabled).commit()) throw ApiFailure(Failure.STORAGE)
         } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
     }
 

@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.ColorUtils
+import com.arcinks.flaretune.ui.theme.FlareBackdropState
 import coil.ImageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -76,9 +78,15 @@ internal fun rememberWideMiniPlayerBackdrop(tone: Color): Modifier =
     )
 
 @Composable
-internal fun rememberMiniPlayerAuroraBackdrop(palette: MiniPlayerColorPalette): Modifier {
+internal fun rememberMiniPlayerAuroraBackdrop(
+    palette: MiniPlayerColorPalette,
+    alpha: Float = 1f,
+    backdrop: FlareBackdropState? = null,
+): Modifier {
     val progress = remember { Animatable(1f) }
     val palettes = remember { mutableStateOf(palette to palette) }
+    val latestAlpha by rememberUpdatedState(alpha)
+    val latestBackdrop by rememberUpdatedState(backdrop)
     LaunchedEffect(palette) {
         val (from, to) = palettes.value
         if (palette == to) return@LaunchedEffect
@@ -116,9 +124,16 @@ internal fun rememberMiniPlayerAuroraBackdrop(palette: MiniPlayerColorPalette): 
             val toBrush = brush(to)
             val fromBrush = if (from == to) toBrush else brush(from)
             onDrawBehind {
+                val activeBackdrop = latestBackdrop
+                val canBlurNow = activeBackdrop != null &&
+                    activeBackdrop.active &&
+                    activeBackdrop.hasRecorded &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    drawContext.canvas.nativeCanvas.isHardwareAccelerated
+                val baseAlpha = (if (activeBackdrop != null && !canBlurNow) 1f else latestAlpha).coerceIn(0f, 1f)
                 val fraction = progress.value
-                if (fraction < 1f) drawRect(fromBrush)
-                if (fraction > 0f) drawRect(toBrush, alpha = fraction)
+                if (fraction < 1f) drawRect(fromBrush, alpha = baseAlpha)
+                if (fraction > 0f) drawRect(toBrush, alpha = fraction * baseAlpha)
                 drawRect(legibility)
             }
         }
@@ -166,7 +181,7 @@ internal fun WideMiniPlayerArtwork(
     ) {
         var loadFailed by remember(coverUrl, loader) { mutableStateOf(false) }
         if (loader == null || coverUrl.isNullOrBlank() || loadFailed) {
-            DefaultAlbumCover(Modifier.fillMaxSize())
+            DefaultAlbumCover(Modifier.fillMaxSize(), dark = true)
         }
         if (loader != null && !coverUrl.isNullOrBlank()) {
             val allowHardwareForLoad = remember(coverUrl) { cachedPalette != null }

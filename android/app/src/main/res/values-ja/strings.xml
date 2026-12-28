@@ -53,7 +53,7 @@
     <string name="ft_notice_invalid_url">FlareTune インスタンスの HTTPS ルートアドレスを入力してください。</string>
     <string name="ft_notice_not_ready">このインスタンスは準備できていません。ウェブでセットアップまたはメンテナンスを完了してから再試行してください。</string>
     <string name="ft_notice_server_upgrade_required">サーバーはアップグレード中、またはデータベースのアップグレードが必要です。管理者がアップグレードを完了してから再試行してください。</string>
-    <string name="ft_notice_server_incompatible">サーバーのバージョンに互換性がありません。このクライアント v1.1.0 には FlareTune サーバー v1.1.x が必要です。サーバーを v1.1.x にアップグレードしてください。</string>
+    <string name="ft_notice_server_incompatible">サーバーのバージョンに互換性がありません。このクライアント v1.1.1 には FlareTune サーバー v1.1.x が必要です。サーバーを v1.1.x にアップグレードしてください。</string>
     <string name="ft_notice_client_update_required">このサーバーにはより新しい FlareTune アプリが必要です。アプリを最新バージョンに更新してから再試行してください。</string>
     <string name="ft_notice_network">インスタンスに接続できませんでした。接続を確認して再試行してください。</string>
     <string name="ft_notice_invalid_login">ユーザー名またはパスワードが正しくありません。</string>
@@ -195,6 +195,9 @@
     <string name="ft_settings_theme_light">ライト</string>
     <string name="ft_settings_theme_dark">ダーク</string>
     <string name="ft_settings_theme_system">システム</string>
+    <string name="ft_settings_surface_title">サーフェス質感</string>
+    <string name="ft_settings_surface_frosted">フロスト</string>
+    <string name="ft_settings_surface_clear">クリア</string>
     <string name="ft_settings_current_instance">現在のインスタンス</string>
     <string name="ft_settings_section_playback">再生と外観</string>
     <string name="ft_settings_translation_title">歌詞の翻訳を既定で表示</string>
@@ -205,6 +208,7 @@
     <string name="ft_settings_bluetooth_lyrics_bluetooth_audio">Bluetooth オーディオのみ</string>
     <string name="ft_settings_bluetooth_lyrics_always">常にオン</string>
     <string name="ft_settings_keep_screen_on_title">再生中は画面をオフにしない</string>
+    <string name="ft_settings_show_source_badges">音源バッジを表示</string>
     <string name="ft_settings_keep_screen_on_desc">全画面プレーヤーで画面のスリープを防止します。</string>
     <string name="ft_settings_sleep_fade_note">スリープタイマーは停止前に再生を徐々にフェードアウトします。</string>
     <string name="ft_settings_section_storage">ストレージとツール</string>

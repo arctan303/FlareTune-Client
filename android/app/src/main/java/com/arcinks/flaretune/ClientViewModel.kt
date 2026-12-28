@@ -53,7 +53,9 @@ class ClientViewModel(
     private val navigation = ClientNavigationState(savedStateHandle)
     private var translationEnabled = false
     private var keepScreenOnEnabled = true
+    private var showSourceBadges = true
     private var themeMode = AppThemeMode.SYSTEM
+    private var surfaceStyle = AppSurfaceStyle.FROSTED
     private var appLanguage = AppLanguage.SYSTEM
     private var translationRevision = 0L
     private var appLanguageRevision = 0L
@@ -64,7 +66,9 @@ class ClientViewModel(
     private val listeningPreferencesMutex = Mutex()
     private var listeningPreferencesJob: Job? = null
     private var keepScreenRevision = 0L
+    private var showSourceBadgesRevision = 0L
     private var themeModeRevision = 0L
+    private var surfaceStyleRevision = 0L
     private var bluetoothLyricsRevision = 0L
     private var includePrereleaseRevision = 0L
     private var appUpdateRevision = 0L
@@ -305,7 +309,9 @@ class ClientViewModel(
             addingAccount = addingAccount,
             splashNonce = splashNonce,
             keepScreenOnEnabled = keepScreenOnEnabled,
+            showSourceBadges = showSourceBadges,
             themeMode = themeMode,
+            surfaceStyle = surfaceStyle,
             appLanguage = appLanguage,
             languageChangeToken = languageChangeToken,
             bluetoothLyricsMode = bluetoothLyricsMode,
@@ -512,7 +518,9 @@ class ClientViewModel(
     private data class StartupPreferencesSnapshot(
         val translationEnabled: Boolean,
         val keepScreenOnEnabled: Boolean,
+        val showSourceBadges: Boolean,
         val themeMode: AppThemeMode,
+        val surfaceStyle: AppSurfaceStyle,
         val appLanguage: AppLanguage,
         val bluetoothLyricsMode: BluetoothLyricsMode,
         val includePrereleaseUpdates: Boolean,
@@ -523,7 +531,9 @@ class ClientViewModel(
             StartupPreferencesSnapshot(
                 translationEnabled = runCatching { translationPreferences?.read() ?: false }.getOrDefault(false),
                 keepScreenOnEnabled = runCatching { translationPreferences?.readKeepScreenOn() ?: true }.getOrDefault(true),
+                showSourceBadges = runCatching { translationPreferences?.readShowSourceBadges() ?: true }.getOrDefault(true),
                 themeMode = runCatching { translationPreferences?.readThemeMode() ?: AppThemeMode.SYSTEM }.getOrDefault(AppThemeMode.SYSTEM),
+                surfaceStyle = runCatching { translationPreferences?.readSurfaceStyle() ?: AppSurfaceStyle.FROSTED }.getOrDefault(AppSurfaceStyle.FROSTED),
                 appLanguage = runCatching { appLanguagePreferences?.read() ?: AppLanguage.SYSTEM }.getOrDefault(AppLanguage.SYSTEM),
                 bluetoothLyricsMode = runCatching { translationPreferences?.readBluetoothLyricsMode() ?: BluetoothLyricsMode.OFF }.getOrDefault(BluetoothLyricsMode.OFF),
                 includePrereleaseUpdates = runCatching { translationPreferences?.readIncludePrereleases() ?: false }.getOrDefault(false),
@@ -531,7 +541,9 @@ class ClientViewModel(
         }
         if (translationRevision == 0L) translationEnabled = loaded.translationEnabled
         if (keepScreenRevision == 0L) keepScreenOnEnabled = loaded.keepScreenOnEnabled
+        if (showSourceBadgesRevision == 0L) showSourceBadges = loaded.showSourceBadges
         if (themeModeRevision == 0L) themeMode = loaded.themeMode
+        if (surfaceStyleRevision == 0L) surfaceStyle = loaded.surfaceStyle
         if (appLanguageRevision == 0L) appLanguage = loaded.appLanguage
         if (bluetoothLyricsRevision == 0L) {
             bluetoothLyricsMode = loaded.bluetoothLyricsMode
@@ -545,7 +557,9 @@ class ClientViewModel(
         val nextUi = currentUi.copy(
             translationEnabled = if (translationRevision == 0L) translationEnabled else currentUi.translationEnabled,
             keepScreenOnEnabled = if (keepScreenRevision == 0L) keepScreenOnEnabled else currentUi.keepScreenOnEnabled,
+            showSourceBadges = if (showSourceBadgesRevision == 0L) showSourceBadges else currentUi.showSourceBadges,
             themeMode = if (themeModeRevision == 0L) themeMode else currentUi.themeMode,
+            surfaceStyle = if (surfaceStyleRevision == 0L) surfaceStyle else currentUi.surfaceStyle,
             appLanguage = if (appLanguageRevision == 0L) appLanguage else currentUi.appLanguage,
             bluetoothLyricsMode = if (bluetoothLyricsRevision == 0L) bluetoothLyricsMode else currentUi.bluetoothLyricsMode,
             appUpdate = if (includePrereleaseRevision == 0L) {
@@ -1306,7 +1320,9 @@ class ClientViewModel(
             listeningPreferences = listeningPreferences,
             listeningPreferencesLocal = true,
             keepScreenOnEnabled = keepScreenOnEnabled,
+            showSourceBadges = showSourceBadges,
             themeMode = themeMode,
+            surfaceStyle = surfaceStyle,
             appLanguage = appLanguage,
             bluetoothLyricsMode = bluetoothLyricsMode,
             appUpdate = appUpdateState,
@@ -1440,7 +1456,9 @@ class ClientViewModel(
             listeningPreferences = listeningPreferences,
             listeningPreferencesLocal = false,
             keepScreenOnEnabled = keepScreenOnEnabled,
+            showSourceBadges = showSourceBadges,
             themeMode = themeMode,
+            surfaceStyle = surfaceStyle,
             appLanguage = appLanguage,
             bluetoothLyricsMode = bluetoothLyricsMode,
             appUpdate = appUpdateState,
@@ -1772,6 +1790,24 @@ class ClientViewModel(
         }
     }
 
+    override fun setShowSourceBadges(enabled: Boolean) {
+        val revision = ++showSourceBadgesRevision
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) { preferenceMutex.withLock {
+                    if (revision == showSourceBadgesRevision) translationPreferences?.writeShowSourceBadges(enabled)
+                } }
+                if (revision == showSourceBadgesRevision) {
+                    showSourceBadges = enabled
+                    mutable.value = mutable.value.copy(showSourceBadges = enabled)
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (revision == showSourceBadgesRevision) mutable.value = mutable.value.copy(notice = ClientNotice.STORAGE_FAILED)
+            }
+        }
+    }
+
     override fun setThemeMode(mode: AppThemeMode) {
         val revision = ++themeModeRevision
         viewModelScope.launch {
@@ -1786,6 +1822,24 @@ class ClientViewModel(
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 if (revision == themeModeRevision) mutable.value = mutable.value.copy(notice = ClientNotice.STORAGE_FAILED)
+            }
+        }
+    }
+
+    override fun setSurfaceStyle(style: AppSurfaceStyle) {
+        val revision = ++surfaceStyleRevision
+        viewModelScope.launch {
+            try {
+                withContext(ioDispatcher) { preferenceMutex.withLock {
+                    if (revision == surfaceStyleRevision) translationPreferences?.writeSurfaceStyle(style)
+                } }
+                if (revision == surfaceStyleRevision) {
+                    surfaceStyle = style
+                    mutable.value = mutable.value.copy(surfaceStyle = style)
+                }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                if (revision == surfaceStyleRevision) mutable.value = mutable.value.copy(notice = ClientNotice.STORAGE_FAILED)
             }
         }
     }

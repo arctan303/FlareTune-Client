@@ -6,8 +6,13 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -15,6 +20,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
@@ -55,6 +61,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -67,6 +74,8 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
@@ -101,7 +110,13 @@ import com.arcinks.flaretune.data.SearchEntity
 import com.arcinks.flaretune.data.playlistSongView
 import com.arcinks.flaretune.data.sortPlaylists
 import com.arcinks.flaretune.model.*
+import com.arcinks.flaretune.ui.theme.FlareBackdropBand
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import com.arcinks.flaretune.ui.theme.LocalBackdropFreezeProvider
+import com.arcinks.flaretune.ui.theme.LocalFlareBackdropState
+import com.arcinks.flaretune.ui.theme.flareBackdropSource
+import com.arcinks.flaretune.ui.theme.flareGlassSurface
+import com.arcinks.flaretune.ui.theme.rememberFlareBackdropState
 import kotlinx.coroutines.isActive
 import java.text.DateFormat
 import java.text.Collator
@@ -317,7 +332,7 @@ internal fun ListeningArtistCard(artist: Artist, loader: ImageLoader?, modifier:
 
 @Composable
 private fun ArtistSourceLabel(artist: Artist) {
-    if (artist.isMergedMultiSource) return
+    if (!LocalShowSourceBadges.current || artist.isMergedMultiSource) return
     val label = shortMusicSourceLabel(artist.canonicalSource ?: artist.source)
     if (label.isNotEmpty()) Text(
         label,
@@ -724,11 +739,6 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
     val scrolledPastHero by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 260 }
     }
-    val topBarAlphaState = animateFloatAsState(
-        targetValue = if (scrolledPastHero) 0.94f else 0f,
-        animationSpec = FlareMotion.fastTween(),
-        label = "artist_bar_alpha",
-    )
     val bgColor = MaterialTheme.colorScheme.background
     val heroArtwork = listOfNotNull(
         artist.coverUrl,
@@ -872,10 +882,19 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                     }
                 }
                 else -> {
+                    val topBackdrop = rememberFlareBackdropState()
+                    val freezeBackdrop = LocalBackdropFreezeProvider.current
+                    val pageActive = LocalSecondaryPageActive.current
                     Box(Modifier.fillMaxSize()) {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().flareBackdropSource(
+                                state = topBackdrop,
+                                bandHeight = topInset + 104.dp,
+                                band = FlareBackdropBand.TOP,
+                                enabled = pageActive,
+                                freeze = freezeBackdrop,
+                            ),
                             contentPadding = PaddingValues(bottom = bottomInset),
                         ) {
                         item(key = "artist-hero") {
@@ -1045,31 +1064,19 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                         }
                     }
 
-                    // Overlay floating/sticky bar over hero
+                    // Overlay floating glass controls over hero & scrolled content
+                    CompositionLocalProvider(LocalFlareBackdropState provides topBackdrop) {
                     Row(
                         Modifier.fillMaxWidth()
-                            .drawBehind {
-                                val alpha = topBarAlphaState.value
-                                if (alpha > 0.001f) {
-                                    drawRect(bgColor.copy(alpha = alpha))
-                                }
-                            }
-                            .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp),
+                            .padding(top = topInset + 4.dp, start = 12.dp, end = 12.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        val iconSurface by animateColorAsState(
-                            targetValue = if (scrolledPastHero) Color.Transparent else Color.Black.copy(alpha = 0.36f),
-                            animationSpec = FlareMotion.fastTween(),
-                            label = "artist_back_bg",
-                        )
-                        val iconTint by animateColorAsState(
-                            targetValue = if (scrolledPastHero) MaterialTheme.colorScheme.onSurface else Color.White,
-                            animationSpec = FlareMotion.fastTween(),
-                            label = "artist_back_tint",
-                        )
-                        Surface(
-                            color = iconSurface,
-                            shape = CircleShape,
+                        val iconTint = MaterialTheme.colorScheme.onSurface
+                        Box(
+                            Modifier
+                                .size(FlareTokens.TouchTargetMin)
+                                .flareGlassSurface(shape = CircleShape, elevation = 10.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             IconButton(onClick = actions::closeArtist) {
                                 Icon(ClientIcons.ChevronLeft, stringResource(R.string.ft_back), tint = iconTint)
@@ -1081,13 +1088,20 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                 enter = fadeIn(tween(180)),
                                 exit = fadeOut(tween(150)),
                             ) {
-                                Text(
-                                    artist.name,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 8.dp),
-                                )
+                                Box(
+                                    Modifier
+                                        .padding(horizontal = 8.dp)
+                                        .flareGlassSurface(shape = CircleShape, elevation = 8.dp)
+                                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                                ) {
+                                    Text(
+                                        artist.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                         if (availableSources.size >= 2) {
@@ -1099,15 +1113,18 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                     actions.selectArtistSourceFilter(src)
                                 },
                                 testTag = "artist_source_filter",
-                                onHero = !scrolledPastHero,
-                                idleSurfaceColor = iconSurface,
+                                onHero = false,
+                                glassTrigger = true,
+                                idleSurfaceColor = Color.Transparent,
                                 idleIconTint = iconTint,
-                                modifier = Modifier.padding(end = 6.dp),
+                                modifier = Modifier.padding(end = 8.dp),
                             )
                         }
-                        Surface(
-                            color = iconSurface,
-                            shape = CircleShape,
+                        Box(
+                            Modifier
+                                .size(FlareTokens.TouchTargetMin)
+                                .flareGlassSurface(shape = CircleShape, elevation = 10.dp),
+                            contentAlignment = Alignment.Center,
                         ) {
                             IconButton(
                                 onClick = { artistMenuOpen = true },
@@ -1116,6 +1133,7 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                 Icon(ClientIcons.More, stringResource(R.string.ft_more_options), tint = iconTint)
                             }
                         }
+                    }
                     }
                     }
                 }
@@ -1613,6 +1631,13 @@ internal fun ListeningSearchPage(
     val artistsDetailListState = rememberLazyListState()
     val songsDetailListState = rememberLazyListState()
     val albumsDetailGridState = rememberLazyGridState()
+    var submitNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(submittedQuery, submitNonce) {
+        overviewListState.scrollToItem(0)
+        artistsDetailListState.scrollToItem(0)
+        songsDetailListState.scrollToItem(0)
+        albumsDetailGridState.scrollToItem(0)
+    }
     LaunchedEffect(scrollToTopNonce) {
         if (scrollToTopNonce <= 0) return@LaunchedEffect
         if (submittedQuery.isBlank()) {
@@ -1664,6 +1689,7 @@ internal fun ListeningSearchPage(
         query = target
         submittedQuery = cleaned
         sectionDetail = "overview"
+        submitNonce++
         focusManager.clearFocus()
         keyboard?.hide()
         actions.search(cleaned)
@@ -1709,13 +1735,30 @@ internal fun ListeningSearchPage(
     val visibleSongNotice = songNotice.takeUnless { suppressPartialBanner && it == ClientNotice.SOME_SOURCES_UNAVAILABLE }
     val visibleArtistNotice = artistNotice.takeUnless { suppressPartialBanner && it == ClientNotice.SOME_SOURCES_UNAVAILABLE }
     val visibleAlbumNotice = albumNotice.takeUnless { suppressPartialBanner && it == ClientNotice.SOME_SOURCES_UNAVAILABLE }
-    val songCoverLookup = remember(activeSearching, state.songs, state.discoverySongs, state.playHistory) {
-        if (activeSearching) {
+    val songCoverLookup = remember(activeSearching, state.recentSearches, state.songs, state.discoverySongs, state.playHistory) {
+        if (activeSearching || state.recentSearches.isEmpty()) {
             emptyMap()
         } else {
-            (state.songs + state.discoverySongs + state.playHistory)
-                .filter { !it.coverUrl.isNullOrBlank() }
-                .associate { it.id to it.coverUrl!! }
+            val wantedIds = state.recentSearches.mapNotNullTo(HashSet()) { entry ->
+                entry.id.takeIf { entry.type != "artist" }
+            }
+            if (wantedIds.isEmpty()) {
+                emptyMap()
+            } else {
+                buildMap(wantedIds.size) {
+                    fun scan(list: List<Song>) {
+                        for (item in list) {
+                            val url = item.coverUrl
+                            if (item.id in wantedIds && !url.isNullOrBlank()) {
+                                put(item.id, url)
+                            }
+                        }
+                    }
+                    scan(state.songs)
+                    scan(state.discoverySongs)
+                    scan(state.playHistory)
+                }
+            }
         }
     }
     val artistCoversById = rememberArtistCoversById(state)
@@ -1723,6 +1766,8 @@ internal fun ListeningSearchPage(
     FrostedHeaderScaffold(
         topInset = topInset,
         modifier = Modifier.fillMaxSize().testTag("search_page"),
+        glassHeader = true,
+        backdropActive = state.destination == MainDestination.SEARCH,
         headerContent = {
             val topBarMode = when {
                 multiSelect.active -> "multiselect"
@@ -1737,14 +1782,20 @@ internal fun ListeningSearchPage(
             ) { mode ->
                 when {
                     mode == "multiselect" -> {
-                        MultiSelectTopBar(
-                            selectedCount = multiSelect.selectedIds.size,
-                            allSelected = multiSelect.allSelected(state.songs.map { it.id }),
-                            tagPrefix = "search",
-                            onSelectAllToggle = { multiSelect.toggleSelectAll(state.songs.map { it.id }) },
-                            onExit = multiSelect::exit,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .flareGlassSurface(shape = RoundedCornerShape(24.dp), elevation = 10.dp),
+                        ) {
+                            MultiSelectTopBar(
+                                selectedCount = multiSelect.selectedIds.size,
+                                allSelected = multiSelect.allSelected(state.songs.map { it.id }),
+                                tagPrefix = "search",
+                                onSelectAllToggle = { multiSelect.toggleSelectAll(state.songs.map { it.id }) },
+                                onExit = multiSelect::exit,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                     mode.startsWith("subview:") -> {
                         val subview = mode.removePrefix("subview:")
@@ -1754,7 +1805,10 @@ internal fun ListeningSearchPage(
                             else -> R.string.ft_albums
                         }
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                            Modifier.fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .flareGlassSurface(shape = RoundedCornerShape(24.dp), elevation = 10.dp)
+                                .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             ActionIcon(
@@ -1798,11 +1852,10 @@ internal fun ListeningSearchPage(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceVariant,
+                            Box(
                                 modifier = Modifier.weight(1f)
                                     .height(48.dp)
+                                    .flareGlassSurface(shape = CircleShape, elevation = 10.dp)
                                     .clickable(
                                         interactionSource = remember { MutableInteractionSource() },
                                         indication = null,
@@ -1913,7 +1966,7 @@ internal fun ListeningSearchPage(
         },
     ) { topClearance ->
         val anyLoading = if (activeSearching) {
-            state.loading || state.artistsLoading || state.albumSearchLoading
+            waitingForQuery || state.loading || state.artistsLoading || state.albumSearchLoading
         } else {
             state.loading && songNotice == null
         }
@@ -1921,7 +1974,6 @@ internal fun ListeningSearchPage(
         val searchForwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
         val searchOffsetPx = with(searchDensity) { 52.dp.roundToPx() } * searchForwardSign
         Box(Modifier.fillMaxSize()) {
-            if (waitingForQuery) return@Box
             AnimatedContent(
                 targetState = activeSearching,
                 transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
@@ -2032,6 +2084,7 @@ internal fun ListeningSearchPage(
                 }
             } else {
                 // POST-SEARCH: Web-aligned horizontal multi-section overview + View All subviews.
+                CompositionLocalProvider(LocalShowSourceBadges provides true) {
                 AnimatedContent(
                     targetState = sectionDetail,
                     transitionSpec = {
@@ -2175,11 +2228,22 @@ internal fun ListeningSearchPage(
                         }
                     }
                     else -> {
-                        val nothingFound = !anyLoading &&
-                            state.artists.isEmpty() &&
-                            state.songs.isEmpty() &&
-                            state.searchAlbums.isEmpty() &&
-                            state.searchPlaylists.isEmpty() &&
+                        val pending = waitingForQuery
+                        val overviewArtists = if (pending) emptyList() else state.artists
+                        val overviewSongs = if (pending) emptyList() else state.songs
+                        val overviewAlbums = if (pending) emptyList() else state.searchAlbums
+                        val overviewPlaylists = if (pending) emptyList() else state.searchPlaylists
+                        val overviewArtistsLoading = activeSearching && (pending || state.artistsLoading)
+                        val overviewSongsLoading = activeSearching && (pending || state.loading)
+                        val overviewAlbumsLoading = activeSearching && (pending || state.albumSearchLoading)
+                        val artistsSkeleton = overviewArtistsLoading && overviewArtists.isEmpty() && artistNotice == null
+                        val songsSkeleton = overviewSongsLoading && overviewSongs.isEmpty() && songNotice == null
+                        val albumsSkeleton = overviewAlbumsLoading && overviewAlbums.isEmpty() && albumNotice == null
+                        val nothingFound = !overviewArtistsLoading && !overviewSongsLoading && !overviewAlbumsLoading &&
+                            overviewArtists.isEmpty() &&
+                            overviewSongs.isEmpty() &&
+                            overviewAlbums.isEmpty() &&
+                            overviewPlaylists.isEmpty() &&
                             songNotice == null && artistNotice == null && albumNotice == null
 
                         LazyColumn(
@@ -2197,12 +2261,12 @@ internal fun ListeningSearchPage(
                                     )
                                 }
                             }
-                            if (state.artists.isNotEmpty() || artistNotice != null) {
+                            if (overviewArtists.isNotEmpty() || artistNotice != null) {
                                 item(key = "search-artists-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_listening_artists),
-                                        canViewAll = state.artists.size > 4 || state.artistsHasMore,
-                                        onAction = if (state.artists.isNotEmpty()) {{ sectionDetail = "artists" }} else null,
+                                        canViewAll = overviewArtists.size > 4 || state.artistsHasMore,
+                                        onAction = if (overviewArtists.isNotEmpty()) {{ sectionDetail = "artists" }} else null,
                                         actionTag = "search_all_artists",
                                     )
                                     ListeningRetry(visibleArtistNotice, actions::retrySearchArtists, tag = "search_artists_retry")
@@ -2211,13 +2275,17 @@ internal fun ListeningSearchPage(
                                         contentPadding = PaddingValues(horizontal = 12.dp),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        items(state.artists.take(12), key = { it.id ?: ("local:" + it.name) }) { artist ->
+                                        items(overviewArtists.take(12), key = { it.id ?: ("local:" + it.name) }) { artist ->
                                             ListeningArtistCard(artist, loader, Modifier.width(128.dp)) { actions.openArtist(artist) }
                                         }
                                     }
                                 }
+                            } else if (artistsSkeleton) {
+                                item(key = "search-artists-skeleton") {
+                                    SearchArtistsSkeletonSection()
+                                }
                             }
-                            if (state.searchPlaylists.isNotEmpty()) {
+                            if (overviewPlaylists.isNotEmpty()) {
                                 item(key = "search-playlists-section") {
                                     ListeningSectionHeader(title = stringResource(R.string.ft_custom_playlists))
                                     LazyRow(
@@ -2225,7 +2293,7 @@ internal fun ListeningSearchPage(
                                         contentPadding = PaddingValues(horizontal = 16.dp),
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
-                                        items(state.searchPlaylists, key = { it.id }) { playlist ->
+                                        items(overviewPlaylists, key = { it.id }) { playlist ->
                                             val item = LibraryRowModel(
                                                 key = playlist.id,
                                                 name = playlist.displayName(),
@@ -2243,15 +2311,15 @@ internal fun ListeningSearchPage(
                                     }
                                 }
                             }
-                            if (state.songs.isNotEmpty() || songNotice != null) {
+                            if (overviewSongs.isNotEmpty() || songNotice != null) {
                                 item(key = "search-songs-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_songs),
-                                        canViewAll = state.songs.size > 16 || state.hasMore,
-                                        onAction = if (state.songs.isNotEmpty()) {{ sectionDetail = "songs" }} else null,
+                                        canViewAll = overviewSongs.size > 16 || state.hasMore,
+                                        onAction = if (overviewSongs.isNotEmpty()) {{ sectionDetail = "songs" }} else null,
                                         actionTag = "search_all_songs",
                                         trailing = {
-                                            if (state.songs.isNotEmpty()) Row(
+                                            if (overviewSongs.isNotEmpty()) Row(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
@@ -2266,7 +2334,7 @@ internal fun ListeningSearchPage(
                                                 ActionIcon(
                                                     icon = ClientIcons.Play,
                                                     description = stringResource(R.string.ft_play_all),
-                                                    onClick = { actions.playSongs(state.songs, 0) },
+                                                    onClick = { actions.playSongs(overviewSongs, 0) },
                                                     modifier = Modifier.testTag("search_play_all"),
                                                 )
                                             }
@@ -2274,7 +2342,7 @@ internal fun ListeningSearchPage(
                                     )
                                     ListeningRetry(visibleSongNotice, actions::retrySearchSongs, tag = "search_songs_retry")
                                     UnifiedSongSectionList(
-                                        songs = state.songs,
+                                        songs = overviewSongs,
                                         currentSongId = state.playback.current?.id,
                                         playing = state.playback.playing,
                                         buffering = state.playback.buffering,
@@ -2286,16 +2354,20 @@ internal fun ListeningSearchPage(
                                         onLongSelect = { multiSelect.enter(it.id) },
                                     ) { song, _ ->
                                         if (multiSelect.active) multiSelect.toggle(song.id)
-                                        else actions.playFromDiscovery(song, state.songs, fromSearch = true)
+                                        else actions.playFromDiscovery(song, overviewSongs, fromSearch = true)
                                     }
                                 }
+                            } else if (songsSkeleton) {
+                                item(key = "search-songs-skeleton") {
+                                    SearchSongsSkeletonSection()
+                                }
                             }
-                            if (state.searchAlbums.isNotEmpty() || albumNotice != null) {
+                            if (overviewAlbums.isNotEmpty() || albumNotice != null) {
                                 item(key = "search-albums-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_albums),
-                                        canViewAll = state.searchAlbums.size > 4 || state.albumSearchHasMore,
-                                        onAction = if (state.searchAlbums.isNotEmpty()) {{ sectionDetail = "albums" }} else null,
+                                        canViewAll = overviewAlbums.size > 4 || state.albumSearchHasMore,
+                                        onAction = if (overviewAlbums.isNotEmpty()) {{ sectionDetail = "albums" }} else null,
                                         actionTag = "search_all_albums",
                                     )
                                     ListeningRetry(visibleAlbumNotice, actions::retrySearchAlbums, tag = "search_albums_retry")
@@ -2304,20 +2376,125 @@ internal fun ListeningSearchPage(
                                         contentPadding = PaddingValues(horizontal = 16.dp),
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
-                                        items(state.searchAlbums.take(12), key = { it.id }) { album ->
+                                        items(overviewAlbums.take(12), key = { it.id }) { album ->
                                             ListeningAlbumCard(album, loader, Modifier.width(152.dp)) { actions.openAlbum(album) }
                                         }
                                     }
+                                }
+                            } else if (albumsSkeleton) {
+                                item(key = "search-albums-skeleton") {
+                                    SearchAlbumsSkeletonSection()
                                 }
                             }
                         }
                     }
                 }
                 }
+                }
             }
             }
             if (anyLoading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = topClearance))
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberSearchSkeletonPulse(): Float {
+    val transition = rememberInfiniteTransition(label = "search_skeleton")
+    val pulse by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "search_skeleton_pulse",
+    )
+    return pulse
+}
+
+@Composable
+private fun SearchSkeletonBlock(
+    modifier: Modifier,
+    corner: Dp,
+    pulse: Float,
+) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(corner))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f * pulse)),
+    )
+}
+
+@Composable
+private fun SearchArtistsSkeletonSection() {
+    val pulse = rememberSearchSkeletonPulse()
+    Column(Modifier.fillMaxWidth().testTag("search_skeleton_artists")) {
+        ListeningSectionHeader(title = stringResource(R.string.ft_listening_artists))
+        LazyRow(
+            Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            userScrollEnabled = false,
+        ) {
+            items(8) {
+                Column(
+                    Modifier.width(128.dp).padding(horizontal = 6.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    SearchSkeletonBlock(Modifier.size(112.dp), corner = 56.dp, pulse = pulse)
+                    Spacer(Modifier.height(10.dp))
+                    SearchSkeletonBlock(Modifier.width(78.dp).height(13.dp), corner = 6.dp, pulse = pulse)
+                    Spacer(Modifier.height(6.dp))
+                    SearchSkeletonBlock(Modifier.width(42.dp).height(11.dp), corner = 6.dp, pulse = pulse)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSongsSkeletonSection() {
+    val pulse = rememberSearchSkeletonPulse()
+    Column(Modifier.fillMaxWidth().testTag("search_skeleton_songs")) {
+        ListeningSectionHeader(title = stringResource(R.string.ft_songs))
+        repeat(4) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SearchSkeletonBlock(Modifier.size(48.dp), corner = 10.dp, pulse = pulse)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SearchSkeletonBlock(Modifier.fillMaxWidth(0.5f).height(14.dp), corner = 6.dp, pulse = pulse)
+                    SearchSkeletonBlock(Modifier.fillMaxWidth(0.32f).height(11.dp), corner = 6.dp, pulse = pulse)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchAlbumsSkeletonSection() {
+    val pulse = rememberSearchSkeletonPulse()
+    Column(Modifier.fillMaxWidth().testTag("search_skeleton_albums")) {
+        ListeningSectionHeader(title = stringResource(R.string.ft_albums))
+        LazyRow(
+            Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            userScrollEnabled = false,
+        ) {
+            items(8) {
+                Column(Modifier.width(152.dp)) {
+                    SearchSkeletonBlock(Modifier.fillMaxWidth().aspectRatio(1f), corner = 12.dp, pulse = pulse)
+                    Spacer(Modifier.height(10.dp))
+                    SearchSkeletonBlock(Modifier.fillMaxWidth(0.82f).height(13.dp), corner = 6.dp, pulse = pulse)
+                    Spacer(Modifier.height(6.dp))
+                    SearchSkeletonBlock(Modifier.fillMaxWidth(0.48f).height(11.dp), corner = 6.dp, pulse = pulse)
+                }
             }
         }
     }
@@ -3329,10 +3506,15 @@ private fun ListeningShelfOrderSheet(
     val listState = rememberLazyListState()
     val rowsByKey = remember(rows) { rows.associateBy { it.key } }
     val canEdit = !state.libraryMutationBusy && !stale
+    var quickSortSubpage by remember { mutableStateOf(false) }
+    var lastQuickSort by remember { mutableStateOf<ShelfQuickSortOption?>(null) }
     val reorder = rememberListReorderState(
         listState = listState,
         keys = { draft },
-        onMove = { from, to -> draft = draft.toMutableList().apply { add(to, removeAt(from)) } },
+        onMove = { from, to ->
+            lastQuickSort = null
+            draft = draft.toMutableList().apply { add(to, removeAt(from)) }
+        },
         onStart = { draggedId = it },
         onFinish = { _, before, commit ->
             if (!commit) draft = before
@@ -3350,199 +3532,328 @@ private fun ListeningShelfOrderSheet(
         onDismissRequest = { if (!state.libraryMutationBusy) close() },
         sheetGesturesEnabled = !state.libraryMutationBusy && draggedId == null,
         dismissHandle = dismissHandle,
+        onNavigateBack = if (quickSortSubpage) ({ quickSortSubpage = false }) else null,
     ) {
         val sheetDismiss = LocalFlareSheetDismiss.current
         val absorbBottom = rememberAbsorbBottomOverscroll()
         val maxSheetHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.84f).coerceIn(360.dp, 680.dp)
-        Column(Modifier.fillMaxWidth().heightIn(max = maxSheetHeight).navigationBarsPadding().nestedScroll(absorbBottom)) {
-            FlareSheetHeader(
-                title = stringResource(R.string.ft_listening_shelf_order),
-                subtitle = if (mixed) null else pluralStringResource(R.plurals.ft_listening_playlists_count, draft.size, draft.size),
-                onClose = close,
-                closeEnabled = !state.libraryMutationBusy,
-            )
-            Column(Modifier.padding(horizontal = 20.dp)) {
-                if (stale) Text(stringResource(R.string.ft_listening_order_conflict), color = MaterialTheme.colorScheme.error)
-                state.libraryMutationNotice?.let { Notice(it) }
+        val collator = remember { Collator.getInstance().apply { strength = Collator.SECONDARY } }
+        val quickSortOptions = remember(mixed) {
+            buildList {
+                add(Triple(ShelfQuickSortOption.NAME_ASC, R.string.ft_shelf_sort_name_asc, "shelf_quick_name"))
+                add(Triple(ShelfQuickSortOption.NAME_DESC, R.string.ft_shelf_sort_name_desc, "shelf_quick_name_desc"))
+                add(Triple(ShelfQuickSortOption.ADDED_DESC, R.string.ft_personal_library_recently_added, "shelf_quick_recent"))
+                add(Triple(ShelfQuickSortOption.ADDED_ASC, R.string.ft_shelf_sort_oldest_added, "shelf_quick_oldest"))
+                if (mixed) {
+                    add(Triple(ShelfQuickSortOption.BY_TYPE, R.string.ft_shelf_sort_by_type, "shelf_quick_type"))
+                } else {
+                    add(Triple(ShelfQuickSortOption.TRACK_COUNT, R.string.ft_quick_sort_by_count, "shelf_quick_count"))
+                }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.Start,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val quickEnabled = canEdit && draggedId == null && draft.size > 1
-                var sortMenuOpen by remember { mutableStateOf(false) }
-                val collator = remember { Collator.getInstance().apply { strength = Collator.SECONDARY } }
-                fun typeSortOrder(row: LibraryOrderRow?): Int = when {
-                    row == null -> 4
-                    row.isFavorite -> 0
-                    row.kind == LibraryItemKind.PLAYLIST -> 1
-                    row.kind == LibraryItemKind.ARTIST -> 2
-                    row.kind == LibraryItemKind.ALBUM -> 3
-                    else -> 4
+        }
+        fun typeSortOrder(row: LibraryOrderRow?): Int = when {
+            row == null -> 4
+            row.isFavorite -> 0
+            row.kind == LibraryItemKind.PLAYLIST -> 1
+            row.kind == LibraryItemKind.ARTIST -> 2
+            row.kind == LibraryItemKind.ALBUM -> 3
+            else -> 4
+        }
+        fun applyQuickSort(option: ShelfQuickSortOption) {
+            draft = when (option) {
+                ShelfQuickSortOption.NAME_ASC -> draft.sortedWith { left, right ->
+                    collator.compare(rowsByKey[left]?.name.orEmpty(), rowsByKey[right]?.name.orEmpty())
                 }
-                fun applyQuickSort(option: ShelfQuickSortOption) {
-                    draft = when (option) {
-                        ShelfQuickSortOption.NAME_ASC -> draft.sortedWith { left, right ->
-                            collator.compare(rowsByKey[left]?.name.orEmpty(), rowsByKey[right]?.name.orEmpty())
-                        }
-                        ShelfQuickSortOption.NAME_DESC -> draft.sortedWith { left, right ->
-                            collator.compare(rowsByKey[right]?.name.orEmpty(), rowsByKey[left]?.name.orEmpty())
-                        }
-                        ShelfQuickSortOption.ADDED_DESC -> if (mixed) {
-                            draft.sortedByDescending { rowsByKey[it]?.addedAt ?: 0L }
-                        } else {
-                            val currentItems = draft.mapNotNull { rowsByKey[it]?.playlist }
-                            sortPlaylists(currentItems, PlaylistSortMode.RECENTLY_UPDATED, state.personalLibrary).map { it.id }
-                        }
-                        ShelfQuickSortOption.ADDED_ASC -> if (mixed) {
-                            draft.sortedBy { rowsByKey[it]?.addedAt ?: Long.MAX_VALUE }
-                        } else {
-                            val currentItems = draft.mapNotNull { rowsByKey[it]?.playlist }
-                            sortPlaylists(currentItems, PlaylistSortMode.RECENTLY_UPDATED, state.personalLibrary).asReversed().map { it.id }
-                        }
-                        ShelfQuickSortOption.BY_TYPE -> draft.sortedWith { left, right ->
-                            val typeCmp = typeSortOrder(rowsByKey[left]).compareTo(typeSortOrder(rowsByKey[right]))
-                            if (typeCmp != 0) typeCmp
-                            else collator.compare(rowsByKey[left]?.name.orEmpty(), rowsByKey[right]?.name.orEmpty())
-                        }
-                        ShelfQuickSortOption.TRACK_COUNT -> {
-                            val currentItems = draft.mapNotNull { rowsByKey[it]?.playlist }
-                            sortPlaylists(currentItems, PlaylistSortMode.TRACK_COUNT, state.personalLibrary).map { it.id }
-                        }
-                    }
+                ShelfQuickSortOption.NAME_DESC -> draft.sortedWith { left, right ->
+                    collator.compare(rowsByKey[right]?.name.orEmpty(), rowsByKey[left]?.name.orEmpty())
                 }
-                Box {
-                    OutlinedButton(
-                        onClick = { sortMenuOpen = true },
-                        enabled = quickEnabled,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("shelf_quick_sort_button"),
+                ShelfQuickSortOption.ADDED_DESC -> if (mixed) {
+                    draft.sortedByDescending { rowsByKey[it]?.addedAt ?: 0L }
+                } else {
+                    val currentItems = draft.mapNotNull { rowsByKey[it]?.playlist }
+                    sortPlaylists(currentItems, PlaylistSortMode.RECENTLY_UPDATED, state.personalLibrary).map { it.id }
+                }
+                ShelfQuickSortOption.ADDED_ASC -> if (mixed) {
+                    draft.sortedBy { rowsByKey[it]?.addedAt ?: Long.MAX_VALUE }
+                } else {
+                    val currentItems = draft.mapNotNull { rowsByKey[it]?.playlist }
+                    sortPlaylists(currentItems, PlaylistSortMode.RECENTLY_UPDATED, state.personalLibrary).asReversed().map { it.id }
+                }
+                ShelfQuickSortOption.BY_TYPE -> draft.sortedWith { left, right ->
+                    val typeCmp = typeSortOrder(rowsByKey[left]).compareTo(typeSortOrder(rowsByKey[right]))
+                    if (typeCmp != 0) typeCmp
+                    else collator.compare(rowsByKey[left]?.name.orEmpty(), rowsByKey[right]?.name.orEmpty())
+                }
+                ShelfQuickSortOption.TRACK_COUNT -> {
+                    val currentItems = draft.mapNotNull { rowsByKey[it]?.playlist }
+                    sortPlaylists(currentItems, PlaylistSortMode.TRACK_COUNT, state.personalLibrary).map { it.id }
+                }
+            }
+        }
+        val quickEnabled = canEdit && draggedId == null && draft.size > 1
+        val lastQuickSortLabel = lastQuickSort?.let { selectedOpt ->
+            quickSortOptions.firstOrNull { it.first == selectedOpt }?.let { stringResource(it.second) }
+        }
+        AnimatedContent(
+            targetState = quickSortSubpage,
+            transitionSpec = {
+                if (targetState) {
+                    (slideInHorizontally(tween(200)) { it / 5 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(160)) { -it / 6 } + fadeOut(tween(140)))
+                } else {
+                    (slideInHorizontally(tween(200)) { -it / 5 } + fadeIn(tween(180))) togetherWith
+                        (slideOutHorizontally(tween(160)) { it / 6 } + fadeOut(tween(140)))
+                }
+            },
+            label = "shelf_order_subpage",
+        ) { inQuickSort ->
+            if (inQuickSort) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxSheetHeight)
+                        .navigationBarsPadding()
+                        .nestedScroll(absorbBottom)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 12.dp),
+                ) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(ClientIcons.Sort, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.ft_shelf_quick_sort), maxLines = 1)
-                        Spacer(Modifier.width(4.dp))
-                        Icon(ClientIcons.ChevronDown, contentDescription = null, modifier = Modifier.size(16.dp))
+                        ActionIcon(
+                            icon = ClientIcons.ChevronLeft,
+                            description = stringResource(R.string.ft_back),
+                            onClick = { quickSortSubpage = false },
+                            enabled = !state.libraryMutationBusy,
+                            modifier = Modifier.testTag("shelf_quick_sort_back"),
+                        )
+                        Text(
+                            text = stringResource(R.string.ft_shelf_quick_sort),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        ActionIcon(
+                            icon = ClientIcons.Close,
+                            description = stringResource(R.string.ft_close),
+                            onClick = { sheetDismiss?.invoke(close) ?: close() },
+                            enabled = !state.libraryMutationBusy,
+                        )
                     }
-                    DropdownMenu(
-                        expanded = sortMenuOpen,
-                        onDismissRequest = { sortMenuOpen = false },
-                    ) {
-                        val options = buildList {
-                            add(Triple(ShelfQuickSortOption.NAME_ASC, R.string.ft_shelf_sort_name_asc, "shelf_quick_name"))
-                            add(Triple(ShelfQuickSortOption.NAME_DESC, R.string.ft_shelf_sort_name_desc, "shelf_quick_name_desc"))
-                            add(Triple(ShelfQuickSortOption.ADDED_DESC, R.string.ft_personal_library_recently_added, "shelf_quick_recent"))
-                            add(Triple(ShelfQuickSortOption.ADDED_ASC, R.string.ft_shelf_sort_oldest_added, "shelf_quick_oldest"))
-                            if (mixed) {
-                                add(Triple(ShelfQuickSortOption.BY_TYPE, R.string.ft_shelf_sort_by_type, "shelf_quick_type"))
-                            } else {
-                                add(Triple(ShelfQuickSortOption.TRACK_COUNT, R.string.ft_quick_sort_by_count, "shelf_quick_count"))
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        color = FlareTokens.dividerColor(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    quickSortOptions.forEach { (option, labelRes, tag) ->
+                        val isSelected = lastQuickSort == option
+                        val rowInteraction = remember { MutableInteractionSource() }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = FlareTokens.TouchTargetMin)
+                                .flarePressScale(enabled = quickEnabled, pressedScale = 0.98f, interactionSource = rowInteraction)
+                                .clickable(
+                                    interactionSource = rowInteraction,
+                                    indication = LocalIndication.current,
+                                    enabled = quickEnabled,
+                                    role = Role.Button,
+                                    onClick = {
+                                        applyQuickSort(option)
+                                        lastQuickSort = option
+                                        quickSortSubpage = false
+                                    },
+                                )
+                                .padding(horizontal = 20.dp, vertical = 12.dp)
+                                .testTag(tag),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Text(
+                                text = stringResource(labelRes),
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isSelected) {
+                                Icon(
+                                    ClientIcons.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
                             }
                         }
-                        options.forEach { (option, labelRes, tag) ->
-                            DropdownMenuItem(
-                                text = { Text(stringResource(labelRes), maxLines = 1) },
-                                onClick = {
-                                    sortMenuOpen = false
-                                    applyQuickSort(option)
-                                },
-                                modifier = Modifier.testTag(tag),
+                    }
+                }
+            } else {
+                Column(Modifier.fillMaxWidth().heightIn(max = maxSheetHeight).navigationBarsPadding().nestedScroll(absorbBottom)) {
+                    FlareSheetHeader(
+                        title = stringResource(R.string.ft_listening_shelf_order),
+                        subtitle = if (mixed) null else pluralStringResource(R.plurals.ft_listening_playlists_count, draft.size, draft.size),
+                        onClose = close,
+                        closeEnabled = !state.libraryMutationBusy,
+                    )
+                    Column(Modifier.padding(horizontal = 20.dp)) {
+                        if (stale) Text(stringResource(R.string.ft_listening_order_conflict), color = MaterialTheme.colorScheme.error)
+                        state.libraryMutationNotice?.let { Notice(it) }
+                    }
+                    val quickRowInteraction = remember { MutableInteractionSource() }
+                    val quickTintAlpha = if (quickEnabled) 1f else 0.38f
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = FlareTokens.TouchTargetMin)
+                            .flarePressScale(enabled = quickEnabled, pressedScale = 0.98f, interactionSource = quickRowInteraction)
+                            .clickable(
+                                interactionSource = quickRowInteraction,
+                                indication = LocalIndication.current,
+                                enabled = quickEnabled,
+                                role = Role.Button,
+                                onClick = { quickSortSubpage = true },
+                            )
+                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                            .testTag("shelf_quick_sort_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Icon(
+                            ClientIcons.Sort,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = quickTintAlpha),
+                        )
+                        Text(
+                            text = stringResource(R.string.ft_shelf_quick_sort),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = quickTintAlpha),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (lastQuickSortLabel != null) {
+                            Text(
+                                text = lastQuickSortLabel,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = quickTintAlpha),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Icon(
+                            ClientIcons.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = quickTintAlpha),
+                        )
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                        color = FlareTokens.dividerColor(),
+                    )
+                    val haptic = LocalHapticFeedback.current
+                    LazyColumn(
+                        state = listState,
+                        userScrollEnabled = draggedId == null,
+                        modifier = Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 20.dp)
+                            .reorderListInput(reorder, canEdit)
+                            .testTag("shelf_order_list"),
+                    ) {
+                        itemsIndexed(draft, key = { _, id -> id }) { index, id ->
+                            val name = rowsByKey[id]?.name.orEmpty()
+                            val dragging = draggedId == id
+                            Box(Modifier.fillMaxWidth()
+                                .animateItem(fadeInSpec = null, fadeOutSpec = null,
+                                    placementSpec = if (dragging) null else spring(stiffness = Spring.StiffnessMediumLow))
+                                .reorderItem(reorder, id)) {
+                                Column(
+                                    Modifier.fillMaxWidth()
+                                        .then(if (dragging) Modifier.background(MaterialTheme.colorScheme.surfaceContainer) else Modifier),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        IconButton(
+                                            enabled = index > 0 && canEdit && draggedId == null,
+                                            modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("shelf_up_" + id),
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                lastQuickSort = null
+                                                draft = draft.toMutableList().apply { add(index - 1, removeAt(index)) }
+                                            },
+                                        ) {
+                                            Icon(
+                                                ClientIcons.ChevronDown,
+                                                contentDescription = stringResource(R.string.ft_listening_up),
+                                                modifier = Modifier.rotate(180f),
+                                            )
+                                        }
+                                        IconButton(
+                                            enabled = index < draft.lastIndex && canEdit && draggedId == null,
+                                            modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("shelf_down_" + id),
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                lastQuickSort = null
+                                                draft = draft.toMutableList().apply { add(index + 1, removeAt(index)) }
+                                            },
+                                        ) {
+                                            Icon(
+                                                ClientIcons.ChevronDown,
+                                                contentDescription = stringResource(R.string.ft_listening_down),
+                                            )
+                                        }
+                                        val dragLabel = stringResource(if (mixed) R.string.ft_personal_library_drag_item else R.string.ft_listening_drag_playlist, name)
+                                        Box(
+                                            Modifier.size(FlareTokens.TouchTargetMin).testTag("shelf_drag_" + id)
+                                                .semantics { contentDescription = dragLabel; if (!canEdit) disabled() }
+                                                .reorderHandle(reorder, id, canEdit),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(ClientIcons.DragHandle, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                    HorizontalDivider(color = FlareTokens.dividerColor())
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(
+                            onClick = { sheetDismiss?.invoke(close) ?: close() },
+                            enabled = !state.libraryMutationBusy,
+                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
+                        ) {
+                            Text(stringResource(R.string.ft_library_cancel))
+                        }
+                        Button(
+                            enabled = canEdit && draggedId == null && draft != original,
+                            modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("shelf_order_save"),
+                            onClick = {
+                                submitted = state.libraryMutationVersion
+                                onSave(draft, baseRevision)
+                            },
+                        ) {
+                            InlineBusyButtonContent(
+                                busy = state.libraryMutationBusy,
+                                label = stringResource(R.string.ft_listening_save),
                             )
                         }
                     }
-                }
-            }
-            val haptic = LocalHapticFeedback.current
-            LazyColumn(
-                state = listState,
-                userScrollEnabled = draggedId == null,
-                modifier = Modifier.weight(1f, fill = false).fillMaxWidth().padding(horizontal = 20.dp)
-                    .reorderListInput(reorder, canEdit)
-                    .testTag("shelf_order_list"),
-            ) {
-                itemsIndexed(draft, key = { _, id -> id }) { index, id ->
-                    val name = rowsByKey[id]?.name.orEmpty()
-                    val dragging = draggedId == id
-                    Box(Modifier.fillMaxWidth()
-                        .animateItem(fadeInSpec = null, fadeOutSpec = null,
-                            placementSpec = if (dragging) null else spring(stiffness = Spring.StiffnessMediumLow))
-                        .reorderItem(reorder, id)) {
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .then(if (dragging) Modifier.background(MaterialTheme.colorScheme.surfaceContainer) else Modifier),
-                        ) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                IconButton(
-                                    enabled = index > 0 && canEdit && draggedId == null,
-                                    modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("shelf_up_" + id),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        draft = draft.toMutableList().apply { add(index - 1, removeAt(index)) }
-                                    },
-                                ) {
-                                    Icon(
-                                        ClientIcons.ChevronDown,
-                                        contentDescription = stringResource(R.string.ft_listening_up),
-                                        modifier = Modifier.rotate(180f),
-                                    )
-                                }
-                                IconButton(
-                                    enabled = index < draft.lastIndex && canEdit && draggedId == null,
-                                    modifier = Modifier.size(FlareTokens.TouchTargetMin).testTag("shelf_down_" + id),
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        draft = draft.toMutableList().apply { add(index + 1, removeAt(index)) }
-                                    },
-                                ) {
-                                    Icon(
-                                        ClientIcons.ChevronDown,
-                                        contentDescription = stringResource(R.string.ft_listening_down),
-                                    )
-                                }
-                                val dragLabel = stringResource(if (mixed) R.string.ft_personal_library_drag_item else R.string.ft_listening_drag_playlist, name)
-                                Box(
-                                    Modifier.size(FlareTokens.TouchTargetMin).testTag("shelf_drag_" + id)
-                                        .semantics { contentDescription = dragLabel; if (!canEdit) disabled() }
-                                        .reorderHandle(reorder, id, canEdit),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(ClientIcons.DragHandle, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            HorizontalDivider(color = FlareTokens.dividerColor())
-                        }
-                    }
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    onClick = { sheetDismiss?.invoke(close) ?: close() },
-                    enabled = !state.libraryMutationBusy,
-                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
-                ) {
-                    Text(stringResource(R.string.ft_library_cancel))
-                }
-                Button(
-                    enabled = canEdit && draggedId == null && draft != original,
-                    modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin).testTag("shelf_order_save"),
-                    onClick = {
-                        submitted = state.libraryMutationVersion
-                        onSave(draft, baseRevision)
-                    },
-                ) {
-                    InlineBusyButtonContent(
-                        busy = state.libraryMutationBusy,
-                        label = stringResource(R.string.ft_listening_save),
-                    )
                 }
             }
         }

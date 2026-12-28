@@ -100,11 +100,14 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -131,6 +134,7 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.data.AppLanguage
+import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.data.AppUpdateError
 import com.arcinks.flaretune.data.BluetoothLyricsMode
@@ -2137,6 +2141,11 @@ private fun SettingsDetailPane(
                     selected = state.themeMode,
                     onSelect = actions::setThemeMode,
                 )
+                SettingsDivider()
+                SettingsSurfaceStyleSelectorRow(
+                    selected = state.surfaceStyle,
+                    onSelect = actions::setSurfaceStyle,
+                )
                 if (!unauthenticated) {
                     SettingsDivider()
                     ListeningPreferenceRows(state, actions)
@@ -2147,6 +2156,17 @@ private fun SettingsDetailPane(
                         showOnlineQuality = state.musicSources.any { it.isExternal },
                     )
                     state.audioSettingsNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                    if (state.musicSources.count { it.status != "disabled" } >= 2) {
+                        SettingsDivider()
+                        SettingsSwitchRow(
+                            icon = ClientIcons.Filter,
+                            title = stringResource(R.string.ft_settings_show_source_badges),
+                            subtitle = null,
+                            checked = state.showSourceBadges,
+                            onCheckedChange = actions::setShowSourceBadges,
+                            tag = "settings_show_source_badges_switch",
+                        )
+                    }
                     SettingsDivider()
                     SettingsSwitchRow(
                         icon = ClientIcons.Translate,
@@ -2412,9 +2432,15 @@ internal fun <T> SettingsDropdownRow(
                 }
             }
             val triggerContent: @Composable () -> Unit = {
+                var anchorBounds by remember { mutableStateOf(Rect.Zero) }
                 Box(
                     Modifier
                         .heightIn(min = 48.dp)
+                        .onGloballyPositioned { coords ->
+                            if (coords.isAttached) {
+                                anchorBounds = coords.boundsInWindow()
+                            }
+                        }
                         .clip(RoundedCornerShape(10.dp))
                         .clickable(enabled = enabled, role = Role.DropdownList) { expanded = true }
                         .testTag(triggerTag),
@@ -2462,15 +2488,14 @@ internal fun <T> SettingsDropdownRow(
                             )
                         }
                     }
-                    DropdownMenu(
+                    FlareGlassDropdownMenu(
                         expanded = expanded,
                         onDismissRequest = { expanded = false },
-                        shape = RoundedCornerShape(14.dp),
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        anchorBoundsInWindow = anchorBounds,
                     ) {
                         options.forEach { option ->
                             val isSelected = option.value == selected
-                            DropdownMenuItem(
+                            FlareGlassMenuItem(
                                 text = {
                                     Text(
                                         option.label,
@@ -2509,19 +2534,13 @@ internal fun <T> SettingsDropdownRow(
                                 } else {
                                     null
                                 },
+                                selected = isSelected,
                                 onClick = {
                                     expanded = false
                                     onSelect(option.value)
                                 },
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .background(
-                                        if (isSelected) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                                        } else {
-                                            Color.Transparent
-                                        },
-                                    )
                                     .semantics { this.selected = isSelected }
                                     .testTag(option.tag),
                             )
@@ -2583,6 +2602,34 @@ private fun SettingsThemeSelectorRow(
         options = options,
         rowTag = "settings_theme",
         triggerTag = "settings_theme_trigger",
+        onSelect = onSelect,
+    )
+}
+
+@Composable
+private fun SettingsSurfaceStyleSelectorRow(
+    selected: AppSurfaceStyle,
+    onSelect: (AppSurfaceStyle) -> Unit,
+) {
+    val options = listOf(
+        SettingsDropdownOption(
+            value = AppSurfaceStyle.FROSTED,
+            label = stringResource(R.string.ft_settings_surface_frosted),
+            tag = "settings_surface_frosted",
+        ),
+        SettingsDropdownOption(
+            value = AppSurfaceStyle.CLEAR,
+            label = stringResource(R.string.ft_settings_surface_clear),
+            tag = "settings_surface_clear",
+        ),
+    )
+    SettingsDropdownRow(
+        icon = ClientIcons.Theme,
+        title = stringResource(R.string.ft_settings_surface_title),
+        selected = selected,
+        options = options,
+        rowTag = "settings_surface_style",
+        triggerTag = "settings_surface_style_trigger",
         onSelect = onSelect,
     )
 }

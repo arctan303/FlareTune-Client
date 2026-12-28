@@ -148,9 +148,12 @@ internal val LocalColdHomeRevealFinished = compositionLocalOf { true }
 @Composable
 internal fun DefaultAlbumCover(
     modifier: Modifier = Modifier,
+    dark: Boolean = isFlareDarkTheme(),
 ) {
     Image(
-        painter = painterResource(R.drawable.ic_default_album_cover),
+        painter = painterResource(
+            if (dark) R.drawable.ic_default_album_cover_dark else R.drawable.ic_default_album_cover,
+        ),
         contentDescription = null,
         contentScale = ContentScale.Crop,
         modifier = modifier,
@@ -238,6 +241,7 @@ fun ClientApp(
         LocalSleepTimer provides sleepTimerFlow,
         LocalLyricState provides lyricStateFlow,
         LocalMusicSourceNames provides sourceNames,
+        LocalShowSourceBadges provides state.showSourceBadges,
     ) {
         ClientAppContent(
             state = state,
@@ -691,10 +695,13 @@ private fun ClientAppContent(
                                     if (!libraryActive || panel != PlayerPanel.NONE) Modifier.clearAndSetSemantics {} else Modifier,
                                 ),
                         ) {
-                            val miniPlayerActive = remember(libraryActive, playerExpandProgress) {
-                                {
+                            val miniPlayerActiveState = remember(libraryActive, playerExpandProgress) {
+                                derivedStateOf {
                                     libraryActive && panel == PlayerPanel.NONE && !playerDragging && playerExpandProgress.value <= 0.001f
                                 }
+                            }
+                            val miniPlayerActive = remember(miniPlayerActiveState) {
+                                { miniPlayerActiveState.value }
                             }
                             BackHandler(enabled = libraryActive && panel == PlayerPanel.NONE && libraryState.selectedArtist == null && libraryState.selectedAlbum == null && libraryState.selectedPlaylist == null && libraryState.destination != MainDestination.HOME) { actions.navigate(MainDestination.HOME) }
                             BackHandler(enabled = libraryActive && panel == PlayerPanel.NONE && libraryState.selectedPlaylist != null) { actions.closePlaylist() }
@@ -792,10 +799,18 @@ private fun ClientAppContent(
                             if (isWideMode) {
                                 translationY = (1f - p) * size.height
                                 clip = false
+                                alpha = 1f
+                                compositingStrategy = CompositingStrategy.Auto
                             } else {
                                 translationY = (1f - p) * slideStartY
                                 shape = if (isRest) RectangleShape else compactSheetShape
                                 clip = !isRest
+                                alpha = (p / 0.14f).coerceIn(0f, 1f)
+                                compositingStrategy = if (p in 0.001f..0.139f) {
+                                    CompositingStrategy.ModulateAlpha
+                                } else {
+                                    CompositingStrategy.Auto
+                                }
                             }
                         },
                 ) {

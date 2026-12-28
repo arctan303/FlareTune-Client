@@ -99,8 +99,14 @@ import com.arcinks.flaretune.model.AvailabilityStatus
 import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.ui.theme.FlareBackdropBand
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import com.arcinks.flaretune.ui.theme.LocalBackdropFreezeProvider
+import com.arcinks.flaretune.ui.theme.LocalFlareBackdropState
+import com.arcinks.flaretune.ui.theme.flareBackdropSource
+import com.arcinks.flaretune.ui.theme.flareGlassSurface
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
+import com.arcinks.flaretune.ui.theme.rememberFlareBackdropState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -460,7 +466,11 @@ internal fun FlareDialog(
                             }
                         },
                 ) {
-                    CompositionLocalProvider(LocalFlareDialogDismiss provides animatedDismiss) {
+                    CompositionLocalProvider(
+                        LocalFlareDialogDismiss provides animatedDismiss,
+                        LocalFlareGlassMenuHost provides null,
+                        LocalFlareBackdropState provides null,
+                    ) {
                         content(animatedDismiss)
                     }
                 }
@@ -594,7 +604,11 @@ internal fun FlareModalSheet(
         SideEffect {
             (sheetView.parent as? DialogWindowProvider)?.window?.let(::configureEdgeToEdgeOverlayWindow)
         }
-        CompositionLocalProvider(LocalFlareSheetDismiss provides animatedDismiss) {
+        CompositionLocalProvider(
+            LocalFlareSheetDismiss provides animatedDismiss,
+            LocalFlareGlassMenuHost provides null,
+            LocalFlareBackdropState provides null,
+        ) {
             BackHandler(enabled = onNavigateBack != null) { if (!blockDismiss) onNavigateBack?.invoke() }
             content()
         }
@@ -900,13 +914,29 @@ internal fun PlaylistCoverArt(
             }
             loader != null && !customCoverUrl.isNullOrBlank() -> {
                 val customReq = rememberCoverImageRequestPx(customCoverUrl, loader, PlayerPrewarmArtworkPx)
-                SessionArtwork(
-                    model = customReq,
-                    imageLoader = loader,
-                    contentDescription = name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                var customFailed by remember(customCoverUrl, loader) { mutableStateOf(false) }
+                if (customFailed) {
+                    if (fallbackIcon == ClientIcons.Music || fallbackIcon == ClientIcons.Disc) {
+                        DefaultAlbumCover(Modifier.fillMaxSize())
+                    } else {
+                        Icon(
+                            fallbackIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(34.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    SessionArtwork(
+                        model = customReq,
+                        imageLoader = loader,
+                        contentDescription = name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        onSuccess = { customFailed = false },
+                        onError = { customFailed = true },
+                    )
+                }
             }
             loader != null && validPreviews.size >= 4 -> {
                 val tile0 = rememberCoverImageRequestPx(validPreviews[0], loader, ThumbArtworkPx)
@@ -925,22 +955,43 @@ internal fun PlaylistCoverArt(
                 }
             }
             loader != null && validPreviews.isNotEmpty() -> {
-                val firstReq = rememberCoverImageRequestPx(validPreviews.first(), loader, PlayerPrewarmArtworkPx)
-                SessionArtwork(
-                    model = firstReq,
-                    imageLoader = loader,
-                    contentDescription = name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                val firstUrl = validPreviews.first()
+                val firstReq = rememberCoverImageRequestPx(firstUrl, loader, PlayerPrewarmArtworkPx)
+                var previewFailed by remember(firstUrl, loader) { mutableStateOf(false) }
+                if (previewFailed) {
+                    if (fallbackIcon == ClientIcons.Music || fallbackIcon == ClientIcons.Disc) {
+                        DefaultAlbumCover(Modifier.fillMaxSize())
+                    } else {
+                        Icon(
+                            fallbackIcon,
+                            contentDescription = null,
+                            modifier = Modifier.size(34.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                } else {
+                    SessionArtwork(
+                        model = firstReq,
+                        imageLoader = loader,
+                        contentDescription = name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                        onSuccess = { previewFailed = false },
+                        onError = { previewFailed = true },
+                    )
+                }
             }
             else -> {
-                Icon(
-                    fallbackIcon,
-                    contentDescription = null,
-                    modifier = Modifier.size(34.dp),
-                    tint = if (isFavorite) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (fallbackIcon == ClientIcons.Music || fallbackIcon == ClientIcons.Disc) {
+                    DefaultAlbumCover(Modifier.fillMaxSize())
+                } else {
+                    Icon(
+                        fallbackIcon,
+                        contentDescription = null,
+                        modifier = Modifier.size(34.dp),
+                        tint = if (isFavorite) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }
@@ -1150,12 +1201,11 @@ internal fun CollectionDetailScaffold(
     val scrolledPastHero by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 220 }
     }
-    val topBarAlpha by animateFloatAsState(
-        targetValue = if (scrolledPastHero) 0.94f else 0f,
-        animationSpec = tween(180),
-        label = "detail_bar_alpha",
-    )
     val bgColor = MaterialTheme.colorScheme.background
+    val topBackdrop = rememberFlareBackdropState()
+    val freezeBackdrop = LocalBackdropFreezeProvider.current
+    val pageActive = LocalSecondaryPageActive.current
+    val topBarClearance = topInset + 60.dp
 
     BoxWithConstraints(
         Modifier.fillMaxSize().background(bgColor).testTag(testTag),
@@ -1163,31 +1213,6 @@ internal fun CollectionDetailScaffold(
         val splitPane = maxWidth >= 840.dp
         val mediumWide = maxWidth >= 600.dp
         val ambientUrl = coverUrl ?: previewCovers.firstOrNull { it.isNotBlank() }
-
-        // Soft ambient cover wash behind top masthead
-        if (loader != null && !ambientUrl.isNullOrBlank()) {
-            Box(
-                Modifier.fillMaxWidth().height(340.dp).align(Alignment.TopCenter),
-            ) {
-                PreblurredCoverBackdrop(
-                    coverUrl = ambientUrl,
-                    imageLoader = loader,
-                    alpha = 0.24f,
-                    targetSize = 64,
-                    radius = 14,
-                    modifier = Modifier.fillMaxSize(),
-                )
-                Box(
-                    Modifier.fillMaxSize().background(
-                        Brush.verticalGradient(
-                            0f to bgColor.copy(alpha = 0.12f),
-                            0.55f to bgColor.copy(alpha = 0.65f),
-                            1f to bgColor,
-                        ),
-                    ),
-                )
-            }
-        }
 
         fun LazyListScope.detailFeedNoticesAndTracks() {
             if (notice != null) {
@@ -1230,57 +1255,41 @@ internal fun CollectionDetailScaffold(
         if (topBarOverride != null) {
             retainedTopBarOverride.value = topBarOverride
         }
-        Column(Modifier.fillMaxSize()) {
-            // Sticky Top Bar
-            AnimatedContent(
-                targetState = topBarOverride != null,
-                transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
-                label = "collection_detail_topbar",
-            ) { hasOverride ->
-                val activeOverride = topBarOverride ?: retainedTopBarOverride.value
-                if (hasOverride && activeOverride != null) {
+        Box(Modifier.fillMaxSize()) {
+            // Layer 1: ambient cover wash + scrollable content sampled by the floating glass top bar
+            Box(
+                Modifier.fillMaxSize().flareBackdropSource(
+                    state = topBackdrop,
+                    bandHeight = topInset + 104.dp,
+                    band = FlareBackdropBand.TOP,
+                    enabled = pageActive,
+                    freeze = freezeBackdrop,
+                ),
+            ) {
+                if (loader != null && !ambientUrl.isNullOrBlank()) {
                     Box(
-                        Modifier.fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .padding(top = topInset),
+                        Modifier.fillMaxWidth().height(340.dp).align(Alignment.TopCenter),
                     ) {
-                        activeOverride()
-                    }
-                } else {
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .background(if (splitPane) Color.Transparent else bgColor.copy(alpha = topBarAlpha))
-                            .padding(top = topInset + 4.dp, start = 8.dp, end = 8.dp, bottom = 6.dp)
-                            .heightIn(min = 48.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ActionIcon(
-                            ClientIcons.ChevronLeft,
-                            stringResource(R.string.ft_back),
-                            onBack,
-                            modifier = Modifier.testTag(backTag),
+                        PreblurredCoverBackdrop(
+                            coverUrl = ambientUrl,
+                            imageLoader = loader,
+                            alpha = 0.24f,
+                            targetSize = 64,
+                            radius = 14,
+                            modifier = Modifier.fillMaxSize(),
                         )
-                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                            androidx.compose.animation.AnimatedVisibility(
-                                visible = !splitPane && scrolledPastHero,
-                                enter = fadeIn(FlareMotion.fastTween()),
-                                exit = fadeOut(FlareMotion.fastTween()),
-                            ) {
-                                Text(
-                                    title,
-                                    style = MaterialTheme.typography.titleLarge,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 6.dp),
-                                )
-                            }
-                        }
-                        headerExtraActions()
+                        Box(
+                            Modifier.fillMaxSize().background(
+                                Brush.verticalGradient(
+                                    0f to bgColor.copy(alpha = 0.12f),
+                                    0.55f to bgColor.copy(alpha = 0.65f),
+                                    1f to bgColor,
+                                ),
+                            ),
+                        )
                     }
                 }
-            }
 
-            Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (splitPane) {
                     val leftPaneWidth = (this@BoxWithConstraints.maxWidth * 0.38f).coerceIn(320.dp, 420.dp)
                     Row(Modifier.fillMaxSize()) {
@@ -1288,7 +1297,7 @@ internal fun CollectionDetailScaffold(
                             Modifier.width(leftPaneWidth)
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState())
-                                .padding(start = 28.dp, end = 24.dp, top = 12.dp, bottom = bottomInset + 16.dp)
+                                .padding(start = 28.dp, end = 24.dp, top = topBarClearance + 8.dp, bottom = bottomInset + 16.dp)
                                 .testTag("detail_split_left"),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
@@ -1361,7 +1370,7 @@ internal fun CollectionDetailScaffold(
                             LazyColumn(
                                 state = listState,
                                 modifier = Modifier.widthIn(max = 720.dp).fillMaxSize().testTag(listTestTag),
-                                contentPadding = PaddingValues(top = 4.dp, bottom = bottomInset + 16.dp),
+                                contentPadding = PaddingValues(top = topBarClearance + 4.dp, bottom = bottomInset + 16.dp),
                             ) {
                                 detailFeedNoticesAndTracks()
                             }
@@ -1375,7 +1384,7 @@ internal fun CollectionDetailScaffold(
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.widthIn(max = 680.dp).fillMaxSize().testTag(listTestTag),
-                            contentPadding = PaddingValues(bottom = bottomInset),
+                            contentPadding = PaddingValues(top = topBarClearance, bottom = bottomInset),
                         ) {
                             item(key = "collection-masthead") {
                                 if (mediumWide) {
@@ -1515,7 +1524,79 @@ internal fun CollectionDetailScaffold(
                     }
                 }
                 if (loading) {
-                    LinearProgressIndicator(Modifier.align(Alignment.TopCenter).fillMaxWidth())
+                    LinearProgressIndicator(Modifier.align(Alignment.TopCenter).padding(top = topBarClearance).fillMaxWidth())
+                }
+            }
+
+            // Layer 2: floating glass top controls
+            CompositionLocalProvider(LocalFlareBackdropState provides topBackdrop) {
+                AnimatedContent(
+                    targetState = topBarOverride != null,
+                    transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
+                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                    label = "collection_detail_topbar",
+                ) { hasOverride ->
+                    val activeOverride = topBarOverride ?: retainedTopBarOverride.value
+                    if (hasOverride && activeOverride != null) {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .padding(top = topInset + 4.dp, start = 12.dp, end = 12.dp)
+                                .flareGlassSurface(shape = RoundedCornerShape(24.dp), elevation = 10.dp),
+                        ) {
+                            activeOverride()
+                        }
+                    } else {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .padding(top = topInset + 4.dp, start = 12.dp, end = 12.dp, bottom = 6.dp)
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(FlareTokens.TouchTargetMin)
+                                    .flareGlassSurface(shape = CircleShape, elevation = 10.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                ActionIcon(
+                                    ClientIcons.ChevronLeft,
+                                    stringResource(R.string.ft_back),
+                                    onBack,
+                                    modifier = Modifier.testTag(backTag),
+                                )
+                            }
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = !splitPane && scrolledPastHero,
+                                    enter = fadeIn(FlareMotion.fastTween()),
+                                    exit = fadeOut(FlareMotion.fastTween()),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .padding(horizontal = 8.dp)
+                                            .flareGlassSurface(shape = CircleShape, elevation = 8.dp)
+                                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                                    ) {
+                                        Text(
+                                            title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                Modifier
+                                    .heightIn(min = FlareTokens.TouchTargetMin)
+                                    .flareGlassSurface(shape = CircleShape, elevation = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                headerExtraActions()
+                            }
+                        }
+                    }
                 }
             }
         }

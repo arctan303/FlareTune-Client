@@ -53,7 +53,7 @@
     <string name="ft_notice_invalid_url">Enter the HTTPS root address of your FlareTune instance.</string>
     <string name="ft_notice_not_ready">This instance is not ready. Finish setup or maintenance on the web, then try again.</string>
     <string name="ft_notice_server_upgrade_required">This server is upgrading or needs a database upgrade. Ask your administrator to finish the upgrade, then try again.</string>
-    <string name="ft_notice_server_incompatible">Incompatible server version. FlareTune v1.1.0 requires a FlareTune v1.1.x server. Ask your administrator to upgrade the server.</string>
+    <string name="ft_notice_server_incompatible">Incompatible server version. FlareTune v1.1.1 requires a FlareTune v1.1.x server. Ask your administrator to upgrade the server.</string>
     <string name="ft_notice_client_update_required">This server requires a newer FlareTune app. Update the app to the latest version and try again.</string>
     <string name="ft_notice_network">Could not reach the instance. Check your connection and try again.</string>
     <string name="ft_notice_invalid_login">The username or password is incorrect.</string>
@@ -197,6 +197,9 @@
     <string name="ft_settings_theme_light">Light</string>
     <string name="ft_settings_theme_dark">Dark</string>
     <string name="ft_settings_theme_system">System</string>
+    <string name="ft_settings_surface_title">Surface style</string>
+    <string name="ft_settings_surface_frosted">Frosted</string>
+    <string name="ft_settings_surface_clear">Clear</string>
     <string name="ft_settings_current_instance">Current instance</string>
     <string name="ft_settings_section_playback">Playback &amp; appearance</string>
     <string name="ft_settings_translation_title">Show lyric translations by default</string>
@@ -207,6 +210,7 @@
     <string name="ft_settings_bluetooth_lyrics_bluetooth_audio">Bluetooth audio only</string>
     <string name="ft_settings_bluetooth_lyrics_always">Always on</string>
     <string name="ft_settings_keep_screen_on_title">Keep screen on while playing</string>
+    <string name="ft_settings_show_source_badges">Show source badges</string>
     <string name="ft_settings_keep_screen_on_desc">Prevent display sleep in the full-screen player.</string>
     <string name="ft_settings_sleep_fade_note">Sleep timer gently fades playback out before pausing.</string>
     <string name="ft_settings_section_storage">Storage &amp; tools</string>

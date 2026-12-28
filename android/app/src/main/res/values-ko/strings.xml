@@ -53,7 +53,7 @@
     <string name="ft_notice_invalid_url">FlareTune 인스턴스의 HTTPS 루트 주소를 입력하세요.</string>
     <string name="ft_notice_not_ready">인스턴스가 아직 준비되지 않았습니다. 웹에서 초기 설정이나 점검을 마친 후 다시 시도하세요.</string>
     <string name="ft_notice_server_upgrade_required">서버가 업그레이드 중이거나 데이터베이스 업그레이드가 필요합니다. 관리자가 업그레이드를 완료한 후 다시 연결하세요.</string>
-    <string name="ft_notice_server_incompatible">서버 버전이 호환되지 않습니다. 현재 클라이언트 v1.1.0은 FlareTune 서버 v1.1.x가 필요합니다. 서버를 v1.1.x로 업그레이드한 후 다시 시도하세요.</string>
+    <string name="ft_notice_server_incompatible">서버 버전이 호환되지 않습니다. 현재 클라이언트 v1.1.1은 FlareTune 서버 v1.1.x가 필요합니다. 서버를 v1.1.x로 업그레이드한 후 다시 시도하세요.</string>
     <string name="ft_notice_client_update_required">이 서버를 사용하려면 더 최신 버전의 FlareTune 앱이 필요합니다. 앱을 최신 버전으로 업데이트한 후 다시 시도하세요.</string>
     <string name="ft_notice_network">인스턴스에 연결할 수 없습니다. 네트워크 연결을 확인하고 다시 시도하세요.</string>
     <string name="ft_notice_invalid_login">사용자 이름 또는 비밀번호가 올바르지 않습니다.</string>
@@ -195,6 +195,9 @@
     <string name="ft_settings_theme_light">라이트</string>
     <string name="ft_settings_theme_dark">다크</string>
     <string name="ft_settings_theme_system">시스템</string>
+    <string name="ft_settings_surface_title">표면 질감</string>
+    <string name="ft_settings_surface_frosted">프로스트</string>
+    <string name="ft_settings_surface_clear">투명</string>
     <string name="ft_settings_current_instance">현재 인스턴스</string>
     <string name="ft_settings_section_playback">재생 및 외관</string>
     <string name="ft_settings_translation_title">가사 번역 기본 표시</string>
@@ -205,6 +208,7 @@
     <string name="ft_settings_bluetooth_lyrics_bluetooth_audio">블루투스 오디오에서만</string>
     <string name="ft_settings_bluetooth_lyrics_always">항상 켜기</string>
     <string name="ft_settings_keep_screen_on_title">재생 중 화면 켜짐 유지</string>
+    <string name="ft_settings_show_source_badges">음원 배지 표시</string>
     <string name="ft_settings_keep_screen_on_desc">전체 화면 플레이어에서 화면이 꺼지지 않게 합니다.</string>
     <string name="ft_settings_sleep_fade_note">취침 타이머는 일시정지 전에 재생 음량을 부드럽게 줄입니다.</string>
     <string name="ft_settings_section_storage">저장 공간 및 도구</string>

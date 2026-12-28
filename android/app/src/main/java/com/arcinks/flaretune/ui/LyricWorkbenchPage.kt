@@ -82,7 +82,10 @@ import com.arcinks.flaretune.model.LyricCandidate
 import com.arcinks.flaretune.model.LyricCandidatePreview
 import com.arcinks.flaretune.model.LyricSearchQuery
 import com.arcinks.flaretune.model.Song
+import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.ui.theme.FlareTokens
+import com.arcinks.flaretune.ui.theme.currentSurfaceStyle
+import com.arcinks.flaretune.ui.theme.flareGlassSurface
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -338,6 +341,8 @@ internal fun LyricWorkbenchBar(
     }
 
     val shape = RoundedCornerShape(20.dp)
+    val surfaceStyle = currentSurfaceStyle()
+    val legibilityTint = Color(0xFF101116).copy(alpha = if (surfaceStyle == AppSurfaceStyle.CLEAR) 0.26f else 0.16f)
     val maxBarWidth = if (stage == LyricWorkbenchStage.RESULTS) 780.dp else 600.dp
     val maxBarHeight = (LocalConfiguration.current.screenHeightDp.dp * 0.48f).coerceAtLeast(180.dp)
 
@@ -347,9 +352,8 @@ internal fun LyricWorkbenchBar(
             .widthIn(max = maxBarWidth)
             .fillMaxWidth()
             .heightIn(max = maxBarHeight)
-            .clip(shape)
-            .background(Color(0xE016171E))
-            .border(0.8.dp, Color.White.copy(alpha = 0.14f), shape)
+            .flareGlassSurface(shape = shape, dark = true, elevation = 14.dp)
+            .background(legibilityTint)
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .animateContentSize(FlareMotion.fastTween())
@@ -455,7 +459,7 @@ private fun WorkbenchSearchStage(
         focusedTextColor = Color.White,
         unfocusedTextColor = Color.White,
         disabledTextColor = Color.White.copy(alpha = 0.55f),
-        focusedBorderColor = MaterialTheme.colorScheme.primary,
+        focusedBorderColor = Color.White.copy(alpha = 0.78f),
         unfocusedBorderColor = Color.White.copy(alpha = 0.24f),
         disabledBorderColor = Color.White.copy(alpha = 0.12f),
         focusedLabelColor = Color.White.copy(alpha = 0.88f),
@@ -486,7 +490,7 @@ private fun WorkbenchSearchStage(
                 TextButton(
                     onClick = { focus.clearFocus(); onResumeResults() },
                     enabled = !searching,
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White.copy(alpha = 0.92f)),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier
                         .heightIn(min = FlareTokens.TouchTargetMin)
@@ -719,7 +723,7 @@ private fun WorkbenchResultsStage(
                     TextButton(
                         enabled = online && batch.isEmpty(),
                         onClick = onRetrySelected,
-                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.primary),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color.White.copy(alpha = 0.92f)),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.heightIn(min = FlareTokens.TouchTargetMin),
                     ) {
@@ -798,7 +802,7 @@ private fun WorkbenchCandidateCard(
     onClick: () -> Unit,
 ) {
     val cardShape = RoundedCornerShape(13.dp)
-    val accent = MaterialTheme.colorScheme.primary
+    val accent = Color.White.copy(alpha = 0.88f)
     val containerColor = if (isSelected) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.06f)
     val borderColor = if (isSelected) accent else Color.White.copy(alpha = 0.12f)
     val borderWidth = if (isSelected) 1.5.dp else 0.8.dp

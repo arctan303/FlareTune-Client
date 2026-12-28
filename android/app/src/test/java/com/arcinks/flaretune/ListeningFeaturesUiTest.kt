@@ -367,7 +367,7 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("song_more_first").performClick()
         rule.onNodeWithTag("song_action_lyric_tools").assertDoesNotExist()
         rule.onNodeWithTag("song_action_enqueue").performClick()
-        rule.onNodeWithTag("mini_player").performClick()
+        rule.onNodeWithTag("nav_search").performClick()
 
         fun openLyricTools() {
             rule.onNodeWithTag("player_more").performClick()
@@ -911,7 +911,7 @@ class ListeningFeaturesUiTest {
         assertTrue("Shortcut row order should place History and Stats after Favorites", favBounds.right < historyBounds.left && historyBounds.right < statsBounds.left)
         assertTrue("Wide hero card should be full-bleed (>=280dp wide, >=140dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp", favBounds.width / density >= 280f && favBounds.height / density >= 140f)
         assertTrue("Continue listening card should be 1:1 square tile (>=140dp wide on 1280dp), got ${continueCardBounds.width / density}x${continueCardBounds.height / density}dp", continueCardBounds.width / density >= 140f && kotlin.math.abs(continueCardBounds.width - continueCardBounds.height) / density <= 2f)
-        assertTrue("Wide dock should be enlarged (~78dp tall, >=880dp wide on 1280dp), got ${dockBounds.width / density}x${dockBounds.height / density}dp", dockBounds.height / density >= 76f && dockBounds.width / density >= 880f)
+        assertTrue("Wide dock should be refined floating glass (70..78dp tall, 880..960dp wide on 1280dp), got ${dockBounds.width / density}x${dockBounds.height / density}dp", dockBounds.height / density in 70f..78f && dockBounds.width / density in 880f..960f)
         val navWidth = navLibBounds.right - navHomeBounds.left
         assertTrue("Navigation bar ($navWidth) must be wider than mini player (${miniBounds.width})", navWidth > miniBounds.width)
         assertTrue("Row height must remain >= 76dp (${col1Row0.height / density}dp)", col1Row0.height / density >= 76f)
