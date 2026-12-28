@@ -198,7 +198,6 @@
     <string name="ft_settings_surface_title">界面材质</string>
     <string name="ft_settings_surface_frosted">磨砂</string>
     <string name="ft_settings_surface_clear">通透</string>
-    <string name="ft_settings_surface_solid">简洁</string>
     <string name="ft_settings_current_instance">当前实例</string>
     <string name="ft_settings_section_playback">播放与外观</string>
     <string name="ft_settings_translation_title">默认显示歌词译文</string>

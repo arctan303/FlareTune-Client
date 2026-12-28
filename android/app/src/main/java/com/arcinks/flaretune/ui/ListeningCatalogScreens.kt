@@ -1709,13 +1709,30 @@ internal fun ListeningSearchPage(
     val visibleSongNotice = songNotice.takeUnless { suppressPartialBanner && it == ClientNotice.SOME_SOURCES_UNAVAILABLE }
     val visibleArtistNotice = artistNotice.takeUnless { suppressPartialBanner && it == ClientNotice.SOME_SOURCES_UNAVAILABLE }
     val visibleAlbumNotice = albumNotice.takeUnless { suppressPartialBanner && it == ClientNotice.SOME_SOURCES_UNAVAILABLE }
-    val songCoverLookup = remember(activeSearching, state.songs, state.discoverySongs, state.playHistory) {
-        if (activeSearching) {
+    val songCoverLookup = remember(activeSearching, state.recentSearches, state.songs, state.discoverySongs, state.playHistory) {
+        if (activeSearching || state.recentSearches.isEmpty()) {
             emptyMap()
         } else {
-            (state.songs + state.discoverySongs + state.playHistory)
-                .filter { !it.coverUrl.isNullOrBlank() }
-                .associate { it.id to it.coverUrl!! }
+            val wantedIds = state.recentSearches.mapNotNullTo(HashSet()) { entry ->
+                entry.id.takeIf { entry.type != "artist" }
+            }
+            if (wantedIds.isEmpty()) {
+                emptyMap()
+            } else {
+                buildMap(wantedIds.size) {
+                    fun scan(list: List<Song>) {
+                        for (item in list) {
+                            val url = item.coverUrl
+                            if (item.id in wantedIds && !url.isNullOrBlank()) {
+                                put(item.id, url)
+                            }
+                        }
+                    }
+                    scan(state.songs)
+                    scan(state.discoverySongs)
+                    scan(state.playHistory)
+                }
+            }
         }
     }
     val artistCoversById = rememberArtistCoversById(state)

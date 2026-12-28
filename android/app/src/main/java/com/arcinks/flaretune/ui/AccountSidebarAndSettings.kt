@@ -2620,11 +2620,6 @@ private fun SettingsSurfaceStyleSelectorRow(
             label = stringResource(R.string.ft_settings_surface_clear),
             tag = "settings_surface_clear",
         ),
-        SettingsDropdownOption(
-            value = AppSurfaceStyle.SOLID,
-            label = stringResource(R.string.ft_settings_surface_solid),
-            tag = "settings_surface_solid",
-        ),
     )
     SettingsDropdownRow(
         icon = ClientIcons.Theme,

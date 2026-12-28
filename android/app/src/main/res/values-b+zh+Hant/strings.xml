@@ -198,7 +198,6 @@
     <string name="ft_settings_surface_title">介面材質</string>
     <string name="ft_settings_surface_frosted">磨砂</string>
     <string name="ft_settings_surface_clear">通透</string>
-    <string name="ft_settings_surface_solid">簡潔</string>
     <string name="ft_settings_current_instance">目前執行個體</string>
     <string name="ft_settings_section_playback">播放與外觀</string>
     <string name="ft_settings_translation_title">預設顯示歌詞翻譯</string>

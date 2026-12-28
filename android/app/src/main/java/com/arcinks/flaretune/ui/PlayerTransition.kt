@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -388,6 +389,7 @@ internal fun computeWideWindowRect(
 internal fun Modifier.playerContentReveal(
     expandProgress: () -> Float,
     isWideMode: Boolean = false,
+    modulateAlpha: Boolean = false,
 ): Modifier = if (isWideMode) {
     this
 } else {
@@ -398,6 +400,7 @@ internal fun Modifier.playerContentReveal(
             scaleX = 1f
             scaleY = 1f
             translationY = 0f
+            compositingStrategy = CompositingStrategy.Auto
         } else {
             val contentP = ((p - 0.14f) / 0.72f).coerceIn(0f, 1f)
             alpha = contentP
@@ -405,6 +408,7 @@ internal fun Modifier.playerContentReveal(
             scaleX = s
             scaleY = s
             translationY = (1f - contentP) * 18.dp.toPx()
+            compositingStrategy = if (modulateAlpha) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto
         }
     }
 }

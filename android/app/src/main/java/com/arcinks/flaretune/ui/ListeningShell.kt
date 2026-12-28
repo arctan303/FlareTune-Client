@@ -80,6 +80,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -114,6 +115,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.focus.focusProperties
@@ -131,6 +134,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -155,6 +159,11 @@ import kotlin.math.sin
 private enum class HomeSubpage { NONE, ALL_SONGS, ALL_ALBUMS, ALL_ARTISTS, FAVORITES }
 
 private enum class PendingDrawerTarget { SETTINGS, STATS, HISTORY, SLEEP_TIMER }
+
+@Stable
+private class SearchDiscSpinHolder {
+    var readAngle: () -> Float = { 0f }
+}
 
 internal val LocalSecondaryPageActive = compositionLocalOf { true }
 
@@ -501,64 +510,16 @@ internal fun ListeningShell(
             } else {
                 searchMorphAnim.animateTo(
                     targetValue = target,
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 26f, visibilityThreshold = 0.001f),
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 26f, visibilityThreshold = 0.002f),
                 )
             }
         }
-        val currentSongId = state.playback.current?.id
-        var discBaseAngle by remember(currentSongId) { mutableFloatStateOf(0f) }
-        val lastDiscAngle = remember(currentSongId) { FloatArray(1) }
-        val shouldSpinDisc = animatorsEnabled &&
-            state.playback.playing &&
-            !state.playback.buffering &&
-            collapseMiniIntoSearchOrb &&
-            miniPlayerActive()
-        val spinDelta: androidx.compose.runtime.State<Float>? = if (shouldSpinDisc) {
-            key(currentSongId) {
-                val spinTransition = rememberInfiniteTransition(label = "search_disc_spin")
-                spinTransition.animateFloat(
-                    initialValue = 0f,
-                    targetValue = 360f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(durationMillis = 20_000, easing = LinearEasing),
-                        repeatMode = RepeatMode.Restart,
-                    ),
-                    label = "search_disc_angle",
-                )
-            }
-        } else {
-            null
+        val discSpinHolder = remember { SearchDiscSpinHolder() }
+        val discAngleProvider: () -> Float = remember(discSpinHolder) {
+            { discSpinHolder.readAngle() }
         }
-        val spinRamp = remember { Animatable(1f) }
-        LaunchedEffect(shouldSpinDisc, currentSongId) {
-            if (shouldSpinDisc) {
-                spinRamp.snapTo(0f)
-                spinRamp.animateTo(1f, tween(durationMillis = 360, easing = FastOutSlowInEasing))
-            }
-        }
-        LaunchedEffect(collapseMiniIntoSearchOrb, currentSongId) {
-            snapshotFlow { playerExpandProgress() >= 0.18f }.collect { covered ->
-                if (covered && collapseMiniIntoSearchOrb) {
-                    discBaseAngle = 0f
-                    lastDiscAngle[0] = 0f
-                }
-            }
-        }
-        DisposableEffect(shouldSpinDisc, currentSongId) {
-            onDispose {
-                if (playerExpandProgress() < 0.18f) {
-                    discBaseAngle = lastDiscAngle[0]
-                }
-            }
-        }
-        val discAngleProvider: () -> Float = {
-            if (shouldSpinDisc && spinDelta != null && miniPlayerActive()) {
-                val next = (discBaseAngle + spinDelta.value * spinRamp.value) % 360f
-                lastDiscAngle[0] = next
-                next
-            } else {
-                lastDiscAngle[0]
-            }
+        val freezeBackdropState = remember(playerExpandProgress) {
+            derivedStateOf { playerExpandProgress() > 0.001f }
         }
         val overlayTransition = updateTransition(overlayRouteKey, label = "shell_overlay_route")
         val overlayBackdropProgress = overlayTransition.animateFloat(
@@ -621,7 +582,11 @@ internal fun ListeningShell(
         // Main content spans full height and scrolls underneath both the status bar and the floating dock.
         Box(
             Modifier.fillMaxSize()
-                .flareBackdropSource(backdropState)
+                .flareBackdropSource(
+                    state = backdropState,
+                    bandHeight = maxOf(contentBottomInset + 48.dp, 240.dp),
+                    freeze = { freezeBackdropState.value },
+                )
                 .then(if (drawerOpen) Modifier.clearAndSetSemantics {} else Modifier),
         ) {
             Box(
@@ -996,13 +961,17 @@ internal fun ListeningShell(
                 val compactBottomClearancePx = with(density) { compactBottomClearance.toPx() }
                 val miniRestingHeight = FlareTokens.CompactMiniPlayerHeight + compactMiniExtraHeight
                 val navTopYOffset = compactBottomClearance + dockHeight + FlareTokens.CompactDockGap
-                val morphP = searchMorphAnim.value.coerceIn(0f, 1f)
-                BoxWithConstraints(
+                val searchMorphProvider = remember(searchMorphAnim) {
+                    { searchMorphAnim.value.coerceIn(0f, 1f) }
+                }
+                val showCompactMiniPlayer by remember(searchMorphAnim) {
+                    derivedStateOf { searchMorphAnim.value < 0.985f }
+                }
+                Box(
                     Modifier.fillMaxWidth()
                         .padding(horizontal = compactHorizontalMargin)
                         .testTag("dock_compact"),
                 ) {
-                    val fullDockWidth = maxWidth
                     Column(
                         Modifier.fillMaxWidth()
                             .align(Alignment.BottomCenter)
@@ -1032,24 +1001,18 @@ internal fun ListeningShell(
                             playback = state.playback,
                             imageLoader = imageLoader,
                             openPlayer = openPlayer,
-                            searchMorphProgress = { searchMorphAnim.value.coerceIn(0f, 1f) },
-                            discAngleProvider = discAngleProvider,
+                            collapseMiniIntoSearchOrb = collapseMiniIntoSearchOrb,
+                            animatorsEnabled = animatorsEnabled,
+                            miniPlayerActive = miniPlayerActive,
+                            discSpinHolder = discSpinHolder,
+                            searchMorphProgress = searchMorphProvider,
                             playerTransitionRegistry = playerTransitionRegistry,
                             playerExpandProgress = playerExpandProgress,
                             playerSheetMounted = playerSheetMounted,
                         )
                         Spacer(Modifier.height(compactBottomClearance))
                     }
-                    if (state.playback.current != null && morphP < 0.985f) {
-                        // Single strictly-reversible function of morphP: gathers horizontally first & dives last on 0→1,
-                        // and lifts vertically first & unfurls horizontally last on 1→0, with zero jump on mid-flight reversal.
-                        val widthEase = morphSmoothstep(0.04f, 0.80f, morphP)
-                        val dropEase = morphSmoothstep(0.14f, 0.92f, morphP)
-                        val radiusEase = morphSmoothstep(0.06f, 0.84f, morphP)
-                        val currentWidth = lerpDp(fullDockWidth, dockHeight, widthEase)
-                        val currentHeight = lerpDp(miniRestingHeight, dockHeight, widthEase)
-                        val currentBottomPad = lerpDp(navTopYOffset, compactBottomClearance, dropEase)
-                        val currentCorner = lerpDp(FlareTokens.CompactMiniRadius, dockHeight / 2, radiusEase)
+                    if (state.playback.current != null && showCompactMiniPlayer) {
                         ShellMiniPlayer(
                             playback = state.playback,
                             translationEnabled = state.translationEnabled,
@@ -1057,7 +1020,7 @@ internal fun ListeningShell(
                             actions = actions,
                             loader = imageLoader,
                             openPlayer = openPlayer,
-                            dockHeight = currentHeight,
+                            dockHeight = miniRestingHeight,
                             wideStyle = false,
                             miniPlayerActive = miniPlayerActive,
                             playerTransitionRegistry = playerTransitionRegistry,
@@ -1066,17 +1029,16 @@ internal fun ListeningShell(
                             onExpandDragStart = onExpandDragStart,
                             onExpandDragDelta = onExpandDragDelta,
                             onExpandDragEnd = onExpandDragEnd,
-                            searchMorphProgress = morphP,
-                            searchMorphCornerRadius = currentCorner,
-                            searchMorphRestingWidth = fullDockWidth,
+                            searchMorphProgress = searchMorphProvider,
+                            searchMorphDropDistance = navTopYOffset - compactBottomClearance,
                             searchMorphDiscAngleProvider = discAngleProvider,
                             searchMorphOrbSize = dockHeight,
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .zIndex(2f)
-                                .padding(bottom = currentBottomPad)
-                                .width(currentWidth)
-                                .height(currentHeight),
+                                .padding(bottom = navTopYOffset)
+                                .fillMaxWidth()
+                                .height(miniRestingHeight),
                         )
                     }
                 }
@@ -1172,8 +1134,11 @@ private fun ShellNavigationOrMultiSelectDock(
     playback: PlaybackSnapshot? = null,
     imageLoader: ImageLoader? = null,
     openPlayer: () -> Unit = {},
+    collapseMiniIntoSearchOrb: Boolean = false,
+    animatorsEnabled: Boolean = true,
+    miniPlayerActive: () -> Boolean = { true },
+    discSpinHolder: SearchDiscSpinHolder? = null,
     searchMorphProgress: () -> Float = { 0f },
-    discAngleProvider: () -> Float = { 0f },
     playerTransitionRegistry: PlayerTransitionRegistry? = null,
     playerExpandProgress: () -> Float = { 0f },
     playerSheetMounted: () -> Boolean = { false },
@@ -1205,8 +1170,11 @@ private fun ShellNavigationOrMultiSelectDock(
                 playback = playback,
                 imageLoader = imageLoader,
                 openPlayer = openPlayer,
+                collapseMiniIntoSearchOrb = collapseMiniIntoSearchOrb,
+                animatorsEnabled = animatorsEnabled,
+                miniPlayerActive = miniPlayerActive,
+                discSpinHolder = discSpinHolder,
                 searchMorphProgress = searchMorphProgress,
-                discAngleProvider = discAngleProvider,
                 playerTransitionRegistry = playerTransitionRegistry,
                 playerExpandProgress = playerExpandProgress,
                 playerSheetMounted = playerSheetMounted,
@@ -1226,8 +1194,11 @@ private fun MainNavigation(
     playback: PlaybackSnapshot? = null,
     imageLoader: ImageLoader? = null,
     openPlayer: () -> Unit = {},
+    collapseMiniIntoSearchOrb: Boolean = false,
+    animatorsEnabled: Boolean = true,
+    miniPlayerActive: () -> Boolean = { true },
+    discSpinHolder: SearchDiscSpinHolder? = null,
     searchMorphProgress: () -> Float = { 0f },
-    discAngleProvider: () -> Float = { 0f },
     playerTransitionRegistry: PlayerTransitionRegistry? = null,
     playerExpandProgress: () -> Float = { 0f },
     playerSheetMounted: () -> Boolean = { false },
@@ -1241,8 +1212,11 @@ private fun MainNavigation(
             playback = playback,
             imageLoader = imageLoader,
             openPlayer = openPlayer,
+            collapseMiniIntoSearchOrb = collapseMiniIntoSearchOrb,
+            animatorsEnabled = animatorsEnabled,
+            miniPlayerActive = miniPlayerActive,
+            discSpinHolder = discSpinHolder,
             searchMorphProgress = searchMorphProgress,
-            discAngleProvider = discAngleProvider,
             playerTransitionRegistry = playerTransitionRegistry,
             playerExpandProgress = playerExpandProgress,
             playerSheetMounted = playerSheetMounted,
@@ -1317,25 +1291,45 @@ private fun MainNavigation(
                 animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
                 label = "nav_bubble_scale_y",
             )
-            val indicatorFill by animateColorAsState(
+            val indicatorFillTop by animateColorAsState(
                 targetValue = when {
-                    scrubbing && dark -> Color.White.copy(alpha = 0.24f)
-                    scrubbing -> Color.Black.copy(alpha = 0.15f)
-                    dark -> Color.White.copy(alpha = 0.14f)
-                    else -> Color.Black.copy(alpha = 0.085f)
+                    scrubbing && dark -> Color.White.copy(alpha = 0.28f)
+                    scrubbing -> Color.Black.copy(alpha = 0.16f)
+                    dark -> Color.White.copy(alpha = 0.18f)
+                    else -> Color.Black.copy(alpha = 0.105f)
                 },
                 animationSpec = tween(140),
-                label = "nav_bubble_fill",
+                label = "nav_bubble_fill_top",
             )
-            val indicatorBorder by animateColorAsState(
+            val indicatorFillBottom by animateColorAsState(
                 targetValue = when {
-                    scrubbing && dark -> Color.White.copy(alpha = 0.44f)
-                    scrubbing -> Color.White.copy(alpha = 0.90f)
-                    dark -> Color.White.copy(alpha = 0.24f)
-                    else -> Color.White.copy(alpha = 0.65f)
+                    scrubbing && dark -> Color.White.copy(alpha = 0.18f)
+                    scrubbing -> Color.Black.copy(alpha = 0.10f)
+                    dark -> Color.White.copy(alpha = 0.10f)
+                    else -> Color.Black.copy(alpha = 0.06f)
                 },
                 animationSpec = tween(140),
-                label = "nav_bubble_border",
+                label = "nav_bubble_fill_bottom",
+            )
+            val indicatorBorderTop by animateColorAsState(
+                targetValue = when {
+                    scrubbing && dark -> Color.White.copy(alpha = 0.50f)
+                    scrubbing -> Color.White.copy(alpha = 0.94f)
+                    dark -> Color.White.copy(alpha = 0.34f)
+                    else -> Color.White.copy(alpha = 0.80f)
+                },
+                animationSpec = tween(140),
+                label = "nav_bubble_border_top",
+            )
+            val indicatorBorderBottom by animateColorAsState(
+                targetValue = when {
+                    scrubbing && dark -> Color.White.copy(alpha = 0.18f)
+                    scrubbing -> Color.Black.copy(alpha = 0.12f)
+                    dark -> Color.White.copy(alpha = 0.10f)
+                    else -> Color.Black.copy(alpha = 0.08f)
+                },
+                animationSpec = tween(140),
+                label = "nav_bubble_border_bottom",
             )
             val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             val latestIsRtl by rememberUpdatedState(isRtl)
@@ -1430,8 +1424,8 @@ private fun MainNavigation(
                         scaleY = bubbleScaleY
                     }
                     .clip(indicatorShape)
-                    .background(indicatorFill)
-                    .border(0.5.dp, indicatorBorder, indicatorShape),
+                    .background(Brush.verticalGradient(listOf(indicatorFillTop, indicatorFillBottom)))
+                    .border(0.6.dp, Brush.verticalGradient(listOf(indicatorBorderTop, indicatorBorderBottom)), indicatorShape),
             )
             Row(
                 Modifier.fillMaxSize().then(dragModifier),
@@ -1499,16 +1493,17 @@ private fun CompactSplitNavigation(
     playback: PlaybackSnapshot?,
     imageLoader: ImageLoader?,
     openPlayer: () -> Unit,
+    collapseMiniIntoSearchOrb: Boolean,
+    animatorsEnabled: Boolean,
+    miniPlayerActive: () -> Boolean,
+    discSpinHolder: SearchDiscSpinHolder?,
     searchMorphProgress: () -> Float,
-    discAngleProvider: () -> Float,
     playerTransitionRegistry: PlayerTransitionRegistry?,
     playerExpandProgress: () -> Float,
     playerSheetMounted: () -> Boolean,
     modifier: Modifier = Modifier,
 ) {
     val dark = isFlareDarkTheme()
-    val context = LocalContext.current
-    val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val primaryTabs = remember { listOf(MainDestination.HOME, MainDestination.DISCOVER, MainDestination.LIBRARY) }
@@ -1517,7 +1512,6 @@ private fun CompactSplitNavigation(
     if (primaryTabIndex >= 0) lastPrimaryIndex = primaryTabIndex
     val navShape = RoundedCornerShape(FlareTokens.CompactNavRadius)
     val indicatorShape = RoundedCornerShape(27.dp)
-    val surfaceContainerColor = MaterialTheme.colorScheme.surfaceContainer
 
     Row(
         modifier.fillMaxWidth().height(dockHeight),
@@ -1592,25 +1586,45 @@ private fun CompactSplitNavigation(
                     animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
                     label = "compact_nav_bubble_scale_y",
                 )
-                val indicatorFill by animateColorAsState(
+                val indicatorFillTop by animateColorAsState(
                     targetValue = when {
-                        scrubbing && dark -> Color.White.copy(alpha = 0.24f)
-                        scrubbing -> Color.Black.copy(alpha = 0.15f)
-                        dark -> Color.White.copy(alpha = 0.14f)
-                        else -> Color.Black.copy(alpha = 0.085f)
+                        scrubbing && dark -> Color.White.copy(alpha = 0.28f)
+                        scrubbing -> Color.Black.copy(alpha = 0.16f)
+                        dark -> Color.White.copy(alpha = 0.18f)
+                        else -> Color.Black.copy(alpha = 0.105f)
                     },
                     animationSpec = tween(140),
-                    label = "compact_nav_bubble_fill",
+                    label = "compact_nav_bubble_fill_top",
                 )
-                val indicatorBorder by animateColorAsState(
+                val indicatorFillBottom by animateColorAsState(
                     targetValue = when {
-                        scrubbing && dark -> Color.White.copy(alpha = 0.44f)
-                        scrubbing -> Color.White.copy(alpha = 0.90f)
-                        dark -> Color.White.copy(alpha = 0.24f)
-                        else -> Color.White.copy(alpha = 0.65f)
+                        scrubbing && dark -> Color.White.copy(alpha = 0.18f)
+                        scrubbing -> Color.Black.copy(alpha = 0.10f)
+                        dark -> Color.White.copy(alpha = 0.10f)
+                        else -> Color.Black.copy(alpha = 0.06f)
                     },
                     animationSpec = tween(140),
-                    label = "compact_nav_bubble_border",
+                    label = "compact_nav_bubble_fill_bottom",
+                )
+                val indicatorBorderTop by animateColorAsState(
+                    targetValue = when {
+                        scrubbing && dark -> Color.White.copy(alpha = 0.50f)
+                        scrubbing -> Color.White.copy(alpha = 0.94f)
+                        dark -> Color.White.copy(alpha = 0.34f)
+                        else -> Color.White.copy(alpha = 0.80f)
+                    },
+                    animationSpec = tween(140),
+                    label = "compact_nav_bubble_border_top",
+                )
+                val indicatorBorderBottom by animateColorAsState(
+                    targetValue = when {
+                        scrubbing && dark -> Color.White.copy(alpha = 0.18f)
+                        scrubbing -> Color.Black.copy(alpha = 0.12f)
+                        dark -> Color.White.copy(alpha = 0.10f)
+                        else -> Color.Black.copy(alpha = 0.08f)
+                    },
+                    animationSpec = tween(140),
+                    label = "compact_nav_bubble_border_bottom",
                 )
                 val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                 val latestIsRtl by rememberUpdatedState(isRtl)
@@ -1706,8 +1720,8 @@ private fun CompactSplitNavigation(
                             scaleY = bubbleScaleY
                         }
                         .clip(indicatorShape)
-                        .background(indicatorFill)
-                        .border(0.5.dp, indicatorBorder, indicatorShape),
+                        .background(Brush.verticalGradient(listOf(indicatorFillTop, indicatorFillBottom)))
+                        .border(0.6.dp, Brush.verticalGradient(listOf(indicatorBorderTop, indicatorBorderBottom)), indicatorShape),
                 )
                 Row(
                     Modifier.fillMaxSize().then(dragModifier),
@@ -1753,205 +1767,360 @@ private fun CompactSplitNavigation(
             }
         }
 
-        // Right circular glass Search orb (morphs cleanly into spinning vinyl disc in compact Search with active track)
-        val p = searchMorphProgress().coerceIn(0f, 1f)
-        val currentSong = playback?.current
-        val morphedActive = currentSong != null && p >= 0.45f
-        val orbInteraction = remember { MutableInteractionSource() }
-        val orbPressed by orbInteraction.collectIsPressedAsState()
-        val orbPressScale by animateFloatAsState(
-            targetValue = if (orbPressed) 0.92f else 1f,
-            animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
-            label = "search_orb_press_scale",
+        CompactSearchOrb(
+            destination = destination,
+            dark = dark,
+            dockHeight = dockHeight,
+            playback = playback,
+            imageLoader = imageLoader,
+            navigate = navigate,
+            openPlayer = openPlayer,
+            collapseMiniIntoSearchOrb = collapseMiniIntoSearchOrb,
+            animatorsEnabled = animatorsEnabled,
+            miniPlayerActive = miniPlayerActive,
+            discSpinHolder = discSpinHolder,
+            searchMorphProgress = searchMorphProgress,
+            playerTransitionRegistry = playerTransitionRegistry,
+            playerExpandProgress = playerExpandProgress,
+            playerSheetMounted = playerSheetMounted,
         )
-        val searchSelected = destination == MainDestination.SEARCH
-        val searchLabel = stringResource(R.string.ft_search_page)
-        val nowPlayingLabel = stringResource(R.string.ft_now_playing)
-        val playLabel = currentSong?.title?.takeIf { it.isNotBlank() }?.let { "$nowPlayingLabel · $it" } ?: nowPlayingLabel
-        val orbSelectedFill = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.085f)
-        val orbSelectedBorder = if (dark) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.65f)
-        val ringColor = MaterialTheme.colorScheme.onSurface
-        val sOut = morphSmoothstep(0.04f, 0.40f, p)
-        val ringSweepScale = morphSmoothstep(0.60f, 0.99f, p)
-        val livePositionMs = if (currentSong != null && p > 0.01f) {
-            rememberPlaybackPositionMsState(playback.positionMs)
-        } else {
-            null
-        }
-        val durationMs = playback?.durationMs ?: 0L
+    }
+}
 
-        Box(
-            Modifier
-                .size(dockHeight)
-                .onGloballyPositioned { coords ->
-                    if (morphedActive && p >= 0.95f && playerExpandProgress() <= 0.001f) {
+@Composable
+private fun CompactSearchOrb(
+    destination: MainDestination,
+    dark: Boolean,
+    dockHeight: Dp,
+    playback: PlaybackSnapshot?,
+    imageLoader: ImageLoader?,
+    navigate: (MainDestination) -> Unit,
+    openPlayer: () -> Unit,
+    collapseMiniIntoSearchOrb: Boolean,
+    animatorsEnabled: Boolean,
+    miniPlayerActive: () -> Boolean,
+    discSpinHolder: SearchDiscSpinHolder?,
+    searchMorphProgress: () -> Float,
+    playerTransitionRegistry: PlayerTransitionRegistry?,
+    playerExpandProgress: () -> Float,
+    playerSheetMounted: () -> Boolean,
+) {
+    val surfaceContainerColor = MaterialTheme.colorScheme.surfaceContainer
+    val currentSong = playback?.current
+    val currentSongId = currentSong?.id
+    val hasSong = currentSong != null
+    val morphedActive by remember(hasSong, searchMorphProgress) {
+        derivedStateOf { hasSong && searchMorphProgress() >= 0.45f }
+    }
+    val discVisibleForSpin by remember(searchMorphProgress) {
+        derivedStateOf { searchMorphProgress() >= 0.62f }
+    }
+    val ringActive by remember(hasSong, searchMorphProgress) {
+        derivedStateOf { hasSong && searchMorphProgress() > 0.01f }
+    }
+    val settledOnOrb by remember(hasSong, searchMorphProgress) {
+        derivedStateOf { hasSong && searchMorphProgress() >= 0.95f }
+    }
+    val baseAngleRef = remember(currentSongId) { FloatArray(1) }
+    val lastAngleRef = remember(currentSongId) { FloatArray(1) }
+    val discResetNonce = remember(currentSongId) { mutableIntStateOf(0) }
+    val shouldSpinDisc = animatorsEnabled &&
+        playback?.playing == true &&
+        !playback.buffering &&
+        collapseMiniIntoSearchOrb &&
+        discVisibleForSpin &&
+        miniPlayerActive()
+    val spinDelta: androidx.compose.runtime.State<Float>? = if (shouldSpinDisc) {
+        key(currentSongId) {
+            val spinTransition = rememberInfiniteTransition(label = "search_disc_spin")
+            spinTransition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 20_000, easing = LinearEasing),
+                    repeatMode = RepeatMode.Restart,
+                ),
+                label = "search_disc_angle",
+            )
+        }
+    } else {
+        null
+    }
+    val spinRamp = remember { Animatable(1f) }
+    LaunchedEffect(shouldSpinDisc, currentSongId) {
+        if (shouldSpinDisc) {
+            spinRamp.snapTo(0f)
+            spinRamp.animateTo(1f, tween(durationMillis = 360, easing = FastOutSlowInEasing))
+        }
+    }
+    LaunchedEffect(collapseMiniIntoSearchOrb, currentSongId) {
+        snapshotFlow { playerExpandProgress() >= 0.18f }.collect { covered ->
+            if (covered && collapseMiniIntoSearchOrb) {
+                baseAngleRef[0] = 0f
+                lastAngleRef[0] = 0f
+                discResetNonce.intValue += 1
+            }
+        }
+    }
+    DisposableEffect(shouldSpinDisc, currentSongId) {
+        onDispose {
+            if (playerExpandProgress() < 0.18f) {
+                baseAngleRef[0] = lastAngleRef[0]
+            }
+        }
+    }
+    val readDiscAngle: () -> Float = {
+        if (shouldSpinDisc && spinDelta != null && miniPlayerActive()) {
+            val next = (baseAngleRef[0] + spinDelta.value * spinRamp.value) % 360f
+            lastAngleRef[0] = next
+            next
+        } else {
+            lastAngleRef[0]
+        }
+    }
+    val latestReadDiscAngle by rememberUpdatedState(readDiscAngle)
+    SideEffect {
+        discSpinHolder?.readAngle = { latestReadDiscAngle() }
+    }
+    DisposableEffect(discSpinHolder) {
+        onDispose {
+            discSpinHolder?.readAngle = { 0f }
+        }
+    }
+
+    var orbCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var discCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    LaunchedEffect(settledOnOrb, orbCoords, discCoords, currentSongId, surfaceContainerColor, playerTransitionRegistry) {
+        if (settledOnOrb && playerExpandProgress() <= 0.001f) {
+            orbCoords?.takeIf { it.isAttached }?.let { coords ->
+                playerTransitionRegistry?.updateMiniBar(coords, dockHeight / 2, surfaceContainerColor)
+            }
+            discCoords?.takeIf { it.isAttached }?.let { coords ->
+                playerTransitionRegistry?.updateMiniArtwork(coords, 22.dp, isCircularDisc = true)
+            }
+        }
+    }
+
+    val orbInteraction = remember { MutableInteractionSource() }
+    val orbPressed by orbInteraction.collectIsPressedAsState()
+    val orbPressScale by animateFloatAsState(
+        targetValue = if (orbPressed) 0.92f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = 520f),
+        label = "search_orb_press_scale",
+    )
+    val searchSelected = destination == MainDestination.SEARCH
+    val searchLabel = stringResource(R.string.ft_search_page)
+    val nowPlayingLabel = stringResource(R.string.ft_now_playing)
+    val playLabel = currentSong?.title?.takeIf { it.isNotBlank() }?.let { "$nowPlayingLabel · $it" } ?: nowPlayingLabel
+    val orbSelectedFill = remember(dark) {
+        if (dark) {
+            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.18f), Color.White.copy(alpha = 0.10f)))
+        } else {
+            Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.105f), Color.Black.copy(alpha = 0.06f)))
+        }
+    }
+    val orbSelectedBorder = remember(dark) {
+        if (dark) {
+            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.10f)))
+        } else {
+            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.80f), Color.Black.copy(alpha = 0.08f)))
+        }
+    }
+    val ringColor = MaterialTheme.colorScheme.onSurface
+    val livePositionMs = if (ringActive && playback != null) {
+        rememberPlaybackPositionMsState(playback.positionMs)
+    } else {
+        null
+    }
+    val durationMs = playback?.durationMs ?: 0L
+
+    Box(
+        Modifier
+            .size(dockHeight)
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    orbCoords = coords
+                    if (settledOnOrb && playerExpandProgress() <= 0.001f) {
                         playerTransitionRegistry?.updateMiniBar(coords, dockHeight / 2, surfaceContainerColor)
                     }
                 }
-                .graphicsLayer {
-                    val catchWave = if (p in 0.66f..0.995f) {
-                        sin(((p - 0.66f) / 0.335f).coerceIn(0f, 1f) * PI.toFloat())
-                    } else {
-                        0f
-                    }
-                    scaleX = orbPressScale * (1f + 0.045f * catchWave)
-                    scaleY = orbPressScale * (1f - 0.038f * catchWave)
-                }
-                .flareGlassSurface(shape = CircleShape, dark = dark, elevation = 12.dp)
-                .drawWithContent {
-                    drawContent()
-                    if (p in 0.50f..0.90f) {
-                        val flash = sin(((p - 0.50f) / 0.40f).coerceIn(0f, 1f) * PI.toFloat())
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.48f * flash),
-                            style = Stroke(width = 0.9.dp.toPx()),
-                        )
-                    }
-                }
-                .then(
-                    if (morphedActive) {
-                        Modifier
-                            .clickable(
-                                interactionSource = orbInteraction,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = openPlayer,
-                            )
-                            .semantics { contentDescription = playLabel }
-                    } else {
-                        Modifier
-                            .selectable(
-                                selected = searchSelected,
-                                interactionSource = orbInteraction,
-                                indication = null,
-                                role = Role.Tab,
-                                onClick = { navigate(MainDestination.SEARCH) },
-                            )
-                            .semantics { contentDescription = searchLabel }
-                    },
-                )
-                .testTag("nav_search"),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (searchSelected && sOut < 0.99f) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(4.dp)
-                        .graphicsLayer { alpha = 1f - sOut }
-                        .clip(CircleShape)
-                        .background(orbSelectedFill)
-                        .border(0.5.dp, orbSelectedBorder, CircleShape),
-                )
             }
-            Icon(
-                ClientIcons.Search,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(23.dp)
-                    .graphicsLayer {
-                        alpha = 1f - sOut
-                        translationY = (-3).dp.toPx() * sOut
-                        val sc = lerp(1f, 0.48f, sOut)
-                        scaleX = sc
-                        scaleY = sc
-                        rotationZ = -36f * sOut
-                    },
-                tint = if (searchSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (currentSong != null && p > 0.01f) {
-                if (ringSweepScale >= 0.02f) {
-                    Canvas(Modifier.size(54.dp)) {
-                        val strokePx = 2.dp.toPx()
-                        val progress = if (durationMs > 0L && livePositionMs != null) {
-                            (livePositionMs.value.toFloat() / durationMs).coerceIn(0f, 1f)
-                        } else {
-                            0f
-                        }
-                        drawCircle(
-                            color = ringColor.copy(alpha = 0.22f * ringSweepScale),
-                            style = Stroke(width = strokePx),
-                        )
-                        if (progress > 0f) {
-                            drawArc(
-                                color = ringColor,
-                                startAngle = -90f,
-                                sweepAngle = 360f * progress * ringSweepScale,
-                                useCenter = false,
-                                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                            )
-                        }
-                    }
+            .graphicsLayer {
+                val p = searchMorphProgress().coerceIn(0f, 1f)
+                val catchWave = if (p in 0.66f..0.995f) {
+                    sin(((p - 0.66f) / 0.335f).coerceIn(0f, 1f) * PI.toFloat())
+                } else {
+                    0f
                 }
-                Box(
+                scaleX = orbPressScale * (1f + 0.045f * catchWave)
+                scaleY = orbPressScale * (1f - 0.038f * catchWave)
+            }
+            .flareGlassSurface(shape = CircleShape, dark = dark, elevation = 12.dp)
+            .drawWithContent {
+                drawContent()
+                val p = searchMorphProgress().coerceIn(0f, 1f)
+                if (p in 0.50f..0.90f) {
+                    val flash = sin(((p - 0.50f) / 0.40f).coerceIn(0f, 1f) * PI.toFloat())
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.48f * flash),
+                        style = Stroke(width = 0.9.dp.toPx()),
+                    )
+                }
+            }
+            .then(
+                if (morphedActive) {
                     Modifier
-                        .size(44.dp)
-                        .onGloballyPositioned { coords ->
-                            if (morphedActive && p >= 0.95f && playerExpandProgress() <= 0.001f) {
+                        .clickable(
+                            interactionSource = orbInteraction,
+                            indication = null,
+                            role = Role.Button,
+                            onClick = openPlayer,
+                        )
+                        .semantics { contentDescription = playLabel }
+                } else {
+                    Modifier
+                        .selectable(
+                            selected = searchSelected,
+                            interactionSource = orbInteraction,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { navigate(MainDestination.SEARCH) },
+                        )
+                        .semantics { contentDescription = searchLabel }
+                },
+            )
+            .testTag("nav_search"),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (searchSelected) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(4.dp)
+                    .graphicsLayer {
+                        val sOut = morphSmoothstep(0.04f, 0.40f, searchMorphProgress().coerceIn(0f, 1f))
+                        alpha = 1f - sOut
+                    }
+                    .clip(CircleShape)
+                    .background(orbSelectedFill)
+                    .border(0.6.dp, orbSelectedBorder, CircleShape),
+            )
+        }
+        Icon(
+            ClientIcons.Search,
+            contentDescription = null,
+            modifier = Modifier
+                .size(23.dp)
+                .graphicsLayer {
+                    val sOut = morphSmoothstep(0.04f, 0.40f, searchMorphProgress().coerceIn(0f, 1f))
+                    alpha = 1f - sOut
+                    translationY = (-3).dp.toPx() * sOut
+                    val sc = lerp(1f, 0.48f, sOut)
+                    scaleX = sc
+                    scaleY = sc
+                    rotationZ = -36f * sOut
+                },
+            tint = if (searchSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (currentSong != null) {
+            Canvas(Modifier.size(54.dp)) {
+                val p = searchMorphProgress().coerceIn(0f, 1f)
+                val ringSweepScale = morphSmoothstep(0.60f, 0.99f, p)
+                if (ringSweepScale < 0.02f) return@Canvas
+                val strokePx = 2.dp.toPx()
+                val progress = if (durationMs > 0L && livePositionMs != null) {
+                    (livePositionMs.value.toFloat() / durationMs).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+                drawCircle(
+                    color = ringColor.copy(alpha = 0.22f * ringSweepScale),
+                    style = Stroke(width = strokePx),
+                )
+                if (progress > 0f) {
+                    drawArc(
+                        color = ringColor,
+                        startAngle = -90f,
+                        sweepAngle = 360f * progress * ringSweepScale,
+                        useCenter = false,
+                        style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    )
+                }
+            }
+            Box(
+                Modifier
+                    .size(44.dp)
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            discCoords = coords
+                            if (settledOnOrb && playerExpandProgress() <= 0.001f) {
                                 playerTransitionRegistry?.updateMiniArtwork(coords, 22.dp, isCircularDisc = true)
                             }
                         }
-                        .graphicsLayer {
-                            val pExp = playerExpandProgress().coerceIn(0f, 1f)
-                            val heroVisible = playerTransitionRegistry?.hasBothArtworkBounds() == true &&
-                                (pExp > 0.001f || playerSheetMounted())
-                            val heroFade = if (heroVisible) {
-                                1f - ((pExp - 0.10f) / 0.06f).coerceIn(0f, 1f)
-                            } else {
-                                1f
-                            }
-                            alpha = (if (p >= 0.86f) 1f else 0f) * heroFade
-                        }
-                        .clip(CircleShape)
-                        .then(if (morphedActive) Modifier.testTag("search_mini_disc") else Modifier),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AnimatedContent(
-                        targetState = currentSong,
-                        contentKey = { it.id },
-                        modifier = Modifier.fillMaxSize().clip(CircleShape),
-                        transitionSpec = {
-                            if (!animatorsEnabled) {
-                                fadeIn(snap()) togetherWith fadeOut(snap())
-                            } else {
-                                (fadeIn(tween(260, delayMillis = 40, easing = FlareMotion.StandardDecelerate)) +
-                                    scaleIn(tween(280, delayMillis = 40, easing = FlareMotion.StandardDecelerate), initialScale = 0.88f)) togetherWith
-                                    (fadeOut(tween(200, easing = FlareMotion.StandardDecelerate)) +
-                                        scaleOut(tween(200, easing = FlareMotion.StandardDecelerate), targetScale = 0.84f))
-                            }
-                        },
-                        label = "search_disc_track_swap",
-                    ) { slotSong ->
-                        val frozenExitAngle = remember(slotSong.id) { FloatArray(1) }
-                        val isCurrentSlot = slotSong.id == currentSong.id
-                        Artwork(
-                            slotSong,
-                            imageLoader,
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    rotationZ = if (isCurrentSlot) {
-                                        val live = discAngleProvider()
-                                        frozenExitAngle[0] = live
-                                        live
-                                    } else {
-                                        frozenExitAngle[0]
-                                    }
-                                }
-                                .clip(CircleShape),
-                            radius = 22.dp,
-                            placeholderSize = 18.dp,
-                            decodeSize = 44.dp,
-                        )
                     }
-                    Box(
+                    .graphicsLayer {
+                        val p = searchMorphProgress().coerceIn(0f, 1f)
+                        val pExp = playerExpandProgress().coerceIn(0f, 1f)
+                        val heroVisible = playerTransitionRegistry?.hasBothArtworkBounds() == true &&
+                            (pExp > 0.001f || playerSheetMounted())
+                        val heroFade = if (heroVisible) {
+                            1f - ((pExp - 0.10f) / 0.06f).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
+                        alpha = (if (p >= 0.86f) 1f else 0f) * heroFade
+                    }
+                    .clip(CircleShape)
+                    .then(if (morphedActive) Modifier.testTag("search_mini_disc") else Modifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                AnimatedContent(
+                    targetState = currentSong,
+                    contentKey = { it.id },
+                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                    transitionSpec = {
+                        if (!animatorsEnabled) {
+                            fadeIn(snap()) togetherWith fadeOut(snap())
+                        } else {
+                            (fadeIn(tween(260, delayMillis = 40, easing = FlareMotion.StandardDecelerate)) +
+                                scaleIn(tween(280, delayMillis = 40, easing = FlareMotion.StandardDecelerate), initialScale = 0.88f)) togetherWith
+                                (fadeOut(tween(200, easing = FlareMotion.StandardDecelerate)) +
+                                    scaleOut(tween(200, easing = FlareMotion.StandardDecelerate), targetScale = 0.84f))
+                        }
+                    },
+                    label = "search_disc_track_swap",
+                ) { slotSong ->
+                    val frozenExitAngle = remember(slotSong.id) { FloatArray(1) }
+                    val isCurrentSlot = slotSong.id == currentSong.id
+                    Artwork(
+                        slotSong,
+                        imageLoader,
                         Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(surfaceContainerColor.copy(alpha = 0.92f))
-                            .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                // Observe reset signal in the layer phase so rotationZ snaps to 0° while hidden (pExp >= 0.18f).
+                                discResetNonce.intValue
+                                rotationZ = if (isCurrentSlot) {
+                                    val live = latestReadDiscAngle()
+                                    frozenExitAngle[0] = live
+                                    live
+                                } else {
+                                    frozenExitAngle[0]
+                                }
+                            }
+                            .clip(CircleShape),
+                        radius = 22.dp,
+                        placeholderSize = 18.dp,
+                        decodeSize = 44.dp,
                     )
                 }
+                Box(
+                    Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(surfaceContainerColor.copy(alpha = 0.92f))
+                        .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                )
             }
         }
     }
@@ -2053,33 +2222,40 @@ internal fun FrostedHeaderScaffold(
     headerContent: @Composable RowScope.() -> Unit,
     bodyContent: @Composable (topClearance: Dp) -> Unit,
 ) {
-    val density = LocalDensity.current
     val bgColor = MaterialTheme.colorScheme.background
-    val fallbackHeaderHeight = topInset + 60.dp
-    var measuredHeaderHeightPx by remember { mutableIntStateOf(0) }
-    val topClearance = if (measuredHeaderHeightPx > 0) {
-        with(density) { measuredHeaderHeightPx.toDp() }
-    } else {
-        fallbackHeaderHeight
+    val scrimBrush = remember(bgColor) {
+        Brush.verticalGradient(
+            0f to bgColor.copy(alpha = 0.99f),
+            0.72f to bgColor.copy(alpha = 0.94f),
+            0.88f to bgColor.copy(alpha = 0.55f),
+            1f to Color.Transparent,
+        )
     }
-    Box(modifier.fillMaxSize()) {
-        bodyContent(topClearance)
-
-        Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-            val scrimBrush = remember(bgColor) {
-                Brush.verticalGradient(
-                    0f to bgColor.copy(alpha = 0.99f),
-                    0.72f to bgColor.copy(alpha = 0.94f),
-                    0.88f to bgColor.copy(alpha = 0.55f),
-                    1f to Color.Transparent,
-                )
-            }
-            Spacer(Modifier.fillMaxWidth().height(topClearance + 18.dp).background(scrimBrush))
+    SubcomposeLayout(modifier.fillMaxSize()) { constraints ->
+        val looseConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val headerPlaceables = subcompose("header") {
             ShellTopHeaderRow(
                 topInset = topInset,
-                modifier = Modifier.onSizeChanged { measuredHeaderHeightPx = it.height },
                 content = headerContent,
             )
+        }.map { it.measure(looseConstraints) }
+        val headerHeightPx = headerPlaceables.maxOfOrNull { it.height } ?: 0
+        val topClearance = headerHeightPx.toDp()
+        val scrimHeightPx = headerHeightPx + 18.dp.roundToPx()
+
+        val bodyPlaceables = subcompose("body") {
+            bodyContent(topClearance)
+        }.map { it.measure(constraints) }
+        val scrimPlaceables = subcompose("scrim") {
+            Spacer(Modifier.fillMaxWidth().background(scrimBrush))
+        }.map {
+            it.measure(Constraints.fixed(constraints.maxWidth, scrimHeightPx.coerceAtLeast(0)))
+        }
+
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            bodyPlaceables.forEach { it.placeRelative(0, 0) }
+            scrimPlaceables.forEach { it.placeRelative(0, 0) }
+            headerPlaceables.forEach { it.placeRelative(0, 0) }
         }
     }
 }

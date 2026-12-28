@@ -198,7 +198,6 @@
     <string name="ft_settings_surface_title">표면 질감</string>
     <string name="ft_settings_surface_frosted">프로스트</string>
     <string name="ft_settings_surface_clear">투명</string>
-    <string name="ft_settings_surface_solid">솔리드</string>
     <string name="ft_settings_current_instance">현재 인스턴스</string>
     <string name="ft_settings_section_playback">재생 및 외관</string>
     <string name="ft_settings_translation_title">가사 번역 기본 표시</string>

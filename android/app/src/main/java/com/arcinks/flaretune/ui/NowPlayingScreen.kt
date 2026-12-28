@@ -313,6 +313,9 @@ internal fun NowPlayingScreen(
     val isMotionActive by remember(unifiedMode, sheetVisible, expandProgress) {
         derivedStateOf { !unifiedMode || sheetVisible || expandProgress() > 0.001f }
     }
+    val isSheetSettled by remember(unifiedMode, sheetVisible, expandProgress) {
+        derivedStateOf { !unifiedMode || (sheetVisible && expandProgress() >= 0.99f) }
+    }
     // The hidden player can warm its controls and artwork without shaping lyrics for an invisible rail.
     var wideLyricsMounted by remember { mutableStateOf(false) }
     val mountWideLyrics = isMotionActive || wideLyricsMounted
@@ -339,6 +342,7 @@ internal fun NowPlayingScreen(
     val directionTracker = rememberTrackDirectionTracker(state)
     val trackDirection = directionTracker.peekDirection(state)
     val revealModifier = Modifier.playerContentReveal(expandProgress, isWideMode = isWideTransition)
+    val lyricsRevealModifier = Modifier.playerContentReveal(expandProgress, isWideMode = isWideTransition, modulateAlpha = true)
     val headerRevealModifier = Modifier.playerHeaderReveal(expandProgress, isWideMode = isWideTransition, registry = transitionRegistry)
 
     val closeAnimated: () -> Unit = {
@@ -477,7 +481,7 @@ internal fun NowPlayingScreen(
             .then(if (unifiedMode) Modifier else Modifier.graphicsLayer { translationY = dismissDragY.value })
             .then(if (isMotionActive) Modifier.testTag("full_player") else Modifier),
     ) {
-        ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isMotionActive)
+        ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isSheetSettled)
         BoxWithConstraints(
             Modifier.fillMaxSize()
                 .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
@@ -593,7 +597,7 @@ internal fun NowPlayingScreen(
                                     translationEnabled = effectiveTranslationEnabled,
                                     translationNotice = effectiveTranslationNotice,
                                     playbackPositionMs = state.positionMs,
-                                    playing = state.playing && isMotionActive,
+                                    playing = state.playing && isSheetSettled,
                                     buffering = state.buffering,
                                     twoColumns = true,
                                     onSeekTo = actions::seekTo,
@@ -684,7 +688,7 @@ internal fun NowPlayingScreen(
                                                 translationNotice = effectiveTranslationNotice,
                                                 translationMode = translationMode,
                                                 playbackPositionMs = state.positionMs,
-                                                playing = state.playing && isMotionActive,
+                                                playing = state.playing && isSheetSettled,
                                                 buffering = state.buffering,
                                                 imageLoader = imageLoader,
                                                 actions = actions,
@@ -694,6 +698,8 @@ internal fun NowPlayingScreen(
                                                 sharedTransitionScope = sharedScope,
                                                 animatedVisibilityScope = animatedScope,
                                                 revealModifier = revealModifier,
+                                                lyricsRevealModifier = lyricsRevealModifier,
+                                                marqueeActive = isSheetSettled,
                                                 transitionRegistry = transitionRegistry,
                                                 expandProgress = expandProgress,
                                                 sheetTranslationY = sheetTranslationY,
@@ -877,6 +883,8 @@ private fun ClassicMobileLyricsStage(
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
     revealModifier: Modifier = Modifier,
+    lyricsRevealModifier: Modifier = revealModifier,
+    marqueeActive: Boolean = true,
     transitionRegistry: PlayerTransitionRegistry? = null,
     expandProgress: () -> Float = { 1f },
     sheetTranslationY: () -> Float = { 0f },
@@ -902,6 +910,7 @@ private fun ClassicMobileLyricsStage(
             sharedTransitionScope = sharedTransitionScope,
             animatedVisibilityScope = animatedVisibilityScope,
             revealModifier = revealModifier,
+            marqueeActive = marqueeActive,
             transitionRegistry = transitionRegistry,
             expandProgress = expandProgress,
             sheetTranslationY = sheetTranslationY,
@@ -929,7 +938,7 @@ private fun ClassicMobileLyricsStage(
             controlScale = controlScale,
             previewOffsetMs = previewOffsetMs,
             computeActiveFromPosition = computeActiveFromPosition,
-            modifier = Modifier.weight(1f).fillMaxWidth().then(revealModifier),
+            modifier = Modifier.weight(1f).fillMaxWidth().then(lyricsRevealModifier),
         )
     }
 }
@@ -1351,6 +1360,7 @@ private fun ClassicLyricsTopRow(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     revealModifier: Modifier = Modifier,
+    marqueeActive: Boolean = true,
     transitionRegistry: PlayerTransitionRegistry? = null,
     expandProgress: () -> Float = { 1f },
     sheetTranslationY: () -> Float = { 0f },
@@ -1489,7 +1499,7 @@ private fun ClassicLyricsTopRow(
                             fontWeight = FontWeight.Bold,
                         ),
                         color = FlareTokens.ClassicTitle,
-                        iterations = Int.MAX_VALUE,
+                        iterations = if (marqueeActive) Int.MAX_VALUE else 0,
                     )
                     val meta = listOf(displaySong.artist.ifBlank { stringResource(R.string.ft_unknown_artist) }, displaySong.album)
                         .filter { it.isNotBlank() }
@@ -1501,7 +1511,7 @@ private fun ClassicLyricsTopRow(
                             lineHeight = 20.sp * controlScale,
                         ),
                         color = FlareTokens.ClassicSubtitle,
-                        iterations = Int.MAX_VALUE,
+                        iterations = if (marqueeActive) Int.MAX_VALUE else 0,
                     )
                 }
             }

@@ -692,10 +692,13 @@ private fun ClientAppContent(
                                     if (!libraryActive || panel != PlayerPanel.NONE) Modifier.clearAndSetSemantics {} else Modifier,
                                 ),
                         ) {
-                            val miniPlayerActive = remember(libraryActive, playerExpandProgress) {
-                                {
+                            val miniPlayerActiveState = remember(libraryActive, playerExpandProgress) {
+                                derivedStateOf {
                                     libraryActive && panel == PlayerPanel.NONE && !playerDragging && playerExpandProgress.value <= 0.001f
                                 }
+                            }
+                            val miniPlayerActive = remember(miniPlayerActiveState) {
+                                { miniPlayerActiveState.value }
                             }
                             BackHandler(enabled = libraryActive && panel == PlayerPanel.NONE && libraryState.selectedArtist == null && libraryState.selectedAlbum == null && libraryState.selectedPlaylist == null && libraryState.destination != MainDestination.HOME) { actions.navigate(MainDestination.HOME) }
                             BackHandler(enabled = libraryActive && panel == PlayerPanel.NONE && libraryState.selectedPlaylist != null) { actions.closePlaylist() }
@@ -801,7 +804,7 @@ private fun ClientAppContent(
                                 clip = !isRest
                                 alpha = (p / 0.14f).coerceIn(0f, 1f)
                                 compositingStrategy = if (p in 0.001f..0.139f) {
-                                    CompositingStrategy.Offscreen
+                                    CompositingStrategy.ModulateAlpha
                                 } else {
                                     CompositingStrategy.Auto
                                 }

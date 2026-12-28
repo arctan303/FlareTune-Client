@@ -200,7 +200,6 @@
     <string name="ft_settings_surface_title">Surface style</string>
     <string name="ft_settings_surface_frosted">Frosted</string>
     <string name="ft_settings_surface_clear">Clear</string>
-    <string name="ft_settings_surface_solid">Solid</string>
     <string name="ft_settings_current_instance">Current instance</string>
     <string name="ft_settings_section_playback">Playback &amp; appearance</string>
     <string name="ft_settings_translation_title">Show lyric translations by default</string>

@@ -36,6 +36,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -44,6 +48,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.arcinks.flaretune.model.Song
@@ -761,6 +766,51 @@ private data class VisibleTrackSlot<T>(
  * Renders only the single active slot when idle, adjacent peek slots during finger scrubbing, and
  * seamless continuity across manual swipe releases or programmatic track changes.
  */
+private class CarouselEdgeFadeBrushCache {
+    var widthPx: Float = -1f
+    var leftPx: Float = -1f
+    var rightPx: Float = -1f
+    var brush: Brush? = null
+
+    fun resolve(width: Float, leftEdgePx: Float, rightEdgePx: Float): Brush? {
+        if (width <= 1f || (leftEdgePx <= 0.5f && rightEdgePx <= 0.5f)) return null
+        val cached = brush
+        if (cached != null &&
+            abs(widthPx - width) < 0.5f &&
+            abs(leftPx - leftEdgePx) < 0.5f &&
+            abs(rightPx - rightEdgePx) < 0.5f
+        ) {
+            return cached
+        }
+        val lFrac = (leftEdgePx / width).coerceIn(0f, 0.25f)
+        val rFrac = (rightEdgePx / width).coerceIn(0f, 0.30f)
+        val stops = buildList<Pair<Float, Color>> {
+            if (lFrac > 0.001f) {
+                add(0f to Color.Transparent)
+                add(lFrac * 0.40f to Color.Black.copy(alpha = 0.30f))
+                add(lFrac * 0.78f to Color.Black.copy(alpha = 0.80f))
+                add(lFrac to Color.Black)
+            } else {
+                add(0f to Color.Black)
+            }
+            if (rFrac > 0.001f) {
+                add((1f - rFrac) to Color.Black)
+                add((1f - rFrac * 0.78f) to Color.Black.copy(alpha = 0.80f))
+                add((1f - rFrac * 0.40f) to Color.Black.copy(alpha = 0.30f))
+                add(1f to Color.Transparent)
+            } else {
+                add(1f to Color.Black)
+            }
+        }
+        val next = Brush.horizontalGradient(colorStops = stops.toTypedArray())
+        widthPx = width
+        leftPx = leftEdgePx
+        rightPx = rightEdgePx
+        brush = next
+        return next
+    }
+}
+
 @Composable
 internal fun <T> TrackCarouselViewport(
     controller: TrackCarouselController<T>,
@@ -774,6 +824,8 @@ internal fun <T> TrackCarouselViewport(
     clipVerticalAllowance: Dp = 0.dp,
     clipHorizontalAllowance: Dp = 0.dp,
     clipWhenIdle: Boolean = true,
+    edgeFadeStart: Dp = 0.dp,
+    edgeFadeEnd: Dp = 0.dp,
     contentAlignment: Alignment = Alignment.Center,
     canShowPreviousPreview: () -> Boolean = { true },
     slotContent: @Composable (slot: T, isActiveSlot: Boolean, isPreviewSlot: Boolean) -> Unit,
@@ -791,11 +843,14 @@ internal fun <T> TrackCarouselViewport(
 
     val pendingSlide = if (animatorsEnabled) controller.buildPendingSlideIfNeeded(songId, direction) else null
     val slide = pendingSlide ?: controller.activeSlide
-    val shouldClip by remember(clipWhenIdle, slide, controller) {
+    val isTransitioning by remember(slide, controller) {
         derivedStateOf {
-            clipWhenIdle || slide != null || controller.isDragging || abs(controller.dragOffset.value) > 0.5f
+            slide != null || controller.isDragging || abs(controller.dragOffset.value) > 0.5f
         }
     }
+    val shouldClip = clipWhenIdle || isTransitioning
+    val applyEdgeFade = isTransitioning && (edgeFadeStart > 0.dp || edgeFadeEnd > 0.dp)
+    val edgeFadeCache = remember { CarouselEdgeFadeBrushCache() }
     // Only triggers recomposition when drag direction crosses +/-0.5px, never per frame.
     val peekSide by remember(controller) {
         derivedStateOf {
@@ -812,7 +867,31 @@ internal fun <T> TrackCarouselViewport(
         modifier = modifier
             .onSizeChanged { controller.viewportWidthPx = it.width }
             .then(
-                if (shouldClip) {
+                if (applyEdgeFade) {
+                    Modifier
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            val vAllowPx = clipVerticalAllowance.toPx()
+                            val hAllowPx = clipHorizontalAllowance.toPx()
+                            clipRect(
+                                left = -hAllowPx,
+                                top = -vAllowPx,
+                                right = size.width + hAllowPx,
+                                bottom = size.height + vAllowPx,
+                            ) {
+                                this@drawWithContent.drawContent()
+                            }
+                            val startPx = edgeFadeStart.toPx()
+                            val endPx = edgeFadeEnd.toPx()
+                            val isRtl = layoutDirection == LayoutDirection.Rtl
+                            val leftPx = if (isRtl) endPx else startPx
+                            val rightPx = if (isRtl) startPx else endPx
+                            val maskBrush = edgeFadeCache.resolve(size.width, leftPx, rightPx)
+                            if (maskBrush != null) {
+                                drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+                            }
+                        }
+                } else if (shouldClip) {
                     Modifier.drawWithContent {
                         val vAllowPx = clipVerticalAllowance.toPx()
                         val hAllowPx = clipHorizontalAllowance.toPx()

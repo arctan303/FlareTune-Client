@@ -4,7 +4,7 @@ import android.content.Context
 
 enum class AppThemeMode { SYSTEM, LIGHT, DARK }
 
-enum class AppSurfaceStyle { FROSTED, CLEAR, SOLID }
+enum class AppSurfaceStyle { FROSTED, CLEAR }
 
 enum class BluetoothLyricsMode { OFF, BLUETOOTH_AUDIO, ALWAYS }
 
@@ -69,7 +69,6 @@ class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
     override fun readSurfaceStyle(): AppSurfaceStyle = try {
         when (preferences.getString("surface_style", "frosted")) {
             "clear" -> AppSurfaceStyle.CLEAR
-            "solid" -> AppSurfaceStyle.SOLID
             else -> AppSurfaceStyle.FROSTED
         }
     } catch (_: Exception) { throw ApiFailure(Failure.STORAGE) }
@@ -78,7 +77,6 @@ class AndroidTranslationPreferences(context: Context) : TranslationPreferences {
         val raw = when (style) {
             AppSurfaceStyle.FROSTED -> "frosted"
             AppSurfaceStyle.CLEAR -> "clear"
-            AppSurfaceStyle.SOLID -> "solid"
         }
         try {
             if (!preferences.edit().putString("surface_style", raw).commit()) throw ApiFailure(Failure.STORAGE)

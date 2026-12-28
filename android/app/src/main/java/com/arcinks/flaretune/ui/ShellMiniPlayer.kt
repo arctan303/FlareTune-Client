@@ -39,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -52,21 +53,29 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -74,7 +83,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp as lerpDp
 import androidx.compose.ui.unit.sp
@@ -254,16 +265,23 @@ internal fun ProgressSyncedLyricText(
                         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
                         .drawWithContent {
                             drawContent()
-                            val edgePx = 14.dp.toPx().coerceAtMost(size.width * 0.16f)
-                            val edgeFrac = (edgePx / size.width.coerceAtLeast(1f)).coerceIn(0.01f, 0.25f)
+                            val leftEdgePx = 18.dp.toPx().coerceAtMost(size.width * 0.20f)
+                            val rightEdgePx = 24.dp.toPx().coerceAtMost(size.width * 0.26f)
+                            val safeW = size.width.coerceAtLeast(1f)
+                            val leftFrac = (leftEdgePx / safeW).coerceIn(0.01f, 0.22f)
+                            val rightFrac = (rightEdgePx / safeW).coerceIn(0.01f, 0.28f)
                             val currentScroll = scrollOffsetState.floatValue
                             val leftFaded = currentScroll > 1f
                             val rightFaded = currentScroll < maxScrollPx - 1f
                             drawRect(
                                 brush = Brush.horizontalGradient(
                                     0f to Color.Black.copy(alpha = if (leftFaded) 0f else 1f),
-                                    edgeFrac to Color.Black,
-                                    (1f - edgeFrac) to Color.Black,
+                                    (leftFrac * 0.35f) to Color.Black.copy(alpha = if (leftFaded) 0.22f else 1f),
+                                    (leftFrac * 0.72f) to Color.Black.copy(alpha = if (leftFaded) 0.72f else 1f),
+                                    leftFrac to Color.Black,
+                                    (1f - rightFrac) to Color.Black,
+                                    (1f - rightFrac * 0.72f) to Color.Black.copy(alpha = if (rightFaded) 0.72f else 1f),
+                                    (1f - rightFrac * 0.35f) to Color.Black.copy(alpha = if (rightFaded) 0.22f else 1f),
                                     1f to Color.Black.copy(alpha = if (rightFaded) 0f else 1f),
                                 ),
                                 blendMode = BlendMode.DstIn,
@@ -508,6 +526,8 @@ internal fun MiniPlayerLyricSlotContent(
                     overflow = TextOverflow.Ellipsis,
                     iterations = if (activeScroll) Int.MAX_VALUE else 0,
                     initialDelayMillis = 800,
+                    leftFade = 14.dp,
+                    rightFade = 22.dp,
                 )
             }
         }
@@ -544,6 +564,8 @@ internal fun MiniPlayerLyricSlotContent(
                     overflow = TextOverflow.Ellipsis,
                     iterations = if (activeScroll) Int.MAX_VALUE else 0,
                     initialDelayMillis = 1000,
+                    leftFade = 14.dp,
+                    rightFade = 22.dp,
                 )
             }
         }
@@ -589,9 +611,8 @@ internal fun ShellMiniPlayer(
     onExpandDragDelta: (Float) -> Float = { 0f },
     onExpandDragEnd: (Float) -> Unit = {},
     syncedQueueSourceLabel: String? = null,
-    searchMorphProgress: Float = 0f,
-    searchMorphCornerRadius: Dp = FlareTokens.CompactMiniRadius,
-    searchMorphRestingWidth: Dp = Dp.Unspecified,
+    searchMorphProgress: () -> Float = { 0f },
+    searchMorphDropDistance: Dp = 0.dp,
     searchMorphDiscAngleProvider: () -> Float = { 0f },
     searchMorphOrbSize: Dp = FlareTokens.CompactNavHeight,
 ) {
@@ -637,28 +658,79 @@ internal fun ShellMiniPlayer(
     val surfaceStyle = currentSurfaceStyle()
     val backdropState = LocalFlareBackdropState.current
     val liveBlurActive = backdropState?.active == true
-    val morphP = if (wideStyle) 0f else searchMorphProgress.coerceIn(0f, 1f)
-    // Restore interactive controls promptly once the spring settles within 3% of resting geometry.
-    val isSearchMorphing = !wideStyle && morphP > 0.03f
-    val miniCornerDp = when {
-        wideStyle -> FlareTokens.WideDockRadius
-        isSearchMorphing -> searchMorphCornerRadius
-        else -> FlareTokens.CompactMiniRadius
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val miniCornerDp = if (wideStyle) FlareTokens.WideDockRadius else FlareTokens.CompactMiniRadius
+    val compactShape = remember(miniCornerDp) { RoundedCornerShape(miniCornerDp) }
+    val dropDistancePx = with(density) { searchMorphDropDistance.toPx() }
+    val orbSizePx = with(density) { searchMorphOrbSize.toPx() }
+    val restCornerPx = with(density) { FlareTokens.CompactMiniRadius.toPx() }
+    val compactMorphShape = remember(searchMorphProgress, orbSizePx, restCornerPx) {
+        object : Shape {
+            override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+                val p = searchMorphProgress().coerceIn(0f, 1f)
+                if (p <= 0.001f) {
+                    return Outline.Rounded(
+                        RoundRect(0f, 0f, size.width, size.height, CornerRadius(restCornerPx, restCornerPx)),
+                    )
+                }
+                val widthEase = morphSmoothstep(0.04f, 0.80f, p)
+                val radiusEase = morphSmoothstep(0.06f, 0.84f, p)
+                val curW = lerp(size.width, orbSizePx, widthEase).coerceIn(1f, size.width.coerceAtLeast(1f))
+                val curH = lerp(size.height, orbSizePx, widthEase).coerceIn(1f, size.height.coerceAtLeast(1f))
+                val curCorner = lerp(restCornerPx, orbSizePx * 0.5f, radiusEase)
+                val left = if (layoutDirection == LayoutDirection.Rtl) 0f else (size.width - curW)
+                val top = size.height - curH
+                return Outline.Rounded(
+                    RoundRect(
+                        left = left,
+                        top = top,
+                        right = left + curW,
+                        bottom = size.height,
+                        cornerRadius = CornerRadius(curCorner, curCorner),
+                    ),
+                )
+            }
+        }
     }
-    val compactShape = RoundedCornerShape(miniCornerDp)
+    var restingRootOffset by remember { mutableStateOf(Offset.Zero) }
+    var miniBarCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var miniArtCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val restingInteractive by remember(wideStyle, searchMorphProgress) {
+        derivedStateOf { wideStyle || searchMorphProgress() <= 0.03f }
+    }
+    val latestSearchMorphProgress by rememberUpdatedState(searchMorphProgress)
+    val latestIsRtl by rememberUpdatedState(isRtl)
+    val surfaceShape: Shape = if (wideStyle) compactShape else compactMorphShape
     val miniSurfaceColor = if (wideStyle) {
         targetPalette.primary
     } else {
         MaterialTheme.colorScheme.surfaceContainer
     }
     val wideCoverTintAlpha = when {
-        surfaceStyle == AppSurfaceStyle.SOLID || !liveBlurActive -> 1f
-        surfaceStyle == AppSurfaceStyle.CLEAR -> 0.52f
-        else -> 0.74f
+        !liveBlurActive -> 1f
+        surfaceStyle == AppSurfaceStyle.CLEAR -> 0.50f
+        else -> 0.72f
+    }
+    val rootOffsetProvider: (() -> Offset)? = if (wideStyle) {
+        null
+    } else {
+        remember(searchMorphProgress, dropDistancePx) {
+            {
+                val p = searchMorphProgress().coerceIn(0f, 1f)
+                val dy = dropDistancePx * morphSmoothstep(0.14f, 0.92f, p)
+                Offset(restingRootOffset.x, restingRootOffset.y + dy)
+            }
+        }
+    }
+    val refractionStrengthProvider: () -> Float = remember(searchMorphProgress) {
+        {
+            val p = searchMorphProgress().coerceIn(0f, 1f)
+            1f - morphSmoothstep(0.01f, 0.14f, p)
+        }
     }
     val surfaceModifier = if (wideStyle) {
         Modifier.flareGlassSurface(
-            shape = compactShape,
+            shape = surfaceShape,
             style = surfaceStyle,
             dark = dark,
             elevation = 14.dp,
@@ -667,12 +739,26 @@ internal fun ShellMiniPlayer(
         ).then(rememberMiniPlayerAuroraBackdrop(targetPalette, alpha = wideCoverTintAlpha, backdrop = backdropState))
     } else {
         Modifier.flareGlassSurface(
-            shape = compactShape,
+            shape = surfaceShape,
             style = surfaceStyle,
             dark = dark,
             elevation = 12.dp,
             backdrop = backdropState,
+            rootOffsetProvider = rootOffsetProvider,
+            refractionStrength = refractionStrengthProvider,
         )
+    }
+    val miniArtCornerDp = if (wideStyle) 0.dp else 12.dp
+    val miniArtShape = RoundedCornerShape(miniArtCornerDp)
+    LaunchedEffect(restingInteractive, miniBarCoords, miniArtCoords, miniSurfaceColor, song.id, playerTransitionRegistry) {
+        if (restingInteractive && playerExpandProgress() <= 0.001f) {
+            miniBarCoords?.takeIf { it.isAttached }?.let { coords ->
+                playerTransitionRegistry?.updateMiniBar(coords, miniCornerDp, miniSurfaceColor)
+            }
+            miniArtCoords?.takeIf { it.isAttached }?.let { coords ->
+                playerTransitionRegistry?.updateMiniArtwork(coords, miniArtCornerDp, isCircularDisc = false)
+            }
+        }
     }
     val context = LocalContext.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
@@ -737,45 +823,54 @@ internal fun ShellMiniPlayer(
     val latestOnExpandStart by rememberUpdatedState(onExpandDragStart)
     val latestOnExpandDelta by rememberUpdatedState(onExpandDragDelta)
     val latestOnExpandEnd by rememberUpdatedState(onExpandDragEnd)
-    val miniArtCornerDp = if (wideStyle) 0.dp else 12.dp
-    val miniArtShape = RoundedCornerShape(miniArtCornerDp)
 
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
             .height(dockHeight)
             .onGloballyPositioned { coords ->
-                if (playerExpandProgress() <= 0.001f || playerTransitionRegistry?.miniBarBounds == null) {
-                    playerTransitionRegistry?.updateMiniBar(coords, miniCornerDp, miniSurfaceColor)
+                if (coords.isAttached) {
+                    miniBarCoords = coords
+                    restingRootOffset = coords.positionInRoot()
+                    if (restingInteractive && (playerExpandProgress() <= 0.001f || playerTransitionRegistry?.miniBarBounds == null)) {
+                        playerTransitionRegistry?.updateMiniBar(coords, miniCornerDp, miniSurfaceColor)
+                    }
                 }
             }
             .graphicsLayer {
                 val p = playerExpandProgress().coerceIn(0f, 1f)
+                val pMorph = if (wideStyle) 0f else searchMorphProgress().coerceIn(0f, 1f)
                 val expandAlpha = if (wideStyle) {
                     (1f - (p / 0.24f)).coerceIn(0f, 1f)
                 } else {
                     (1f - ((p - 0.10f) / 0.12f)).coerceIn(0f, 1f)
                 }
                 // Keep morphing cover crisp above the Search orb until landing, then reveal identical opaque disc underneath.
-                val morphFade = if (isSearchMorphing) 1f - morphSmoothstep(0.90f, 0.98f, morphP) else 1f
+                val morphFade = if (!wideStyle && pMorph > 0.001f) {
+                    1f - morphSmoothstep(0.90f, 0.98f, pMorph)
+                } else {
+                    1f
+                }
+                translationY = if (!wideStyle && pMorph > 0.001f) {
+                    dropDistancePx * morphSmoothstep(0.14f, 0.92f, pMorph)
+                } else {
+                    0f
+                }
                 alpha = expandAlpha * morphFade
             }
             .then(surfaceModifier)
-            .then(
-                if (isSearchMorphing) {
-                    Modifier
-                } else {
-                    Modifier.pointerInput(
-                        trackCarousel,
-                        swipeThresholdPx,
-                        maxOffsetPx,
-                        flingVelocityPx,
-                    ) {
-                        val touchSlop = viewConfiguration.touchSlop
-                        val velocityTracker = VelocityTracker()
-                        awaitEachGesture {
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            val startPos = down.position
+            .pointerInput(
+                trackCarousel,
+                swipeThresholdPx,
+                maxOffsetPx,
+                flingVelocityPx,
+            ) {
+                val touchSlop = viewConfiguration.touchSlop
+                val velocityTracker = VelocityTracker()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!latestWideStyle && latestSearchMorphProgress() > 0.03f) return@awaitEachGesture
+                    val startPos = down.position
                             var mode = 0 // 0 = undecided, 1 = horizontal track swipe, 2 = vertical expand drag
                             var lastPos = startPos
                             velocityTracker.resetTracking()
@@ -864,140 +959,17 @@ internal fun ShellMiniPlayer(
                             }
                         }
                     }
-                    .clickable(onClick = openPlayer)
-                },
-            )
+                    .clickable(enabled = restingInteractive, onClick = openPlayer)
             .testTag("mini_player"),
     ) {
-        val showNextButton = if (wideStyle) {
-            maxWidth >= 336.dp
-        } else {
-            (if (isSearchMorphing && searchMorphRestingWidth != Dp.Unspecified) searchMorphRestingWidth else maxWidth) >= 344.dp
-        }
-        val showPreviousButton = if (wideStyle) {
-            maxWidth >= 384.dp
-        } else {
-            (if (isSearchMorphing && searchMorphRestingWidth != Dp.Unspecified) searchMorphRestingWidth else maxWidth) >= 392.dp
-        }
+        val showNextButton = if (wideStyle) maxWidth >= 336.dp else maxWidth >= 344.dp
+        val showPreviousButton = if (wideStyle) maxWidth >= 384.dp else maxWidth >= 392.dp
         val controlTint = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
         val playDesc = stringResource(if (playing) R.string.ft_pause else R.string.ft_play)
         val progressColor = if (useCoverTint) Color.White else MaterialTheme.colorScheme.onSurface
-        if (isSearchMorphing) {
-            // Apple-fluid Scheme A morph interior: fixed-width fading body + continuous cover riding inside the shrinking capsule.
-            val restingW = searchMorphRestingWidth.takeIf { it != Dp.Unspecified } ?: maxWidth
-            val bodyT = morphSmoothstep(0f, 0.28f, morphP)
-            val coverT = morphSmoothstep(0.06f, 0.88f, morphP)
-            val coverSize = lerpDp(48.dp, 44.dp, coverT)
-            val coverRadius = lerpDp(12.dp, 22.dp, morphSmoothstep(0.08f, 0.86f, morphP))
-            val coverEndPad = ((searchMorphOrbSize - 44.dp) / 2).coerceAtLeast(4.dp)
-            val coverStartPad = lerpDp(10.dp, coverEndPad, coverT)
-            val holeT = morphSmoothstep(0.56f, 0.92f, morphP)
-            val progressT = morphSmoothstep(0f, 0.28f, morphP)
-
-            Box(Modifier.fillMaxSize().clip(compactShape)) {
-                Row(
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                        .width(restingW)
-                        .fillMaxHeight()
-                        .padding(start = 10.dp, end = 6.dp)
-                        .graphicsLayer {
-                            alpha = 1f - bodyT
-                            translationX = (-10).dp.toPx() * bodyT
-                            val sc = lerp(1f, 0.94f, bodyT)
-                            scaleX = sc
-                            scaleY = sc
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Spacer(Modifier.width(58.dp))
-                    Box(Modifier.weight(1f).padding(end = 6.dp)) {
-                        MiniPlayerLyricSlotContent(
-                            lineSlot = lyricTarget,
-                            positionMs = playback.positionMs,
-                            playing = playback.playing,
-                            buffering = playback.buffering,
-                            miniPlayerActive = miniPlayerActive,
-                            wideStyle = false,
-                            dark = dark,
-                            coverTinted = false,
-                        )
-                    }
-                    Spacer(Modifier.width(2.dp))
-                    if (showPreviousButton) {
-                        Box(Modifier.size(FlareTokens.TouchTargetMin), contentAlignment = Alignment.Center) {
-                            Icon(ClientIcons.Previous, contentDescription = null, modifier = Modifier.size(24.dp), tint = controlTint)
-                        }
-                    }
-                    Box(Modifier.size(FlareTokens.TouchTargetMin), contentAlignment = Alignment.Center) {
-                        Icon(if (playing) ClientIcons.Pause else ClientIcons.Play, contentDescription = null, modifier = Modifier.size(24.dp), tint = controlTint)
-                    }
-                    if (showNextButton) {
-                        Box(Modifier.size(FlareTokens.TouchTargetMin), contentAlignment = Alignment.Center) {
-                            Icon(ClientIcons.Next, contentDescription = null, modifier = Modifier.size(24.dp), tint = controlTint.copy(alpha = if (canGoNext) 1f else 0.38f))
-                        }
-                    }
-                }
-                Box(
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = coverStartPad)
-                        .size(coverSize)
-                        .graphicsLayer {
-                            val angle = searchMorphDiscAngleProvider()
-                            val rem = ((angle % 360f) + 360f) % 360f
-                            val signedAngle = if (rem > 180f) rem - 360f else rem
-                            rotationZ = signedAngle * morphSmoothstep(0.62f, 0.95f, morphP)
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Artwork(
-                        song,
-                        loader,
-                        Modifier.fillMaxSize().clip(RoundedCornerShape(coverRadius)),
-                        radius = coverRadius,
-                        placeholderSize = 20.dp,
-                        decodeSize = 48.dp,
-                    )
-                    if (holeT > 0.01f) {
-                        Box(
-                            Modifier
-                                .size(9.dp)
-                                .graphicsLayer {
-                                    alpha = holeT
-                                    val sc = lerp(0.2f, 1f, holeT)
-                                    scaleX = sc
-                                    scaleY = sc
-                                }
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f))
-                                .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
-                        )
-                    }
-                }
-                MiniPlayerProgressBar(
-                    fallbackPositionMs = playback.positionMs,
-                    durationMs = playback.durationMs,
-                    trackColor = progressColor.copy(alpha = 0.12f),
-                    fillColor = progressColor.copy(alpha = 0.62f),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(start = 22.dp, end = 22.dp, bottom = 2.dp)
-                        .height(2.dp)
-                        .clip(RoundedCornerShape(1.dp))
-                        .graphicsLayer {
-                            alpha = 1f - progressT
-                            scaleX = (1f - progressT).coerceAtLeast(0.001f)
-                        },
-                )
-            }
-            return@BoxWithConstraints
-        }
         Row(
             Modifier.fillMaxSize().padding(
-                start = if (wideStyle) 0.dp else 10.dp,
+                start = 0.dp,
                 end = if (wideStyle) 4.dp else 6.dp,
             ),
             verticalAlignment = Alignment.CenterVertically,
@@ -1019,6 +991,8 @@ internal fun ShellMiniPlayer(
                     .fillMaxHeight(),
                 clipVerticalAllowance = 3.dp,
                 clipWhenIdle = true,
+                edgeFadeStart = if (wideStyle) 16.dp else 18.dp,
+                edgeFadeEnd = 24.dp,
                 contentAlignment = Alignment.CenterStart,
             ) { slot, isActiveSlot, _ ->
                 key(slot.song.id) {
@@ -1028,8 +1002,8 @@ internal fun ShellMiniPlayer(
                             .padding(vertical = cardOuterVerticalPad)
                             .testTag(if (isActiveSlot) "mini_player_card_current" else "mini_player_card_preview_${slot.song.id}")
                             .padding(
-                                start = 0.dp,
-                                end = if (wideStyle) 0.dp else 6.dp,
+                                start = if (wideStyle) 0.dp else 10.dp,
+                                end = if (wideStyle) 4.dp else 6.dp,
                                 top = cardInnerVerticalPad,
                                 bottom = cardInnerVerticalPad,
                             ),
@@ -1042,8 +1016,11 @@ internal fun ShellMiniPlayer(
                                 .then(
                                     if (isActiveSlot) {
                                         Modifier.onGloballyPositioned { coords ->
-                                            if (playerExpandProgress() <= 0.001f || playerTransitionRegistry?.miniArtworkBounds == null) {
-                                                playerTransitionRegistry?.updateMiniArtwork(coords, miniArtCornerDp)
+                                            if (coords.isAttached) {
+                                                miniArtCoords = coords
+                                                if (restingInteractive && (playerExpandProgress() <= 0.001f || playerTransitionRegistry?.miniArtworkBounds == null)) {
+                                                    playerTransitionRegistry?.updateMiniArtwork(coords, miniArtCornerDp)
+                                                }
                                             }
                                         }
                                     } else {
@@ -1051,13 +1028,16 @@ internal fun ShellMiniPlayer(
                                     },
                                 )
                                 .graphicsLayer {
+                                    val hideForSearchMorph = !wideStyle && isActiveSlot && searchMorphProgress() > 0.001f
                                     alpha = if (
-                                        !wideStyle &&
-                                        isActiveSlot &&
-                                        playerTransitionRegistry?.shouldHideMiniArtwork(
-                                            playerExpandProgress(),
-                                            transitionActive = playerSheetMounted(),
-                                        ) == true
+                                        hideForSearchMorph || (
+                                            !wideStyle &&
+                                                isActiveSlot &&
+                                                playerTransitionRegistry?.shouldHideMiniArtwork(
+                                                    playerExpandProgress(),
+                                                    transitionActive = playerSheetMounted(),
+                                                ) == true
+                                            )
                                     ) {
                                         0f
                                     } else {
@@ -1092,9 +1072,21 @@ internal fun ShellMiniPlayer(
                                     if (!wideStyle && isActiveSlot) {
                                         val p = playerExpandProgress().coerceIn(0f, 1f)
                                         val fadeP = if (p <= 0.02f) 0f else ((p - 0.02f) / 0.16f).coerceIn(0f, 1f)
-                                        alpha = 1f - fadeP
+                                        val pMorph = searchMorphProgress().coerceIn(0f, 1f)
+                                        val bodyT = if (pMorph > 0.001f) morphSmoothstep(0f, 0.28f, pMorph) else 0f
+                                        alpha = (1f - fadeP) * (1f - bodyT)
                                         if (fadeP > 0f) {
                                             translationY = 22.dp.toPx() * fadeP
+                                        }
+                                        if (bodyT > 0f) {
+                                            translationX = (if (latestIsRtl) 10.dp.toPx() else -10.dp.toPx()) * bodyT
+                                            val sc = lerp(1f, 0.94f, bodyT)
+                                            scaleX = sc
+                                            scaleY = sc
+                                        } else {
+                                            translationX = 0f
+                                            scaleX = 1f
+                                            scaleY = 1f
                                         }
                                     }
                                 },
@@ -1141,9 +1133,21 @@ internal fun ShellMiniPlayer(
             val controlsCollapseModifier = Modifier.graphicsLayer {
                 val p = playerExpandProgress().coerceIn(0f, 1f)
                 val fadeP = if (p <= 0.02f) 0f else ((p - 0.02f) / 0.16f).coerceIn(0f, 1f)
-                alpha = 1f - fadeP
+                val pMorph = if (wideStyle) 0f else searchMorphProgress().coerceIn(0f, 1f)
+                val bodyT = if (pMorph > 0.001f) morphSmoothstep(0f, 0.28f, pMorph) else 0f
+                alpha = (1f - fadeP) * (1f - bodyT)
                 if (fadeP > 0f) {
                     translationY = 22.dp.toPx() * fadeP
+                }
+                if (bodyT > 0f) {
+                    translationX = (if (latestIsRtl) 10.dp.toPx() else -10.dp.toPx()) * bodyT
+                    val sc = lerp(1f, 0.94f, bodyT)
+                    scaleX = sc
+                    scaleY = sc
+                } else {
+                    translationX = 0f
+                    scaleX = 1f
+                    scaleY = 1f
                 }
             }
             if (showPreviousButton) {
@@ -1153,6 +1157,7 @@ internal fun ShellMiniPlayer(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         actions.previous()
                     },
+                    enabled = restingInteractive,
                     modifier = Modifier
                         .size(FlareTokens.TouchTargetMin)
                         .then(controlsCollapseModifier)
@@ -1171,6 +1176,7 @@ internal fun ShellMiniPlayer(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     actions.togglePlay()
                 },
+                enabled = restingInteractive,
                 modifier = Modifier
                     .size(FlareTokens.TouchTargetMin)
                     .then(controlsCollapseModifier)
@@ -1199,7 +1205,7 @@ internal fun ShellMiniPlayer(
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         actions.next()
                     },
-                    enabled = canGoNext,
+                    enabled = restingInteractive && canGoNext,
                     modifier = Modifier
                         .size(FlareTokens.TouchTargetMin)
                         .then(controlsCollapseModifier)
@@ -1212,6 +1218,99 @@ internal fun ShellMiniPlayer(
                         tint = controlTint.copy(alpha = if (canGoNext) 1f else 0.38f),
                     )
                 }
+            }
+        }
+        if (!wideStyle) {
+            val fullWidthPx = with(density) { maxWidth.toPx() }
+            val fullHeightPx = with(density) { maxHeight.toPx() }
+            val baseCoverPx = with(density) { 48.dp.toPx() }
+            val targetDiscPx = with(density) { 44.dp.toPx() }
+            val restStartPadPx = with(density) { 10.dp.toPx() }
+            val coverEndPadPx = with(density) { ((searchMorphOrbSize - 44.dp) / 2).coerceAtLeast(4.dp).toPx() }
+            val restCoverCornerPx = with(density) { 12.dp.toPx() }
+            val targetCoverCornerPx = with(density) { 22.dp.toPx() }
+            val coverMorphShape = remember(searchMorphProgress, baseCoverPx, targetDiscPx, restCoverCornerPx, targetCoverCornerPx) {
+                object : Shape {
+                    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+                        val p = searchMorphProgress().coerceIn(0f, 1f)
+                        val coverT = morphSmoothstep(0.06f, 0.88f, p)
+                        val curCoverPx = lerp(baseCoverPx, targetDiscPx, coverT)
+                        val curScale = (curCoverPx / baseCoverPx).coerceAtLeast(0.05f)
+                        val r = lerp(restCoverCornerPx, targetCoverCornerPx, morphSmoothstep(0.08f, 0.86f, p)) / curScale
+                        return Outline.Rounded(
+                            RoundRect(0f, 0f, size.width, size.height, CornerRadius(r, r)),
+                        )
+                    }
+                }
+            }
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 10.dp)
+                    .size(48.dp)
+                    .graphicsLayer {
+                        val p = searchMorphProgress().coerceIn(0f, 1f)
+                        if (p <= 0.001f) {
+                            alpha = 0f
+                            return@graphicsLayer
+                        }
+                        val widthEase = morphSmoothstep(0.04f, 0.80f, p)
+                        val coverT = morphSmoothstep(0.06f, 0.88f, p)
+                        val curW = lerp(fullWidthPx, orbSizePx, widthEase)
+                        val curH = lerp(fullHeightPx, orbSizePx, widthEase)
+                        val curCoverPx = lerp(baseCoverPx, targetDiscPx, coverT)
+                        val curScale = curCoverPx / baseCoverPx
+                        val curStartPadPx = lerp(restStartPadPx, coverEndPadPx, coverT)
+                        val restCenterX = if (latestIsRtl) {
+                            fullWidthPx - restStartPadPx - baseCoverPx * 0.5f
+                        } else {
+                            restStartPadPx + baseCoverPx * 0.5f
+                        }
+                        val restCenterY = fullHeightPx * 0.5f
+                        val targetCenterX = if (latestIsRtl) {
+                            curW - curStartPadPx - curCoverPx * 0.5f
+                        } else {
+                            (fullWidthPx - curW) + curStartPadPx + curCoverPx * 0.5f
+                        }
+                        val targetCenterY = fullHeightPx - curH * 0.5f
+                        translationX = targetCenterX - restCenterX
+                        translationY = targetCenterY - restCenterY
+                        scaleX = curScale
+                        scaleY = curScale
+                        val angle = searchMorphDiscAngleProvider()
+                        val rem = ((angle % 360f) + 360f) % 360f
+                        val signedAngle = if (rem > 180f) rem - 360f else rem
+                        rotationZ = signedAngle * morphSmoothstep(0.62f, 0.95f, p)
+                        alpha = 1f
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Artwork(
+                    song,
+                    loader,
+                    Modifier.fillMaxSize().graphicsLayer {
+                        shape = coverMorphShape
+                        clip = true
+                    },
+                    radius = 0.dp,
+                    placeholderSize = 20.dp,
+                    decodeSize = 48.dp,
+                )
+                Box(
+                    Modifier
+                        .size(9.dp)
+                        .graphicsLayer {
+                            val p = searchMorphProgress().coerceIn(0f, 1f)
+                            val holeT = morphSmoothstep(0.56f, 0.92f, p)
+                            alpha = holeT
+                            val sc = lerp(0.2f, 1f, holeT)
+                            scaleX = sc
+                            scaleY = sc
+                        }
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f))
+                        .border(1.dp, Color.White.copy(alpha = 0.55f), CircleShape),
+                )
             }
         }
         // Subtle hairline progress indicator inside the bottom edge (drawn without per-tick re-layout).
@@ -1235,7 +1334,11 @@ internal fun ShellMiniPlayer(
                 )
                 .graphicsLayer {
                     val p = playerExpandProgress().coerceIn(0f, 1f)
-                    alpha = if (p <= 0.001f) 1f else (1f - (p / 0.24f)).coerceIn(0f, 1f)
+                    val expandAlpha = if (p <= 0.001f) 1f else (1f - (p / 0.24f)).coerceIn(0f, 1f)
+                    val pMorph = if (wideStyle) 0f else searchMorphProgress().coerceIn(0f, 1f)
+                    val progressT = if (pMorph > 0.001f) morphSmoothstep(0f, 0.28f, pMorph) else 0f
+                    alpha = expandAlpha * (1f - progressT)
+                    scaleX = (1f - progressT).coerceAtLeast(0.001f)
                 },
         )
     }
