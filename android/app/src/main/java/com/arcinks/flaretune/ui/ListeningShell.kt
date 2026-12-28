@@ -514,8 +514,7 @@ internal fun ListeningShell(
         val collapseMiniIntoSearchOrb = !wideLayout &&
             state.destination == MainDestination.SEARCH &&
             !hasOverlay &&
-            state.playback.current != null &&
-            dockMultiSelectHost.activeConfig == null
+            state.playback.current != null
         val searchMorphAnim = remember { Animatable(if (collapseMiniIntoSearchOrb) 1f else 0f) }
         LaunchedEffect(collapseMiniIntoSearchOrb, animatorsEnabled) {
             val target = if (collapseMiniIntoSearchOrb) 1f else 0f
@@ -1183,6 +1182,32 @@ private fun ShellNavigationOrMultiSelectDock(
     val activeConfig = dockMultiSelectHost.activeConfig
     var lastConfig by remember { mutableStateOf<DockMultiSelectConfig?>(null) }
     if (activeConfig != null) lastConfig = activeConfig
+    if (!wideStyle) {
+        // Compact keeps the 3+1 silhouette in both modes: capsule swaps tabs <-> batch actions,
+        // orb swaps search/vinyl <-> primary batch action. Only slot contents cross-fade.
+        CompactSplitNavigation(
+            destination = destination,
+            mixedLibrary = mixedLibrary,
+            navigate = navigate,
+            dockHeight = dockHeight,
+            playback = playback,
+            imageLoader = imageLoader,
+            openPlayer = openPlayer,
+            collapseMiniIntoSearchOrb = collapseMiniIntoSearchOrb,
+            animatorsEnabled = animatorsEnabled,
+            miniPlayerActive = miniPlayerActive,
+            discSpinHolder = discSpinHolder,
+            searchMorphProgress = searchMorphProgress,
+            playerTransitionRegistry = playerTransitionRegistry,
+            playerExpandProgress = playerExpandProgress,
+            playerSheetMounted = playerSheetMounted,
+            multiSelectActive = activeConfig != null,
+            multiSelectConfig = activeConfig ?: lastConfig,
+            onMultiSelectAction = dockMultiSelectHost::dispatch,
+            modifier = modifier,
+        )
+        return
+    }
     AnimatedContent(
         targetState = activeConfig != null,
         modifier = modifier,
@@ -1529,6 +1554,9 @@ private fun CompactSplitNavigation(
     playerTransitionRegistry: PlayerTransitionRegistry?,
     playerExpandProgress: () -> Float,
     playerSheetMounted: () -> Boolean,
+    multiSelectActive: Boolean = false,
+    multiSelectConfig: DockMultiSelectConfig? = null,
+    onMultiSelectAction: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val dark = isFlareDarkTheme()
@@ -1543,7 +1571,10 @@ private fun CompactSplitNavigation(
     val indicatorShape = RoundedCornerShape(27.dp)
 
     Row(
-        modifier.fillMaxWidth().height(dockHeight),
+        modifier
+            .fillMaxWidth()
+            .height(dockHeight)
+            .then(if (multiSelectActive) Modifier.testTag("batch_song_action_bar") else Modifier),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1555,6 +1586,37 @@ private fun CompactSplitNavigation(
                 .flareGlassSurface(shape = navShape, dark = dark, elevation = 12.dp),
             contentAlignment = Alignment.Center,
         ) {
+            AnimatedContent(
+                targetState = multiSelectActive,
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    (fadeIn(tween(170, delayMillis = 30, easing = FlareMotion.StandardDecelerate)) +
+                        scaleIn(
+                            tween(190, delayMillis = 30, easing = FlareMotion.StandardDecelerate),
+                            initialScale = 0.94f,
+                        )) togetherWith
+                        fadeOut(tween(110, easing = FlareMotion.StandardDecelerate))
+                },
+                contentAlignment = Alignment.Center,
+                label = "compact_capsule_mode",
+            ) { multiSelect ->
+                val config = multiSelectConfig
+                if (multiSelect && config != null) {
+                    val actions = config.actions.filter { it.tag != "batch_action_play" }
+                    Row(
+                        Modifier.fillMaxSize().padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        actions.forEach { action ->
+                            DockMultiSelectActionItem(
+                                action = action,
+                                onAction = onMultiSelectAction,
+                                modifier = Modifier.weight(1f),
+                                wideStyle = false,
+                            )
+                        }
+                    }
+                } else {
             BoxWithConstraints(
                 Modifier.fillMaxSize().padding(horizontal = 5.dp, vertical = 4.dp),
             ) {
@@ -1784,25 +1846,58 @@ private fun CompactSplitNavigation(
                     )
                 }
             }
+                }
+            }
         }
 
-        CompactSearchOrb(
-            destination = destination,
-            dark = dark,
-            dockHeight = dockHeight,
-            playback = playback,
-            imageLoader = imageLoader,
-            navigate = navigate,
-            openPlayer = openPlayer,
-            collapseMiniIntoSearchOrb = collapseMiniIntoSearchOrb,
-            animatorsEnabled = animatorsEnabled,
-            miniPlayerActive = miniPlayerActive,
-            discSpinHolder = discSpinHolder,
-            searchMorphProgress = searchMorphProgress,
-            playerTransitionRegistry = playerTransitionRegistry,
-            playerExpandProgress = playerExpandProgress,
-            playerSheetMounted = playerSheetMounted,
-        )
+        AnimatedContent(
+            targetState = multiSelectActive,
+            modifier = Modifier.size(dockHeight),
+            transitionSpec = {
+                (fadeIn(tween(180, delayMillis = 20, easing = FlareMotion.StandardDecelerate)) +
+                    scaleIn(
+                        tween(200, delayMillis = 20, easing = FlareMotion.StandardDecelerate),
+                        initialScale = 0.88f,
+                    )) togetherWith
+                    (fadeOut(tween(110, easing = FlareMotion.StandardDecelerate)) +
+                        scaleOut(tween(110, easing = FlareMotion.StandardDecelerate), targetScale = 0.92f))
+            },
+            contentAlignment = Alignment.Center,
+            label = "compact_orb_mode",
+        ) { multiSelect ->
+            val config = multiSelectConfig
+            val playAction = if (multiSelect && config != null) {
+                config.actions.firstOrNull { it.tag == "batch_action_play" }
+            } else {
+                null
+            }
+            if (playAction != null) {
+                DockMultiSelectPrimaryOrb(
+                    action = playAction,
+                    onAction = onMultiSelectAction,
+                    dark = dark,
+                    dockHeight = dockHeight,
+                )
+            } else {
+                CompactSearchOrb(
+                    destination = destination,
+                    dark = dark,
+                    dockHeight = dockHeight,
+                    playback = playback,
+                    imageLoader = imageLoader,
+                    navigate = navigate,
+                    openPlayer = openPlayer,
+                    collapseMiniIntoSearchOrb = collapseMiniIntoSearchOrb,
+                    animatorsEnabled = animatorsEnabled,
+                    miniPlayerActive = miniPlayerActive,
+                    discSpinHolder = discSpinHolder,
+                    searchMorphProgress = searchMorphProgress,
+                    playerTransitionRegistry = playerTransitionRegistry,
+                    playerExpandProgress = playerExpandProgress,
+                    playerSheetMounted = playerSheetMounted,
+                )
+            }
+        }
     }
 }
 

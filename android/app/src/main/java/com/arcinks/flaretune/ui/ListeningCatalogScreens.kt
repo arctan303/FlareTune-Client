@@ -6,8 +6,13 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -1626,6 +1631,13 @@ internal fun ListeningSearchPage(
     val artistsDetailListState = rememberLazyListState()
     val songsDetailListState = rememberLazyListState()
     val albumsDetailGridState = rememberLazyGridState()
+    var submitNonce by remember { mutableIntStateOf(0) }
+    LaunchedEffect(submittedQuery, submitNonce) {
+        overviewListState.scrollToItem(0)
+        artistsDetailListState.scrollToItem(0)
+        songsDetailListState.scrollToItem(0)
+        albumsDetailGridState.scrollToItem(0)
+    }
     LaunchedEffect(scrollToTopNonce) {
         if (scrollToTopNonce <= 0) return@LaunchedEffect
         if (submittedQuery.isBlank()) {
@@ -1677,6 +1689,7 @@ internal fun ListeningSearchPage(
         query = target
         submittedQuery = cleaned
         sectionDetail = "overview"
+        submitNonce++
         focusManager.clearFocus()
         keyboard?.hide()
         actions.search(cleaned)
@@ -1953,7 +1966,7 @@ internal fun ListeningSearchPage(
         },
     ) { topClearance ->
         val anyLoading = if (activeSearching) {
-            state.loading || state.artistsLoading || state.albumSearchLoading
+            waitingForQuery || state.loading || state.artistsLoading || state.albumSearchLoading
         } else {
             state.loading && songNotice == null
         }
@@ -1961,7 +1974,6 @@ internal fun ListeningSearchPage(
         val searchForwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
         val searchOffsetPx = with(searchDensity) { 52.dp.roundToPx() } * searchForwardSign
         Box(Modifier.fillMaxSize()) {
-            if (waitingForQuery) return@Box
             AnimatedContent(
                 targetState = activeSearching,
                 transitionSpec = { fadeIn(FlareMotion.fastTween()) togetherWith fadeOut(FlareMotion.fastTween()) },
@@ -2216,11 +2228,22 @@ internal fun ListeningSearchPage(
                         }
                     }
                     else -> {
-                        val nothingFound = !anyLoading &&
-                            state.artists.isEmpty() &&
-                            state.songs.isEmpty() &&
-                            state.searchAlbums.isEmpty() &&
-                            state.searchPlaylists.isEmpty() &&
+                        val pending = waitingForQuery
+                        val overviewArtists = if (pending) emptyList() else state.artists
+                        val overviewSongs = if (pending) emptyList() else state.songs
+                        val overviewAlbums = if (pending) emptyList() else state.searchAlbums
+                        val overviewPlaylists = if (pending) emptyList() else state.searchPlaylists
+                        val overviewArtistsLoading = activeSearching && (pending || state.artistsLoading)
+                        val overviewSongsLoading = activeSearching && (pending || state.loading)
+                        val overviewAlbumsLoading = activeSearching && (pending || state.albumSearchLoading)
+                        val artistsSkeleton = overviewArtistsLoading && overviewArtists.isEmpty() && artistNotice == null
+                        val songsSkeleton = overviewSongsLoading && overviewSongs.isEmpty() && songNotice == null
+                        val albumsSkeleton = overviewAlbumsLoading && overviewAlbums.isEmpty() && albumNotice == null
+                        val nothingFound = !overviewArtistsLoading && !overviewSongsLoading && !overviewAlbumsLoading &&
+                            overviewArtists.isEmpty() &&
+                            overviewSongs.isEmpty() &&
+                            overviewAlbums.isEmpty() &&
+                            overviewPlaylists.isEmpty() &&
                             songNotice == null && artistNotice == null && albumNotice == null
 
                         LazyColumn(
@@ -2238,12 +2261,12 @@ internal fun ListeningSearchPage(
                                     )
                                 }
                             }
-                            if (state.artists.isNotEmpty() || artistNotice != null) {
+                            if (overviewArtists.isNotEmpty() || artistNotice != null) {
                                 item(key = "search-artists-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_listening_artists),
-                                        canViewAll = state.artists.size > 4 || state.artistsHasMore,
-                                        onAction = if (state.artists.isNotEmpty()) {{ sectionDetail = "artists" }} else null,
+                                        canViewAll = overviewArtists.size > 4 || state.artistsHasMore,
+                                        onAction = if (overviewArtists.isNotEmpty()) {{ sectionDetail = "artists" }} else null,
                                         actionTag = "search_all_artists",
                                     )
                                     ListeningRetry(visibleArtistNotice, actions::retrySearchArtists, tag = "search_artists_retry")
@@ -2252,13 +2275,17 @@ internal fun ListeningSearchPage(
                                         contentPadding = PaddingValues(horizontal = 12.dp),
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        items(state.artists.take(12), key = { it.id ?: ("local:" + it.name) }) { artist ->
+                                        items(overviewArtists.take(12), key = { it.id ?: ("local:" + it.name) }) { artist ->
                                             ListeningArtistCard(artist, loader, Modifier.width(128.dp)) { actions.openArtist(artist) }
                                         }
                                     }
                                 }
+                            } else if (artistsSkeleton) {
+                                item(key = "search-artists-skeleton") {
+                                    SearchArtistsSkeletonSection()
+                                }
                             }
-                            if (state.searchPlaylists.isNotEmpty()) {
+                            if (overviewPlaylists.isNotEmpty()) {
                                 item(key = "search-playlists-section") {
                                     ListeningSectionHeader(title = stringResource(R.string.ft_custom_playlists))
                                     LazyRow(
@@ -2266,7 +2293,7 @@ internal fun ListeningSearchPage(
                                         contentPadding = PaddingValues(horizontal = 16.dp),
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
-                                        items(state.searchPlaylists, key = { it.id }) { playlist ->
+                                        items(overviewPlaylists, key = { it.id }) { playlist ->
                                             val item = LibraryRowModel(
                                                 key = playlist.id,
                                                 name = playlist.displayName(),
@@ -2284,15 +2311,15 @@ internal fun ListeningSearchPage(
                                     }
                                 }
                             }
-                            if (state.songs.isNotEmpty() || songNotice != null) {
+                            if (overviewSongs.isNotEmpty() || songNotice != null) {
                                 item(key = "search-songs-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_songs),
-                                        canViewAll = state.songs.size > 16 || state.hasMore,
-                                        onAction = if (state.songs.isNotEmpty()) {{ sectionDetail = "songs" }} else null,
+                                        canViewAll = overviewSongs.size > 16 || state.hasMore,
+                                        onAction = if (overviewSongs.isNotEmpty()) {{ sectionDetail = "songs" }} else null,
                                         actionTag = "search_all_songs",
                                         trailing = {
-                                            if (state.songs.isNotEmpty()) Row(
+                                            if (overviewSongs.isNotEmpty()) Row(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
@@ -2307,7 +2334,7 @@ internal fun ListeningSearchPage(
                                                 ActionIcon(
                                                     icon = ClientIcons.Play,
                                                     description = stringResource(R.string.ft_play_all),
-                                                    onClick = { actions.playSongs(state.songs, 0) },
+                                                    onClick = { actions.playSongs(overviewSongs, 0) },
                                                     modifier = Modifier.testTag("search_play_all"),
                                                 )
                                             }
@@ -2315,7 +2342,7 @@ internal fun ListeningSearchPage(
                                     )
                                     ListeningRetry(visibleSongNotice, actions::retrySearchSongs, tag = "search_songs_retry")
                                     UnifiedSongSectionList(
-                                        songs = state.songs,
+                                        songs = overviewSongs,
                                         currentSongId = state.playback.current?.id,
                                         playing = state.playback.playing,
                                         buffering = state.playback.buffering,
@@ -2327,16 +2354,20 @@ internal fun ListeningSearchPage(
                                         onLongSelect = { multiSelect.enter(it.id) },
                                     ) { song, _ ->
                                         if (multiSelect.active) multiSelect.toggle(song.id)
-                                        else actions.playFromDiscovery(song, state.songs, fromSearch = true)
+                                        else actions.playFromDiscovery(song, overviewSongs, fromSearch = true)
                                     }
                                 }
+                            } else if (songsSkeleton) {
+                                item(key = "search-songs-skeleton") {
+                                    SearchSongsSkeletonSection()
+                                }
                             }
-                            if (state.searchAlbums.isNotEmpty() || albumNotice != null) {
+                            if (overviewAlbums.isNotEmpty() || albumNotice != null) {
                                 item(key = "search-albums-section") {
                                     ListeningSectionHeader(
                                         title = stringResource(R.string.ft_albums),
-                                        canViewAll = state.searchAlbums.size > 4 || state.albumSearchHasMore,
-                                        onAction = if (state.searchAlbums.isNotEmpty()) {{ sectionDetail = "albums" }} else null,
+                                        canViewAll = overviewAlbums.size > 4 || state.albumSearchHasMore,
+                                        onAction = if (overviewAlbums.isNotEmpty()) {{ sectionDetail = "albums" }} else null,
                                         actionTag = "search_all_albums",
                                     )
                                     ListeningRetry(visibleAlbumNotice, actions::retrySearchAlbums, tag = "search_albums_retry")
@@ -2345,10 +2376,14 @@ internal fun ListeningSearchPage(
                                         contentPadding = PaddingValues(horizontal = 16.dp),
                                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                                     ) {
-                                        items(state.searchAlbums.take(12), key = { it.id }) { album ->
+                                        items(overviewAlbums.take(12), key = { it.id }) { album ->
                                             ListeningAlbumCard(album, loader, Modifier.width(152.dp)) { actions.openAlbum(album) }
                                         }
                                     }
+                                }
+                            } else if (albumsSkeleton) {
+                                item(key = "search-albums-skeleton") {
+                                    SearchAlbumsSkeletonSection()
                                 }
                             }
                         }
@@ -2360,6 +2395,106 @@ internal fun ListeningSearchPage(
             }
             if (anyLoading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = topClearance))
+            }
+        }
+    }
+}
+
+@Composable
+private fun rememberSearchSkeletonPulse(): Float {
+    val transition = rememberInfiniteTransition(label = "search_skeleton")
+    val pulse by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "search_skeleton_pulse",
+    )
+    return pulse
+}
+
+@Composable
+private fun SearchSkeletonBlock(
+    modifier: Modifier,
+    corner: Dp,
+    pulse: Float,
+) {
+    Box(
+        modifier
+            .clip(RoundedCornerShape(corner))
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f * pulse)),
+    )
+}
+
+@Composable
+private fun SearchArtistsSkeletonSection() {
+    val pulse = rememberSearchSkeletonPulse()
+    Column(Modifier.fillMaxWidth().testTag("search_skeleton_artists")) {
+        ListeningSectionHeader(title = stringResource(R.string.ft_listening_artists))
+        LazyRow(
+            Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            userScrollEnabled = false,
+        ) {
+            items(8) {
+                Column(
+                    Modifier.width(128.dp).padding(horizontal = 6.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    SearchSkeletonBlock(Modifier.size(112.dp), corner = 56.dp, pulse = pulse)
+                    Spacer(Modifier.height(10.dp))
+                    SearchSkeletonBlock(Modifier.width(78.dp).height(13.dp), corner = 6.dp, pulse = pulse)
+                    Spacer(Modifier.height(6.dp))
+                    SearchSkeletonBlock(Modifier.width(42.dp).height(11.dp), corner = 6.dp, pulse = pulse)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchSongsSkeletonSection() {
+    val pulse = rememberSearchSkeletonPulse()
+    Column(Modifier.fillMaxWidth().testTag("search_skeleton_songs")) {
+        ListeningSectionHeader(title = stringResource(R.string.ft_songs))
+        repeat(4) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                SearchSkeletonBlock(Modifier.size(48.dp), corner = 10.dp, pulse = pulse)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SearchSkeletonBlock(Modifier.fillMaxWidth(0.5f).height(14.dp), corner = 6.dp, pulse = pulse)
+                    SearchSkeletonBlock(Modifier.fillMaxWidth(0.32f).height(11.dp), corner = 6.dp, pulse = pulse)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchAlbumsSkeletonSection() {
+    val pulse = rememberSearchSkeletonPulse()
+    Column(Modifier.fillMaxWidth().testTag("search_skeleton_albums")) {
+        ListeningSectionHeader(title = stringResource(R.string.ft_albums))
+        LazyRow(
+            Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            userScrollEnabled = false,
+        ) {
+            items(8) {
+                Column(Modifier.width(152.dp)) {
+                    SearchSkeletonBlock(Modifier.fillMaxWidth().aspectRatio(1f), corner = 12.dp, pulse = pulse)
+                    Spacer(Modifier.height(10.dp))
+                    SearchSkeletonBlock(Modifier.fillMaxWidth(0.82f).height(13.dp), corner = 6.dp, pulse = pulse)
+                    Spacer(Modifier.height(6.dp))
+                    SearchSkeletonBlock(Modifier.fillMaxWidth(0.48f).height(11.dp), corner = 6.dp, pulse = pulse)
+                }
             }
         }
     }
