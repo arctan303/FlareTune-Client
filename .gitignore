@@ -48,3 +48,8 @@ Desktop.ini
 /.version
 /local/
 /worktrees/
+
+# Desktop (Tauri / Vite) build & dependency outputs
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/

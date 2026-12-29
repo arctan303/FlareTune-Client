@@ -1,0 +1,406 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  ListMusic,
+  Loader2,
+  Maximize2,
+  Music,
+  Pause,
+  Play,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  SkipBack,
+  SkipForward,
+  SlidersHorizontal,
+  Star,
+  Subtitles,
+} from 'lucide-react';
+import { formatTime, resolveMediaUrl } from '../../lib/media';
+import { useNavStore } from '../../stores/navStore';
+import { usePlayerStore } from '../../stores/playerStore';
+import { usePlaylistStore } from '../../stores/playlistStore';
+import { CrossfadeCover } from '../common/CrossfadeCover';
+import { ScrubBar } from '../common/ScrubBar';
+import { VolumePopover } from '../common/VolumePopover';
+import { AudioSettingsPopover } from './AudioSettingsPopover';
+
+export function PlayerBar() {
+  const track = usePlayerStore((s) => s.track);
+  const status = usePlayerStore((s) => s.status);
+  const durationSec = usePlayerStore((s) => s.durationSec);
+  const volume = usePlayerStore((s) => s.volume);
+  const muted = usePlayerStore((s) => s.muted);
+  const crossfadeMs = usePlayerStore((s) => s.crossfadeMs);
+  const replayGainEnabled = usePlayerStore((s) => s.replayGainEnabled);
+  const playMode = usePlayerStore((s) => s.playMode);
+  const queueLength = usePlayerStore((s) => s.queue.length);
+  const syncedSourceLabel = usePlayerStore(
+    (s) => s.syncedSourceLabel ?? s.checkpointHint?.deviceLabel ?? null
+  );
+  const lyricsWindowVisible = usePlayerStore((s) => s.lyricsWindowVisible);
+  const getInterpolatedPositionSec = usePlayerStore((s) => s.getInterpolatedPositionSec);
+
+  const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
+  const playNext = usePlayerStore((s) => s.playNext);
+  const playPrev = usePlayerStore((s) => s.playPrev);
+  const seek = usePlayerStore((s) => s.seek);
+  const setVolume = usePlayerStore((s) => s.setVolume);
+  const toggleMute = usePlayerStore((s) => s.toggleMute);
+  const setStageOpen = usePlayerStore((s) => s.setStageOpen);
+  const toggleLyricsWindow = usePlayerStore((s) => s.toggleLyricsWindow);
+
+  const queueDrawerOpen = useNavStore((s) => s.queueDrawerOpen);
+  const toggleQueueDrawer = useNavStore((s) => s.toggleQueueDrawer);
+  const openArtist = useNavStore((s) => s.openArtist);
+
+  const isFav = usePlaylistStore((s) => (track ? s.favoriteIds.has(track.id) : false));
+  const toggleFavorite = usePlaylistStore((s) => s.toggleFavorite);
+
+  const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
+  const [draggingPos, setDraggingPos] = useState<number | null>(null);
+  const [displayPos, setDisplayPos] = useState(0);
+  const [starPopNonce, setStarPopNonce] = useState(0);
+
+  const rafRef = useRef<number | null>(null);
+  // Anti-bounce optimistic seek lock so the edge progress bar never jumps backward right after a click/drag commit
+  const pendingSeekRef = useRef<{ value: number; expiresAt: number } | null>(null);
+
+  // Smooth 60fps progress interpolation while playing (paused when hidden or not playing)
+  useEffect(() => {
+    const syncOnce = () => {
+      const pending = pendingSeekRef.current;
+      if (pending && performance.now() < pending.expiresAt) {
+        setDisplayPos(pending.value);
+        return;
+      }
+      pendingSeekRef.current = null;
+      setDisplayPos(getInterpolatedPositionSec());
+    };
+    syncOnce();
+
+    if (status !== 'playing') return;
+
+    let active = true;
+    const tick = () => {
+      if (!active) return;
+      if (!document.hidden) {
+        syncOnce();
+      }
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+
+    return () => {
+      active = false;
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+    };
+  }, [status, track?.id, getInterpolatedPositionSec]);
+
+  // Clear pending seek lock on track switch
+  useEffect(() => {
+    pendingSeekRef.current = null;
+  }, [track?.id]);
+
+  const effectivePos = draggingPos ?? displayPos;
+  const maxDuration = durationSec > 0 ? durationSec : track?.duration ?? 0;
+  const coverUrl = resolveMediaUrl(track?.coverUrl);
+  const displayTitle = track ? track.displayTitle || track.title : '未在播放';
+
+  const isShuffle = playMode === 'shuffle';
+  const isSingleLoop = playMode === 'loop';
+  const effectsActive = crossfadeMs > 0 || replayGainEnabled;
+
+  const handleToggleShuffle = () => {
+    usePlayerStore.setState({ playMode: isShuffle ? 'sequence' : 'shuffle' });
+  };
+
+  const handleToggleLoop = () => {
+    usePlayerStore.setState({ playMode: isSingleLoop ? 'sequence' : 'loop' });
+  };
+
+  const handleCommitSeek = (v: number) => {
+    const clamped = Math.max(0, Math.min(maxDuration || 0, v));
+    pendingSeekRef.current = { value: clamped, expiresAt: performance.now() + 260 };
+    setDisplayPos(clamped);
+    setDraggingPos(null);
+    void seek(clamped);
+  };
+
+  return (
+    <footer className="relative z-20 shrink-0 border-t border-ft-border bg-ft-bar backdrop-blur-xl transition-colors duration-200">
+      {/* Full-width top boundary scrub bar */}
+      <div className="absolute inset-x-0 -top-[5px] z-20">
+        <ScrubBar
+          variant="edge"
+          value={effectivePos}
+          max={maxDuration || 100}
+          disabled={!track || maxDuration <= 0}
+          ariaLabel="播放进度"
+          formatTooltip={formatTime}
+          onChange={(v) => setDraggingPos(v)}
+          onCommit={handleCommitSeek}
+          className="w-full"
+        />
+      </div>
+
+      <div className="grid h-[76px] w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-4 px-5">
+      {/* Left: Cover + Title/Artist + Favorite Star + Lightweight Time */}
+      <div className="flex min-w-0 items-center gap-3">
+        <button
+          type="button"
+          onClick={() => setStageOpen(true)}
+          disabled={!track}
+          title={track ? '进入沉浸舞台' : undefined}
+          className="group relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-ft-elevated disabled:cursor-default"
+        >
+          <CrossfadeCover
+            src={coverUrl}
+            alt={displayTitle}
+            imgClassName="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
+            fallback={
+              <div className="flex h-full w-full items-center justify-center text-ft-muted">
+                <Music className="h-5 w-5" />
+              </div>
+            }
+          />
+          {track && (
+            <div className="absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 transition-opacity duration-160 group-hover:opacity-100">
+              <Maximize2 className="h-4 w-4 text-white" />
+            </div>
+          )}
+        </button>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <button
+              key={track?.id ?? 'idle-title'}
+              type="button"
+              disabled={!track}
+              onClick={() => setStageOpen(true)}
+              className="ft-text-enter truncate text-left text-ft-body font-medium text-ft-primary hover:underline disabled:no-underline"
+            >
+              {displayTitle}
+            </button>
+            {track && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isFav) setStarPopNonce((n) => n + 1);
+                  void toggleFavorite(track.id);
+                }}
+                title={isFav ? '取消收藏' : '加入我的收藏'}
+                aria-label={isFav ? '取消收藏' : '加入我的收藏'}
+                className="shrink-0 rounded p-0.5 transition-colors hover:bg-ft-hover"
+              >
+                <Star
+                  key={starPopNonce > 0 && isFav ? `pop-${starPopNonce}` : 'static'}
+                  className={`h-3.5 w-3.5 transition-colors duration-150 ${
+                    isFav
+                      ? `fill-rose-500 text-rose-500 ${starPopNonce > 0 ? 'ft-star-pop' : ''}`
+                      : 'text-ft-secondary hover:text-ft-primary'
+                  }`}
+                />
+              </button>
+            )}
+          </div>
+
+          <div
+            key={`${track?.id ?? 'idle-artist'}:${syncedSourceLabel ?? ''}`}
+            className="ft-text-enter mt-0.5 flex items-center gap-2 text-ft-nav text-ft-secondary"
+          >
+            <div className="min-w-0 truncate">
+              {track ? (
+                syncedSourceLabel ? (
+                  <span
+                    className="truncate text-ft-secondary"
+                    title={`${track.artist || '未知歌手'} · 来自你的 ${syncedSourceLabel} 队列`}
+                  >
+                    来自你的 {syncedSourceLabel} 队列
+                  </span>
+                ) : track.artistId ? (
+                  <button
+                    type="button"
+                    onClick={() => openArtist(track.artistId!, track.source)}
+                    className="max-w-full truncate hover:text-ft-primary hover:underline"
+                  >
+                    {track.artist || '未知歌手'}
+                  </button>
+                ) : (
+                  <span className="truncate">{track.artist || '未知歌手'}</span>
+                )
+              ) : (
+                <span>从曲库选择一首开始播放</span>
+              )}
+            </div>
+
+            {track && maxDuration > 0 && (
+              <span
+                className="shrink-0 tabular-nums text-ft-meta text-ft-muted"
+                title={syncedSourceLabel ? `来自你的 ${syncedSourceLabel} 队列` : undefined}
+              >
+                {formatTime(effectivePos)} / {formatTime(maxDuration)}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Center: Symmetric pure-icon playback controls */}
+      <div className="flex items-center justify-center gap-4 px-4">
+        <button
+          type="button"
+          onClick={handleToggleShuffle}
+          title={isShuffle ? '关闭随机播放' : '随机播放'}
+          aria-label={isShuffle ? '关闭随机播放' : '随机播放'}
+          aria-pressed={isShuffle}
+          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 ${
+            isShuffle
+              ? 'text-ft-primary'
+              : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+          }`}
+        >
+          <Shuffle className="h-4 w-4" />
+          {isShuffle && (
+            <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-ft-primary" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void playPrev()}
+          disabled={!track}
+          aria-label="上一首"
+          title="上一首"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-primary/85 transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary disabled:opacity-35 disabled:hover:bg-transparent"
+        >
+          <SkipBack className="h-[18px] w-[18px] fill-current" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void togglePlayPause()}
+          disabled={!track}
+          aria-label={status === 'playing' ? '暂停' : '播放'}
+          title={status === 'playing' ? '暂停' : '播放'}
+          className="flex h-10 w-10 items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-sm transition-all duration-150 hover:scale-105 hover:bg-ft-accent-hover active:scale-[0.94] disabled:opacity-35 disabled:hover:scale-100 disabled:active:scale-100"
+        >
+          {status === 'loading' ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : status === 'playing' ? (
+            <Pause className="h-4 w-4 fill-current" />
+          ) : (
+            <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => void playNext(true)}
+          disabled={!track}
+          aria-label="下一首"
+          title="下一首"
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-primary/85 transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary disabled:opacity-35 disabled:hover:bg-transparent"
+        >
+          <SkipForward className="h-[18px] w-[18px] fill-current" />
+        </button>
+
+        <button
+          type="button"
+          onClick={handleToggleLoop}
+          title={isSingleLoop ? '单曲循环（点击切回列表循环）' : '列表循环（点击切换单曲循环）'}
+          aria-label={isSingleLoop ? '单曲循环' : '列表循环'}
+          aria-pressed={isSingleLoop}
+          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 ${
+            isSingleLoop
+              ? 'text-ft-primary'
+              : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+          }`}
+        >
+          {isSingleLoop ? <Repeat1 className="h-4 w-4" /> : <Repeat className="h-4 w-4" />}
+          {isSingleLoop && (
+            <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-ft-primary" />
+          )}
+        </button>
+      </div>
+
+      {/* Right: 4 minimalist icons only (VolumePopover, Desktop Lyrics, Quality+Effects, Queue) */}
+      <div className="relative flex min-w-0 items-center justify-end gap-1.5">
+        {/* 1. Volume Popover */}
+        <VolumePopover
+          volume={volume}
+          muted={muted}
+          onChangeVolume={(v) => void setVolume(v)}
+          onToggleMute={() => void toggleMute()}
+        />
+
+        {/* 2. Desktop Lyrics */}
+        <button
+          type="button"
+          onClick={() => void toggleLyricsWindow()}
+          title="桌面歌词"
+          aria-label="桌面歌词"
+          aria-pressed={lyricsWindowVisible}
+          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
+            lyricsWindowVisible
+              ? 'bg-ft-active text-ft-primary'
+              : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+          }`}
+        >
+          <Subtitles className="h-[18px] w-[18px]" />
+          {lyricsWindowVisible && (
+            <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-ft-primary" />
+          )}
+        </button>
+
+        {/* 3. Audio Quality & Effects */}
+        <button
+          type="button"
+          onClick={() => setAudioSettingsOpen((v) => !v)}
+          title="音质与音效设置"
+          aria-label="音质与音效设置"
+          aria-expanded={audioSettingsOpen}
+          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
+            audioSettingsOpen
+              ? 'bg-ft-active text-ft-primary'
+              : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+          }`}
+        >
+          <SlidersHorizontal className="h-[17px] w-[17px]" />
+          {effectsActive && (
+            <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-emerald-500" />
+          )}
+        </button>
+
+        {/* 4. Queue Drawer */}
+        <button
+          type="button"
+          onClick={toggleQueueDrawer}
+          title={queueLength > 0 ? `播放队列 (${queueLength})` : '播放队列'}
+          aria-label="播放队列"
+          aria-expanded={queueDrawerOpen}
+          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
+            queueDrawerOpen
+              ? 'bg-ft-active text-ft-primary'
+              : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+          }`}
+        >
+          <ListMusic className="h-[18px] w-[18px]" />
+          {queueLength > 0 && (
+            <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-[16px] rounded-full bg-ft-elevated px-1 text-center text-[10px] font-medium leading-[16px] tabular-nums text-ft-secondary ring-1 ring-ft-border">
+              {queueLength > 99 ? '99+' : queueLength}
+            </span>
+          )}
+        </button>
+
+        <AudioSettingsPopover
+          open={audioSettingsOpen}
+          onClose={() => setAudioSettingsOpen(false)}
+        />
+      </div>
+      </div>
+    </footer>
+  );
+}

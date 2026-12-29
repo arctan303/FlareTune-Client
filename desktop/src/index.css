@@ -1,0 +1,599 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ==========================================================================
+   Unified Typography Scale & Dual-Theme Design Tokens (Dark / Light)
+   ========================================================================== */
+:root,
+[data-theme='dark'] {
+  /* 5-tier semantic typography scale */
+  --ft-text-h1: 26px;
+  --ft-text-h2: 20px;
+  --ft-text-body: 15px;
+  --ft-text-sub: 13.5px;
+  --ft-text-meta: 13px;
+  --ft-text-page-title: var(--ft-text-h1);
+  --ft-text-section-title: var(--ft-text-h2);
+  --ft-text-nav: var(--ft-text-sub);
+
+  /* Warm Deep Charcoal (Dark) */
+  --ft-bg-base: #131316;
+  --ft-bg-base-mica: rgba(19, 19, 22, 0.78);
+  --ft-bg-sidebar: #101013;
+  --ft-bg-surface: #1b1b20;
+  --ft-bg-elevated: #232329;
+  --ft-bg-popover: rgba(27, 27, 32, 0.95);
+  --ft-bg-bar: rgba(19, 19, 22, 0.9);
+  --ft-bg-titlebar: rgba(19, 19, 22, 0.84);
+  --ft-bg-input: rgba(255, 255, 255, 0.05);
+  --ft-bg-input-focus: rgba(255, 255, 255, 0.09);
+  --ft-bg-hover: rgba(255, 255, 255, 0.06);
+  --ft-bg-active: rgba(255, 255, 255, 0.11);
+  --ft-text-primary: #f4f4f5;
+  --ft-text-secondary: #a1a1aa;
+  --ft-text-muted: #71717a;
+  --ft-border: rgba(255, 255, 255, 0.08);
+  --ft-border-strong: rgba(255, 255, 255, 0.16);
+  --ft-accent-bg: #f4f4f5;
+  --ft-accent-fg: #131316;
+  --ft-accent-bg-hover: #ffffff;
+  --ft-scrollbar: rgba(255, 255, 255, 0.15);
+  --ft-scrollbar-hover: rgba(255, 255, 255, 0.28);
+  --ft-track-bg: rgba(255, 255, 255, 0.15);
+  --ft-track-fill: #f4f4f5;
+  --ft-slider-thumb-bg: #f4f4f5;
+  --ft-slider-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  --ft-shadow-popover: 0 16px 44px rgba(0, 0, 0, 0.58);
+}
+
+[data-theme='light'] {
+  /* Warm Misty White (Light - Win11 Fluent & airy music player) */
+  --ft-bg-base: #f5f5f7;
+  --ft-bg-base-mica: rgba(245, 245, 247, 0.8);
+  --ft-bg-sidebar: #efeff2;
+  --ft-bg-surface: #ffffff;
+  --ft-bg-elevated: #e9e9ee;
+  --ft-bg-popover: rgba(255, 255, 255, 0.96);
+  --ft-bg-bar: rgba(247, 247, 249, 0.92);
+  --ft-bg-titlebar: rgba(245, 245, 247, 0.86);
+  --ft-bg-input: rgba(0, 0, 0, 0.045);
+  --ft-bg-input-focus: #ffffff;
+  --ft-bg-hover: rgba(0, 0, 0, 0.045);
+  --ft-bg-active: rgba(0, 0, 0, 0.085);
+  --ft-text-primary: #18181b;
+  --ft-text-secondary: #52525b;
+  --ft-text-muted: #71717a;
+  --ft-border: rgba(0, 0, 0, 0.08);
+  --ft-border-strong: rgba(0, 0, 0, 0.16);
+  --ft-accent-bg: #18181b;
+  --ft-accent-fg: #ffffff;
+  --ft-accent-bg-hover: #27272a;
+  --ft-scrollbar: rgba(0, 0, 0, 0.16);
+  --ft-scrollbar-hover: rgba(0, 0, 0, 0.3);
+  --ft-track-bg: rgba(0, 0, 0, 0.13);
+  --ft-track-fill: #18181b;
+  --ft-slider-thumb-bg: #18181b;
+  --ft-slider-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+  --ft-shadow-popover: 0 14px 36px rgba(15, 23, 42, 0.14);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    font-family: 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans SC', system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+}
+
+/* Subtle custom scrollbars for quiet shell */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--ft-scrollbar);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ft-scrollbar-hover);
+}
+
+/* Range slider styling */
+input[type='range'].ft-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type='range'].ft-slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 9999px;
+  background: var(--ft-track-bg);
+}
+
+input[type='range'].ft-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: var(--ft-slider-thumb-bg);
+  margin-top: -4px;
+  box-shadow: var(--ft-slider-thumb-shadow);
+  transition: transform 140ms ease;
+}
+
+input[type='range'].ft-slider:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+
+/* Tabular numbers for timecodes */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hide native scrollbars on horizontal shelves & immersive lyrics */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Lyric mask gradient for syllable highlight */
+.lyric-word-fill {
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+}
+
+/* ==========================================================================
+   Global Restrained Motion Tokens (Design-Principles.md §6)
+   GPU-composited transform/opacity only, 120–260ms, interruptible.
+   ========================================================================== */
+:root {
+  --ft-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ft-ease-in: cubic-bezier(0.4, 0, 1, 1);
+}
+
+/* Directional route & tab view transitions */
+@keyframes ft-view-enter {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ft-view-push {
+  from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes ft-view-pop {
+  from {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+/* Dialog bidirectional enter / exit */
+@keyframes ft-dialog-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes ft-dialog-exit {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.97) translateY(3px);
+  }
+}
+
+/* Popover / Menu bidirectional enter / exit */
+@keyframes ft-popover-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes ft-popover-exit {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.97) translateY(2px);
+  }
+}
+
+/* Cascading side submenu directional enter / exit */
+@keyframes ft-submenu-enter-right {
+  from {
+    opacity: 0;
+    transform: translateX(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes ft-submenu-exit-right {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(-3px) scale(0.98);
+  }
+}
+
+@keyframes ft-submenu-enter-left {
+  from {
+    opacity: 0;
+    transform: translateX(4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes ft-submenu-exit-left {
+  from {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(3px) scale(0.98);
+  }
+}
+
+/* Classic interlude dots: 4s gentle breathing */
+@keyframes ft-interlude-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.05);
+  }
+}
+
+.ft-interlude-dots {
+  transform-origin: left center;
+  animation: ft-interlude-breathe 4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.ft-interlude-dots[data-playing='false'] {
+  animation-play-state: paused;
+}
+
+/* Backdrop bidirectional enter / exit */
+@keyframes ft-backdrop-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ft-backdrop-exit {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* Floating bottom MultiSelectBar bidirectional enter / exit */
+@keyframes ft-bar-enter {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ft-bar-exit {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(10px) scale(0.97);
+  }
+}
+
+/* Stage mode crossfade */
+@keyframes ft-stage-fade {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Soft content arrival fade */
+@keyframes ft-content-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Track title / lyric line gentle rise */
+@keyframes ft-text-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ft-lyric-line-enter {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Tooltip bubble fade + lift */
+@keyframes ft-tooltip-enter {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 4px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+/* Restrained favorite star micro-pop */
+@keyframes ft-star-pop {
+  0% {
+    transform: scale(1);
+  }
+  42% {
+    transform: scale(1.22);
+  }
+  72% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+/* Subtle icon swap micro-scale */
+@keyframes ft-icon-pop {
+  from {
+    opacity: 0.55;
+    transform: scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* True 3-bar audio equalizer wave (GPU scaleY only, calm breathing rhythm) */
+@keyframes ft-eq-bar {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  35% {
+    transform: scaleY(0.94);
+  }
+  68% {
+    transform: scaleY(0.46);
+  }
+  86% {
+    transform: scaleY(0.82);
+  }
+}
+
+.ft-view-enter {
+  animation: ft-view-enter 170ms var(--ft-ease-out) both;
+}
+
+.ft-view-push {
+  animation: ft-view-push 190ms var(--ft-ease-out) both;
+}
+
+.ft-view-pop {
+  animation: ft-view-pop 180ms var(--ft-ease-out) both;
+}
+
+.ft-dialog-enter {
+  animation: ft-dialog-enter 160ms var(--ft-ease-out) both;
+}
+
+.ft-dialog-exit {
+  animation: ft-dialog-exit 140ms var(--ft-ease-in) both;
+}
+
+.ft-popover-enter {
+  animation: ft-popover-enter 150ms var(--ft-ease-out) both;
+}
+
+.ft-popover-exit {
+  animation: ft-popover-exit 120ms var(--ft-ease-in) both;
+}
+
+.ft-submenu-enter-right {
+  animation: ft-submenu-enter-right 130ms var(--ft-ease-out) both;
+}
+
+.ft-submenu-exit-right {
+  animation: ft-submenu-exit-right 100ms var(--ft-ease-in) both;
+}
+
+.ft-submenu-enter-left {
+  animation: ft-submenu-enter-left 130ms var(--ft-ease-out) both;
+}
+
+.ft-submenu-exit-left {
+  animation: ft-submenu-exit-left 100ms var(--ft-ease-in) both;
+}
+
+/* Classic full-screen player responsive tokens (Web 40/60 classic ratio) */
+.ft-classic-stage {
+  --classic-cover-size: clamp(280px, min(34vw, calc(100vh - 230px)), 440px);
+}
+
+.ft-backdrop-enter {
+  animation: ft-backdrop-enter 160ms ease-out both;
+}
+
+.ft-backdrop-exit {
+  animation: ft-backdrop-exit 140ms ease-in both;
+}
+
+.ft-bar-enter {
+  animation: ft-bar-enter 180ms var(--ft-ease-out) both;
+}
+
+.ft-bar-exit {
+  animation: ft-bar-exit 140ms var(--ft-ease-in) both;
+}
+
+.ft-stage-fade {
+  animation: ft-stage-fade 220ms var(--ft-ease-out) both;
+}
+
+.ft-content-fade {
+  animation: ft-content-fade 180ms ease-out both;
+}
+
+.ft-text-enter {
+  animation: ft-text-enter 160ms var(--ft-ease-out) both;
+}
+
+.ft-lyric-line-enter {
+  animation: ft-lyric-line-enter 180ms var(--ft-ease-out) both;
+}
+
+.ft-tooltip-enter {
+  animation: ft-tooltip-enter 120ms var(--ft-ease-out) both;
+}
+
+.ft-star-pop {
+  animation: ft-star-pop 220ms var(--ft-ease-out) both;
+}
+
+.ft-icon-pop {
+  animation: ft-icon-pop 140ms var(--ft-ease-out) both;
+}
+
+.ft-eq-bar {
+  transform-origin: bottom center;
+  will-change: transform;
+  transition: transform 260ms var(--ft-ease-out);
+}
+
+.ft-eq-bar-1 {
+  animation: ft-eq-bar 1.35s ease-in-out infinite;
+}
+
+.ft-eq-bar-2 {
+  animation: ft-eq-bar 1.75s ease-in-out -0.52s infinite;
+}
+
+.ft-eq-bar-3 {
+  animation: ft-eq-bar 1.15s ease-in-out -0.78s infinite;
+}
+
+/* Restrained reduced-motion handling: preserve subtle opacity crossfades (aligned with Web) */
+@media (prefers-reduced-motion: reduce) {
+  .ft-eq-bar-1,
+  .ft-eq-bar-2,
+  .ft-eq-bar-3,
+  .ft-interlude-dots {
+    animation: none !important;
+  }
+
+  .ft-view-enter,
+  .ft-view-push,
+  .ft-view-pop,
+  .ft-stage-fade,
+  .ft-text-enter,
+  .ft-lyric-line-enter {
+    animation: ft-content-fade 140ms ease-out both !important;
+  }
+}

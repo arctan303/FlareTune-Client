@@ -1,0 +1,75 @@
+/** @type {import('tailwindcss').Config} */
+export default {
+  darkMode: 'class',
+  content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
+  theme: {
+    extend: {
+      fontFamily: {
+        sans: [
+          '"Segoe UI Variable"',
+          '"Segoe UI"',
+          '"PingFang SC"',
+          '"Microsoft YaHei UI"',
+          '"Noto Sans SC"',
+          'system-ui',
+          'sans-serif',
+        ],
+        display: [
+          '"Segoe UI Variable"',
+          '"Segoe UI"',
+          '"PingFang SC"',
+          '"Microsoft YaHei UI"',
+          '"Noto Sans SC"',
+          'system-ui',
+          'sans-serif',
+        ],
+      },
+      fontSize: {
+        'ft-page': ['var(--ft-text-page-title)', { lineHeight: '1.3', letterSpacing: '-0.02em' }],
+        'ft-section': ['var(--ft-text-section-title)', { lineHeight: '1.35', letterSpacing: '-0.01em' }],
+        'ft-body': ['var(--ft-text-body)', { lineHeight: '1.45' }],
+        'ft-nav': ['var(--ft-text-nav)', { lineHeight: '1.4' }],
+        'ft-meta': ['var(--ft-text-meta)', { lineHeight: '1.4' }],
+      },
+      colors: {
+        ft: {
+          base: 'var(--ft-bg-base)',
+          'base-mica': 'var(--ft-bg-base-mica)',
+          sidebar: 'var(--ft-bg-sidebar)',
+          surface: 'var(--ft-bg-surface)',
+          elevated: 'var(--ft-bg-elevated)',
+          popover: 'var(--ft-bg-popover)',
+          bar: 'var(--ft-bg-bar)',
+          titlebar: 'var(--ft-bg-titlebar)',
+          input: 'var(--ft-bg-input)',
+          'input-focus': 'var(--ft-bg-input-focus)',
+          hover: 'var(--ft-bg-hover)',
+          active: 'var(--ft-bg-active)',
+          primary: 'var(--ft-text-primary)',
+          secondary: 'var(--ft-text-secondary)',
+          muted: 'var(--ft-text-muted)',
+          border: 'var(--ft-border)',
+          'border-strong': 'var(--ft-border-strong)',
+          accent: 'var(--ft-accent-bg)',
+          'accent-fg': 'var(--ft-accent-fg)',
+          'accent-hover': 'var(--ft-accent-bg-hover)',
+          track: 'var(--ft-track-bg)',
+          'track-fill': 'var(--ft-track-fill)',
+        },
+        shell: {
+          base: 'var(--ft-bg-base-mica)',
+          surface: 'var(--ft-bg-surface)',
+          elevated: 'var(--ft-bg-elevated)',
+          border: 'var(--ft-border)',
+        },
+      },
+      boxShadow: {
+        'ft-popover': 'var(--ft-shadow-popover)',
+      },
+      transitionDuration: {
+        160: '160ms',
+      },
+    },
+  },
+  plugins: [],
+};

@@ -1,0 +1,814 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CheckSquare,
+  ChevronLeft,
+  Clock,
+  Disc,
+  ListMusic,
+  MoreVertical,
+  Play,
+  Search,
+  Star,
+  Trash2,
+  User,
+  X,
+} from 'lucide-react';
+import { isTrackPlayable, resolveMediaUrl } from '../../lib/media';
+import { buildAlbumMenuItems, buildArtistMenuItems } from '../../lib/menuBuilders';
+import { useAuthStore } from '../../stores/authStore';
+import { useLibraryStore, type SourceFilter } from '../../stores/libraryStore';
+import { useNavStore } from '../../stores/navStore';
+import { usePlayerStore } from '../../stores/playerStore';
+import { usePlaylistStore } from '../../stores/playlistStore';
+import { CascadeMenu } from '../common/CascadeMenu';
+import { openContextMenu } from '../common/ContextMenuHost';
+import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
+import { SectionHeading } from '../common/SectionHeading';
+import { SongColumnShelf } from '../common/SongColumnShelf';
+import { SourceFilterButton } from '../common/SourceFilterButton';
+import { TrackListRow } from './TrackListRow';
+
+const MAX_RECENT_SEARCHES = 16;
+
+function recentSearchKey(accountId: string | null | undefined): string {
+  return `flaretune:desktop:recent-searches:v1:${accountId || 'default'}`;
+}
+
+function loadRecentSearches(accountId: string | null | undefined): string[] {
+  try {
+    const raw = localStorage.getItem(recentSearchKey(accountId));
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentSearches(accountId: string | null | undefined, list: string[]): void {
+  try {
+    localStorage.setItem(
+      recentSearchKey(accountId),
+      JSON.stringify(list.slice(0, MAX_RECENT_SEARCHES))
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function SearchView() {
+  const [songOverflow, setSongOverflow] = useState(false);
+
+  const subView = useNavStore((s) =>
+    s.route.kind === 'search' ? s.route.subView ?? 'overview' : 'overview'
+  );
+  const setSearchSubView = useNavStore((s) => s.setSearchSubView);
+  const canGoBack = useNavStore((s) => s.canGoBack);
+  const goBack = useNavStore((s) => s.goBack);
+
+  const accountId = useAuthStore((s) => s.user?.accountId ?? s.user?.username ?? null);
+  const [recentQueries, setRecentQueries] = useState<string[]>(() => loadRecentSearches(accountId));
+
+  const sources = useLibraryStore((s) => s.sources);
+  const activeQuery = useLibraryStore((s) => s.activeQuery);
+  const searchSource = useLibraryStore((s) => s.searchSource);
+  const searchTracks = useLibraryStore((s) => s.searchTracks);
+  const searchTracksCursor = useLibraryStore((s) => s.searchTracksCursor);
+  const searchArtists = useLibraryStore((s) => s.searchArtists);
+  const searchArtistsCursor = useLibraryStore((s) => s.searchArtistsCursor);
+  const searchAlbums = useLibraryStore((s) => s.searchAlbums);
+  const searchAlbumsCursor = useLibraryStore((s) => s.searchAlbumsCursor);
+  const searchLoading = useLibraryStore((s) => s.searchLoading);
+  const searchLoadingMore = useLibraryStore((s) => s.searchLoadingMore);
+  const searchError = useLibraryStore((s) => s.searchError);
+  const sourceWarnings = useLibraryStore((s) => s.sourceWarnings);
+
+  const setQuery = useLibraryStore((s) => s.setQuery);
+  const setSearchSource = useLibraryStore((s) => s.setSearchSource);
+  const runSearch = useLibraryStore((s) => s.runSearch);
+  const retrySearchSource = useLibraryStore((s) => s.retrySearchSource);
+  const loadMoreSearch = useLibraryStore((s) => s.loadMoreSearch);
+
+  const playlists = usePlaylistStore((s) => s.playlists);
+  usePlaylistStore((s) => s.pinnedItems);
+
+  const openArtist = useNavStore((s) => s.openArtist);
+  const openAlbum = useNavStore((s) => s.openAlbum);
+  const openPlaylist = useNavStore((s) => s.openPlaylist);
+  const multiSelectActive = useNavStore((s) => s.multiSelectActive);
+  const enterMultiSelect = useNavStore((s) => s.enterMultiSelect);
+  const exitMultiSelect = useNavStore((s) => s.exitMultiSelect);
+
+  const playTrack = usePlayerStore((s) => s.playTrack);
+
+  useEffect(() => {
+    setRecentQueries(loadRecentSearches(accountId));
+  }, [accountId]);
+
+  const prevQueryRef = useRef(activeQuery);
+
+  // Record submitted query into recent searches & reset subView only when query actually changes
+  useEffect(() => {
+    const trimmed = activeQuery.trim();
+    if (prevQueryRef.current !== activeQuery) {
+      prevQueryRef.current = activeQuery;
+      if (subView !== 'overview') {
+        setSearchSubView('overview');
+      }
+    }
+    if (!trimmed) return;
+    setRecentQueries((prev) => {
+      const next = [trimmed, ...prev.filter((q) => q !== trimmed)].slice(0, MAX_RECENT_SEARCHES);
+      saveRecentSearches(accountId, next);
+      return next;
+    });
+  }, [activeQuery, accountId, subView, setSearchSubView]);
+
+  const sourceIds = useMemo(() => sources.map((s) => s.id), [sources]);
+  const activeSource = searchSource === 'all' ? null : searchSource;
+  const showSourceBadge = sources.length >= 2 && !activeSource;
+
+  const matchedPlaylists = useMemo(() => {
+    const q = activeQuery.trim().toLowerCase();
+    if (!q) return [];
+    return playlists.filter((pl) => {
+      const name = (pl.kind === 'favorite' ? '我的收藏' : pl.name).toLowerCase();
+      return name.includes(q);
+    });
+  }, [playlists, activeQuery]);
+
+  const playableSearchTracks = useMemo(
+    () => searchTracks.filter(isTrackPlayable),
+    [searchTracks]
+  );
+
+  const handleSelectRecent = (term: string) => {
+    setQuery(term);
+    void runSearch(term);
+  };
+
+  const handleRemoveRecent = (term: string) => {
+    setRecentQueries((prev) => {
+      const next = prev.filter((q) => q !== term);
+      saveRecentSearches(accountId, next);
+      return next;
+    });
+  };
+
+  const handleClearRecents = () => {
+    setRecentQueries([]);
+    saveRecentSearches(accountId, []);
+  };
+
+  const handleSourceChange = (next: string | null) => {
+    setSearchSource((next ?? 'all') as SourceFilter);
+  };
+
+  const hasAnyResults =
+    searchTracks.length > 0 ||
+    searchArtists.length > 0 ||
+    searchAlbums.length > 0 ||
+    matchedPlaylists.length > 0;
+
+  // =========================================================================
+  // Pre-search State: Recent Search Terms
+  // =========================================================================
+  if (!activeQuery) {
+    return (
+      <div className="flex-1 overflow-y-auto px-6 py-6">
+        <div className="mx-auto max-w-4xl space-y-6">
+          {recentQueries.length > 0 ? (
+            <section className="space-y-3.5">
+              <SectionHeading
+                title="最近搜索"
+                right={
+                  <button
+                    type="button"
+                    onClick={handleClearRecents}
+                    title="清空最近搜索"
+                    aria-label="清空最近搜索"
+                    className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                }
+              />
+              <div className="flex flex-wrap gap-2">
+                {recentQueries.map((term) => (
+                  <div
+                    key={term}
+                    className="group flex items-center gap-1 rounded-full border border-ft-border bg-ft-surface pl-3.5 pr-1.5 py-1.5 transition-colors hover:border-ft-border-strong hover:bg-ft-elevated"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectRecent(term)}
+                      className="flex items-center gap-1.5 text-ft-nav text-ft-primary"
+                    >
+                      <Clock className="h-3.5 w-3.5 text-ft-muted" />
+                      <span className="max-w-[200px] truncate">{term}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveRecent(term)}
+                      aria-label={`删除搜索记录 ${term}`}
+                      className="flex h-5 w-5 items-center justify-center rounded-full text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : (
+            <div className="flex h-64 flex-col items-center justify-center gap-3 text-center select-none">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-ft-border bg-ft-surface text-ft-muted">
+                <Search className="h-5 w-5" />
+              </div>
+              <p className="text-ft-body text-ft-secondary">在顶栏输入关键词开始搜索</p>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // Secondary Subview: Full Songs / Artists / Albums
+  // =========================================================================
+  if (subView === 'songs') {
+    return (
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="mx-auto max-w-[960px] space-y-5 pb-16">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <button
+                type="button"
+                onClick={() => (canGoBack ? goBack() : setSearchSubView('overview'))}
+                className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                <span>搜索「{activeQuery}」</span>
+              </button>
+              <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
+                单曲
+              </h1>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() =>
+                  multiSelectActive ? exitMultiSelect() : enterMultiSelect({ source: 'search' })
+                }
+                title={multiSelectActive ? '退出多选' : '多选'}
+                aria-label={multiSelectActive ? '退出多选' : '多选'}
+                className={`flex h-[34px] w-[34px] items-center justify-center rounded-full border transition-colors ${
+                  multiSelectActive
+                    ? 'border-ft-accent bg-ft-accent text-ft-accent-fg'
+                    : 'border-ft-border bg-ft-surface text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+                }`}
+              >
+                <CheckSquare className="h-4 w-4" />
+              </button>
+              <SourceFilterButton
+                sources={sourceIds}
+                value={activeSource}
+                onChange={handleSourceChange}
+                warnings={sourceWarnings}
+                onRetrySource={(src) => void retrySearchSource(src)}
+                ariaLabel="按音源筛选"
+              />
+            </div>
+          </div>
+
+          <div className="divide-y divide-ft-border" role="list">
+            {searchTracks.map((track, idx) => (
+              <TrackListRow
+                key={track.id}
+                track={track}
+                index={idx}
+                showIndex
+                contextQueue={searchTracks}
+                showSourceBadge={showSourceBadge}
+                multiSelectContext={{ source: 'search' }}
+              />
+            ))}
+          </div>
+
+          <InfiniteScrollTrigger
+            enabled={!searchLoading}
+            hasMore={Boolean(searchTracksCursor)}
+            loadingMore={searchLoadingMore}
+            resetKey={`${activeQuery}:${searchSource}:songs`}
+            onLoadMore={() => loadMoreSearch('tracks')}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (subView === 'artists') {
+    return (
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="mx-auto max-w-6xl space-y-5 pb-16">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <button
+                type="button"
+                onClick={() => (canGoBack ? goBack() : setSearchSubView('overview'))}
+                className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                <span>搜索「{activeQuery}」</span>
+              </button>
+              <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
+                歌手
+              </h1>
+            </div>
+
+            <SourceFilterButton
+              sources={sourceIds}
+              value={activeSource}
+              onChange={handleSourceChange}
+              warnings={sourceWarnings}
+              onRetrySource={(src) => void retrySearchSource(src)}
+              ariaLabel="按音源筛选"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-6">
+            {searchArtists.map((artist) => {
+              const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
+              const isGroup = artist.id.startsWith('art_grp_') || artist.isGroup;
+              return (
+                <div
+                  key={artist.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() =>
+                    openArtist(
+                      artist.id,
+                      isGroup ? (activeSource ?? null) : artist.source
+                    )
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openArtist(artist.id, isGroup ? (activeSource ?? null) : artist.source);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openContextMenu(e.clientX, e.clientY, buildArtistMenuItems(artist), {
+                      ariaLabel: `${artist.name} 歌手选项`,
+                    });
+                  }}
+                  className="group relative flex cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
+                >
+                  <div
+                    className="absolute right-1.5 top-1.5 z-10"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <CascadeMenu
+                      items={buildArtistMenuItems(artist)}
+                      ariaLabel={`${artist.name} 更多操作`}
+                      trigger={<MoreVertical className="h-3.5 w-3.5" />}
+                      triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                    />
+                  </div>
+                  <div className="aspect-square w-full max-w-[120px] overflow-hidden rounded-full bg-ft-elevated">
+                    {cover ? (
+                      <img src={cover} alt={artist.name} className="h-full w-full object-cover" />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-ft-muted">
+                        <User className="h-7 w-7" />
+                      </div>
+                    )}
+                  </div>
+                  <span className="w-full truncate text-ft-nav font-medium text-ft-primary">
+                    {artist.name}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          <InfiniteScrollTrigger
+            enabled={!searchLoading}
+            hasMore={Boolean(searchArtistsCursor)}
+            loadingMore={searchLoadingMore}
+            resetKey={`${activeQuery}:${searchSource}:artists`}
+            onLoadMore={() => loadMoreSearch('artists')}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  if (subView === 'albums') {
+    return (
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="mx-auto max-w-6xl space-y-5 pb-16">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <button
+                type="button"
+                onClick={() => (canGoBack ? goBack() : setSearchSubView('overview'))}
+                className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
+              >
+                <ChevronLeft className="h-4 w-4" />
+                <span>搜索「{activeQuery}」</span>
+              </button>
+              <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
+                专辑
+              </h1>
+            </div>
+
+            <SourceFilterButton
+              sources={sourceIds}
+              value={activeSource}
+              onChange={handleSourceChange}
+              warnings={sourceWarnings}
+              onRetrySource={(src) => void retrySearchSource(src)}
+              ariaLabel="按音源筛选"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">
+            {searchAlbums.map((album) => {
+              const cover = resolveMediaUrl(album.coverUrl);
+              return (
+                <div
+                  key={album.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => openAlbum(album.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      openAlbum(album.id);
+                    }
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    openContextMenu(e.clientX, e.clientY, buildAlbumMenuItems(album), {
+                      ariaLabel: `${album.title} 专辑选项`,
+                    });
+                  }}
+                  className="group relative flex cursor-pointer flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
+                >
+                  <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-ft-elevated">
+                    {cover ? (
+                      <img src={cover} alt={album.title} className="h-full w-full object-cover" />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-ft-muted">
+                        <Disc className="h-8 w-8" />
+                      </div>
+                    )}
+                    <div
+                      className="absolute right-2 top-2 z-10"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <CascadeMenu
+                        items={buildAlbumMenuItems(album)}
+                        ariaLabel={`${album.title} 更多操作`}
+                        trigger={<MoreVertical className="h-4 w-4" />}
+                        triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                      />
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-ft-nav font-medium text-ft-primary">
+                      {album.title}
+                    </div>
+                    <div className="truncate text-ft-meta text-ft-secondary">{album.artist}</div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <InfiniteScrollTrigger
+            enabled={!searchLoading}
+            hasMore={Boolean(searchAlbumsCursor)}
+            loadingMore={searchLoadingMore}
+            resetKey={`${activeQuery}:${searchSource}:albums`}
+            onLoadMore={() => loadMoreSearch('albums')}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // Search Overview
+  // =========================================================================
+  const overviewSongs = searchTracks.slice(0, 20);
+  const overviewAlbums = searchAlbums.slice(0, 10);
+
+  return (
+    <div className="flex-1 overflow-y-auto px-6 py-6">
+      <div className="mx-auto max-w-6xl space-y-8 pb-14">
+        {/* Top Context Row: Query title + SourceFilterButton (amber dot for partial source warnings) */}
+        <div className="flex items-center justify-between gap-3">
+          <h1 className="truncate font-display text-ft-page font-bold tracking-tight text-ft-primary">
+            搜索「{activeQuery}」
+          </h1>
+          <SourceFilterButton
+            sources={sourceIds}
+            value={activeSource}
+            onChange={handleSourceChange}
+            warnings={sourceWarnings}
+            onRetrySource={(src) => void retrySearchSource(src)}
+            ariaLabel="按音源筛选"
+          />
+        </div>
+
+        {searchLoading && !hasAnyResults ? (
+          <div className="animate-pulse space-y-6">
+            <div className="flex gap-3">
+              {Array.from({ length: 5 }).map((_, idx) => (
+                <div key={idx} className="flex w-28 flex-col items-center gap-2 p-2">
+                  <div className="h-20 w-20 rounded-full bg-ft-elevated" />
+                  <div className="h-3 w-16 rounded bg-ft-elevated" />
+                </div>
+              ))}
+            </div>
+            <div className="space-y-1.5">
+              {Array.from({ length: 6 }).map((_, idx) => (
+                <div key={idx} className="flex items-center gap-3 rounded-lg px-2.5 py-2">
+                  <div className="h-12 w-12 shrink-0 rounded-lg bg-ft-elevated" />
+                  <div className="flex-1 space-y-2">
+                    <div className="h-3.5 w-44 rounded bg-ft-elevated" />
+                    <div className="h-2.5 w-28 rounded bg-ft-elevated" />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : searchError && !hasAnyResults ? (
+          <div className="flex h-56 flex-col items-center justify-center gap-3">
+            <p className="text-ft-body text-ft-secondary">{searchError.message}</p>
+            <button
+              type="button"
+              onClick={() => void runSearch(activeQuery)}
+              className="rounded-full border border-ft-border-strong px-4 py-1.5 text-ft-nav text-ft-primary hover:bg-ft-hover"
+            >
+              重试
+            </button>
+          </div>
+        ) : !hasAnyResults ? (
+          <div className="flex h-56 items-center justify-center text-ft-body text-ft-muted">
+            未找到与「{activeQuery}」相关的结果
+          </div>
+        ) : (
+          <div className="ft-content-fade space-y-9">
+            {/* 1. Artists */}
+            {searchArtists.length > 0 && (
+              <section className="space-y-3.5">
+                <SectionHeading
+                  title="歌手"
+                  onViewAll={
+                    searchArtists.length > 6 || Boolean(searchArtistsCursor)
+                      ? () => setSearchSubView('artists')
+                      : null
+                  }
+                />
+                <div className="no-scrollbar flex gap-3 overflow-x-auto pb-1">
+                  {searchArtists.slice(0, 10).map((artist) => {
+                    const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
+                    const isGroup = artist.id.startsWith('art_grp_') || artist.isGroup;
+                    return (
+                      <div
+                        key={artist.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() =>
+                          openArtist(artist.id, isGroup ? (activeSource ?? null) : artist.source)
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openArtist(artist.id, isGroup ? (activeSource ?? null) : artist.source);
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openContextMenu(e.clientX, e.clientY, buildArtistMenuItems(artist), {
+                            ariaLabel: `${artist.name} 歌手选项`,
+                          });
+                        }}
+                        className="group relative flex w-28 shrink-0 cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
+                      >
+                        <div
+                          className="absolute right-1.5 top-1.5 z-10"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <CascadeMenu
+                            items={buildArtistMenuItems(artist)}
+                            ariaLabel={`${artist.name} 更多操作`}
+                            trigger={<MoreVertical className="h-3.5 w-3.5" />}
+                            triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                          />
+                        </div>
+                        <div className="h-20 w-20 overflow-hidden rounded-full bg-ft-elevated">
+                          {cover ? (
+                            <img src={cover} alt={artist.name} className="h-full w-full object-cover" />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-ft-muted">
+                              <User className="h-7 w-7" />
+                            </div>
+                          )}
+                        </div>
+                        <span className="w-full truncate text-ft-nav font-medium text-ft-primary">
+                          {artist.name}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* 2. Matched Personal Playlists */}
+            {matchedPlaylists.length > 0 && (
+              <section className="space-y-3.5">
+                <SectionHeading title="歌单" />
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">
+                  {matchedPlaylists.slice(0, 5).map((pl) => {
+                    const isFav = pl.kind === 'favorite';
+                    const name = isFav ? '我的收藏' : pl.name;
+                    const cover = !isFav ? resolveMediaUrl(pl.coverUrl) : null;
+                    return (
+                      <button
+                        key={pl.id}
+                        type="button"
+                        onClick={() => openPlaylist(pl.id)}
+                        className="group flex flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
+                      >
+                        <div className="aspect-square w-full overflow-hidden rounded-lg border border-ft-border bg-ft-elevated">
+                          {isFav ? (
+                            <div className="flex h-full w-full items-center justify-center bg-zinc-50">
+                              <Star className="h-12 w-12 fill-[#F43F5E] text-[#F43F5E]" />
+                            </div>
+                          ) : cover ? (
+                            <img
+                              src={cover}
+                              alt={name}
+                              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-ft-muted">
+                              <ListMusic className="h-8 w-8" />
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-ft-nav font-medium text-ft-primary">
+                            {name}
+                          </div>
+                          <div className="truncate text-ft-meta tabular-nums text-ft-secondary">
+                            {pl.songCount} 首
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            {/* 3. Songs (4-row SongColumnShelf + `单曲 >` + pure-icon multi-select & play all) */}
+            {overviewSongs.length > 0 && (
+              <section className="space-y-3.5">
+                <SectionHeading
+                  title="单曲"
+                  onViewAll={
+                    searchTracks.length > 20 || Boolean(searchTracksCursor) || songOverflow
+                      ? () => setSearchSubView('songs')
+                      : () => setSearchSubView('songs')
+                  }
+                  right={
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          multiSelectActive
+                            ? exitMultiSelect()
+                            : enterMultiSelect({ source: 'search' })
+                        }
+                        title={multiSelectActive ? '退出多选' : '多选'}
+                        aria-label={multiSelectActive ? '退出多选' : '多选'}
+                        className={`flex h-[34px] w-[34px] items-center justify-center rounded-full border transition-colors ${
+                          multiSelectActive
+                            ? 'border-ft-accent bg-ft-accent text-ft-accent-fg'
+                            : 'border-ft-border bg-ft-surface text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+                        }`}
+                      >
+                        <CheckSquare className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={playableSearchTracks.length === 0}
+                        onClick={() => {
+                          if (playableSearchTracks.length > 0) {
+                            void playTrack(playableSearchTracks[0], playableSearchTracks);
+                          }
+                        }}
+                        title="播放全部"
+                        aria-label="播放全部"
+                        className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-40"
+                      >
+                        <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
+                      </button>
+                    </>
+                  }
+                />
+                <SongColumnShelf
+                  tracks={overviewSongs}
+                  contextQueue={searchTracks}
+                  showSourceBadge={showSourceBadge}
+                  multiSelectContext={{ source: 'search' }}
+                  onOverflowChange={setSongOverflow}
+                  ariaLabel="搜索单曲"
+                />
+              </section>
+            )}
+
+            {/* 4. Albums (max 2 rows + `专辑 >`) */}
+            {overviewAlbums.length > 0 && (
+              <section className="space-y-3.5">
+                <SectionHeading
+                  title="专辑"
+                  onViewAll={
+                    searchAlbums.length > 10 || Boolean(searchAlbumsCursor)
+                      ? () => setSearchSubView('albums')
+                      : null
+                  }
+                />
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 md:grid-cols-5">
+                  {overviewAlbums.map((album) => {
+                    const cover = resolveMediaUrl(album.coverUrl);
+                    return (
+                      <div
+                        key={album.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => openAlbum(album.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openAlbum(album.id);
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openContextMenu(e.clientX, e.clientY, buildAlbumMenuItems(album), {
+                            ariaLabel: `${album.title} 专辑选项`,
+                          });
+                        }}
+                        className="group relative flex cursor-pointer flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
+                      >
+                        <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-ft-elevated">
+                          {cover ? (
+                            <img src={cover} alt={album.title} className="h-full w-full object-cover" />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-ft-muted">
+                              <Disc className="h-8 w-8" />
+                            </div>
+                          )}
+                          <div
+                            className="absolute right-2 top-2 z-10"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <CascadeMenu
+                              items={buildAlbumMenuItems(album)}
+                              ariaLabel={`${album.title} 更多操作`}
+                              trigger={<MoreVertical className="h-4 w-4" />}
+                              triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                            />
+                          </div>
+                        </div>
+                        <div className="min-w-0">
+                          <div className="truncate text-ft-nav font-medium text-ft-primary">
+                            {album.title}
+                          </div>
+                          <div className="truncate text-ft-meta text-ft-secondary">
+                            {album.artist}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

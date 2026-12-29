@@ -1,0 +1,485 @@
+//! Windows `ITaskbarList3` taskbar thumbnail media toolbar (Previous / Play-Pause / Next).
+//!
+//! Uses official Microsoft COM `ITaskbarList3` + `SetWindowSubclass` to intercept
+//! `WM_COMMAND` (`THBN_CLICKED`) and re-register buttons on `TaskbarButtonCreated`
+//! (e.g. after Explorer restarts). Zero Shell injection, fully Win10 / Win11 24H2 safe.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::AppHandle;
+
+pub struct TaskbarController {
+    is_playing: AtomicBool,
+    #[cfg(target_os = "windows")]
+    initialized: AtomicBool,
+}
+
+impl TaskbarController {
+    pub fn new() -> Self {
+        Self {
+            is_playing: AtomicBool::new(false),
+            #[cfg(target_os = "windows")]
+            initialized: AtomicBool::new(false),
+        }
+    }
+
+    /// Attach the thumbnail toolbar and subclass the main window HWND.
+    pub fn init(&self, app: &AppHandle) {
+        #[cfg(target_os = "windows")]
+        {
+            if self.initialized.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let app_clone = app.clone();
+            let initial_playing = self.is_playing.load(Ordering::Acquire);
+            let _ = app.run_on_main_thread(move || {
+                win_impl::install_taskbar_toolbar(&app_clone, initial_playing);
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = app;
+        }
+    }
+
+    /// Update the Play/Pause thumbnail button icon & tooltip when playback state changes.
+    pub fn set_playing(&self, app: &AppHandle, playing: bool) {
+        let prev = self.is_playing.swap(playing, Ordering::AcqRel);
+        if prev == playing {
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        {
+            if !self.initialized.load(Ordering::Acquire) {
+                return;
+            }
+            let app_clone = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                win_impl::update_play_pause_button(&app_clone, playing);
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = app;
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+mod win_impl {
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use tauri::{AppHandle, Emitter, Manager};
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, TRUE, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+        DIB_RGB_COLORS, HBITMAP, HDC,
+    };
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        DefSubclassProc, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TaskbarList,
+        THBF_ENABLED, THBN_CLICKED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THUMBBUTTON,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateIconIndirect, DestroyIcon, RegisterWindowMessageW, HICON, ICONINFO, WM_COMMAND,
+        WM_NCDESTROY,
+    };
+
+    use crate::models::MediaKeyEvent;
+
+    const SUBCLASS_ID: usize = 0x4654_5442; // "FTTB"
+    const BTN_PREV: u32 = 1001;
+    const BTN_PLAY_PAUSE: u32 = 1002;
+    const BTN_NEXT: u32 = 1003;
+
+    const ICON_SIZE: i32 = 16;
+
+    /// Holds Win32 resources owned by the main window subclass on the UI thread.
+    struct ToolbarIcons {
+        prev: HICON,
+        play: HICON,
+        pause: HICON,
+        next: HICON,
+    }
+
+    impl Drop for ToolbarIcons {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.prev.is_invalid() {
+                    let _ = DestroyIcon(self.prev);
+                }
+                if !self.play.is_invalid() {
+                    let _ = DestroyIcon(self.play);
+                }
+                if !self.pause.is_invalid() {
+                    let _ = DestroyIcon(self.pause);
+                }
+                if !self.next.is_invalid() {
+                    let _ = DestroyIcon(self.next);
+                }
+            }
+        }
+    }
+
+    struct SubclassContext {
+        app: AppHandle,
+        taskbar_created_msg: u32,
+        is_playing: Arc<AtomicBool>,
+        icons: ToolbarIcons,
+    }
+
+    // Store a thread-local handle to the active main-thread toolbar state so
+    // `update_play_pause_button` (always dispatched via `run_on_main_thread`) can update directly.
+    std::thread_local! {
+        static MAIN_TOOLBAR: std::cell::RefCell<Option<MainThreadToolbar>> = const { std::cell::RefCell::new(None) };
+    }
+
+    struct MainThreadToolbar {
+        hwnd: HWND,
+        taskbar: ITaskbarList3,
+        is_playing: Arc<AtomicBool>,
+        play_icon: HICON,
+        pause_icon: HICON,
+    }
+
+    pub fn install_taskbar_toolbar(app: &AppHandle, initial_playing: bool) {
+        let Some(main_win) = app.get_webview_window("main") else {
+            return;
+        };
+        let Ok(raw_hwnd) = main_win.hwnd() else {
+            return;
+        };
+        let hwnd = HWND(raw_hwnd.0);
+
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+
+        let icons = match create_toolbar_icons() {
+            Some(ic) => ic,
+            None => {
+                eprintln!("[flaretune] Failed creating taskbar toolbar icons");
+                return;
+            }
+        };
+
+        let is_playing = Arc::new(AtomicBool::new(initial_playing));
+        let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
+
+        // Attempt immediate attachment (if taskbar button already exists)
+        if let Some(taskbar) = create_taskbar_list3() {
+            let _ = add_buttons(&taskbar, hwnd, &icons, initial_playing);
+            let play_icon = icons.play;
+            let pause_icon = icons.pause;
+            let playing_ref = Arc::clone(&is_playing);
+            MAIN_TOOLBAR.with(|slot| {
+                *slot.borrow_mut() = Some(MainThreadToolbar {
+                    hwnd,
+                    taskbar,
+                    is_playing: playing_ref,
+                    play_icon,
+                    pause_icon,
+                });
+            });
+        }
+
+        let ctx = Box::new(SubclassContext {
+            app: app.clone(),
+            taskbar_created_msg,
+            is_playing,
+            icons,
+        });
+        let ctx_ptr = Box::into_raw(ctx) as usize;
+
+        let ok = unsafe { SetWindowSubclass(hwnd, Some(taskbar_subclass_proc), SUBCLASS_ID, ctx_ptr) };
+        if !ok.as_bool() {
+            // Reclaim memory if subclassing failed
+            unsafe {
+                let _ = Box::from_raw(ctx_ptr as *mut SubclassContext);
+            }
+            eprintln!("[flaretune] SetWindowSubclass failed for taskbar toolbar");
+        }
+    }
+
+    pub fn update_play_pause_button(_app: &AppHandle, playing: bool) {
+        MAIN_TOOLBAR.with(|slot| {
+            if let Some(tb) = slot.borrow().as_ref() {
+                tb.is_playing.store(playing, Ordering::Release);
+                let btn = make_play_pause_button(tb.play_icon, tb.pause_icon, playing);
+                unsafe {
+                    let _ = tb.taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]);
+                }
+            }
+        });
+    }
+
+    unsafe extern "system" fn taskbar_subclass_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        uid_subclass: usize,
+        dw_ref_data: usize,
+    ) -> LRESULT {
+        if dw_ref_data != 0 {
+            let ctx = &*(dw_ref_data as *const SubclassContext);
+
+            if msg == WM_COMMAND {
+                let hiword = ((wparam.0 >> 16) & 0xFFFF) as u32;
+                let loword = (wparam.0 & 0xFFFF) as u32;
+                if hiword == THBN_CLICKED {
+                    let action = match loword {
+                        BTN_PREV => Some("prev"),
+                        BTN_PLAY_PAUSE => Some("play_pause"),
+                        BTN_NEXT => Some("next"),
+                        _ => None,
+                    };
+                    if let Some(act) = action {
+                        let _ = ctx.app.emit(
+                            "native://media-key",
+                            MediaKeyEvent {
+                                action: act.to_string(),
+                            },
+                        );
+                        return LRESULT(0);
+                    }
+                }
+            } else if ctx.taskbar_created_msg != 0 && msg == ctx.taskbar_created_msg {
+                // Explorer restarted or taskbar button was just created: (re-)register buttons
+                if let Some(taskbar) = create_taskbar_list3() {
+                    let playing = ctx.is_playing.load(Ordering::Acquire);
+                    let _ = add_buttons(&taskbar, hwnd, &ctx.icons, playing);
+                    let play_icon = ctx.icons.play;
+                    let pause_icon = ctx.icons.pause;
+                    let playing_ref = Arc::clone(&ctx.is_playing);
+                    MAIN_TOOLBAR.with(|slot| {
+                        *slot.borrow_mut() = Some(MainThreadToolbar {
+                            hwnd,
+                            taskbar,
+                            is_playing: playing_ref,
+                            play_icon,
+                            pause_icon,
+                        });
+                    });
+                }
+            } else if msg == WM_NCDESTROY {
+                MAIN_TOOLBAR.with(|slot| {
+                    *slot.borrow_mut() = None;
+                });
+                let _ = RemoveWindowSubclass(hwnd, Some(taskbar_subclass_proc), uid_subclass);
+                let _ = Box::from_raw(dw_ref_data as *mut SubclassContext);
+                return DefSubclassProc(hwnd, msg, wparam, lparam);
+            }
+        }
+
+        DefSubclassProc(hwnd, msg, wparam, lparam)
+    }
+
+    fn create_taskbar_list3() -> Option<ITaskbarList3> {
+        unsafe {
+            let taskbar: ITaskbarList3 =
+                CoCreateInstance(&TaskbarList, None, CLSCTX_INPROC_SERVER).ok()?;
+            taskbar.HrInit().ok()?;
+            Some(taskbar)
+        }
+    }
+
+    fn fill_tooltip(dest: &mut [u16; 260], text: &str) {
+        dest.fill(0);
+        for (i, unit) in text.encode_utf16().take(259).enumerate() {
+            dest[i] = unit;
+        }
+    }
+
+    fn make_button(id: u32, icon: HICON, tooltip: &str) -> THUMBBUTTON {
+        let mut tip = [0u16; 260];
+        fill_tooltip(&mut tip, tooltip);
+        THUMBBUTTON {
+            dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
+            iId: id,
+            iBitmap: 0,
+            hIcon: icon,
+            szTip: tip,
+            dwFlags: THBF_ENABLED,
+        }
+    }
+
+    fn make_play_pause_button(play_icon: HICON, pause_icon: HICON, playing: bool) -> THUMBBUTTON {
+        if playing {
+            make_button(BTN_PLAY_PAUSE, pause_icon, "暂停")
+        } else {
+            make_button(BTN_PLAY_PAUSE, play_icon, "播放")
+        }
+    }
+
+    fn add_buttons(
+        taskbar: &ITaskbarList3,
+        hwnd: HWND,
+        icons: &ToolbarIcons,
+        playing: bool,
+    ) -> windows::core::Result<()> {
+        let buttons = [
+            make_button(BTN_PREV, icons.prev, "上一首"),
+            make_play_pause_button(icons.play, icons.pause, playing),
+            make_button(BTN_NEXT, icons.next, "下一首"),
+        ];
+        unsafe { taskbar.ThumbBarAddButtons(hwnd, &buttons) }
+    }
+
+    fn create_toolbar_icons() -> Option<ToolbarIcons> {
+        let prev = create_rgba_icon(&render_prev_glyph())?;
+        let play = create_rgba_icon(&render_play_glyph())?;
+        let pause = create_rgba_icon(&render_pause_glyph())?;
+        let next = create_rgba_icon(&render_next_glyph())?;
+        Some(ToolbarIcons {
+            prev,
+            play,
+            pause,
+            next,
+        })
+    }
+
+    /// Create a 16x16 32-bit BGRA Win32 HICON from an RGBA buffer.
+    fn create_rgba_icon(rgba: &[[u8; 4]; (ICON_SIZE * ICON_SIZE) as usize]) -> Option<HICON> {
+        unsafe {
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: ICON_SIZE,
+                    biHeight: -ICON_SIZE, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [Default::default()],
+            };
+
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let hbm_color: HBITMAP =
+                CreateDIBSection(Some(HDC::default()), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+                    .ok()?;
+
+            if bits.is_null() {
+                let _ = DeleteObject(hbm_color.into());
+                return None;
+            }
+
+            let dst = std::slice::from_raw_parts_mut(
+                bits as *mut u8,
+                (ICON_SIZE * ICON_SIZE * 4) as usize,
+            );
+            for (i, px) in rgba.iter().enumerate() {
+                let base = i * 4;
+                dst[base] = px[2]; // B
+                dst[base + 1] = px[1]; // G
+                dst[base + 2] = px[0]; // R
+                dst[base + 3] = px[3]; // A
+            }
+
+            let hbm_mask: HBITMAP = CreateBitmap(ICON_SIZE, ICON_SIZE, 1, 1, None);
+            if hbm_mask.is_invalid() {
+                let _ = DeleteObject(hbm_color.into());
+                return None;
+            }
+
+            let icon_info = ICONINFO {
+                fIcon: TRUE,
+                xHotspot: 0,
+                yHotspot: 0,
+                hbmMask: hbm_mask,
+                hbmColor: hbm_color,
+            };
+
+            let hicon = CreateIconIndirect(&icon_info);
+            let _ = DeleteObject(hbm_color.into());
+            let _ = DeleteObject(hbm_mask.into());
+            hicon.ok()
+        }
+    }
+
+    fn set_px(buf: &mut [[u8; 4]; 256], x: i32, y: i32, alpha: u8) {
+        if (0..ICON_SIZE).contains(&x) && (0..ICON_SIZE).contains(&y) {
+            let idx = (y * ICON_SIZE + x) as usize;
+            let a = alpha.max(buf[idx][3]);
+            buf[idx] = [255, 255, 255, a];
+        }
+    }
+
+    fn render_play_glyph() -> [[u8; 4]; 256] {
+        let mut buf = [[0u8; 4]; 256];
+        // Right-pointing triangle centered in 16x16: x from 4..13, y from 2..13
+        for y in 2..=13 {
+            let dy = (y as f32 - 7.5).abs();
+            let max_x = 12.8 - dy * 1.45;
+            for x in 4..=13 {
+                let cov = (max_x - x as f32 + 0.5).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    set_px(&mut buf, x, y, (cov * 255.0) as u8);
+                }
+            }
+        }
+        buf
+    }
+
+    fn render_pause_glyph() -> [[u8; 4]; 256] {
+        let mut buf = [[0u8; 4]; 256];
+        // Two crisp vertical bars
+        for y in 3..=12 {
+            for x in [4, 5, 6, 9, 10, 11] {
+                set_px(&mut buf, x, y, 255);
+            }
+        }
+        buf
+    }
+
+    fn render_prev_glyph() -> [[u8; 4]; 256] {
+        let mut buf = [[0u8; 4]; 256];
+        // Left bar: x in 3..=4, y in 3..=12
+        for y in 3..=12 {
+            set_px(&mut buf, 3, y, 255);
+            set_px(&mut buf, 4, y, 255);
+        }
+        // Left-pointing triangle: x from 6..=12, y in 3..=12
+        for y in 3..=12 {
+            let dy = (y as f32 - 7.5).abs();
+            let min_x = 6.0 + dy * 1.25;
+            for x in 6..=12 {
+                let cov = (x as f32 - min_x + 0.7).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    set_px(&mut buf, x, y, (cov * 255.0) as u8);
+                }
+            }
+        }
+        buf
+    }
+
+    fn render_next_glyph() -> [[u8; 4]; 256] {
+        let mut buf = [[0u8; 4]; 256];
+        // Right-pointing triangle: x from 3..=9, y in 3..=12
+        for y in 3..=12 {
+            let dy = (y as f32 - 7.5).abs();
+            let max_x = 9.2 - dy * 1.25;
+            for x in 3..=9 {
+                let cov = (max_x - x as f32 + 0.7).clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    set_px(&mut buf, x, y, (cov * 255.0) as u8);
+                }
+            }
+        }
+        // Right bar: x in 11..=12, y in 3..=12
+        for y in 3..=12 {
+            set_px(&mut buf, 11, y, 255);
+            set_px(&mut buf, 12, y, 255);
+        }
+        buf
+    }
+}

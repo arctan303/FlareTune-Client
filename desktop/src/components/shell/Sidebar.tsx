@@ -1,0 +1,365 @@
+import { FormEvent, useState } from 'react';
+import {
+  Clock,
+  Compass,
+  Disc,
+  Home,
+  Library,
+  ListMusic,
+  Pin,
+  PinOff,
+  Plus,
+  Star,
+  User,
+  X,
+} from 'lucide-react';
+import { windowToggleMaximize } from '../../lib/ipc';
+import { resolveMediaUrl } from '../../lib/media';
+import { useNavStore, type PrimaryNavTab } from '../../stores/navStore';
+import { usePlaylistStore } from '../../stores/playlistStore';
+import { BrandMark } from '../common/BrandMark';
+
+const EXPLORE_NAV: Array<{ id: PrimaryNavTab; label: string; icon: typeof Home }> = [
+  { id: 'home', label: '首页', icon: Home },
+  { id: 'discover', label: '发现', icon: Compass },
+  { id: 'library', label: '资料库', icon: Library },
+];
+
+export function Sidebar() {
+  const route = useNavStore((s) => s.route);
+  const setPrimaryTab = useNavStore((s) => s.setPrimaryTab);
+  const openArtist = useNavStore((s) => s.openArtist);
+  const openAlbum = useNavStore((s) => s.openAlbum);
+  const openPlaylist = useNavStore((s) => s.openPlaylist);
+
+  const playlists = usePlaylistStore((s) => s.playlists);
+  const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
+  const favoriteCount = usePlaylistStore((s) => s.favoriteIds.size);
+  const pinnedItems = usePlaylistStore((s) => s.pinnedItems);
+  const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
+  const refreshFavorites = usePlaylistStore((s) => s.refreshFavorites);
+  const togglePin = usePlaylistStore((s) => s.togglePin);
+
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  const favoritePlaylist = playlists.find((p) => p.kind === 'favorite') ?? null;
+  const customPlaylists = playlists.filter((p) => p.kind !== 'favorite');
+  const resolvedFavId = favoritePlaylist?.id ?? favoritePlaylistId;
+  const isFavActive =
+    resolvedFavId !== null && route.kind === 'playlist' && route.playlistId === resolvedFavId;
+  const isHistoryActive = route.kind === 'history';
+
+  const handleOpenFavorites = async () => {
+    if (resolvedFavId) {
+      openPlaylist(resolvedFavId);
+      return;
+    }
+    await refreshFavorites();
+    const id = usePlaylistStore.getState().favoritePlaylistId;
+    if (id) openPlaylist(id);
+  };
+
+  const handleCreatePlaylist = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = newName.trim();
+    if (!trimmed || submitting) return;
+    setSubmitting(true);
+    const created = await createPlaylist(trimmed);
+    setSubmitting(false);
+    if (created) {
+      setNewName('');
+      setCreating(false);
+      openPlaylist(created.id);
+    }
+  };
+
+  return (
+    <aside className="flex w-[248px] shrink-0 flex-col border-r border-ft-border bg-ft-sidebar transition-colors duration-200">
+      {/* Top Brand Header (seamless, generous breathing room, draggable) */}
+      <div
+        data-tauri-drag-region
+        onDoubleClick={() => void windowToggleMaximize()}
+        className="flex shrink-0 select-none items-center gap-3 px-5 pb-4 pt-6"
+      >
+        <BrandMark className="h-8 w-8 shrink-0 pointer-events-none" />
+        <span
+          data-tauri-drag-region
+          className="font-display text-[20px] font-bold tracking-tight text-ft-primary"
+        >
+          FlareTune
+        </span>
+      </div>
+
+      {/* Section 1: Explore */}
+      <nav className="shrink-0 space-y-0.5 px-3 pb-3 pt-1" aria-label="探索导航">
+        {EXPLORE_NAV.map((item) => {
+          const Icon = item.icon;
+          const active = route.kind === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setPrimaryTab(item.id)}
+              className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[15px] transition-all duration-150 active:scale-[0.98] ${
+                active
+                  ? 'bg-ft-active font-semibold text-ft-primary'
+                  : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`absolute left-1.5 top-2.5 bottom-2.5 w-[3px] rounded-full bg-ft-primary transition-all duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  active ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'
+                }`}
+              />
+              <Icon className="h-[19px] w-[19px] shrink-0" />
+              <span className="truncate">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="mx-3 border-t border-ft-border" />
+
+      {/* Scrollable Personal + Custom Playlists */}
+      <div className="flex-1 overflow-y-auto px-3 py-3">
+        {/* Section 2: Personal High-Frequency (Favorites + Recent History + Pinned) */}
+        <div className="mb-4 space-y-0.5">
+          <div className="mb-1.5 px-2 text-ft-meta font-medium tracking-wider text-ft-muted">
+            我的音乐
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleOpenFavorites()}
+            className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[15px] transition-all duration-150 active:scale-[0.98] ${
+              isFavActive
+                ? 'bg-ft-active font-semibold text-ft-primary'
+                : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute left-1.5 top-2.5 bottom-2.5 w-[3px] rounded-full bg-ft-primary transition-all duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isFavActive ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'
+              }`}
+            />
+            <Star className="h-[19px] w-[19px] shrink-0 fill-rose-500 text-rose-500" />
+            <span className="flex-1 truncate text-left">我的收藏</span>
+            {(favoritePlaylist?.songCount ?? favoriteCount) > 0 && (
+              <span className="tabular-nums text-ft-meta text-ft-muted">
+                {favoritePlaylist?.songCount ?? favoriteCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPrimaryTab('history')}
+            className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[15px] transition-all duration-150 active:scale-[0.98] ${
+              isHistoryActive
+                ? 'bg-ft-active font-semibold text-ft-primary'
+                : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+            }`}
+          >
+            <span
+              aria-hidden="true"
+              className={`absolute left-1.5 top-2.5 bottom-2.5 w-[3px] rounded-full bg-ft-primary transition-all duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isHistoryActive ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'
+              }`}
+            />
+            <Clock className="h-[19px] w-[19px] shrink-0 text-ft-secondary" />
+            <span className="truncate">最近播放</span>
+          </button>
+
+          {/* Pinned items */}
+          {pinnedItems.length > 0 && (
+            <div className="pt-2.5">
+              <div className="mb-1 flex items-center gap-1.5 px-2 text-ft-meta font-medium tracking-wider text-ft-muted">
+                <Pin className="h-3 w-3" />
+                <span>已固定</span>
+              </div>
+              <div className="space-y-0.5">
+                {pinnedItems.map((item) => {
+                  const isGroup = item.kind === 'artist' && item.id.startsWith('art_grp_');
+                  const active =
+                    (item.kind === 'artist' &&
+                      route.kind === 'artist' &&
+                      route.artistId === item.id) ||
+                    (item.kind === 'album' &&
+                      route.kind === 'album' &&
+                      route.albumId === item.id);
+                  const label = item.name || item.title || item.id;
+                  const cover = resolveMediaUrl(item.coverUrl);
+
+                  return (
+                    <div
+                      key={`${item.kind}_${item.id}_${item.source ?? ''}`}
+                      className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 transition-all duration-150 ${
+                        active
+                          ? 'bg-ft-active text-ft-primary'
+                          : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (item.kind === 'artist') {
+                            openArtist(item.id, isGroup ? null : item.source ?? null);
+                          } else if (item.kind === 'album') {
+                            openAlbum(item.id);
+                          }
+                        }}
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      >
+                        {cover ? (
+                          <img
+                            src={cover}
+                            alt={label}
+                            className={`h-7 w-7 shrink-0 bg-ft-elevated object-cover ${
+                              item.kind === 'artist' ? 'rounded-full' : 'rounded'
+                            }`}
+                          />
+                        ) : (
+                          <div
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center bg-ft-elevated text-ft-muted ${
+                              item.kind === 'artist' ? 'rounded-full' : 'rounded'
+                            }`}
+                          >
+                            {item.kind === 'artist' ? (
+                              <User className="h-3.5 w-3.5" />
+                            ) : (
+                              <Disc className="h-3.5 w-3.5" />
+                            )}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-[14px] font-medium text-ft-primary">
+                            {label}
+                          </div>
+                          <div className="truncate text-ft-meta text-ft-muted">
+                            {item.kind === 'artist' ? '歌手' : item.artist || '专辑'}
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void togglePin({
+                            kind: item.kind === 'album' ? 'album' : 'artist',
+                            id: item.id,
+                            source: isGroup ? null : item.source ?? null,
+                          })
+                        }
+                        title="取消固定"
+                        aria-label={`取消固定 ${label}`}
+                        className="shrink-0 rounded p-1 text-ft-muted opacity-0 transition-opacity hover:bg-ft-hover hover:text-ft-primary group-hover:opacity-100"
+                      >
+                        <PinOff className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="mb-3 border-t border-ft-border" />
+
+        {/* Section 3: Custom Playlists (excluding duplicate Favorites) */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between px-2">
+            <span className="text-ft-meta font-medium tracking-wider text-ft-muted">
+              自建歌单
+            </span>
+            <button
+              type="button"
+              onClick={() => setCreating((v) => !v)}
+              title="新建歌单"
+              aria-label="新建歌单"
+              className="flex h-6 w-6 items-center justify-center rounded-md text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div
+            className={`grid transition-[grid-template-rows,opacity] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              creating ? 'mb-2 grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+            }`}
+          >
+            <div className="overflow-hidden">
+              <form onSubmit={handleCreatePlaylist} className="flex items-center gap-1 px-1 py-0.5">
+                <input
+                  type="text"
+                  tabIndex={creating ? 0 : -1}
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="歌单名称"
+                  className="h-7 min-w-0 flex-1 rounded-md border border-ft-border-strong bg-ft-surface px-2 text-ft-meta text-ft-primary placeholder-ft-muted outline-none focus:border-ft-primary/40"
+                />
+                <button
+                  type="submit"
+                  tabIndex={creating ? 0 : -1}
+                  disabled={submitting || !newName.trim()}
+                  className="h-7 shrink-0 rounded-md bg-ft-accent px-2 text-ft-meta font-medium text-ft-accent-fg disabled:opacity-40"
+                >
+                  创建
+                </button>
+                <button
+                  type="button"
+                  tabIndex={creating ? 0 : -1}
+                  onClick={() => {
+                    setCreating(false);
+                    setNewName('');
+                  }}
+                  aria-label="取消新建歌单"
+                  className="flex h-7 w-6 shrink-0 items-center justify-center rounded text-ft-secondary hover:text-ft-primary"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </form>
+            </div>
+          </div>
+
+          {customPlaylists.length === 0 ? (
+            <p className="px-2 py-2 text-ft-meta text-ft-muted">暂无自建歌单</p>
+          ) : (
+            <div className="space-y-0.5">
+              {customPlaylists.map((pl) => {
+                const active = route.kind === 'playlist' && route.playlistId === pl.id;
+                return (
+                  <button
+                    key={pl.id}
+                    type="button"
+                    onClick={() => openPlaylist(pl.id)}
+                    className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-all duration-150 active:scale-[0.98] ${
+                      active
+                        ? 'bg-ft-active text-ft-primary'
+                        : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+                    }`}
+                  >
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-ft-elevated text-ft-secondary">
+                      <ListMusic className="h-4 w-4" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[14px] font-medium text-ft-primary">
+                        {pl.name}
+                      </div>
+                      <div className="text-ft-meta tabular-nums text-ft-muted">
+                        {pl.songCount} 首
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </aside>
+  );
+}

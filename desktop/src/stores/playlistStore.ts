@@ -1,0 +1,299 @@
+import { create } from 'zustand';
+import {
+  apiAddPlaylistTracks,
+  apiCreatePlaylist,
+  apiDeletePlaylist,
+  apiGetLibrary,
+  apiGetPlaylist,
+  apiListFavorites,
+  apiListPlaylists,
+  apiRemovePlaylistTracks,
+  apiToggleFavorite,
+  apiToggleLibraryPin,
+  apiUpdatePlaylist,
+  normalizeIpcError,
+} from '../lib/ipc';
+import type {
+  IpcError,
+  LibraryPinItem,
+  PlaylistDetail,
+  PlaylistSummary,
+} from '../types/ipc';
+
+interface PlaylistStoreState {
+  playlists: PlaylistSummary[];
+  favoritePlaylistId: string | null;
+  favoritePlaylist: PlaylistDetail | null;
+  favoriteIds: Set<string>;
+  pinnedItems: LibraryPinItem[];
+  libraryRevision: number;
+  loading: boolean;
+  error: IpcError | null;
+
+  loadAll: () => Promise<void>;
+  refreshPlaylists: () => Promise<void>;
+  refreshFavorites: () => Promise<void>;
+  refreshLibraryPins: () => Promise<void>;
+  isFavorite: (trackId: string | null | undefined) => boolean;
+  toggleFavorite: (trackId: string) => Promise<boolean>;
+  isPinned: (kind: 'artist' | 'album', id: string, source?: string | null) => boolean;
+  togglePin: (item: { kind: 'artist' | 'album'; id: string; source?: string | null }) => Promise<boolean>;
+  createPlaylist: (name: string, description?: string, trackIds?: string[]) => Promise<PlaylistDetail | null>;
+  updatePlaylist: (id: string, expectedRevision: number, name?: string, description?: string) => Promise<PlaylistDetail | null>;
+  deletePlaylist: (id: string, expectedRevision: number) => Promise<boolean>;
+  addTracksToPlaylist: (playlistId: string, trackIds: string[], expectedRevision?: number) => Promise<PlaylistDetail | null>;
+  removeTracksFromPlaylist: (playlistId: string, trackIds: string[], expectedRevision?: number) => Promise<PlaylistDetail | null>;
+  reset: () => void;
+}
+
+function normalizePlaylistSummary(playlist: PlaylistSummary): PlaylistSummary {
+  if (playlist.kind === 'favorite') {
+    return { ...playlist, name: '我的收藏' };
+  }
+  return playlist;
+}
+
+function normalizePlaylistDetail(playlist: PlaylistDetail): PlaylistDetail {
+  if (playlist.kind === 'favorite') {
+    return { ...playlist, name: '我的收藏', description: '' };
+  }
+  return playlist;
+}
+
+export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
+  playlists: [],
+  favoritePlaylistId: null,
+  favoritePlaylist: null,
+  favoriteIds: new Set<string>(),
+  pinnedItems: [],
+  libraryRevision: 0,
+  loading: false,
+  error: null,
+
+  loadAll: async () => {
+    set({ loading: true, error: null });
+    await Promise.allSettled([
+      get().refreshPlaylists(),
+      get().refreshFavorites(),
+      get().refreshLibraryPins(),
+    ]);
+    set({ loading: false });
+  },
+
+  refreshPlaylists: async () => {
+    try {
+      const res = await apiListPlaylists();
+      const sorted = [...(res.playlists ?? [])]
+        .map(normalizePlaylistSummary)
+        .sort((a, b) => {
+          if (a.kind === 'favorite' && b.kind !== 'favorite') return -1;
+          if (b.kind === 'favorite' && a.kind !== 'favorite') return 1;
+          return 0;
+        });
+      const fav = sorted.find((p) => p.kind === 'favorite');
+      set({
+        playlists: sorted,
+        favoritePlaylistId: fav?.id ?? get().favoritePlaylistId,
+      });
+    } catch (err) {
+      set({ error: normalizeIpcError(err) });
+    }
+  },
+
+  refreshFavorites: async () => {
+    try {
+      const res = await apiListFavorites();
+      const playlist = normalizePlaylistDetail(res.playlist);
+      const ids = new Set<string>((playlist.tracks ?? []).map((t) => t.id));
+      set({
+        favoritePlaylistId: playlist.id,
+        favoritePlaylist: playlist,
+        favoriteIds: ids,
+      });
+    } catch {
+      // ignore if favorites not yet initialized
+    }
+  },
+
+  refreshLibraryPins: async () => {
+    try {
+      const res = await apiGetLibrary();
+      const pins = (res.items ?? []).filter((it) => it.kind === 'artist' || it.kind === 'album');
+      set({
+        pinnedItems: pins,
+        libraryRevision: res.revision ?? 0,
+      });
+    } catch {
+      // ignore
+    }
+  },
+
+  isFavorite: (trackId) => {
+    if (!trackId) return false;
+    return get().favoriteIds.has(trackId);
+  },
+
+  toggleFavorite: async (trackId) => {
+    const prevIds = new Set(get().favoriteIds);
+    const wasFav = prevIds.has(trackId);
+    const nextFav = !wasFav;
+
+    // Optimistic update
+    const optimistic = new Set(prevIds);
+    if (nextFav) optimistic.add(trackId);
+    else optimistic.delete(trackId);
+    set({ favoriteIds: optimistic });
+
+    try {
+      const res = await apiToggleFavorite({ trackId, favorite: nextFav });
+      const normalized = res.playlist ? normalizePlaylistDetail(res.playlist) : null;
+      const confirmedIds = new Set<string>((normalized?.tracks ?? []).map((t) => t.id));
+      set((s) => ({
+        favoriteIds: confirmedIds,
+        favoritePlaylist: normalized ?? s.favoritePlaylist,
+        favoritePlaylistId: normalized?.id ?? s.favoritePlaylistId,
+        playlists: s.playlists.map((p) =>
+          p.id === normalized?.id
+            ? { ...p, name: '我的收藏', songCount: normalized.songCount, revision: normalized.revision }
+            : p
+        ),
+      }));
+      return res.favorite;
+    } catch {
+      // Rollback on failure
+      set({ favoriteIds: prevIds });
+      return wasFav;
+    }
+  },
+
+  isPinned: (kind, id, source) => {
+    const isGroup = kind === 'artist' && id.startsWith('art_grp_');
+    return get().pinnedItems.some((item) => {
+      if (item.kind !== kind || item.id !== id) return false;
+      if (isGroup || !source) return true;
+      return !item.source || item.source === source;
+    });
+  },
+
+  togglePin: async (item) => {
+    const isGroup = item.kind === 'artist' && item.id.startsWith('art_grp_');
+    const currentlyPinned = get().isPinned(item.kind, item.id, isGroup ? null : item.source);
+    const action = currentlyPinned ? 'remove' : 'add';
+    const payloadItem = isGroup
+      ? { kind: item.kind, id: item.id }
+      : { kind: item.kind, id: item.id, ...(item.source ? { source: item.source } : {}) };
+
+    try {
+      const res = await apiToggleLibraryPin({ action, item: payloadItem });
+      const pins = (res.items ?? []).filter((it) => it.kind === 'artist' || it.kind === 'album');
+      set({ pinnedItems: pins, libraryRevision: res.revision ?? 0 });
+      return action === 'add';
+    } catch {
+      return currentlyPinned;
+    }
+  },
+
+  createPlaylist: async (name, description, trackIds) => {
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    try {
+      const res = await apiCreatePlaylist({
+        name: trimmed,
+        description: description?.trim() || undefined,
+        trackIds: trackIds && trackIds.length > 0 ? trackIds : undefined,
+        idempotencyKey: `pl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      });
+      await get().refreshPlaylists();
+      return res.playlist;
+    } catch (err) {
+      set({ error: normalizeIpcError(err) });
+      return null;
+    }
+  },
+
+  updatePlaylist: async (id, expectedRevision, name, description) => {
+    try {
+      const res = await apiUpdatePlaylist({ id, expectedRevision, name, description });
+      await get().refreshPlaylists();
+      return res.playlist;
+    } catch (err) {
+      set({ error: normalizeIpcError(err) });
+      return null;
+    }
+  },
+
+  deletePlaylist: async (id, expectedRevision) => {
+    try {
+      await apiDeletePlaylist({ id, expectedRevision });
+      set((s) => ({
+        playlists: s.playlists.filter((p) => p.id !== id),
+      }));
+      return true;
+    } catch (err) {
+      set({ error: normalizeIpcError(err) });
+      return false;
+    }
+  },
+
+  addTracksToPlaylist: async (playlistId, trackIds, expectedRevision) => {
+    if (trackIds.length === 0) return null;
+    try {
+      let rev = expectedRevision;
+      if (rev === undefined) {
+        const found = get().playlists.find((p) => p.id === playlistId);
+        rev = found?.revision;
+      }
+      if (rev === undefined) {
+        const detail = await apiGetPlaylist({ id: playlistId });
+        rev = detail.playlist.revision;
+      }
+      const res = await apiAddPlaylistTracks({ id: playlistId, expectedRevision: rev, trackIds });
+      await get().refreshPlaylists();
+      if (playlistId === get().favoritePlaylistId) {
+        const ids = new Set<string>((res.playlist.tracks ?? []).map((t) => t.id));
+        set({ favoritePlaylist: res.playlist, favoriteIds: ids });
+      }
+      return res.playlist;
+    } catch (err) {
+      set({ error: normalizeIpcError(err) });
+      return null;
+    }
+  },
+
+  removeTracksFromPlaylist: async (playlistId, trackIds, expectedRevision) => {
+    if (trackIds.length === 0) return null;
+    try {
+      let rev = expectedRevision;
+      if (rev === undefined) {
+        const found = get().playlists.find((p) => p.id === playlistId);
+        rev = found?.revision;
+      }
+      if (rev === undefined) {
+        const detail = await apiGetPlaylist({ id: playlistId });
+        rev = detail.playlist.revision;
+      }
+      const res = await apiRemovePlaylistTracks({ id: playlistId, expectedRevision: rev, trackIds });
+      await get().refreshPlaylists();
+      if (playlistId === get().favoritePlaylistId) {
+        const ids = new Set<string>((res.playlist.tracks ?? []).map((t) => t.id));
+        set({ favoritePlaylist: res.playlist, favoriteIds: ids });
+      }
+      return res.playlist;
+    } catch (err) {
+      set({ error: normalizeIpcError(err) });
+      return null;
+    }
+  },
+
+  reset: () =>
+    set({
+      playlists: [],
+      favoritePlaylistId: null,
+      favoritePlaylist: null,
+      favoriteIds: new Set<string>(),
+      pinnedItems: [],
+      libraryRevision: 0,
+      loading: false,
+      error: null,
+    }),
+}));

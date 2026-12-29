@@ -1,0 +1,931 @@
+import { createElement } from 'react';
+import {
+  ArrowUpDown,
+  CheckSquare,
+  Copy,
+  Disc3,
+  FileText,
+  Filter,
+  FolderPlus,
+  Gauge,
+  Globe,
+  HardDrive,
+  Hash,
+  Info,
+  Languages,
+  ListEnd,
+  ListMusic,
+  ListPlus,
+  Pencil,
+  Pin,
+  PinOff,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  Shuffle,
+  Star,
+  Trash2,
+  UserCog,
+  UserRound,
+} from 'lucide-react';
+import type { CascadeMenuItem } from '../components/common/CascadeMenu';
+import {
+  formatFileSize,
+  formatTime,
+  getSourceBadge,
+  getSourceFullName,
+  isTrackPlayable,
+} from './media';
+import { useAuthStore } from '../stores/authStore';
+import { useNavStore, type MultiSelectContext } from '../stores/navStore';
+import { usePlayerStore, type PlayContextOrigin } from '../stores/playerStore';
+import { usePlaylistStore } from '../stores/playlistStore';
+import type { UnifiedTrack } from '../types/ipc';
+
+const icon = (Comp: React.ComponentType<{ className?: string }>, className = 'w-4 h-4') =>
+  createElement(Comp, { className });
+
+function copyText(text: string): void {
+  if (!text) return;
+  if (navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(text).catch(() => {});
+    return;
+  }
+  try {
+    const el = document.createElement('textarea');
+    el.value = text;
+    el.readOnly = true;
+    el.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;';
+    document.body.appendChild(el);
+    el.select();
+    document.execCommand('copy');
+    el.remove();
+  } catch {
+    // ignore
+  }
+}
+
+function formatAudioFormat(mime?: string | null): string {
+  const value = String(mime || '').toLowerCase();
+  if (!value) return '';
+  if (value.includes('flac')) return 'FLAC';
+  if (value.includes('mpeg') || value.includes('mp3')) return 'MP3';
+  if (value.includes('mp4') || value.includes('m4a') || value.includes('aac')) return 'M4A';
+  if (value.includes('opus')) return 'OPUS';
+  if (value.includes('ogg')) return 'OGG';
+  if (value.includes('wav')) return 'WAV';
+  return '';
+}
+
+function formatReplayGain(gainDb: number | null | undefined): string {
+  if (gainDb == null || !Number.isFinite(gainDb)) return '';
+  return `${gainDb > 0 ? '+' : ''}${gainDb.toFixed(1)} dB`;
+}
+
+// ---------------------------------------------------------------------------
+// Reusable submenus: Add to Playlist / Song Info / Lyrics Tools / Filter / Sort
+// ---------------------------------------------------------------------------
+
+function buildAddToPlaylistSubmenu(track: UnifiedTrack): CascadeMenuItem {
+  const playlistStore = usePlaylistStore.getState();
+  const nav = useNavStore.getState();
+  const customPlaylists = playlistStore.playlists.filter((p) => p.kind !== 'favorite');
+
+  const children: CascadeMenuItem[] = customPlaylists.slice(0, 12).map((pl) => ({
+    id: `pl-add-${pl.id}`,
+    label: pl.name,
+    valueLabel: `${pl.songCount}`,
+    icon: icon(ListMusic),
+    onSelect: () => {
+      void usePlaylistStore.getState().addTracksToPlaylist(pl.id, [track.id], pl.revision);
+    },
+  }));
+
+  children.push({
+    id: 'pl-add-modal',
+    label: customPlaylists.length > 0 ? '新建或选择其他歌单…' : '新建歌单并加入…',
+    icon: icon(Plus),
+    dividerBefore: customPlaylists.length > 0,
+    onSelect: () => nav.openAddToPlaylist([track]),
+  });
+
+  return {
+    id: 'add-playlist',
+    label: '加入歌单',
+    icon: icon(FolderPlus),
+    children,
+  };
+}
+
+function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
+  const nav = useNavStore.getState();
+  const title = track.displayTitle || track.title;
+  const artistName = track.artist || '未知歌手';
+  const albumName = track.album && track.album !== '未知专辑' ? track.album : '';
+  const sourceName = getSourceFullName(track.source);
+  const audioSpec = [
+    formatAudioFormat(track.mimeType),
+    track.duration ? formatTime(track.duration) : '',
+    track.fileSize ? formatFileSize(track.fileSize) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const replayGainText = formatReplayGain(track.trackGainDb);
+
+  const children: CascadeMenuItem[] = [];
+
+  if (artistName) {
+    const isGroup = track.artistId?.startsWith('art_grp_');
+    children.push({
+      id: 'info-artist',
+      label: '歌手',
+      valueLabel: artistName,
+      icon: icon(UserRound),
+      infoOnly: !track.artistId,
+      onSelect: track.artistId
+        ? () => {
+            nav.setQueueDrawerOpen(false);
+            nav.openArtist(track.artistId!, isGroup ? null : track.source);
+          }
+        : undefined,
+    });
+  }
+
+  if (track.albumId || albumName) {
+    children.push({
+      id: 'info-album',
+      label: '专辑',
+      valueLabel: albumName || '查看专辑',
+      icon: icon(Disc3),
+      infoOnly: !track.albumId,
+      onSelect: track.albumId
+        ? () => {
+            nav.setQueueDrawerOpen(false);
+            nav.openAlbum(track.albumId!);
+          }
+        : undefined,
+    });
+  }
+
+  if (sourceName) {
+    children.push({
+      id: 'info-source',
+      label: '歌曲来源',
+      valueLabel: sourceName,
+      icon: icon(Globe),
+      infoOnly: true,
+    });
+  }
+
+  if (audioSpec) {
+    children.push({
+      id: 'info-audio',
+      label: '音频',
+      valueLabel: audioSpec,
+      icon: icon(HardDrive),
+      infoOnly: true,
+    });
+  }
+
+  if (replayGainText) {
+    children.push({
+      id: 'info-rg',
+      label: 'ReplayGain',
+      valueLabel: replayGainText,
+      icon: icon(Gauge),
+      infoOnly: true,
+    });
+  }
+
+  const isAdmin = useAuthStore.getState().user?.role === 'admin';
+
+  children.push(
+    {
+      id: 'info-copy-title',
+      label: '复制歌曲信息',
+      icon: icon(Copy),
+      dividerBefore: children.length > 0,
+      onSelect: () => copyText(`${title} - ${artistName}`),
+    },
+    {
+      id: 'info-copy-id',
+      label: '复制歌曲 ID',
+      icon: icon(Hash),
+      onSelect: () => copyText(`id:${track.id}`),
+    },
+    {
+      id: 'info-detail-dialog',
+      label: isAdmin ? '编辑歌曲信息' : '查看歌曲详情',
+      icon: icon(isAdmin ? Pencil : Info),
+      onSelect: () => nav.openTrackInfo(track),
+    }
+  );
+
+  return {
+    id: 'song-info',
+    label: '歌曲信息',
+    icon: icon(Info),
+    children,
+  };
+}
+
+function buildLyricsToolsSubmenu(track: UnifiedTrack): CascadeMenuItem {
+  const nav = useNavStore.getState();
+  return {
+    id: 'lyrics-tools',
+    label: '歌词工具',
+    icon: icon(FileText),
+    children: [
+      {
+        id: 'lyrics-refresh',
+        label: '刷新歌词',
+        icon: icon(RefreshCw),
+        onSelect: () => {
+          void usePlayerStore.getState().loadLyricsForTrack(track.id, true);
+        },
+      },
+      {
+        id: 'lyrics-workbench',
+        label: '歌词工作台',
+        icon: icon(Languages),
+        onSelect: () => nav.openLyricsWorkbench(track),
+      },
+    ],
+  };
+}
+
+export interface SortOption<T extends string = string> {
+  value: T;
+  label: string;
+}
+
+export function buildSortSubmenu<T extends string>(
+  currentValue: T,
+  options: SortOption<T>[],
+  onChange: (value: T) => void,
+  valueLabel?: string
+): CascadeMenuItem {
+  const activeOpt = options.find((o) => o.value === currentValue);
+  return {
+    id: 'sort',
+    label: '排序方式',
+    valueLabel: valueLabel ?? activeOpt?.label,
+    icon: icon(ArrowUpDown),
+    children: options.map((opt) => ({
+      id: `sort-${opt.value}`,
+      label: opt.label,
+      checked: currentValue === opt.value,
+      onSelect: () => onChange(opt.value),
+    })),
+  };
+}
+
+export function buildSourceFilterSubmenu(
+  availableSources: string[],
+  currentSource: string | null,
+  onChange: (source: string | null) => void
+): CascadeMenuItem {
+  return {
+    id: 'source-filter',
+    label: '按音源筛选',
+    valueLabel: currentSource ? getSourceBadge(currentSource) || currentSource : '全部',
+    icon: icon(Filter),
+    children: [
+      {
+        id: 'src-all',
+        label: '全部来源',
+        checked: !currentSource,
+        onSelect: () => onChange(null),
+      },
+      ...availableSources.map((src) => ({
+        id: `src-${src}`,
+        label: getSourceFullName(src),
+        checked: currentSource === src,
+        onSelect: () => onChange(src),
+      })),
+    ],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Track Menu Builder (1:1 aligned with Web SongActionsMenu + SongInfo + Lyrics)
+// ---------------------------------------------------------------------------
+
+export interface TrackMenuOptions {
+  contextQueue?: UnifiedTrack[];
+  origin?: PlayContextOrigin;
+  includePlayNow?: boolean;
+  onPlayNow?: (track: UnifiedTrack) => void;
+  multiSelectContext?: MultiSelectContext;
+  onRemove?: (track: UnifiedTrack) => void;
+  removeLabel?: string;
+}
+
+export function buildTrackMenuItems(
+  track: UnifiedTrack,
+  opts?: TrackMenuOptions
+): CascadeMenuItem[] {
+  const player = usePlayerStore.getState();
+  const playlistStore = usePlaylistStore.getState();
+  const nav = useNavStore.getState();
+
+  const playable = isTrackPlayable(track);
+  const isFav = playlistStore.isFavorite(track.id);
+
+  const items: CascadeMenuItem[] = [];
+
+  if (opts?.includePlayNow && playable) {
+    items.push({
+      id: 'play-now',
+      label: '立即播放',
+      icon: icon(Play),
+      onSelect: () => {
+        if (opts.onPlayNow) {
+          opts.onPlayNow(track);
+        } else {
+          void player.handleTrackClick(track, opts.contextQueue, opts.origin);
+        }
+      },
+    });
+  }
+
+  items.push({
+    id: 'favorite',
+    label: isFav ? '已收藏' : '加入收藏',
+    icon: icon(Star, `w-4 h-4 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`),
+    onSelect: () => {
+      void usePlaylistStore.getState().toggleFavorite(track.id);
+    },
+  });
+
+  if (playable) {
+    items.push(
+      {
+        id: 'play-next',
+        label: '插播到下一首',
+        icon: icon(ListPlus),
+        onSelect: () => player.playNextInQueue(track),
+      },
+      {
+        id: 'add-queue',
+        label: '加入播放队列',
+        icon: icon(ListEnd),
+        onSelect: () => player.addToQueue(track),
+      }
+    );
+  }
+
+  items.push(
+    {
+      ...buildAddToPlaylistSubmenu(track),
+      dividerBefore: true,
+    },
+    buildSongInfoSubmenu(track),
+    buildLyricsToolsSubmenu(track)
+  );
+
+  if (opts?.multiSelectContext) {
+    const ctx = opts.multiSelectContext;
+    items.push({
+      id: 'multi-select',
+      label: '多选',
+      icon: icon(CheckSquare),
+      dividerBefore: true,
+      onSelect: () => nav.enterMultiSelect(ctx, track),
+    });
+  }
+
+  if (opts?.onRemove) {
+    const onRemove = opts.onRemove;
+    items.push({
+      id: 'remove',
+      label: opts.removeLabel ?? '移除',
+      icon: icon(Trash2),
+      danger: true,
+      dividerBefore: true,
+      onSelect: () => onRemove(track),
+    });
+  }
+
+  return items;
+}
+
+// ---------------------------------------------------------------------------
+// 2. Artist Menu Builder (Card & Detail Topbar)
+// ---------------------------------------------------------------------------
+
+export interface ArtistMenuTarget {
+  id: string;
+  name: string;
+  source?: string | null;
+  coverUrl?: string | null;
+  thumbnailUrl?: string | null;
+  isGroup?: boolean;
+  canonicalArtistId?: string | null;
+}
+
+export interface ArtistMenuOptions {
+  mode?: 'card' | 'detail';
+  playableTracks?: UnifiedTrack[];
+  totalTracksCount?: number;
+  onPlayAll?: () => void;
+  onShufflePlay?: () => void;
+  sortBy?: string;
+  sortOptions?: SortOption[];
+  sortValueLabel?: string;
+  onSortChange?: (value: string) => void;
+  availableSources?: string[];
+  sourceFilter?: string | null;
+  onSourceFilterChange?: (source: string | null) => void;
+  onEnterMultiSelect?: () => void;
+  onOpenManage?: () => void;
+  refreshingPhoto?: boolean;
+  onRefreshPhoto?: () => void;
+}
+
+export function buildArtistMenuItems(
+  artist: ArtistMenuTarget,
+  opts?: ArtistMenuOptions
+): CascadeMenuItem[] {
+  const nav = useNavStore.getState();
+  const player = usePlayerStore.getState();
+  const playlistStore = usePlaylistStore.getState();
+
+  const isGroup = Boolean(artist.isGroup || artist.id.startsWith('art_grp_'));
+  const pinSource = isGroup ? null : artist.source ?? null;
+  const pinned = playlistStore.isPinned('artist', artist.id, pinSource);
+
+  const openManage = () => {
+    if (opts?.onOpenManage) {
+      opts.onOpenManage();
+      return;
+    }
+    if (isGroup) {
+      nav.openArtistManage({ groupId: artist.id });
+    } else {
+      nav.openArtistManage({
+        groupId: artist.canonicalArtistId?.startsWith('art_grp_')
+          ? artist.canonicalArtistId
+          : null,
+        initialMember: {
+          id: artist.id,
+          name: artist.name,
+          source: artist.source ?? undefined,
+          coverUrl: artist.coverUrl ?? artist.thumbnailUrl ?? null,
+        },
+      });
+    }
+  };
+
+  if (opts?.mode === 'detail') {
+    const playable = opts.playableTracks ?? [];
+    const items: CascadeMenuItem[] = [
+      {
+        id: 'play-all',
+        label: '播放全部',
+        icon: icon(Play),
+        disabled: playable.length === 0,
+        onSelect: opts.onPlayAll,
+      },
+      {
+        id: 'shuffle-all',
+        label: '随机播放',
+        icon: icon(Shuffle),
+        disabled: playable.length === 0,
+        onSelect: opts.onShufflePlay,
+      },
+      {
+        id: 'add-queue',
+        label: '全部加入队列',
+        icon: icon(ListPlus),
+        disabled: playable.length === 0,
+        onSelect: () => player.addToQueue(playable),
+      },
+      {
+        id: 'toggle-pin',
+        label: pinned ? '从资料库移除' : '加入资料库',
+        icon: icon(pinned ? PinOff : Pin),
+        dividerBefore: true,
+        onSelect: () => {
+          void usePlaylistStore.getState().togglePin({
+            kind: 'artist',
+            id: artist.id,
+            source: pinSource,
+          });
+        },
+      },
+    ];
+
+    if (opts.sortOptions && opts.sortBy !== undefined && opts.onSortChange) {
+      items.push(
+        buildSortSubmenu(opts.sortBy, opts.sortOptions, opts.onSortChange, opts.sortValueLabel)
+      );
+    }
+
+    if (
+      opts.availableSources &&
+      opts.availableSources.length > 1 &&
+      opts.onSourceFilterChange
+    ) {
+      items.push(
+        buildSourceFilterSubmenu(
+          opts.availableSources,
+          opts.sourceFilter ?? null,
+          opts.onSourceFilterChange
+        )
+      );
+    }
+
+    if (opts.onEnterMultiSelect) {
+      items.push({
+        id: 'multi-select',
+        label: '多选歌曲',
+        icon: icon(CheckSquare),
+        disabled: (opts.totalTracksCount ?? playable.length) === 0,
+        dividerBefore: true,
+        onSelect: opts.onEnterMultiSelect,
+      });
+    }
+
+    items.push({
+      id: 'manage-group',
+      label: isGroup ? '管理总歌手' : '歌手管理',
+      icon: icon(UserCog),
+      dividerBefore: !opts.onEnterMultiSelect,
+      onSelect: openManage,
+    });
+
+    return items;
+  }
+
+  // Card / context menu mode
+  return [
+    {
+      id: 'open-artist',
+      label: '查看歌手',
+      icon: icon(UserRound),
+      onSelect: () => nav.openArtist(artist.id, isGroup ? null : artist.source ?? null),
+    },
+    {
+      id: 'toggle-pin',
+      label: pinned ? '从资料库移除' : '加入资料库',
+      icon: icon(pinned ? PinOff : Pin),
+      onSelect: () => {
+        void usePlaylistStore.getState().togglePin({
+          kind: 'artist',
+          id: artist.id,
+          source: pinSource,
+        });
+      },
+    },
+    {
+      id: 'manage-group',
+      label: isGroup ? '管理总歌手' : '歌手管理',
+      icon: icon(UserCog),
+      dividerBefore: true,
+      onSelect: openManage,
+    },
+    {
+      id: 'copy-artist',
+      label: '复制歌手名称',
+      icon: icon(Copy),
+      onSelect: () => copyText(artist.name),
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------
+// 3. Album Menu Builder (Card & Detail Topbar)
+// ---------------------------------------------------------------------------
+
+export interface AlbumMenuTarget {
+  id: string;
+  title: string;
+  artist?: string | null;
+  artistId?: string | null;
+  source?: string | null;
+}
+
+export interface AlbumMenuOptions {
+  mode?: 'card' | 'detail';
+  playableTracks?: UnifiedTrack[];
+  totalTracksCount?: number;
+  onPlayAll?: () => void;
+  onShufflePlay?: () => void;
+  sortBy?: string;
+  sortOptions?: SortOption[];
+  sortValueLabel?: string;
+  onSortChange?: (value: string) => void;
+  onEnterMultiSelect?: () => void;
+}
+
+export function buildAlbumMenuItems(
+  album: AlbumMenuTarget,
+  opts?: AlbumMenuOptions
+): CascadeMenuItem[] {
+  const nav = useNavStore.getState();
+  const player = usePlayerStore.getState();
+  const playlistStore = usePlaylistStore.getState();
+  const pinned = playlistStore.isPinned('album', album.id, album.source ?? null);
+
+  if (opts?.mode === 'detail') {
+    const playable = opts.playableTracks ?? [];
+    const items: CascadeMenuItem[] = [
+      {
+        id: 'play-all',
+        label: '播放全部',
+        icon: icon(Play),
+        disabled: playable.length === 0,
+        onSelect: opts.onPlayAll,
+      },
+      {
+        id: 'shuffle-all',
+        label: '随机播放',
+        icon: icon(Shuffle),
+        disabled: playable.length === 0,
+        onSelect: opts.onShufflePlay,
+      },
+      {
+        id: 'add-queue',
+        label: '全部加入队列',
+        icon: icon(ListPlus),
+        disabled: playable.length === 0,
+        onSelect: () => player.addToQueue(playable),
+      },
+      {
+        id: 'toggle-pin',
+        label: pinned ? '从资料库移除' : '加入资料库',
+        icon: icon(pinned ? PinOff : Pin),
+        dividerBefore: true,
+        onSelect: () => {
+          void usePlaylistStore.getState().togglePin({
+            kind: 'album',
+            id: album.id,
+            source: album.source ?? null,
+          });
+        },
+      },
+    ];
+
+    if (opts.sortOptions && opts.sortBy !== undefined && opts.onSortChange) {
+      items.push(
+        buildSortSubmenu(opts.sortBy, opts.sortOptions, opts.onSortChange, opts.sortValueLabel)
+      );
+    }
+
+    if (opts.onEnterMultiSelect) {
+      items.push({
+        id: 'multi-select',
+        label: '多选歌曲',
+        icon: icon(CheckSquare),
+        disabled: (opts.totalTracksCount ?? playable.length) === 0,
+        dividerBefore: true,
+        onSelect: opts.onEnterMultiSelect,
+      });
+    }
+
+    return items;
+  }
+
+  // Card / context menu mode
+  const items: CascadeMenuItem[] = [
+    {
+      id: 'open-album',
+      label: '查看专辑',
+      icon: icon(Disc3),
+      onSelect: () => nav.openAlbum(album.id),
+    },
+  ];
+
+  if (album.artistId) {
+    items.push({
+      id: 'open-artist',
+      label: '查看歌手',
+      valueLabel: album.artist ?? undefined,
+      icon: icon(UserRound),
+      onSelect: () => nav.openArtist(album.artistId!, album.source ?? null),
+    });
+  }
+
+  items.push(
+    {
+      id: 'toggle-pin',
+      label: pinned ? '从资料库移除' : '加入资料库',
+      icon: icon(pinned ? PinOff : Pin),
+      dividerBefore: true,
+      onSelect: () => {
+        void usePlaylistStore.getState().togglePin({
+          kind: 'album',
+          id: album.id,
+          source: album.source ?? null,
+        });
+      },
+    },
+    {
+      id: 'copy-album',
+      label: '复制专辑名称',
+      icon: icon(Copy),
+      onSelect: () => copyText(album.artist ? `${album.title} - ${album.artist}` : album.title),
+    }
+  );
+
+  return items;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Playlist Menu Builder
+// ---------------------------------------------------------------------------
+
+export interface PlaylistMenuTarget {
+  id: string;
+  name: string;
+  kind?: string;
+}
+
+export interface PlaylistMenuOptions {
+  isFavorites?: boolean;
+  playableTracks?: UnifiedTrack[];
+  visibleTracksCount?: number;
+  onPlayAll?: () => void;
+  onShufflePlay?: () => void;
+  searchOpen?: boolean;
+  onToggleSearch?: () => void;
+  sortBy?: string;
+  sortOptions?: SortOption[];
+  sortValueLabel?: string;
+  onSortChange?: (value: string) => void;
+  availableSources?: string[];
+  sourceFilter?: string | null;
+  onSourceFilterChange?: (source: string | null) => void;
+  onEnterMultiSelect?: () => void;
+  onEdit?: () => void;
+  onDelete?: () => void;
+}
+
+export function buildPlaylistMenuItems(
+  playlist: PlaylistMenuTarget,
+  opts?: PlaylistMenuOptions
+): CascadeMenuItem[] {
+  const player = usePlayerStore.getState();
+  const isFav = Boolean(opts?.isFavorites || playlist.kind === 'favorite');
+  const playable = opts?.playableTracks ?? [];
+
+  const items: CascadeMenuItem[] = [
+    {
+      id: 'play-all',
+      label: '播放全部',
+      icon: icon(Play),
+      disabled: playable.length === 0,
+      onSelect: opts?.onPlayAll,
+    },
+    {
+      id: 'shuffle-all',
+      label: '随机播放',
+      icon: icon(Shuffle),
+      disabled: playable.length === 0,
+      onSelect: opts?.onShufflePlay,
+    },
+    {
+      id: 'add-queue',
+      label: '全部加入队列',
+      icon: icon(ListPlus),
+      disabled: playable.length === 0,
+      onSelect: () => player.addToQueue(playable),
+    },
+  ];
+
+  if (opts?.onToggleSearch) {
+    items.push({
+      id: 'search-in-playlist',
+      label: opts.searchOpen ? '关闭歌单内搜索' : '歌单内搜索',
+      icon: icon(Search),
+      dividerBefore: true,
+      onSelect: opts.onToggleSearch,
+    });
+  }
+
+  if (opts?.sortOptions && opts.sortBy !== undefined && opts.onSortChange) {
+    items.push(
+      buildSortSubmenu(opts.sortBy, opts.sortOptions, opts.onSortChange, opts.sortValueLabel)
+    );
+  }
+
+  if (
+    opts?.availableSources &&
+    opts.availableSources.length > 1 &&
+    opts.onSourceFilterChange
+  ) {
+    items.push(
+      buildSourceFilterSubmenu(
+        opts.availableSources,
+        opts.sourceFilter ?? null,
+        opts.onSourceFilterChange
+      )
+    );
+  }
+
+  if (opts?.onEnterMultiSelect) {
+    items.push({
+      id: 'multi-select',
+      label: '多选管理',
+      icon: icon(CheckSquare),
+      disabled: (opts.visibleTracksCount ?? playable.length) === 0,
+      dividerBefore: true,
+      onSelect: opts.onEnterMultiSelect,
+    });
+  }
+
+  if (!isFav) {
+    if (opts?.onEdit) {
+      items.push({
+        id: 'rename',
+        label: '重命名 / 编辑简介',
+        icon: icon(Pencil),
+        dividerBefore: true,
+        onSelect: opts.onEdit,
+      });
+    }
+    if (opts?.onDelete) {
+      items.push({
+        id: 'delete',
+        label: '删除歌单',
+        icon: icon(Trash2),
+        danger: true,
+        onSelect: opts.onDelete,
+      });
+    }
+  }
+
+  return items;
+}
+
+// ---------------------------------------------------------------------------
+// 5. Queue Item Menu Builder
+// ---------------------------------------------------------------------------
+
+export interface QueueItemMenuOptions {
+  isCurrent?: boolean;
+  queue?: UnifiedTrack[];
+}
+
+export function buildQueueItemMenuItems(
+  track: UnifiedTrack,
+  index: number,
+  opts?: QueueItemMenuOptions
+): CascadeMenuItem[] {
+  const player = usePlayerStore.getState();
+  const playlistStore = usePlaylistStore.getState();
+  const playable = isTrackPlayable(track);
+  const isFav = playlistStore.isFavorite(track.id);
+  const isCurrent = Boolean(opts?.isCurrent);
+
+  const items: CascadeMenuItem[] = [];
+
+  if (playable && !isCurrent) {
+    items.push(
+      {
+        id: 'queue-play-now',
+        label: '立即播放',
+        icon: icon(Play),
+        onSelect: () => {
+          void player.playTrack(track, opts?.queue ?? player.queue);
+        },
+      },
+      {
+        id: 'queue-play-next',
+        label: '插播到下一首',
+        icon: icon(ListPlus),
+        onSelect: () => player.playNextInQueue(track),
+      }
+    );
+  }
+
+  items.push(
+    {
+      id: 'favorite',
+      label: isFav ? '已收藏' : '加入收藏',
+      icon: icon(Star, `w-4 h-4 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`),
+      onSelect: () => {
+        void usePlaylistStore.getState().toggleFavorite(track.id);
+      },
+    },
+    {
+      ...buildAddToPlaylistSubmenu(track),
+      dividerBefore: true,
+    },
+    buildSongInfoSubmenu(track),
+    buildLyricsToolsSubmenu(track),
+    {
+      id: 'queue-remove',
+      label: '从队列移出',
+      icon: icon(Trash2),
+      danger: true,
+      disabled: isCurrent,
+      dividerBefore: true,
+      onSelect: () => player.removeFromQueue(index),
+    }
+  );
+
+  return items;
+}

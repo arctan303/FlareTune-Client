@@ -1,0 +1,969 @@
+import { invoke } from '@tauri-apps/api/core';
+import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import type {
+  AccountLibraryResponse,
+  AdmitTrackResponse,
+  AlbumDetailResponse,
+  AlbumListResponse,
+  ArtistDetailResponse,
+  ArtistGroupCandidatesResponse,
+  ArtistGroupListResponse,
+  ArtistGroupMutationResponse,
+  ArtistListResponse,
+  AudioCacheStats,
+  AudioFftEvent,
+  AudioQuality,
+  AudioStateEvent,
+  FavoriteToggleResponse,
+  HistoryClearKind,
+  HistoryResponse,
+  IpcError,
+  ListeningPreferences,
+  ListeningPreferencesResponse,
+  LyricsCandidatesResponse,
+  LyricsPreviewResponse,
+  LyricsResponse,
+  LyricsSyncEvent,
+  LyricsUnlockHoverEvent,
+  LyricsWindowState,
+  LyricsWorkspaceResponse,
+  MiniWindowState,
+  NativePrefs,
+  PlaybackCheckpoint,
+  PlaybackCheckpointResponse,
+  PlayEventInput,
+  PlaylistDeleteResponse,
+  PlaylistDetailResponse,
+  PlaylistListResponse,
+  PlaylistMutationResponse,
+  RecordListenResponse,
+  SearchResponse,
+  SessionState,
+  SongClickAction,
+  SourcesResponse,
+  StorageInfo,
+  TrackListResponse,
+  UnifiedTrack,
+} from '../types/ipc';
+
+export type MediaKeyAction = 'play_pause' | 'play' | 'pause' | 'next' | 'prev' | 'stop';
+
+export interface MediaKeyEvent {
+  action: MediaKeyAction;
+}
+
+export type MicaMode = 'mica' | 'mica_alt' | 'acrylic' | 'none';
+
+export interface MicaResult {
+  applied: boolean;
+  fallback: string;
+}
+
+export function isTauriRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as Record<string, unknown>;
+  return Boolean(w.__TAURI_INTERNALS__ || w.__TAURI__);
+}
+
+export function normalizeIpcError(err: unknown): IpcError {
+  if (err && typeof err === 'object') {
+    const obj = err as Record<string, unknown>;
+    if (typeof obj.code === 'string' && typeof obj.message === 'string') {
+      return {
+        code: obj.code,
+        message: obj.message,
+        status: typeof obj.status === 'number' ? obj.status : undefined,
+      };
+    }
+    if (typeof obj.message === 'string') {
+      return { code: 'UNKNOWN_ERROR', message: obj.message };
+    }
+  }
+  if (typeof err === 'string') {
+    try {
+      const parsed = JSON.parse(err) as Partial<IpcError>;
+      if (parsed.code && parsed.message) {
+        return { code: parsed.code, message: parsed.message, status: parsed.status };
+      }
+    } catch {
+      // plain string error
+    }
+    return { code: 'IPC_ERROR', message: err };
+  }
+  return { code: 'UNKNOWN_ERROR', message: '发生未知错误' };
+}
+
+async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  try {
+    return await invoke<T>(cmd, args);
+  } catch (err) {
+    throw normalizeIpcError(err);
+  }
+}
+
+// --- Browser preview fallback channel for cross-tab desktop lyrics preview ---
+const LYRICS_CHANNEL_NAME = 'flaretune-lyrics-sync';
+
+// --- Auth & Core API Commands ---
+
+export async function apiLogin(params: {
+  baseUrl: string;
+  username: string;
+  password: string;
+}): Promise<SessionState> {
+  if (!isTauriRuntime()) {
+    throw {
+      code: 'PREVIEW_MODE',
+      message: '当前处于纯浏览器预览模式，请通过 Tauri 桌面端连接 FlareTune 实例。',
+    } satisfies IpcError;
+  }
+  return safeInvoke<SessionState>('api_login', params);
+}
+
+export async function apiLogout(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('api_logout', {});
+}
+
+export async function apiGetSession(params?: { baseUrl?: string }): Promise<SessionState> {
+  if (!isTauriRuntime()) {
+    return {
+      baseUrl: params?.baseUrl ?? 'https://tune-dev.arcinks.com',
+      authenticated: false,
+      mustChangePassword: false,
+      user: null,
+    };
+  }
+  return safeInvoke<SessionState>('api_get_session', params ?? {});
+}
+
+export async function apiFetchTracks(params?: {
+  limit?: number;
+  cursor?: string | null;
+  language?: string | null;
+  source?: string | null;
+  sort?: 'desc' | 'asc' | 'recently_added';
+}): Promise<TrackListResponse> {
+  if (!isTauriRuntime()) {
+    return { tracks: [], nextCursor: null };
+  }
+  return safeInvoke<TrackListResponse>('api_fetch_tracks', params ?? {});
+}
+
+export async function apiSearch(params: {
+  q: string;
+  type?: 'all' | 'tracks' | 'artists' | 'albums';
+  source?: string | null;
+  language?: string | null;
+  limit?: number;
+  cursor?: string | null;
+}): Promise<SearchResponse> {
+  if (!isTauriRuntime()) {
+    return { tracks: [], artists: [], albums: [], nextCursor: null, sourceWarnings: [] };
+  }
+  return safeInvoke<SearchResponse>('api_search', params);
+}
+
+export async function apiFetchLyrics(params: { trackId: string }): Promise<LyricsResponse> {
+  if (!isTauriRuntime()) {
+    return {
+      version: 2,
+      status: 'not_found',
+      source: null,
+      format: null,
+      syncMode: 'none',
+      lines: [],
+      translation: { supported: false, state: 'unavailable' },
+    };
+  }
+  return safeInvoke<LyricsResponse>('api_fetch_lyrics', params);
+}
+
+// --- Phase 1: Sources, Random Tracks & Library Pins ---
+
+export async function apiListSources(): Promise<SourcesResponse> {
+  if (!isTauriRuntime()) {
+    return {
+      sources: [
+        { id: 'local', displayName: '曲库', isExternal: false, status: 'ready', connected: true },
+      ],
+    };
+  }
+  return safeInvoke<SourcesResponse>('api_list_sources', {});
+}
+
+export async function apiRandomTracks(params?: {
+  limit?: number;
+  exclude?: string;
+}): Promise<TrackListResponse> {
+  if (!isTauriRuntime()) {
+    return { tracks: [], nextCursor: null };
+  }
+  return safeInvoke<TrackListResponse>('api_random_tracks', params ?? {});
+}
+
+export async function apiGetLibrary(): Promise<AccountLibraryResponse> {
+  if (!isTauriRuntime()) {
+    return { revision: 0, updatedAt: null, items: [] };
+  }
+  return safeInvoke<AccountLibraryResponse>('api_get_library', {});
+}
+
+export async function apiToggleLibraryPin(params: {
+  action: 'add' | 'remove';
+  item: { kind: 'artist' | 'album'; id: string; source?: string | null };
+}): Promise<AccountLibraryResponse> {
+  if (!isTauriRuntime()) {
+    return { revision: 0, updatedAt: null, items: [] };
+  }
+  return safeInvoke<AccountLibraryResponse>('api_toggle_library_pin', params);
+}
+
+// --- Phase 1: Favorites & Playlists ---
+
+export async function apiListFavorites(): Promise<PlaylistDetailResponse> {
+  if (!isTauriRuntime()) {
+    return {
+      playlist: {
+        id: 'fav',
+        kind: 'favorite',
+        name: '我的收藏',
+        revision: 0,
+        songCount: 0,
+        tracks: [],
+      },
+    };
+  }
+  return safeInvoke<PlaylistDetailResponse>('api_list_favorites', {});
+}
+
+export async function apiToggleFavorite(params: {
+  trackId: string;
+  favorite?: boolean;
+}): Promise<FavoriteToggleResponse> {
+  if (!isTauriRuntime()) {
+    return {
+      favorite: Boolean(params.favorite),
+      playlist: {
+        id: 'fav',
+        kind: 'favorite',
+        name: '我的收藏',
+        revision: 0,
+        songCount: 0,
+        tracks: [],
+      },
+    };
+  }
+  return safeInvoke<FavoriteToggleResponse>('api_toggle_favorite', params);
+}
+
+export async function apiListPlaylists(): Promise<PlaylistListResponse> {
+  if (!isTauriRuntime()) {
+    return { playlists: [] };
+  }
+  return safeInvoke<PlaylistListResponse>('api_list_playlists', {});
+}
+
+export async function apiGetPlaylist(params: { id: string }): Promise<PlaylistDetailResponse> {
+  if (!isTauriRuntime()) {
+    return {
+      playlist: {
+        id: params.id,
+        kind: 'normal',
+        name: '歌单',
+        revision: 0,
+        songCount: 0,
+        tracks: [],
+      },
+    };
+  }
+  return safeInvoke<PlaylistDetailResponse>('api_get_playlist', params);
+}
+
+export async function apiCreatePlaylist(params: {
+  name: string;
+  description?: string | null;
+  trackIds?: string[];
+  idempotencyKey?: string;
+}): Promise<PlaylistMutationResponse> {
+  return safeInvoke<PlaylistMutationResponse>('api_create_playlist', params);
+}
+
+export async function apiUpdatePlaylist(params: {
+  id: string;
+  expectedRevision: number;
+  name?: string;
+  description?: string | null;
+}): Promise<PlaylistMutationResponse> {
+  return safeInvoke<PlaylistMutationResponse>('api_update_playlist', params);
+}
+
+export async function apiDeletePlaylist(params: {
+  id: string;
+  expectedRevision: number;
+}): Promise<PlaylistDeleteResponse> {
+  return safeInvoke<PlaylistDeleteResponse>('api_delete_playlist', params);
+}
+
+export async function apiAddPlaylistTracks(params: {
+  id: string;
+  expectedRevision: number;
+  trackIds: string[];
+}): Promise<PlaylistMutationResponse> {
+  return safeInvoke<PlaylistMutationResponse>('api_add_playlist_tracks', params);
+}
+
+export async function apiRemovePlaylistTracks(params: {
+  id: string;
+  expectedRevision: number;
+  trackIds: string[];
+}): Promise<PlaylistMutationResponse> {
+  return safeInvoke<PlaylistMutationResponse>('api_remove_playlist_tracks', params);
+}
+
+// --- Phase 1: Artists, Albums & Artist Groups ---
+
+export async function apiListArtists(params?: {
+  limit?: number;
+  cursor?: string | null;
+  language?: string | null;
+  source?: string | null;
+}): Promise<ArtistListResponse> {
+  if (!isTauriRuntime()) {
+    return { artists: [], nextCursor: null };
+  }
+  return safeInvoke<ArtistListResponse>('api_list_artists', params ?? {});
+}
+
+export async function apiGetArtist(params: {
+  id: string;
+  limit?: number;
+  cursor?: string | null;
+  source?: string | null;
+  visit?: boolean;
+}): Promise<ArtistDetailResponse> {
+  return safeInvoke<ArtistDetailResponse>('api_get_artist', params);
+}
+
+export async function apiListAlbums(params?: {
+  limit?: number;
+  cursor?: string | null;
+  language?: string | null;
+  source?: string | null;
+  artist?: string | null;
+}): Promise<AlbumListResponse> {
+  if (!isTauriRuntime()) {
+    return { albums: [], nextCursor: null };
+  }
+  return safeInvoke<AlbumListResponse>('api_list_albums', params ?? {});
+}
+
+export async function apiGetAlbum(params: {
+  id: string;
+  limit?: number;
+  cursor?: string | null;
+}): Promise<AlbumDetailResponse> {
+  return safeInvoke<AlbumDetailResponse>('api_get_album', params);
+}
+
+export async function apiListArtistGroups(): Promise<ArtistGroupListResponse> {
+  if (!isTauriRuntime()) {
+    return { revision: 0, groups: [] };
+  }
+  return safeInvoke<ArtistGroupListResponse>('api_list_artist_groups', {});
+}
+
+export async function apiSearchArtistGroupCandidates(params?: {
+  q?: string;
+  online?: boolean;
+}): Promise<ArtistGroupCandidatesResponse> {
+  if (!isTauriRuntime()) {
+    return { candidates: [] };
+  }
+  return safeInvoke<ArtistGroupCandidatesResponse>('api_search_artist_group_candidates', params ?? {});
+}
+
+export async function apiCreateArtistGroup(params: {
+  expectedRevision: number;
+  memberIds: string[];
+  name?: string;
+  aliases?: string[];
+}): Promise<ArtistGroupMutationResponse> {
+  return safeInvoke<ArtistGroupMutationResponse>('api_create_artist_group', params);
+}
+
+export async function apiUpdateArtistGroup(params: {
+  id: string;
+  expectedRevision: number;
+  name?: string;
+  aliases?: string[];
+}): Promise<ArtistGroupMutationResponse> {
+  return safeInvoke<ArtistGroupMutationResponse>('api_update_artist_group', params);
+}
+
+export async function apiAddArtistGroupMember(params: {
+  id: string;
+  expectedRevision: number;
+  artistId: string;
+}): Promise<ArtistGroupMutationResponse> {
+  return safeInvoke<ArtistGroupMutationResponse>('api_add_artist_group_member', params);
+}
+
+export async function apiRemoveArtistGroupMember(params: {
+  id: string;
+  expectedRevision: number;
+  artistId: string;
+}): Promise<ArtistGroupMutationResponse> {
+  return safeInvoke<ArtistGroupMutationResponse>('api_remove_artist_group_member', params);
+}
+
+export async function apiDissolveArtistGroup(params: {
+  id: string;
+  expectedRevision: number;
+}): Promise<ArtistGroupMutationResponse> {
+  return safeInvoke<ArtistGroupMutationResponse>('api_dissolve_artist_group', params);
+}
+
+// --- Phase 1: Admit, Listen Events, History, Checkpoint & Preferences ---
+
+export async function apiAdmitTrack(params: { trackId: string }): Promise<AdmitTrackResponse> {
+  if (!isTauriRuntime()) {
+    return { trackIds: [params.trackId], admitted: [], alreadyAdmitted: [params.trackId] };
+  }
+  return safeInvoke<AdmitTrackResponse>('api_admit_track', params);
+}
+
+export async function apiRecordListen(params: {
+  events: PlayEventInput[];
+}): Promise<RecordListenResponse> {
+  if (!isTauriRuntime()) {
+    return {
+      recorded: 0,
+      historyRevision: 0,
+      acceptedEventIds: [],
+      deferredEventIds: [],
+      rejectedEventIds: [],
+    };
+  }
+  return safeInvoke<RecordListenResponse>('api_record_listen', params);
+}
+
+export async function apiGetHistory(): Promise<HistoryResponse> {
+  if (!isTauriRuntime()) {
+    return { revision: 0, tracks: [], artists: [], collections: [] };
+  }
+  return safeInvoke<HistoryResponse>('api_get_history', {});
+}
+
+export async function apiClearHistory(params: {
+  expectedRevision: number;
+  kind: HistoryClearKind;
+  ids?: string[];
+}): Promise<HistoryResponse> {
+  return safeInvoke<HistoryResponse>('api_clear_history', params);
+}
+
+export async function apiGetCheckpoint(params?: {
+  summary?: boolean;
+}): Promise<PlaybackCheckpointResponse> {
+  if (!isTauriRuntime()) {
+    return { checkpoint: null };
+  }
+  return safeInvoke<PlaybackCheckpointResponse>('api_get_checkpoint', params ?? {});
+}
+
+export async function apiSaveCheckpoint(
+  params:
+    | { clear: true }
+    | {
+        trackId: string;
+        positionSec: number;
+        queueTrackIds: string[];
+        queueIndex: number;
+        deviceId: string;
+        deviceLabel: string;
+      }
+): Promise<{ checkpoint: PlaybackCheckpoint | null }> {
+  if (!isTauriRuntime()) {
+    if ('clear' in params && params.clear) {
+      return { checkpoint: null };
+    }
+    const p = params as {
+      trackId: string;
+      positionSec: number;
+      queueTrackIds: string[];
+      queueIndex: number;
+      deviceId: string;
+      deviceLabel: string;
+    };
+    return {
+      checkpoint: {
+        ...p,
+        revision: 1,
+        updatedAt: Date.now(),
+      },
+    };
+  }
+  return safeInvoke<{ checkpoint: PlaybackCheckpoint | null }>('api_save_checkpoint', params);
+}
+
+export async function apiGetPreferences(): Promise<ListeningPreferencesResponse> {
+  if (!isTauriRuntime()) {
+    return { preferences: { songClickAction: 'insert', showLyricInterludes: true } };
+  }
+  return safeInvoke<ListeningPreferencesResponse>('api_get_preferences', {});
+}
+
+export async function apiSavePreferences(
+  params: { songClickAction: SongClickAction } | { showLyricInterludes: boolean }
+): Promise<Partial<ListeningPreferences>> {
+  if (!isTauriRuntime()) {
+    return params;
+  }
+  return safeInvoke<Partial<ListeningPreferences>>('api_save_preferences', params);
+}
+
+// --- Phase 1: Lyrics Workbench & Admin Track Edit ---
+
+export async function apiGetLyricsWorkspace(params: {
+  trackId: string;
+}): Promise<LyricsWorkspaceResponse> {
+  return safeInvoke<LyricsWorkspaceResponse>('api_get_lyrics_workspace', params);
+}
+
+export async function apiSearchLyrics(params: {
+  trackId: string;
+  title?: string;
+  artist?: string;
+  source?: string;
+}): Promise<LyricsCandidatesResponse> {
+  return safeInvoke<LyricsCandidatesResponse>('api_search_lyrics', params);
+}
+
+export async function apiPreviewLyrics(params: {
+  trackId: string;
+  candidates: Array<{ source: string; providerLyricId: string }>;
+  searchTitle?: string;
+  searchArtist?: string;
+}): Promise<LyricsPreviewResponse> {
+  return safeInvoke<LyricsPreviewResponse>('api_preview_lyrics', params);
+}
+
+export async function apiApplyLyrics(params: {
+  trackId: string;
+  expectedRevision: number;
+  recordingVersion: string;
+  etag: string | null;
+  source: string;
+  providerLyricId: string;
+  searchTitle?: string;
+  searchArtist?: string;
+}): Promise<LyricsResponse> {
+  return safeInvoke<LyricsResponse>('api_apply_lyrics', params);
+}
+
+export async function apiRescrapeLyrics(params: {
+  trackId: string;
+  expectedRevision: number;
+  recordingVersion: string;
+  etag: string | null;
+}): Promise<LyricsResponse> {
+  return safeInvoke<LyricsResponse>('api_rescrape_lyrics', params);
+}
+
+export async function apiSaveLyricsOffset(params: {
+  trackId: string;
+  deltaMs: number;
+  etag: string | null;
+}): Promise<LyricsResponse> {
+  return safeInvoke<LyricsResponse>('api_save_lyrics_offset', params);
+}
+
+export async function apiUpdateTrack(params: {
+  id: string;
+  expectedUpdatedAt: string;
+  title?: string;
+  language?: string | null;
+  artist?: string;
+  artistIds?: string[];
+  album?: string;
+  albumId?: string | null;
+  coverRef?: string | null;
+}): Promise<UnifiedTrack> {
+  return safeInvoke<UnifiedTrack>('api_update_track', params);
+}
+
+// --- Audio Engine Commands ---
+
+export async function audioPlay(params: {
+  track: UnifiedTrack;
+  quality?: AudioQuality;
+  startPositionSec?: number;
+}): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('audio_play', params);
+}
+
+export async function audioPause(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('audio_pause', {});
+}
+
+export async function audioResume(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('audio_resume', {});
+}
+
+export async function audioSeek(params: { positionSec: number }): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('audio_seek', params);
+}
+
+export async function audioSetVolume(params: { volume: number }): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('audio_set_volume', params);
+}
+
+export async function audioSetCrossfade(params: { durationMs: number }): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('audio_set_crossfade', params);
+}
+
+export async function audioSetReplayGain(params: {
+  enabled: boolean;
+  preampDb?: number;
+}): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('audio_set_replay_gain', params);
+}
+
+export async function audioSetQuality(params: { quality: AudioQuality }): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('audio_set_quality', params);
+}
+
+export async function audioSetFftEnabled(params: { enabled: boolean }): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('audio_set_fft_enabled', params);
+}
+
+export async function audioGetState(): Promise<AudioStateEvent | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    return await safeInvoke<AudioStateEvent>('audio_get_state', {});
+  } catch {
+    return null;
+  }
+}
+
+export async function audioGetCacheStats(): Promise<AudioCacheStats> {
+  if (!isTauriRuntime()) {
+    return { totalBytes: 0, entryCount: 0, limitBytes: 1024 * 1024 * 1024 };
+  }
+  return safeInvoke<AudioCacheStats>('audio_get_cache_stats', {});
+}
+
+export async function audioClearCache(): Promise<AudioCacheStats> {
+  if (!isTauriRuntime()) {
+    return { totalBytes: 0, entryCount: 0, limitBytes: 1024 * 1024 * 1024 };
+  }
+  return safeInvoke<AudioCacheStats>('audio_clear_cache', {});
+}
+
+export async function audioSetCacheLimit(params: { limitBytes: number }): Promise<AudioCacheStats> {
+  if (!isTauriRuntime()) {
+    return { totalBytes: 0, entryCount: 0, limitBytes: params.limitBytes };
+  }
+  return safeInvoke<AudioCacheStats>('audio_set_cache_limit', params);
+}
+
+export async function appGetStorageInfo(): Promise<StorageInfo> {
+  if (!isTauriRuntime()) {
+    return {
+      isPortable: false,
+      dataDir: '',
+      audioCacheBytes: 0,
+      audioCacheLimitBytes: 1024 * 1024 * 1024,
+    };
+  }
+  return safeInvoke<StorageInfo>('app_get_storage_info', {});
+}
+
+// --- Native Window & Desktop Lyrics Commands ---
+
+export async function lyricsWindowToggle(params?: {
+  visible?: boolean;
+}): Promise<LyricsWindowState> {
+  if (!isTauriRuntime()) {
+    return { visible: params?.visible ?? false, clickThrough: false };
+  }
+  return safeInvoke<LyricsWindowState>('lyrics_window_toggle', params ?? {});
+}
+
+export async function lyricsWindowSetClickThrough(params: {
+  enabled: boolean;
+}): Promise<LyricsWindowState> {
+  if (!isTauriRuntime()) {
+    return { visible: true, clickThrough: params.enabled };
+  }
+  return safeInvoke<LyricsWindowState>('lyrics_window_set_click_through', params);
+}
+
+export async function lyricsWindowGetState(): Promise<LyricsWindowState> {
+  if (!isTauriRuntime()) {
+    return { visible: false, clickThrough: false };
+  }
+  return safeInvoke<LyricsWindowState>('lyrics_window_get_state', {});
+}
+
+export async function windowGetNativePrefs(): Promise<NativePrefs> {
+  if (!isTauriRuntime()) {
+    return { closeToTray: true, autoHideFullscreen: true };
+  }
+  return safeInvoke<NativePrefs>('window_get_native_prefs', {});
+}
+
+export async function windowSetCloseToTray(params: {
+  enabled: boolean;
+}): Promise<NativePrefs> {
+  if (!isTauriRuntime()) {
+    return { closeToTray: params.enabled, autoHideFullscreen: true };
+  }
+  return safeInvoke<NativePrefs>('window_set_close_to_tray', params);
+}
+
+export async function lyricsSetAutoHideFullscreen(params: {
+  enabled: boolean;
+}): Promise<NativePrefs> {
+  if (!isTauriRuntime()) {
+    return { closeToTray: true, autoHideFullscreen: params.enabled };
+  }
+  return safeInvoke<NativePrefs>('lyrics_set_auto_hide_fullscreen', params);
+}
+
+export async function miniWindowToggle(params?: {
+  visible?: boolean;
+  hideMain?: boolean;
+}): Promise<MiniWindowState> {
+  if (!isTauriRuntime()) {
+    return { visible: params?.visible ?? false, expanded: false };
+  }
+  return safeInvoke<MiniWindowState>('mini_window_toggle', params ?? {});
+}
+
+export async function miniWindowSetExpanded(params: {
+  expanded: boolean;
+}): Promise<MiniWindowState> {
+  if (!isTauriRuntime()) {
+    return { visible: true, expanded: params.expanded };
+  }
+  return safeInvoke<MiniWindowState>('mini_window_set_expanded', params);
+}
+
+export async function miniWindowGetState(): Promise<MiniWindowState> {
+  if (!isTauriRuntime()) {
+    return { visible: false, expanded: false };
+  }
+  return safeInvoke<MiniWindowState>('mini_window_get_state', {});
+}
+
+export async function lyricsEmitSync(payload: LyricsSyncEvent): Promise<void> {
+  if (!isTauriRuntime()) {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(LYRICS_CHANNEL_NAME);
+      ch.postMessage(payload);
+      ch.close();
+    }
+    return;
+  }
+  try {
+    await invoke<void>('lyrics_emit_sync', { payload });
+  } catch {
+    // Fallback to direct cross-window emitTo if command is unavailable
+    try {
+      await emitTo('lyrics', 'lyrics://sync', payload);
+    } catch {
+      // Ignore if lyrics window is closed
+    }
+  }
+}
+
+export async function miniEmitLyricsSync(payload: LyricsSyncEvent): Promise<void> {
+  if (!isTauriRuntime()) {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(LYRICS_CHANNEL_NAME);
+      ch.postMessage(payload);
+      ch.close();
+    }
+    return;
+  }
+  try {
+    await emitTo('mini', 'lyrics://sync', payload);
+  } catch {
+    // Ignore if mini window is closed
+  }
+}
+
+export async function emitMediaKeyAction(action: MediaKeyAction): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await emitTo('main', 'native://media-key', { action });
+  } catch {
+    // Ignore if main window is unavailable
+  }
+}
+
+export async function windowApplyMica(params: {
+  mode: MicaMode;
+  dark?: boolean;
+}): Promise<MicaResult> {
+  if (!isTauriRuntime()) {
+    return { applied: false, fallback: 'browser-preview' };
+  }
+  try {
+    return await safeInvoke<MicaResult>('window_apply_mica', params);
+  } catch {
+    return { applied: false, fallback: 'css-translucent' };
+  }
+}
+
+// --- Window Controls ---
+
+export async function windowMinimize(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await getCurrentWindow().minimize();
+  } catch {
+    // ignore
+  }
+}
+
+export async function windowToggleMaximize(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    const win = getCurrentWindow();
+    await win.toggleMaximize();
+    return await win.isMaximized();
+  } catch {
+    return false;
+  }
+}
+
+export async function windowIsMaximized(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  try {
+    return await getCurrentWindow().isMaximized();
+  } catch {
+    return false;
+  }
+}
+
+export async function windowClose(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await getCurrentWindow().close();
+  } catch {
+    // ignore
+  }
+}
+
+export async function windowStartDragging(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await getCurrentWindow().startDragging();
+  } catch {
+    // ignore
+  }
+}
+
+export type WindowResizeDirection =
+  | 'East'
+  | 'North'
+  | 'NorthEast'
+  | 'NorthWest'
+  | 'South'
+  | 'SouthEast'
+  | 'SouthWest'
+  | 'West';
+
+export async function windowStartResizeDragging(direction: WindowResizeDirection): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await getCurrentWindow().startResizeDragging(direction);
+  } catch {
+    // ignore
+  }
+}
+
+// --- Tauri Event Listeners (with browser fallback) ---
+
+export async function listenAudioState(
+  handler: (event: AudioStateEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<AudioStateEvent>('audio://state', (ev) => handler(ev.payload));
+}
+
+export async function listenAudioFft(
+  handler: (event: AudioFftEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<AudioFftEvent>('audio://fft', (ev) => handler(ev.payload));
+}
+
+export async function listenLyricsSync(
+  handler: (event: LyricsSyncEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    if (typeof BroadcastChannel === 'undefined') return () => {};
+    const ch = new BroadcastChannel(LYRICS_CHANNEL_NAME);
+    ch.onmessage = (ev: MessageEvent<LyricsSyncEvent>) => {
+      if (ev.data) handler(ev.data);
+    };
+    return () => ch.close();
+  }
+  return listen<LyricsSyncEvent>('lyrics://sync', (ev) => handler(ev.payload));
+}
+
+export async function listenLyricsWindowState(
+  handler: (event: LyricsWindowState) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<LyricsWindowState>('lyrics://window-state', (ev) => handler(ev.payload));
+}
+
+export async function listenLyricsUnlockHover(
+  handler: (event: LyricsUnlockHoverEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<LyricsUnlockHoverEvent>('lyrics://unlock-hover', (ev) => handler(ev.payload));
+}
+
+export async function listenMiniWindowState(
+  handler: (event: MiniWindowState) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<MiniWindowState>('mini://window-state', (ev) => handler(ev.payload));
+}
+
+export async function listenNativePrefsChanged(
+  handler: (event: NativePrefs) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<NativePrefs>('native://prefs-changed', (ev) => handler(ev.payload));
+}
+
+export async function listenMediaKey(
+  handler: (action: MediaKeyAction) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<MediaKeyEvent | MediaKeyAction>('native://media-key', (ev) => {
+    const p = ev.payload;
+    if (typeof p === 'string') {
+      handler(p);
+    } else if (p && typeof p === 'object' && typeof p.action === 'string') {
+      handler(p.action);
+    }
+  });
+}
