@@ -128,9 +128,10 @@
 
   :root[data-locale='ja'],
   html:lang(ja) {
-    --ft-font-sans: 'Segoe UI Variable', 'Segoe UI', 'Yu Gothic UI', 'Meiryo', 'Hiragino Sans', system-ui, sans-serif;
-    --ft-font-display: 'Segoe UI Variable', 'Segoe UI', 'Yu Gothic UI', 'Meiryo', 'Hiragino Sans', system-ui, sans-serif;
-    --ft-font-lyrics: 'Yu Gothic UI', 'Meiryo', 'Hiragino Sans', 'Segoe UI', system-ui, sans-serif;
+    --ft-font-sans: 'Segoe UI Variable', 'Segoe UI', 'Meiryo', 'Yu Gothic', 'Hiragino Sans', system-ui, sans-serif;
+    --ft-font-display: 'Segoe UI Variable', 'Segoe UI', 'Meiryo', 'Yu Gothic', 'Hiragino Sans', system-ui, sans-serif;
+    --ft-font-lyrics: 'Meiryo', 'Yu Gothic', 'Hiragino Sans', 'Segoe UI', system-ui, sans-serif;
+    letter-spacing: 0.015em;
   }
 
   :root[data-locale='ko'],
@@ -138,6 +139,14 @@
     --ft-font-sans: 'Segoe UI Variable', 'Segoe UI', 'Malgun Gothic', 'Apple SD Gothic Neo', system-ui, sans-serif;
     --ft-font-display: 'Segoe UI Variable', 'Segoe UI', 'Malgun Gothic', 'Apple SD Gothic Neo', system-ui, sans-serif;
     --ft-font-lyrics: 'Malgun Gothic', 'Apple SD Gothic Neo', 'Segoe UI', system-ui, sans-serif;
+    letter-spacing: 0.01em;
+  }
+
+  :root[data-locale='ja'] .text-ft-page,
+  :root[data-locale='ja'] .text-ft-section,
+  :root[data-locale='ko'] .text-ft-page,
+  :root[data-locale='ko'] .text-ft-section {
+    letter-spacing: 0.01em;
   }
 
   html,

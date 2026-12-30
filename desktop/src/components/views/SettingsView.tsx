@@ -57,7 +57,7 @@ const THEME_OPTIONS: Array<SelectOption<ThemeMode>> = [
 ];
 
 const SLEEP_TIMER_OPTIONS: Array<SelectOption<string>> = [
-  { id: 'off', label: "关闭" },
+  { id: 'off', label: "定时关闭::关闭" },
   { id: '15', label: "15 分钟" },
   { id: '30', label: "30 分钟" },
   { id: '60', label: "60 分钟" },

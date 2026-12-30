@@ -103,4 +103,9 @@ describe('i18n runtime', () => {
     expect(getLocale()).toBe('ko');
     expect(t('跟随系统')).toBe('시스템 설정 따르기');
   });
+
+  it('strips context prefix from disambiguated keys in zh and resolves translated form in en', () => {
+    expect(resolveMessage('定时关闭::关闭', undefined, 'zh')).toBe('关闭');
+    expect(resolveMessage('定时关闭::关闭', undefined, 'en')).toBe('Off');
+  });
 });

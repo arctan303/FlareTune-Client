@@ -151,6 +151,11 @@ export function getLocale(): ResolvedLocale {
   return syncedLocaleSnapshot;
 }
 
+function stripKeyContext(key: string): string {
+  const idx = key.indexOf('::');
+  return idx >= 0 ? key.slice(idx + 2) : key;
+}
+
 export function resolveMessage(
   key: MessageKey,
   params?: Record<string, string | number>,
@@ -162,7 +167,7 @@ export function resolveMessage(
     locale === 'zh' ? undefined : (sourceCatalog[key] ?? (en as Catalog)[key]);
   const template =
     message === undefined
-      ? (key as string)
+      ? stripKeyContext(key as string)
       : typeof message === 'string'
         ? message
         : selectPluralForm(

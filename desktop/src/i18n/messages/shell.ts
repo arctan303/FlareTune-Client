@@ -63,6 +63,7 @@ export const shellMessages = {
   "安全 · 密码更新": "SECURITY · PASSWORD UPDATE",
   "完成授权后会自动返回 FlareTune": "You will return to FlareTune automatically after authorization",
   "定时关闭": "Sleep timer",
+  "定时关闭::关闭": "Off",
   "定时关闭已暂停播放": "Sleep timer paused playback",
   "实例可用": "Instance available",
   "实例地址": "Instance address",
