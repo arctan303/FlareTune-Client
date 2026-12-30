@@ -607,7 +607,13 @@ interface PlayerStoreState {
   playTrack: (
     track: UnifiedTrack,
     queue?: UnifiedTrack[],
-    opts?: { startPositionSec?: number; mode?: PlayEventMode; origin?: PlayContextOrigin }
+    opts?: {
+      startPositionSec?: number;
+      mode?: PlayEventMode;
+      origin?: PlayContextOrigin;
+      /** Exact index in the passed queue to play (required when duplicate track ids are allowed). */
+      startIndex?: number;
+    }
   ) => Promise<void>;
   handleTrackClick: (
     track: UnifiedTrack,
@@ -974,10 +980,25 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const state = get();
       const rawQueue =
         queue && queue.length > 0 ? queue : state.queue.length > 0 ? state.queue : [track];
-      const playableQueue = rawQueue.filter((t) => isTrackPlayable(t) || t.id === track.id);
-      const idx = playableQueue.findIndex((t) => t.id === track.id);
-      const resolvedQueue = idx >= 0 ? playableQueue : [track, ...playableQueue];
-      const resolvedIdx = idx >= 0 ? idx : 0;
+      const requestedIdx = opts?.startIndex;
+      let resolvedQueue: UnifiedTrack[];
+      let resolvedIdx: number;
+      if (
+        requestedIdx !== undefined &&
+        Number.isInteger(requestedIdx) &&
+        requestedIdx >= 0 &&
+        requestedIdx < rawQueue.length
+      ) {
+        resolvedQueue = rawQueue.filter((t, i) => i === requestedIdx || isTrackPlayable(t));
+        resolvedIdx = rawQueue
+          .slice(0, requestedIdx)
+          .filter((t) => isTrackPlayable(t)).length;
+      } else {
+        const playableQueue = rawQueue.filter((t) => isTrackPlayable(t) || t.id === track.id);
+        const idx = playableQueue.findIndex((t) => t.id === track.id);
+        resolvedQueue = idx >= 0 ? playableQueue : [track, ...playableQueue];
+        resolvedIdx = idx >= 0 ? idx : 0;
+      }
 
       resetListenTracker(track.id, opts?.mode ?? 'manual', opts?.origin);
       const startPos = opts?.startPositionSec ?? 0;
@@ -1031,47 +1052,48 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         origin?.kind === 'album' || origin?.kind === 'playlist' || origin?.kind === 'artist';
 
       if (isCollection && contextQueue && contextQueue.length > 0) {
-        await get().playTrack(track, contextQueue, { mode: 'manual', origin });
+        const collectionIdx = contextQueue.indexOf(track);
+        await get().playTrack(track, contextQueue, {
+          mode: 'manual',
+          origin,
+          ...(collectionIdx >= 0 ? { startIndex: collectionIdx } : {}),
+        });
         return;
       }
 
       if (queue.length === 0) {
         const seedQueue = contextQueue && contextQueue.length > 0 ? contextQueue : [track];
-        await get().playTrack(track, seedQueue, { mode: 'manual', origin });
+        const seedIdx = seedQueue.indexOf(track);
+        await get().playTrack(track, seedQueue, {
+          mode: 'manual',
+          origin,
+          ...(seedIdx >= 0 ? { startIndex: seedIdx } : {}),
+        });
         return;
       }
 
-      const existingIdx = queue.findIndex((t) => t.id === track.id);
-      if (existingIdx >= 0) {
-        await get().playTrack(track, queue, { mode: 'manual', origin });
-        return;
-      }
-
+      // A2: insert a fresh copy right after the current item and play that exact occurrence.
       const insertAt = Math.min(queue.length, Math.max(0, queueIndex + 1));
       const nextQueue = [...queue.slice(0, insertAt), track, ...queue.slice(insertAt)];
-      await get().playTrack(track, nextQueue, { mode: 'manual', origin });
+      await get().playTrack(track, nextQueue, {
+        mode: 'manual',
+        origin,
+        startIndex: insertAt,
+      });
     },
 
     playNextInQueue: (input) => {
-      const currentTrackId = get().track?.id;
-      const items = (Array.isArray(input) ? input : [input])
-        .filter(isTrackPlayable)
-        .filter((t) => t.id !== currentTrackId);
+      // A3: pure insertion at queueIndex + 1; never dedupe, exclude current, or switch playback.
+      const items = (Array.isArray(input) ? input : [input]).filter(isTrackPlayable);
       if (items.length === 0) return;
       const { queue, queueIndex } = get();
       if (queue.length === 0) {
-        void get().playTrack(items[0], items);
+        void get().playTrack(items[0], items, { startIndex: 0 });
         return;
       }
-      const itemIds = new Set(items.map((t) => t.id));
       const insertAt = Math.min(queue.length, Math.max(0, queueIndex + 1));
-      const before = queue
-        .slice(0, insertAt)
-        .filter((t) => !itemIds.has(t.id) || t.id === get().track?.id);
-      const after = queue.slice(insertAt).filter((t) => !itemIds.has(t.id));
-      const nextQueue = [...before, ...items, ...after];
-      const nextIdx = nextQueue.findIndex((t) => t.id === get().track?.id);
-      set({ queue: nextQueue, queueIndex: nextIdx >= 0 ? nextIdx : queueIndex });
+      const nextQueue = [...queue.slice(0, insertAt), ...items, ...queue.slice(insertAt)];
+      set({ queue: nextQueue, queueIndex });
       claimLocalControl();
     },
 
@@ -1080,13 +1102,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (items.length === 0) return;
       const { queue } = get();
       if (queue.length === 0) {
-        void get().playTrack(items[0], items);
+        void get().playTrack(items[0], items, { startIndex: 0 });
         return;
       }
-      const existing = new Set(queue.map((t) => t.id));
-      const toAppend = items.filter((t) => !existing.has(t.id));
-      if (toAppend.length === 0) return;
-      set({ queue: [...queue, ...toAppend] });
+      set({ queue: [...queue, ...items] });
       claimLocalControl();
     },
 
@@ -1105,15 +1124,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     moveQueueItem: (from, to) => {
-      const { queue, queueIndex, track } = get();
+      const { queue, queueIndex } = get();
       if (from === to || from < 0 || to < 0 || from >= queue.length || to >= queue.length) return;
       const nextQueue = [...queue];
       const [moved] = nextQueue.splice(from, 1);
       nextQueue.splice(to, 0, moved);
       let nextIndex = queueIndex;
-      if (track) {
-        const found = nextQueue.findIndex((t) => t.id === track.id);
-        if (found >= 0) nextIndex = found;
+      if (from === queueIndex) {
+        nextIndex = to;
+      } else if (from < queueIndex && to >= queueIndex) {
+        nextIndex = queueIndex - 1;
+      } else if (from > queueIndex && to <= queueIndex) {
+        nextIndex = queueIndex + 1;
       }
       set({ queue: nextQueue, queueIndex: nextIndex });
       claimLocalControl();
@@ -1134,7 +1156,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     togglePlayPause: async () => {
-      const { status, track, queue, needsAudioLoad, positionSec } = get();
+      const { status, track, queue, queueIndex, needsAudioLoad, positionSec } = get();
       if (status === 'playing') {
         const pos = get().getInterpolatedPositionSec();
         try {
@@ -1156,6 +1178,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           await get().playTrack(track, queue, {
             startPositionSec: positionSec,
             mode: 'manual',
+            ...(queueIndex >= 0 ? { startIndex: queueIndex } : {}),
           });
           return;
         }
@@ -1173,6 +1196,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         await get().playTrack(track, queue, {
           startPositionSec: needsAudioLoad ? positionSec : undefined,
           mode: 'manual',
+          ...(queueIndex >= 0 ? { startIndex: queueIndex } : {}),
         });
       }
     },
@@ -1190,13 +1214,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (decision.type === 'stop') return;
 
       if (decision.type === 'repeat') {
-        if (track) await get().playTrack(track, queue, { mode: 'repeat' });
+        if (track) {
+          await get().playTrack(track, queue, {
+            mode: 'repeat',
+            ...(queueIndex >= 0 ? { startIndex: queueIndex } : {}),
+          });
+        }
         return;
       }
 
       const candidate = queue[decision.index];
       if (candidate) {
-        await get().playTrack(candidate, queue, { mode: manual ? 'manual' : 'auto' });
+        await get().playTrack(candidate, queue, {
+          mode: manual ? 'manual' : 'auto',
+          startIndex: decision.index,
+        });
       }
     },
 
@@ -1210,7 +1242,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const prevIdx = resolvePrevIndex(queue, queueIndex, isTrackPlayable);
       const candidate = prevIdx >= 0 ? queue[prevIdx] : undefined;
       if (candidate) {
-        await get().playTrack(candidate, queue, { mode: 'manual' });
+        await get().playTrack(candidate, queue, { mode: 'manual', startIndex: prevIdx });
       }
     },
 
@@ -1652,9 +1684,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
         if (!currentTrack) {
           if (validQueue.length > 0 && accountSaved) {
-            const targetIdx = accountSaved.trackId
-              ? validQueue.findIndex((t) => t.id === accountSaved.trackId)
-              : accountSaved.queueIndex;
+            const savedIdx = accountSaved.queueIndex;
+            const targetIdx =
+              Number.isInteger(savedIdx) && savedIdx >= 0 && savedIdx < validQueue.length
+                ? savedIdx
+                : accountSaved.trackId
+                  ? validQueue.findIndex((t) => t.id === accountSaved.trackId)
+                  : savedIdx;
             const resolvedIdx =
               targetIdx >= 0 && targetIdx < validQueue.length
                 ? targetIdx

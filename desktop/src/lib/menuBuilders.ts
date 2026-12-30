@@ -969,7 +969,10 @@ export function buildQueueItemMenuItems(
         label: '立即播放',
         icon: icon(Play),
         onSelect: () => {
-          void player.playTrack(track, opts?.queue ?? player.queue);
+          void player.playTrack(track, opts?.queue ?? player.queue, {
+            mode: 'manual',
+            startIndex: index,
+          });
         },
       },
       {

@@ -495,7 +495,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
 
                 return (
                   <div
-                    key={track.id}
+                    key={`${track.id}:${idx}`}
                     role="listitem"
                     title={unavailableReason}
                     style={{
@@ -504,7 +504,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                     }}
                     onClick={() => {
                       if (dragStateRef.current || !playable) return;
-                      void playTrack(track, queue);
+                      void playTrack(track, queue, { mode: 'manual', startIndex: idx });
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();

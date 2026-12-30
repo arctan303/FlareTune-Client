@@ -100,6 +100,7 @@ export function HomeView() {
 
   const currentTrackId = usePlayerStore((s) => s.track?.id);
   const playTrack = usePlayerStore((s) => s.playTrack);
+  const handleTrackClick = usePlayerStore((s) => s.handleTrackClick);
 
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
   const playlists = usePlaylistStore((s) => s.playlists);
@@ -223,13 +224,13 @@ export function HomeView() {
                           aria-disabled={!playable || undefined}
                           onClick={() => {
                             if (!playable) return;
-                            void playTrack(t, continueTracks, { mode: 'manual' });
+                            void handleTrackClick(t, continueTracks);
                           }}
                           onKeyDown={(e) => {
                             if (!playable) return;
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              void playTrack(t, continueTracks, { mode: 'manual' });
+                              void handleTrackClick(t, continueTracks);
                             }
                           }}
                           onContextMenu={(e) => {
@@ -241,8 +242,6 @@ export function HomeView() {
                               buildTrackMenuItems(t, {
                                 contextQueue: continueTracks,
                                 includePlayNow: true,
-                                onPlayNow: (track) =>
-                                  void playTrack(track, continueTracks, { mode: 'manual' }),
                               }),
                               { ariaLabel: `${title} 歌曲选项` }
                             );

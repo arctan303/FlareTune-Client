@@ -165,4 +165,28 @@ describe('TrackListRow', () => {
     expect(screen.getByRole('button', { name: '收藏' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '青花瓷 更多操作' })).toBeInTheDocument();
   });
+
+  it('routes row clicks through handleTrackClick with origin while next button uses playNextInQueue', async () => {
+    const user = userEvent.setup();
+    const contextQueue = [sampleTrack];
+    render(
+      <TrackListRow
+        track={sampleTrack}
+        contextQueue={contextQueue}
+        origin={{ kind: 'playlist', id: 'pl_1' }}
+        index={0}
+      />
+    );
+
+    await user.click(screen.getByRole('listitem', { name: '青花瓷' }));
+    expect(handleTrackClickMock).toHaveBeenCalledWith(
+      sampleTrack,
+      contextQueue,
+      { kind: 'playlist', id: 'pl_1' }
+    );
+
+    await user.click(screen.getByRole('button', { name: '下一首播放' }));
+    expect(playNextInQueueMock).toHaveBeenCalledWith(sampleTrack);
+    expect(handleTrackClickMock).toHaveBeenCalledTimes(1);
+  });
 });
