@@ -4,6 +4,7 @@
 //! - Right-click menu exposes main window toggle, mini-player toggle, desktop lyrics
 //!   toggle & click-through lock/unlock, media controls (play/pause, prev, next), and quit.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
@@ -31,6 +32,8 @@ pub struct TrayMenuHandles {
     pub toggle_lyrics: MenuItem<Wry>,
     pub toggle_lyrics_lock: MenuItem<Wry>,
     pub media_play_pause: MenuItem<Wry>,
+    last_playing: AtomicBool,
+    has_synced_playing: AtomicBool,
 }
 
 impl TrayMenuHandles {
@@ -50,6 +53,11 @@ impl TrayMenuHandles {
     }
 
     pub fn sync_playing(&self, is_playing: bool) {
+        let was_synced = self.has_synced_playing.swap(true, Ordering::AcqRel);
+        let prev = self.last_playing.swap(is_playing, Ordering::AcqRel);
+        if was_synced && prev == is_playing {
+            return;
+        }
         let label = if is_playing { "暂停" } else { "播放" };
         let _ = self.media_play_pause.set_text(label);
     }
@@ -117,6 +125,8 @@ pub fn init_system_tray(
         toggle_lyrics: item_lyrics,
         toggle_lyrics_lock: item_lyrics_lock,
         media_play_pause: item_play_pause,
+        last_playing: AtomicBool::new(false),
+        has_synced_playing: AtomicBool::new(false),
     };
 
     let native_for_menu = Arc::clone(&native_state);

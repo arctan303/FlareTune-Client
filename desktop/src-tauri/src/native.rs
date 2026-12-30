@@ -61,6 +61,7 @@ pub struct NativeState {
     bounds: Mutex<WindowBoundsStore>,
     bounds_save_gen: AtomicU64,
     current_smtc_track_id: Mutex<Option<String>>,
+    last_smtc_playback: Mutex<Option<(PlaybackStatus, f64, std::time::Instant)>>,
     taskbar: TaskbarController,
     tray_handles: Mutex<Option<TrayMenuHandles>>,
     hover_wake: Arc<(StdMutex<()>, Condvar)>,
@@ -91,6 +92,7 @@ impl NativeState {
             bounds: Mutex::new(loaded_bounds),
             bounds_save_gen: AtomicU64::new(0),
             current_smtc_track_id: Mutex::new(None),
+            last_smtc_playback: Mutex::new(None),
             taskbar: TaskbarController::new(),
             tray_handles: Mutex::new(None),
             hover_wake: Arc::new((StdMutex::new(()), Condvar::new())),
@@ -288,6 +290,7 @@ impl NativeState {
     }
 
     fn apply_smtc_metadata(&self, track: Option<&UnifiedTrack>, cover_file_url: Option<&str>) {
+        *self.last_smtc_playback.lock() = None;
         #[cfg(target_os = "windows")]
         {
             use souvlaki::MediaMetadata;
@@ -336,11 +339,36 @@ impl NativeState {
         self.update_smtc_playback(status, position_sec);
     }
 
-    /// Update SMTC playback status and timeline position.
+    /// Update SMTC playback status and timeline position (throttled when unchanged).
     pub fn update_smtc_playback(&self, status: PlaybackStatus, position_sec: f64) {
         #[cfg(target_os = "windows")]
         {
             use souvlaki::{MediaPlayback, MediaPosition};
+
+            let now = std::time::Instant::now();
+            {
+                let mut last_guard = self.last_smtc_playback.lock();
+                if let Some((last_status, last_pos, last_at)) = *last_guard {
+                    let same_status = last_status == status;
+                    let expected_pos = if matches!(last_status, PlaybackStatus::Playing) {
+                        last_pos + now.duration_since(last_at).as_secs_f64()
+                    } else {
+                        last_pos
+                    };
+                    let jump_threshold = if matches!(status, PlaybackStatus::Playing) {
+                        1.5
+                    } else {
+                        0.25
+                    };
+                    let jumped = (position_sec - expected_pos).abs() > jump_threshold;
+                    let stale = matches!(status, PlaybackStatus::Playing)
+                        && now.duration_since(last_at) >= Duration::from_secs(5);
+                    if same_status && !jumped && !stale {
+                        return;
+                    }
+                }
+                *last_guard = Some((status, position_sec, now));
+            }
 
             let mut guard = self.smtc.lock();
             if let Some(controls) = guard.as_mut() {

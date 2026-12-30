@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
-import { ListMusic, Star, X } from 'lucide-react';
-import { usePresence, useRetainedValue } from '../../hooks/usePresence';
+import { ListMusic, Star } from 'lucide-react';
+import { useRetainedValue } from '../../hooks/usePresence';
 import { AlbumDetailView } from '../details/AlbumDetailView';
 import { ArtistDetailView } from '../details/ArtistDetailView';
 import { PlaylistDetailView } from '../details/PlaylistDetailView';
@@ -18,6 +18,7 @@ import { HomeView } from '../views/HomeView';
 import { LibraryView } from '../views/LibraryView';
 import { SearchView } from '../views/SearchView';
 import { SettingsView } from '../views/SettingsView';
+import { Modal } from '../common/Modal';
 import { MultiSelectBar } from './MultiSelectBar';
 import { Sidebar } from './Sidebar';
 import { TitleBar } from './TitleBar';
@@ -30,10 +31,7 @@ function AddToPlaylistModal() {
   const addTracksToPlaylist = usePlaylistStore((s) => s.addTracksToPlaylist);
 
   const open = tracks.length > 0;
-  const { mounted, exiting } = usePresence(open, 145);
   const displayTracks = useRetainedValue(open ? tracks : null) ?? [];
-
-  if (!mounted || displayTracks.length === 0) return null;
 
   const handleSelect = async (playlistId: string, revision: number) => {
     await addTracksToPlaylist(
@@ -46,54 +44,33 @@ function AddToPlaylistModal() {
   };
 
   return (
-    <div
-      className={`fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm ${
-        exiting ? 'ft-backdrop-exit pointer-events-none' : 'ft-backdrop-enter'
-      }`}
-      onClick={closeAddToPlaylist}
+    <Modal
+      open={open && displayTracks.length > 0}
+      onClose={closeAddToPlaylist}
+      title={`添加 ${displayTracks.length} 首曲目到歌单`}
+      maxWidthClassName="max-w-sm"
     >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-sm rounded-[20px] border border-ft-border-strong bg-ft-popover p-4 shadow-ft-popover backdrop-blur-xl ${
-          exiting ? 'ft-dialog-exit' : 'ft-dialog-enter'
-        }`}
-      >
-        <div className="mb-3 flex items-center justify-between px-1">
-          <h3 className="text-ft-body font-semibold text-ft-primary">
-            添加 {displayTracks.length} 首曲目到歌单
-          </h3>
+      <div className="-mx-2 max-h-72 space-y-1 overflow-y-auto">
+        {playlists.map((pl) => (
           <button
+            key={pl.id}
             type="button"
-            onClick={closeAddToPlaylist}
-            aria-label="关闭"
-            className="rounded-lg p-1 text-ft-secondary hover:bg-ft-hover hover:text-ft-primary"
+            onClick={() => void handleSelect(pl.id, pl.revision)}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-ft-hover"
           >
-            <X className="h-4 w-4" />
+            {pl.kind === 'favorite' ? (
+              <Star className="h-4 w-4 shrink-0 fill-rose-500 text-rose-500" />
+            ) : (
+              <ListMusic className="h-4 w-4 shrink-0 text-ft-secondary" />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-ft-nav font-medium text-ft-primary">{pl.name}</div>
+              <div className="text-ft-meta tabular-nums text-ft-muted">{pl.songCount} 首</div>
+            </div>
           </button>
-        </div>
-
-        <div className="max-h-72 space-y-1 overflow-y-auto">
-          {playlists.map((pl) => (
-            <button
-              key={pl.id}
-              type="button"
-              onClick={() => void handleSelect(pl.id, pl.revision)}
-              className="flex w-full items-center gap-3 rounded-[13px] px-3 py-2 text-left transition-colors hover:bg-ft-hover"
-            >
-              {pl.kind === 'favorite' ? (
-                <Star className="h-4 w-4 shrink-0 fill-rose-500 text-rose-500" />
-              ) : (
-                <ListMusic className="h-4 w-4 shrink-0 text-ft-secondary" />
-              )}
-              <div className="min-w-0 flex-1">
-                <div className="truncate text-ft-nav font-medium text-ft-primary">{pl.name}</div>
-                <div className="text-ft-meta tabular-nums text-ft-muted">{pl.songCount} 首</div>
-              </div>
-            </button>
-          ))}
-        </div>
+        ))}
       </div>
-    </div>
+    </Modal>
   );
 }
 

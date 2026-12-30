@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Languages,
   ListMusic,
   Loader2,
+  MoreVertical,
   Music,
   Pause,
   Play,
@@ -11,16 +11,15 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
-  Star,
-  Volume1,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
-import { computeLyricsFrame, getLineTranslation } from '../../lib/lyricsEngine';
-import { formatTime, getQualityLabel, resolveMediaUrl } from '../../lib/media';
+import {
+  buildWordSweepGradient,
+  computeLyricsFrame,
+  getLineTranslation,
+} from '../../lib/lyricsEngine';
+import { formatTime, resolveMediaUrl } from '../../lib/media';
 import { useNavStore } from '../../stores/navStore';
-import { usePlayerStore } from '../../stores/playerStore';
-import { usePlaylistStore } from '../../stores/playlistStore';
+import { subscribePlaybackClock, usePlayerStore } from '../../stores/playerStore';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { CrossfadeCover } from '../common/CrossfadeCover';
 import { ScrubBar } from '../common/ScrubBar';
@@ -86,21 +85,30 @@ const ClassicPlaybackTimeline = React.memo(function ClassicPlaybackTimeline({
   const [draggingPos, setDraggingPos] = useState<number | null>(null);
 
   useEffect(() => {
-    setDisplayPos(getInterpolatedPositionSec());
-    if (!isActive || status !== 'playing') return;
+    const syncOnce = () => {
+      setDisplayPos(getInterpolatedPositionSec());
+    };
+    syncOnce();
+    const unsubClock = subscribePlaybackClock(syncOnce);
+    if (!isActive || status !== 'playing') {
+      return () => {
+        unsubClock();
+      };
+    }
 
     let rafId: number | null = null;
     let lastUiMs = 0;
     const tick = (now: number) => {
       if (now - lastUiMs >= 50) {
         lastUiMs = now;
-        setDisplayPos(getInterpolatedPositionSec());
+        syncOnce();
       }
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
     return () => {
       if (rafId !== null) cancelAnimationFrame(rafId);
+      unsubClock();
     };
   }, [isActive, status, track?.id, getInterpolatedPositionSec]);
 
@@ -133,8 +141,10 @@ const ClassicPlaybackTimeline = React.memo(function ClassicPlaybackTimeline({
         formatTooltip={formatTime}
         onChange={(v) => setDraggingPos(v)}
         onCommit={(v) => {
+          const clamped = Math.max(0, Math.min(maxDuration || 0, v));
+          setDisplayPos(clamped);
           setDraggingPos(null);
-          void seek(v);
+          void seek(clamped);
         }}
         className="flex-1"
         trackBgClassName="bg-white/20"
@@ -218,7 +228,47 @@ interface ActiveLineSnapshot {
   interludeEndSec: number | null;
 }
 
-export function FluidLyricsStage({
+const BLUR_CACHE_MAX = 32;
+const blurBackdropCache = new Map<string, string>();
+
+function getOrCreateBlurredBackdrop(src: string): Promise<string | null> {
+  const cached = blurBackdropCache.get(src);
+  if (cached) return Promise.resolve(cached);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const size = 96;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.filter = 'blur(10px) saturate(1.35) brightness(0.52)';
+        // Overscan draw slightly so blur edges never fade to transparent
+        const pad = 16;
+        ctx.drawImage(img, -pad, -pad, size + pad * 2, size + pad * 2);
+        const dataUrl = canvas.toDataURL('image/webp', 0.72);
+        if (blurBackdropCache.size >= BLUR_CACHE_MAX) {
+          const oldestKey = blurBackdropCache.keys().next().value;
+          if (oldestKey) blurBackdropCache.delete(oldestKey);
+        }
+        blurBackdropCache.set(src, dataUrl);
+        resolve(dataUrl);
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+export const FluidLyricsStage = React.memo(function FluidLyricsStage({
   isActive,
   moreMenuItems,
   moreMenuOpen,
@@ -230,19 +280,13 @@ export function FluidLyricsStage({
   const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
   const showTranslation = usePlayerStore((s) => s.showTranslation);
   const showLyricInterludes = usePlayerStore((s) => s.preferences.showLyricInterludes !== false);
-  const toggleShowTranslation = usePlayerStore((s) => s.toggleShowTranslation);
   const palette = usePlayerStore((s) => s.palette);
-  const quality = usePlayerStore((s) => s.quality);
-  const volume = usePlayerStore((s) => s.volume);
-  const muted = usePlayerStore((s) => s.muted);
   const playMode = usePlayerStore((s) => s.playMode);
   const queueLength = usePlayerStore((s) => s.queue.length);
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const playNext = usePlayerStore((s) => s.playNext);
   const playPrev = usePlayerStore((s) => s.playPrev);
   const seek = usePlayerStore((s) => s.seek);
-  const setVolume = usePlayerStore((s) => s.setVolume);
-  const toggleMute = usePlayerStore((s) => s.toggleMute);
   const cyclePlayMode = usePlayerStore((s) => s.cyclePlayMode);
   const setStageOpen = usePlayerStore((s) => s.setStageOpen);
   const getInterpolatedPositionSec = usePlayerStore((s) => s.getInterpolatedPositionSec);
@@ -251,71 +295,58 @@ export function FluidLyricsStage({
   const toggleQueueDrawer = useNavStore((s) => s.toggleQueueDrawer);
   const openArtist = useNavStore((s) => s.openArtist);
 
-  const isFav = usePlaylistStore((s) => (track ? s.favoriteIds.has(track.id) : false));
-  const toggleFavorite = usePlaylistStore((s) => s.toggleFavorite);
-
-  // Measure left column bottom vs stage grid bottom so right-column [译文][音量] aligns pixel-exact with transport row
-  const stageGridRef = useRef<HTMLDivElement | null>(null);
-  const leftColRef = useRef<HTMLDivElement | null>(null);
-  const [toolsBottomOffset, setToolsBottomOffset] = useState(0);
-
-  useLayoutEffect(() => {
-    const updateAlignment = () => {
-      const gridEl = stageGridRef.current;
-      const leftEl = leftColRef.current;
-      if (!gridEl || !leftEl) return;
-      const leftRect = leftEl.getBoundingClientRect();
-      if (leftRect.height <= 0) {
-        setToolsBottomOffset(0);
-        return;
-      }
-      const gridRect = gridEl.getBoundingClientRect();
-      const style = window.getComputedStyle(gridEl);
-      const padBottom = parseFloat(style.paddingBottom) || 0;
-      const contentBottom = gridRect.bottom - padBottom;
-      const offset = Math.max(0, Math.round(contentBottom - leftRect.bottom));
-      setToolsBottomOffset(offset);
-    };
-
-    updateAlignment();
-    const raf = requestAnimationFrame(updateAlignment);
-    let ro: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(updateAlignment);
-      if (stageGridRef.current) ro.observe(stageGridRef.current);
-      if (leftColRef.current) ro.observe(leftColRef.current);
-    }
-    window.addEventListener('resize', updateAlignment, { passive: true });
-    return () => {
-      cancelAnimationFrame(raf);
-      ro?.disconnect();
-      window.removeEventListener('resize', updateAlignment);
-    };
-  }, [track?.id]);
-
-  // Dual-layer blurred cover background crossfade (A3: zero 60fps Canvas overhead)
+  // Dual-layer pre-blurred cover background crossfade (zero live blur-[64px] GPU cost)
   const coverUrl = resolveMediaUrl(track?.coverUrl) ?? null;
-  const [bgActiveUrl, setBgActiveUrl] = useState<string | null>(coverUrl);
-  const [bgPrevUrl, setBgPrevUrl] = useState<string | null>(null);
+  const [bgActive, setBgActive] = useState<{ url: string; preBlurred: boolean } | null>(() => {
+    if (!coverUrl) return null;
+    const cached = blurBackdropCache.get(coverUrl);
+    return cached ? { url: cached, preBlurred: true } : { url: coverUrl, preBlurred: false };
+  });
+  const bgActiveRef = useRef(bgActive);
+  bgActiveRef.current = bgActive;
+  const [bgPrev, setBgPrev] = useState<{ url: string; preBlurred: boolean } | null>(null);
   const [bgIncomingReady, setBgIncomingReady] = useState(true);
   const bgClearTimerRef = useRef<number | null>(null);
+  const bgLastCoverRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (coverUrl === bgActiveUrl) return;
+    if (coverUrl === bgLastCoverRef.current) return;
+    bgLastCoverRef.current = coverUrl;
+
     if (bgClearTimerRef.current !== null) {
       window.clearTimeout(bgClearTimerRef.current);
       bgClearTimerRef.current = null;
     }
-    setBgPrevUrl(bgActiveUrl);
-    setBgActiveUrl(coverUrl);
-    setBgIncomingReady(!coverUrl);
+
     if (!coverUrl) {
+      setBgPrev(bgActiveRef.current);
+      setBgActive(null);
+      setBgIncomingReady(true);
       bgClearTimerRef.current = window.setTimeout(() => {
-        setBgPrevUrl(null);
+        setBgPrev(null);
         bgClearTimerRef.current = null;
       }, 640);
+      return;
     }
+
+    let cancelled = false;
+    const cached = blurBackdropCache.get(coverUrl);
+    if (cached) {
+      setBgPrev(bgActiveRef.current);
+      setBgActive({ url: cached, preBlurred: true });
+      setBgIncomingReady(false);
+      return;
+    }
+
+    void getOrCreateBlurredBackdrop(coverUrl).then((dataUrl) => {
+      if (cancelled) return;
+      setBgPrev(bgActiveRef.current);
+      setBgActive(dataUrl ? { url: dataUrl, preBlurred: true } : { url: coverUrl, preBlurred: false });
+      setBgIncomingReady(false);
+    });
+
     return () => {
+      cancelled = true;
       if (bgClearTimerRef.current !== null) {
         window.clearTimeout(bgClearTimerRef.current);
         bgClearTimerRef.current = null;
@@ -330,7 +361,7 @@ export function FluidLyricsStage({
       window.clearTimeout(bgClearTimerRef.current);
     }
     bgClearTimerRef.current = window.setTimeout(() => {
-      setBgPrevUrl(null);
+      setBgPrev(null);
       bgClearTimerRef.current = null;
     }, 640);
   }, []);
@@ -345,8 +376,6 @@ export function FluidLyricsStage({
       glow: `rgba(${tint[0]}, ${tint[1]}, ${tint[2]}, 0.28)`,
     };
   }, [palette]);
-
-  const [starPopNonce, setStarPopNonce] = useState(0);
 
   // Lyrics scroll & active line state (ONLY updates on discrete line/interlude boundary transitions!)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -367,44 +396,21 @@ export function FluidLyricsStage({
     };
   });
 
-  // Hover/wheel expandable volume control (right-column bottom tools bar)
-  const [volumeOpen, setVolumeOpen] = useState(false);
-  const volumeCloseTimerRef = useRef<number | null>(null);
-  const volumeDraggingRef = useRef(false);
-
-  const openVolumePanel = useCallback(() => {
-    if (volumeCloseTimerRef.current !== null) {
-      window.clearTimeout(volumeCloseTimerRef.current);
-      volumeCloseTimerRef.current = null;
-    }
-    setVolumeOpen(true);
-  }, []);
-
-  const scheduleCloseVolumePanel = useCallback((delay = 1400) => {
-    if (volumeCloseTimerRef.current !== null) {
-      window.clearTimeout(volumeCloseTimerRef.current);
-    }
-    volumeCloseTimerRef.current = window.setTimeout(() => {
-      volumeCloseTimerRef.current = null;
-      if (!volumeDraggingRef.current) {
-        setVolumeOpen(false);
-      }
-    }, delay);
-  }, []);
-
   useEffect(() => {
     return () => {
-      if (volumeCloseTimerRef.current !== null) window.clearTimeout(volumeCloseTimerRef.current);
       if (userScrollTimerRef.current !== null) window.clearTimeout(userScrollTimerRef.current);
       if (scrollAnimRef.current !== null) cancelAnimationFrame(scrollAnimRef.current);
     };
   }, []);
+
+  const lastWordPctsRef = useRef<number[]>([]);
 
   // Reset initial positioning lock when track or lyrics change
   useEffect(() => {
     hasPositionedOnEnterRef.current = false;
     setIsUserScrolling(false);
     wordSpanRefs.current = [];
+    lastWordPctsRef.current = [];
     const f = computeLyricsFrame(lyrics, getInterpolatedPositionSec());
     setSnap({
       lineIndex: f.lineIndex,
@@ -414,6 +420,11 @@ export function FluidLyricsStage({
     });
   }, [track?.id, lyrics, getInterpolatedPositionSec]);
 
+  // Reset word sweep diff cache whenever active line changes
+  useEffect(() => {
+    lastWordPctsRef.current = [];
+  }, [snap.lineIndex]);
+
   // 60fps loop: direct-DOM flat-baseline word sweep + discrete line/interlude transition detection ONLY
   useEffect(() => {
     if (!isActive) return;
@@ -422,6 +433,7 @@ export function FluidLyricsStage({
     let lastSnapSig = '';
 
     const applyWordSweepToDom = (activeWordIndex: number, wordProgress: number, wordCount: number) => {
+      const cache = lastWordPctsRef.current;
       for (let w = 0; w < wordCount; w++) {
         const el = wordSpanRefs.current[w];
         if (!el) continue;
@@ -431,8 +443,9 @@ export function FluidLyricsStage({
             : w === activeWordIndex
               ? Math.round(wordProgress * 100)
               : 0;
-        const feather = Math.min(100, pct + 10);
-        el.style.backgroundImage = `linear-gradient(90deg, rgba(255,255,255,0.98) ${pct}%, rgba(255,255,255,0.34) ${feather}%)`;
+        if (cache[w] === pct) continue;
+        cache[w] = pct;
+        el.style.backgroundImage = buildWordSweepGradient(pct, 0.34, 10);
       }
     };
 
@@ -496,10 +509,10 @@ export function FluidLyricsStage({
     const activeEl = lineRefs.current[snap.lineIndex];
     if (!activeEl) return;
 
-    // Single layout read before animation starts (aligns active line at 40% height, matching Android/Web sightline)
+    // Single layout read before animation starts (aligns active line at 43% height, balanced with left cover)
     const targetTop = Math.max(
       0,
-      activeEl.offsetTop - container.clientHeight * 0.4 + activeEl.offsetHeight * 0.5
+      activeEl.offsetTop - container.clientHeight * 0.43 + activeEl.offsetHeight * 0.5
     );
 
     // First positioning on stage enter: jump immediately (no slow slide from top)
@@ -584,37 +597,33 @@ export function FluidLyricsStage({
   }, [snap.lineIndex, lyrics, getInterpolatedPositionSec]);
 
   const displayTitle = track ? track.displayTitle || track.title : '未在播放';
-  const effectiveVol = muted ? 0 : volume;
-  const hasTranslation = Boolean(
-    lyrics?.translation?.supported &&
-      (lyrics.translation.lines?.some((l) => l.trim().length > 0) ||
-        lyrics.lines.some((l) => Boolean(l.tlyric?.trim())))
-  );
 
   return (
     <div
       className="relative flex h-full w-full overflow-hidden text-white transition-colors duration-[600ms]"
       style={{ backgroundColor: ambientBaseColor.deep }}
     >
-      {/* A3 Dual-Layer Blurred Cover Crossfade Background (zero 60fps Canvas overhead) */}
+      {/* Pre-blurred dual-layer cover crossfade background (zero live blur-[64px] overhead) */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-        {bgPrevUrl && (
+        {bgPrev && (
           <img
-            src={bgPrevUrl}
+            src={bgPrev.url}
             alt=""
-            className="absolute inset-0 h-full w-full scale-115 object-cover blur-[64px] saturate-[1.35] brightness-[0.5]"
+            className={`absolute inset-0 h-full w-full scale-115 object-cover ${
+              bgPrev.preBlurred ? '' : 'blur-[36px] saturate-[1.35] brightness-[0.5]'
+            }`}
           />
         )}
-        {bgActiveUrl && (
+        {bgActive && (
           <img
-            key={bgActiveUrl}
-            src={bgActiveUrl}
+            key={bgActive.url}
+            src={bgActive.url}
             alt=""
             onLoad={handleBgLoad}
             onError={handleBgLoad}
-            className={`absolute inset-0 h-full w-full scale-115 object-cover blur-[64px] saturate-[1.35] brightness-[0.5] transition-opacity duration-[600ms] ease-out ${
-              bgIncomingReady ? 'opacity-100' : 'opacity-0'
-            }`}
+            className={`absolute inset-0 h-full w-full scale-115 object-cover transition-opacity duration-[600ms] ease-out ${
+              bgActive.preBlurred ? '' : 'blur-[36px] saturate-[1.35] brightness-[0.5]'
+            } ${bgIncomingReady ? 'opacity-100' : 'opacity-0'}`}
           />
         )}
         {/* Subtle luma-clamped ambient wash + legibility vignette */}
@@ -627,15 +636,9 @@ export function FluidLyricsStage({
       </div>
 
       {/* Web 40/60 Classic Integrated Two-Column Stage (Fluid & 2K/4K Proportional Scaling) */}
-      <div
-        ref={stageGridRef}
-        className="ft-classic-stage relative z-10 grid h-full grid-cols-1 items-center"
-      >
-        {/* Left Column: Integrated Cover + Metadata + Progress + Transport (aligned strictly to cover width) */}
-        <div
-          ref={leftColRef}
-          className="hidden w-full flex-col items-stretch justify-center md:flex"
-        >
+      <div className="ft-classic-stage relative z-10 grid h-full grid-cols-1 items-center">
+        {/* Left Column: Integrated Cover + Metadata + Progress + Transport */}
+        <div className="hidden w-full flex-col items-stretch justify-center md:flex">
           {/* Album Artwork */}
           <div
             className="relative aspect-square w-full overflow-hidden rounded-2xl bg-white/[0.06] shadow-[0_28px_72px_rgba(0,0,0,0.56)] ring-1 ring-white/15 transition-transform duration-[380ms] ease-[cubic-bezier(0.22,1,0.36,1)]"
@@ -654,61 +657,37 @@ export function FluidLyricsStage({
             />
           </div>
 
-          {/* Metadata Row (Title + Quality Badge + Favorite + ⋮ Single-Outlet Menu) */}
+          {/* Metadata Row (Title + ⋮ Single-Outlet Menu) */}
           <div
             key={track?.id ?? 'classic-idle'}
             className="ft-text-enter w-full min-w-0"
             style={{ marginTop: 'clamp(14px, calc(18 * var(--classic-ctrl-unit)), 26px)' }}
           >
-            <div className="flex items-center gap-2">
-              <div className="flex min-w-0 flex-1 items-center gap-2">
-                <h2
-                  className="font-display truncate font-semibold leading-snug tracking-tight text-white/95"
-                  style={{ fontSize: 'calc(22 * var(--classic-ctrl-unit))' }}
-                >
-                  {displayTitle}
-                </h2>
-                {track && (
-                  <span
-                    className="shrink-0 rounded bg-white/[0.12] px-1.5 py-0.5 text-[10px] font-medium"
-                    style={{ color: 'rgba(255, 255, 255, 0.75)' }}
-                  >
-                    {getQualityLabel(quality)}
-                  </span>
-                )}
-              </div>
+            <div className="flex items-center justify-between gap-2">
+              <h2
+                className="font-display min-w-0 flex-1 truncate font-semibold leading-snug tracking-tight text-white/95"
+                style={{ fontSize: 'calc(22 * var(--classic-ctrl-unit))' }}
+              >
+                {displayTitle}
+              </h2>
 
-              <div className="flex shrink-0 items-center gap-0.5">
-                <button
-                  type="button"
-                  disabled={!track}
-                  onClick={() => {
-                    if (track) {
-                      if (!isFav) setStarPopNonce((n) => n + 1);
-                      void toggleFavorite(track.id);
-                    }
-                  }}
-                  title={isFav ? '取消收藏' : '加入我的收藏'}
-                  aria-label={isFav ? '取消收藏' : '加入我的收藏'}
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/[0.1] hover:text-white disabled:opacity-35"
-                >
-                  <Star
-                    key={starPopNonce > 0 && isFav ? `classic-pop-${starPopNonce}` : 'classic-static'}
-                    className={`h-4 w-4 transition-colors duration-150 ${
-                      isFav
-                        ? `fill-rose-500 text-rose-500 ${starPopNonce > 0 ? 'ft-star-pop' : ''}`
-                        : ''
-                    }`}
-                  />
-                </button>
-
+              <div className="flex shrink-0 items-center">
                 <CascadeMenu
                   items={moreMenuItems}
                   ariaLabel="更多播放器操作"
                   align="right"
                   open={moreMenuOpen}
                   onOpenChange={onMoreMenuOpenChange}
-                  triggerClassName="flex h-8 w-8 items-center justify-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/[0.1] hover:text-white"
+                  trigger={
+                    <MoreVertical
+                      className="ft-classic-stroke-icon"
+                      style={{
+                        width: 'calc(22 * var(--classic-ctrl-unit))',
+                        height: 'calc(22 * var(--classic-ctrl-unit))',
+                      }}
+                    />
+                  }
+                  triggerClassName="flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors duration-150 hover:bg-white/[0.1] hover:text-white"
                 />
               </div>
             </div>
@@ -761,32 +740,35 @@ export function FluidLyricsStage({
               }
               aria-label="切换播放模式"
               className={`flex items-center justify-center rounded-full transition-colors duration-150 hover:bg-white/[0.1] hover:text-white ${
-                playMode !== 'sequence' ? 'text-white' : 'text-white/65'
+                playMode !== 'sequence' ? 'text-white' : 'text-white/75'
               }`}
               style={{
-                width: 'calc(38 * var(--classic-ctrl-unit))',
-                height: 'calc(38 * var(--classic-ctrl-unit))',
+                width: 'calc(40 * var(--classic-ctrl-unit))',
+                height: 'calc(40 * var(--classic-ctrl-unit))',
               }}
             >
               {playMode === 'loop' ? (
                 <Repeat1
+                  className="ft-classic-stroke-icon"
                   style={{
-                    width: 'calc(20 * var(--classic-ctrl-unit))',
-                    height: 'calc(20 * var(--classic-ctrl-unit))',
+                    width: 'calc(23 * var(--classic-ctrl-unit))',
+                    height: 'calc(23 * var(--classic-ctrl-unit))',
                   }}
                 />
               ) : playMode === 'shuffle' ? (
                 <Shuffle
+                  className="ft-classic-stroke-icon"
                   style={{
-                    width: 'calc(20 * var(--classic-ctrl-unit))',
-                    height: 'calc(20 * var(--classic-ctrl-unit))',
+                    width: 'calc(23 * var(--classic-ctrl-unit))',
+                    height: 'calc(23 * var(--classic-ctrl-unit))',
                   }}
                 />
               ) : (
                 <Repeat
+                  className="ft-classic-stroke-icon"
                   style={{
-                    width: 'calc(20 * var(--classic-ctrl-unit))',
-                    height: 'calc(20 * var(--classic-ctrl-unit))',
+                    width: 'calc(23 * var(--classic-ctrl-unit))',
+                    height: 'calc(23 * var(--classic-ctrl-unit))',
                   }}
                 />
               )}
@@ -802,17 +784,17 @@ export function FluidLyricsStage({
                 disabled={!track}
                 aria-label="上一首"
                 title="上一首"
-                className="flex items-center justify-center rounded-full text-white/80 transition-all duration-150 hover:bg-white/[0.08] hover:text-white active:scale-95 disabled:opacity-35"
+                className="flex items-center justify-center rounded-full text-white/90 transition-all duration-150 hover:bg-white/[0.08] hover:text-white active:scale-95 disabled:opacity-35"
                 style={{
-                  width: 'calc(42 * var(--classic-ctrl-unit))',
-                  height: 'calc(42 * var(--classic-ctrl-unit))',
+                  width: 'calc(44 * var(--classic-ctrl-unit))',
+                  height: 'calc(44 * var(--classic-ctrl-unit))',
                 }}
               >
                 <SkipBack
                   className="fill-current"
                   style={{
-                    width: 'calc(26 * var(--classic-ctrl-unit))',
-                    height: 'calc(26 * var(--classic-ctrl-unit))',
+                    width: 'calc(28 * var(--classic-ctrl-unit))',
+                    height: 'calc(28 * var(--classic-ctrl-unit))',
                   }}
                 />
               </button>
@@ -827,32 +809,32 @@ export function FluidLyricsStage({
                 title={status === 'playing' ? '暂停' : '播放'}
                 className="flex items-center justify-center rounded-full text-white/95 transition-all duration-150 hover:scale-105 hover:bg-white/[0.1] hover:text-white active:scale-95 disabled:opacity-35 disabled:hover:scale-100"
                 style={{
-                  width: 'calc(50 * var(--classic-ctrl-unit))',
-                  height: 'calc(50 * var(--classic-ctrl-unit))',
+                  width: 'calc(54 * var(--classic-ctrl-unit))',
+                  height: 'calc(54 * var(--classic-ctrl-unit))',
                 }}
               >
                 {status === 'loading' ? (
                   <Loader2
                     className="animate-spin"
                     style={{
-                      width: 'calc(32 * var(--classic-ctrl-unit))',
-                      height: 'calc(32 * var(--classic-ctrl-unit))',
+                      width: 'calc(36 * var(--classic-ctrl-unit))',
+                      height: 'calc(36 * var(--classic-ctrl-unit))',
                     }}
                   />
                 ) : status === 'playing' ? (
                   <Pause
                     className="fill-current"
                     style={{
-                      width: 'calc(32 * var(--classic-ctrl-unit))',
-                      height: 'calc(32 * var(--classic-ctrl-unit))',
+                      width: 'calc(36 * var(--classic-ctrl-unit))',
+                      height: 'calc(36 * var(--classic-ctrl-unit))',
                     }}
                   />
                 ) : (
                   <Play
                     className="translate-x-[1.5px] fill-current"
                     style={{
-                      width: 'calc(32 * var(--classic-ctrl-unit))',
-                      height: 'calc(32 * var(--classic-ctrl-unit))',
+                      width: 'calc(36 * var(--classic-ctrl-unit))',
+                      height: 'calc(36 * var(--classic-ctrl-unit))',
                     }}
                   />
                 )}
@@ -864,17 +846,17 @@ export function FluidLyricsStage({
                 disabled={!track}
                 aria-label="下一首"
                 title="下一首"
-                className="flex items-center justify-center rounded-full text-white/80 transition-all duration-150 hover:bg-white/[0.08] hover:text-white active:scale-95 disabled:opacity-35"
+                className="flex items-center justify-center rounded-full text-white/90 transition-all duration-150 hover:bg-white/[0.08] hover:text-white active:scale-95 disabled:opacity-35"
                 style={{
-                  width: 'calc(42 * var(--classic-ctrl-unit))',
-                  height: 'calc(42 * var(--classic-ctrl-unit))',
+                  width: 'calc(44 * var(--classic-ctrl-unit))',
+                  height: 'calc(44 * var(--classic-ctrl-unit))',
                 }}
               >
                 <SkipForward
                   className="fill-current"
                   style={{
-                    width: 'calc(26 * var(--classic-ctrl-unit))',
-                    height: 'calc(26 * var(--classic-ctrl-unit))',
+                    width: 'calc(28 * var(--classic-ctrl-unit))',
+                    height: 'calc(28 * var(--classic-ctrl-unit))',
                   }}
                 />
               </button>
@@ -889,36 +871,37 @@ export function FluidLyricsStage({
               className={`flex items-center justify-center rounded-full transition-all duration-150 active:scale-95 ${
                 queueDrawerOpen
                   ? 'bg-white/[0.16] text-white'
-                  : 'text-white/65 hover:bg-white/[0.1] hover:text-white'
+                  : 'text-white/75 hover:bg-white/[0.1] hover:text-white'
               }`}
               style={{
-                width: 'calc(38 * var(--classic-ctrl-unit))',
-                height: 'calc(38 * var(--classic-ctrl-unit))',
+                width: 'calc(40 * var(--classic-ctrl-unit))',
+                height: 'calc(40 * var(--classic-ctrl-unit))',
               }}
             >
               <ListMusic
+                className="ft-classic-stroke-icon"
                 style={{
-                  width: 'calc(20 * var(--classic-ctrl-unit))',
-                  height: 'calc(20 * var(--classic-ctrl-unit))',
+                  width: 'calc(23 * var(--classic-ctrl-unit))',
+                  height: 'calc(23 * var(--classic-ctrl-unit))',
                 }}
               />
             </button>
           </div>
         </div>
 
-        {/* Right Column: Pure Lyrics Reading Area + Bottom Tools Bar aligned pixel-exact with Left Transport */}
-        <div className="flex h-full min-h-0 w-full flex-col">
+        {/* Right Column: Full-Height Lyrics Reading Area + Floating Idle-Fading Tools Bar */}
+        <div className="relative flex h-full min-h-0 w-full flex-col">
           <div
             ref={scrollContainerRef}
             onWheel={handleUserScroll}
             onTouchMove={handleUserScroll}
-            className="no-scrollbar relative min-h-0 flex-1 overflow-y-auto pr-4"
+            className="no-scrollbar relative min-h-0 flex-1 overflow-y-auto pr-2"
             style={{
               contain: 'layout style',
               maskImage:
-                'linear-gradient(to bottom, transparent 0%, black 12%, black 84%, transparent 100%)',
+                'linear-gradient(to bottom, transparent 0%, black 10%, black 86%, transparent 100%)',
               WebkitMaskImage:
-                'linear-gradient(to bottom, transparent 0%, black 12%, black 84%, transparent 100%)',
+                'linear-gradient(to bottom, transparent 0%, black 10%, black 86%, transparent 100%)',
             }}
           >
             {lyricsLoading ? (
@@ -947,22 +930,36 @@ export function FluidLyricsStage({
                 className="flex flex-col py-[38vh]"
                 style={{ rowGap: 'calc(22 * var(--classic-unit))' }}
               >
-                {/* Interlude indicator before first line */}
-                {showLyricInterludes &&
-                  snap.isInterlude &&
-                  snap.lineIndex < 0 &&
-                  snap.interludeStartSec != null &&
-                  snap.interludeEndSec != null && (
-                    <div className="py-2">
-                      <LiveInterludeDots
-                        isActive={isActive}
-                        playing={status === 'playing'}
-                        startSec={snap.interludeStartSec}
-                        endSec={snap.interludeEndSec}
-                        onSeekDot={handleInterludeSeek}
-                      />
+                {/* Interlude indicator before first line (smooth collapsible height) */}
+                {(() => {
+                  const showIntro =
+                    showLyricInterludes &&
+                    snap.isInterlude &&
+                    snap.lineIndex < 0 &&
+                    snap.interludeStartSec != null &&
+                    snap.interludeEndSec != null;
+                  return (
+                    <div
+                      className={`grid transition-[grid-template-rows,opacity] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        showIntro ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+                      }`}
+                    >
+                      <div className="overflow-hidden">
+                        {showIntro && (
+                          <div className="py-2">
+                            <LiveInterludeDots
+                              isActive={isActive}
+                              playing={status === 'playing'}
+                              startSec={snap.interludeStartSec!}
+                              endSec={snap.interludeEndSec!}
+                              onSeekDot={handleInterludeSeek}
+                            />
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  )}
+                  );
+                })()}
 
                 {lyrics.lines.map((line, index) => {
                   const isLineActive = index === snap.lineIndex;
@@ -1020,9 +1017,9 @@ export function FluidLyricsStage({
                             void seek(line.time);
                           }
                         }}
-                        className={`group block w-full text-left transition-[transform,opacity] duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity] ${
-                          canSeek ? 'cursor-pointer' : 'cursor-default'
-                        }`}
+                        className={`group block w-full text-left transition-[transform,opacity] duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                          distance <= 3 ? 'will-change-[transform,opacity]' : ''
+                        } ${canSeek ? 'cursor-pointer' : 'cursor-default'}`}
                         style={{
                           opacity,
                           transform: `translate3d(0, ${offsetY}px, 0) scale(${scale})`,
@@ -1051,7 +1048,6 @@ export function FluidLyricsStage({
                                         ? Math.round(initialWordFrame.wordProgress * 100)
                                         : 0
                                     : 0;
-                                const initFeather = Math.min(100, initPct + 10);
                                 return (
                                   <span
                                     key={wIdx}
@@ -1060,7 +1056,7 @@ export function FluidLyricsStage({
                                     }}
                                     className="lyric-word-fill inline-block whitespace-pre"
                                     style={{
-                                      backgroundImage: `linear-gradient(90deg, rgba(255,255,255,0.98) ${initPct}%, rgba(255,255,255,0.34) ${initFeather}%)`,
+                                      backgroundImage: buildWordSweepGradient(initPct, 0.34, 10),
                                     }}
                                   >
                                     {word.text}
@@ -1092,142 +1088,46 @@ export function FluidLyricsStage({
                         )}
                       </button>
 
-                      {/* Interlude indicator after active line */}
-                      {showLyricInterludes &&
-                        snap.isInterlude &&
-                        isLineActive &&
-                        snap.interludeStartSec != null &&
-                        snap.interludeEndSec != null && (
-                          <div className="pt-1">
-                            <LiveInterludeDots
-                              isActive={isActive}
-                              playing={status === 'playing'}
-                              startSec={snap.interludeStartSec}
-                              endSec={snap.interludeEndSec}
-                              onSeekDot={handleInterludeSeek}
-                            />
+                      {/* Interlude indicator after active line (smooth collapsible height) */}
+                      {(() => {
+                        const showAfter =
+                          showLyricInterludes &&
+                          snap.isInterlude &&
+                          isLineActive &&
+                          snap.interludeStartSec != null &&
+                          snap.interludeEndSec != null;
+                        return (
+                          <div
+                            className={`grid transition-[grid-template-rows,opacity] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                              showAfter
+                                ? 'grid-rows-[1fr] opacity-100'
+                                : 'grid-rows-[0fr] opacity-0'
+                            }`}
+                          >
+                            <div className="overflow-hidden">
+                              {showAfter && (
+                                <div className="pt-1">
+                                  <LiveInterludeDots
+                                    isActive={isActive}
+                                    playing={status === 'playing'}
+                                    startSec={snap.interludeStartSec!}
+                                    endSec={snap.interludeEndSec!}
+                                    onSeekDot={handleInterludeSeek}
+                                  />
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        )}
+                        );
+                      })()}
                     </div>
                   );
                 })}
               </div>
             )}
           </div>
-
-          {/* Right-Column Bottom Minimalist Tools Bar: matches Left Transport Row height & bottom offset */}
-          <div
-            className="flex shrink-0 items-center justify-start gap-3"
-            style={{
-              height: 'calc(48 * var(--classic-ctrl-unit))',
-              marginBottom: toolsBottomOffset > 0 ? `${toolsBottomOffset}px` : undefined,
-            }}
-          >
-            {hasTranslation && (
-              <button
-                type="button"
-                onClick={toggleShowTranslation}
-                title={showTranslation ? '隐藏歌词译文' : '显示歌词译文'}
-                aria-label={showTranslation ? '隐藏歌词译文' : '显示歌词译文'}
-                aria-pressed={showTranslation}
-                className={`flex h-8 w-8 items-center justify-center rounded-lg transition-all duration-150 active:scale-95 ${
-                  showTranslation
-                    ? 'bg-white/20 text-white shadow-[0_0_8px_rgba(255,255,255,0.18)]'
-                    : 'bg-white/[0.08] text-white/65 hover:bg-white/[0.15] hover:text-white'
-                }`}
-              >
-                <Languages className="h-[14px] w-[14px]" />
-              </button>
-            )}
-
-            {/* Hover / Wheel Expandable Horizontal Volume Pill */}
-            <div
-              className="relative flex items-center"
-              onMouseEnter={openVolumePanel}
-              onMouseLeave={() => scheduleCloseVolumePanel(900)}
-              onWheel={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                const delta = e.deltaY < 0 ? 0.05 : -0.05;
-                const base = muted ? 0 : volume;
-                const next = Math.max(0, Math.min(1, Math.round((base + delta) * 100) / 100));
-                void setVolume(next);
-                openVolumePanel();
-                scheduleCloseVolumePanel(2000);
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  if (!volumeOpen) {
-                    openVolumePanel();
-                    scheduleCloseVolumePanel(2600);
-                  } else {
-                    void toggleMute();
-                    openVolumePanel();
-                  }
-                }}
-                title={effectiveVol === 0 ? '取消静音' : `音量 ${Math.round(effectiveVol * 100)}%`}
-                aria-label={effectiveVol === 0 ? '取消静音' : '静音'}
-                className="flex h-8 w-8 items-center justify-center rounded-lg text-white/65 transition-all duration-150 hover:bg-white/[0.1] hover:text-white active:scale-95"
-              >
-                <span
-                  key={effectiveVol === 0 ? 'muted' : effectiveVol < 0.5 ? 'low' : 'high'}
-                  className="ft-icon-pop inline-flex"
-                >
-                  {effectiveVol === 0 ? (
-                    <VolumeX className="h-[18px] w-[18px]" />
-                  ) : effectiveVol < 0.5 ? (
-                    <Volume1 className="h-[18px] w-[18px]" />
-                  ) : (
-                    <Volume2 className="h-[18px] w-[18px]" />
-                  )}
-                </span>
-              </button>
-
-              <div
-                aria-hidden={!volumeOpen}
-                className={`ml-2 flex items-center transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                  volumeOpen
-                    ? 'pointer-events-auto translate-x-0 opacity-100'
-                    : 'pointer-events-none -translate-x-2 opacity-0'
-                }`}
-              >
-                <div
-                  className="flex h-7 items-center gap-2 rounded-full bg-black/55 px-2.5 backdrop-blur-xl ring-1 ring-white/[0.12]"
-                  onPointerDown={() => {
-                    volumeDraggingRef.current = true;
-                    openVolumePanel();
-                  }}
-                  onPointerUp={() => {
-                    volumeDraggingRef.current = false;
-                    scheduleCloseVolumePanel(1400);
-                  }}
-                >
-                  <ScrubBar
-                    variant="volume"
-                    value={effectiveVol}
-                    max={1}
-                    ariaLabel="音量"
-                    formatTooltip={(v) => `${Math.round(v * 100)}%`}
-                    tooltipOnDragOnly
-                    onChange={(v) => void setVolume(v)}
-                    className="w-20"
-                    trackBgClassName="bg-white/20"
-                    fillClassName="bg-white/95"
-                  />
-                  <span
-                    className="w-6 text-right font-mono text-[10px] tabular-nums"
-                    style={{ color: 'rgba(255, 255, 255, 0.75)' }}
-                  >
-                    {Math.round(effectiveVol * 100)}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
         </div>
       </div>
     </div>
   );
-}
+});

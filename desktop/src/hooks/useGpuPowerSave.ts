@@ -4,11 +4,11 @@ import { isTauriRuntime } from '../lib/ipc';
 import { usePlayerStore } from '../stores/playerStore';
 
 /**
- * Strict GPU & CPU Power-Saving Hook:
- * - Monitors `document.visibilitychange`, browser focus/blur, and Tauri window focus/minimize state.
+ * GPU & CPU Power-Saving Hook:
+ * - Monitors `document.visibilitychange` and Tauri window minimize/visibility state.
  * - Immediately disables Rust FFT emission (`audio_set_fft_enabled({ enabled: false })`)
- *   and pauses all stage `requestAnimationFrame` loops whenever the window is hidden,
- *   minimized, unfocused, or the immersive stage is closed.
+ *   and pauses all stage `requestAnimationFrame` loops ONLY when the window is hidden,
+ *   minimized, or the immersive stage is closed — NOT when unfocused while still visible.
  */
 export function useGpuPowerSave(): boolean {
   const windowActive = usePlayerStore((s) => s.windowActive);
@@ -25,15 +25,15 @@ export function useGpuPowerSave(): boolean {
         setWindowActive(false);
         return;
       }
-      if (!document.hasFocus()) {
-        setWindowActive(false);
-        return;
-      }
       if (isTauriRuntime()) {
         try {
-          const minimized = await getCurrentWindow().isMinimized();
+          const win = getCurrentWindow();
+          const [minimized, visible] = await Promise.all([
+            win.isMinimized(),
+            win.isVisible(),
+          ]);
           if (disposed) return;
-          if (minimized) {
+          if (minimized || !visible) {
             setWindowActive(false);
             return;
           }
@@ -50,13 +50,9 @@ export function useGpuPowerSave(): boolean {
     const onFocus = () => {
       void evaluateActivity();
     };
-    const onBlur = () => {
-      setWindowActive(false);
-    };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('focus', onFocus);
-    window.addEventListener('blur', onBlur);
 
     let unlistenFocus: (() => void) | null = null;
     let unlistenResize: (() => void) | null = null;
@@ -64,13 +60,9 @@ export function useGpuPowerSave(): boolean {
     if (isTauriRuntime()) {
       const win = getCurrentWindow();
       void win
-        .onFocusChanged(({ payload: focused }) => {
+        .onFocusChanged(() => {
           if (disposed) return;
-          if (!focused) {
-            setWindowActive(false);
-          } else {
-            void evaluateActivity();
-          }
+          void evaluateActivity();
         })
         .then((fn) => {
           if (disposed) fn();
@@ -95,7 +87,6 @@ export function useGpuPowerSave(): boolean {
       disposed = true;
       document.removeEventListener('visibilitychange', onVisibilityChange);
       window.removeEventListener('focus', onFocus);
-      window.removeEventListener('blur', onBlur);
       unlistenFocus?.();
       unlistenResize?.();
       // Ensure FFT is turned off on unmount

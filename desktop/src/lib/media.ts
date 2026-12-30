@@ -1,3 +1,5 @@
+import type { UnifiedTrack } from '../types/ipc';
+
 export type RGB = [number, number, number];
 export type CoverPalette = [RGB, RGB, RGB];
 
@@ -289,4 +291,18 @@ export async function extractCoverPalette(imageUrl: string | null): Promise<Cove
 
     img.src = imageUrl;
   });
+}
+
+/**
+ * Shared clipboard formatter for song info across `TrackInfoDialog` and context/⋮ menus.
+ */
+export function formatTrackInfoForCopy(track: UnifiedTrack): string {
+  const lines = [
+    `歌曲：${track.displayTitle || track.title}`,
+    `歌手：${track.artist || '未知歌手'}`,
+    `专辑：${track.album || '未知专辑'}`,
+    `来源：${getSourceFullName(track.source)}`,
+    track.duration ? `时长：${formatTime(track.duration)}` : null,
+  ].filter(Boolean);
+  return lines.join('\n');
 }

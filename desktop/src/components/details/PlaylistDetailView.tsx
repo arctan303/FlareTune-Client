@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ListMusic, Loader2, RefreshCw, Star, X } from 'lucide-react';
-import { usePresence } from '../../hooks/usePresence';
+import { ListMusic, Loader2, RefreshCw, X } from 'lucide-react';
 import { apiGetPlaylist, normalizeIpcError } from '../../lib/ipc';
 import {
   getSourceFullName,
@@ -13,6 +12,8 @@ import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import type { IpcError, PlaylistDetail, UnifiedTrack } from '../../types/ipc';
 import type { CascadeMenuItem } from '../common/CascadeMenu';
+import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
+import { ConfirmDialog, Modal } from '../common/Modal';
 import { SplitCollectionLayout } from '../common/SplitCollectionLayout';
 import { TrackListRow } from '../views/TrackListRow';
 
@@ -43,8 +44,6 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
   // Delete confirmation modal
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const editPresence = usePresence(editOpen, 145);
-  const deletePresence = usePresence(deleteConfirmOpen, 145);
 
   const refreshNonce = useNavStore((s) => s.refreshNonce);
   const enterMultiSelect = useNavStore((s) => s.enterMultiSelect);
@@ -316,9 +315,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
         <SplitCollectionLayout
           cover={
             isFavoritesPlaylist ? (
-              <div className="flex h-full w-full items-center justify-center bg-zinc-50">
-                <Star className="h-24 w-24 fill-[#F43F5E] text-[#F43F5E]" />
-              </div>
+              <FavoriteCoverArt iconClassName="h-24 w-24" />
             ) : playlistCoverUrl ? (
               <img
                 src={playlistCoverUrl}
@@ -427,120 +424,75 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
       ) : null}
 
       {/* Rename / Edit Playlist Modal */}
-      {editPresence.mounted && (
-        <div
-          className={`fixed inset-0 z-[100] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm ${
-            editPresence.exiting ? 'ft-backdrop-exit pointer-events-none' : 'ft-backdrop-enter'
-          }`}
-          onClick={() => !editBusy && setEditOpen(false)}
-        >
-          <form
-            onSubmit={handleSaveEdit}
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md space-y-4 rounded-2xl border border-ft-border-strong bg-ft-popover p-5 shadow-ft-popover ${
-              editPresence.exiting ? 'ft-dialog-exit' : 'ft-dialog-enter'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-ft-section font-semibold text-ft-primary">编辑歌单信息</h3>
-              <button
-                type="button"
-                disabled={editBusy}
-                onClick={() => setEditOpen(false)}
-                aria-label="关闭"
-                className="flex h-8 w-8 items-center justify-center rounded-full text-ft-secondary hover:bg-ft-hover hover:text-ft-primary"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="mb-1.5 block text-ft-meta text-ft-secondary">歌单名称</label>
-                <input
-                  type="text"
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-ft-border-strong bg-ft-input px-3 text-ft-body text-ft-primary focus:border-ft-primary/40 focus:outline-none"
-                  maxLength={80}
-                  autoFocus
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block text-ft-meta text-ft-secondary">简介（可选）</label>
-                <textarea
-                  value={editDesc}
-                  onChange={(e) => setEditDesc(e.target.value)}
-                  rows={3}
-                  className="w-full resize-none rounded-xl border border-ft-border-strong bg-ft-input p-3 text-ft-body text-ft-primary focus:border-ft-primary/40 focus:outline-none"
-                  maxLength={300}
-                />
-              </div>
-              {editError && <p className="text-ft-meta text-rose-500">{editError}</p>}
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={editBusy}
-                onClick={() => setEditOpen(false)}
-                className="h-9 rounded-full bg-ft-elevated px-4 text-ft-body text-ft-primary transition-colors hover:bg-ft-active"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={editBusy}
-                className="flex h-9 items-center gap-2 rounded-full bg-ft-accent px-5 text-ft-body font-medium text-ft-accent-fg transition-colors hover:bg-ft-accent-hover disabled:opacity-50"
-              >
-                {editBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>保存</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <Modal
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        title="编辑歌单信息"
+        maxWidthClassName="max-w-md"
+        busy={editBusy}
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={editBusy}
+              onClick={() => setEditOpen(false)}
+              className="rounded-xl bg-ft-elevated px-4 py-2 text-ft-nav font-medium text-ft-primary transition-colors hover:bg-ft-active disabled:opacity-50"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              form="ft-edit-playlist-form"
+              disabled={editBusy}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-ft-accent px-4 py-2 text-ft-nav font-medium text-ft-accent-fg transition-colors hover:bg-ft-accent-hover disabled:opacity-50"
+            >
+              {editBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>保存</span>
+            </button>
+          </>
+        }
+      >
+        <form id="ft-edit-playlist-form" onSubmit={handleSaveEdit} className="space-y-3">
+          <div>
+            <label className="mb-1.5 block text-ft-meta text-ft-secondary">歌单名称</label>
+            <input
+              type="text"
+              value={editName}
+              onChange={(e) => setEditName(e.target.value)}
+              className="h-10 w-full rounded-xl border border-ft-border-strong bg-ft-input px-3 text-ft-body text-ft-primary focus:border-ft-primary/40 focus:outline-none"
+              maxLength={80}
+              autoFocus
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-ft-meta text-ft-secondary">简介（可选）</label>
+            <textarea
+              value={editDesc}
+              onChange={(e) => setEditDesc(e.target.value)}
+              rows={3}
+              className="w-full resize-none rounded-xl border border-ft-border-strong bg-ft-input p-3 text-ft-body text-ft-primary focus:border-ft-primary/40 focus:outline-none"
+              maxLength={300}
+            />
+          </div>
+          {editError && <p className="text-ft-meta text-rose-500">{editError}</p>}
+        </form>
+      </Modal>
 
       {/* Delete Playlist Confirmation Modal */}
-      {deletePresence.mounted && detail && (
-        <div
-          className={`fixed inset-0 z-[100] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm ${
-            deletePresence.exiting ? 'ft-backdrop-exit pointer-events-none' : 'ft-backdrop-enter'
-          }`}
-          onClick={() => !deleteBusy && setDeleteConfirmOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-sm space-y-4 rounded-2xl border border-ft-border-strong bg-ft-popover p-5 shadow-ft-popover ${
-              deletePresence.exiting ? 'ft-dialog-exit' : 'ft-dialog-enter'
-            }`}
-          >
-            <h3 className="text-ft-section font-semibold text-ft-primary">删除歌单</h3>
-            <p className="text-ft-nav leading-relaxed text-ft-secondary">
-              确定要永久删除歌单「{detail.name}」吗？此操作无法撤销，曲库中的原歌曲不会被删除。
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={deleteBusy}
-                onClick={() => setDeleteConfirmOpen(false)}
-                className="h-9 rounded-full bg-ft-elevated px-4 text-ft-body text-ft-primary transition-colors hover:bg-ft-active"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={deleteBusy}
-                onClick={() => void handleConfirmDelete()}
-                className="flex h-9 items-center gap-2 rounded-full bg-rose-500 px-5 text-ft-body font-medium text-white transition-colors hover:bg-rose-400 disabled:opacity-50"
-              >
-                {deleteBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>删除</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        open={deleteConfirmOpen && Boolean(detail)}
+        onClose={() => setDeleteConfirmOpen(false)}
+        onConfirm={() => void handleConfirmDelete()}
+        title="删除歌单"
+        description={
+          detail
+            ? `确定要永久删除歌单「${detail.name}」吗？此操作无法撤销，曲库中的原歌曲不会被删除。`
+            : ''
+        }
+        confirmLabel="删除"
+        danger
+        busy={deleteBusy}
+      />
     </div>
   );
 };

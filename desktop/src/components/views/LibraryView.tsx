@@ -6,13 +6,11 @@ import {
   MoreVertical,
   Plus,
   RefreshCw,
-  Star,
   Trash2,
   User,
   Users,
-  X,
 } from 'lucide-react';
-import { usePresence, useRetainedValue } from '../../hooks/usePresence';
+import { useRetainedValue } from '../../hooks/usePresence';
 import { resolveMediaUrl } from '../../lib/media';
 import {
   buildAlbumMenuItems,
@@ -22,6 +20,8 @@ import {
 import { useNavStore } from '../../stores/navStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import type { LibraryPinItem, PlaylistSummary } from '../../types/ipc';
+import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
+import { ConfirmDialog, Modal } from '../common/Modal';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
 import { SlidingTabs } from '../common/SlidingTabs';
@@ -55,11 +55,9 @@ export function LibraryView() {
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [creating, setCreating] = useState(false);
-  const createPresence = usePresence(createOpen, 145);
 
   const [pendingDeletePlaylist, setPendingDeletePlaylist] = useState<PlaylistSummary | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
-  const deletePresence = usePresence(pendingDeletePlaylist !== null, 145);
   const displayDeletePlaylist = useRetainedValue(pendingDeletePlaylist);
 
   const playlists = usePlaylistStore((s) => s.playlists);
@@ -295,9 +293,7 @@ export function LibraryView() {
                   >
                     <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-ft-border bg-ft-elevated">
                       {isFav ? (
-                        <div className="flex h-full w-full items-center justify-center bg-zinc-50">
-                          <Star className="h-14 w-14 fill-[#F43F5E] text-[#F43F5E]" />
-                        </div>
+                        <FavoriteCoverArt iconClassName="h-14 w-14" />
                       ) : cover ? (
                         <img
                           src={cover}
@@ -474,123 +470,75 @@ export function LibraryView() {
       </div>
 
       {/* Create Playlist Modal */}
-      {createPresence.mounted && (
-        <div
-          className={`fixed inset-0 z-[100] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm ${
-            createPresence.exiting ? 'ft-backdrop-exit pointer-events-none' : 'ft-backdrop-enter'
-          }`}
-          onClick={() => !creating && setCreateOpen(false)}
-        >
-          <form
-            onSubmit={handleCreateSubmit}
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-md space-y-4 rounded-2xl border border-ft-border-strong bg-ft-popover p-5 shadow-ft-popover ${
-              createPresence.exiting ? 'ft-dialog-exit' : 'ft-dialog-enter'
-            }`}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-ft-section font-semibold text-ft-primary">新建歌单</h3>
-              <button
-                type="button"
-                disabled={creating}
-                onClick={() => setCreateOpen(false)}
-                aria-label="关闭"
-                className="flex h-8 w-8 items-center justify-center rounded-full text-ft-secondary hover:bg-ft-hover hover:text-ft-primary"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <label className="mb-1.5 block text-ft-meta text-ft-secondary">歌单名称</label>
-                <input
-                  type="text"
-                  value={newName}
-                  onChange={(e) => setNewName(e.target.value)}
-                  placeholder="输入歌单名称"
-                  maxLength={80}
-                  autoFocus
-                  className="h-10 w-full rounded-xl border border-ft-border-strong bg-ft-input px-3 text-ft-body text-ft-primary placeholder-ft-muted focus:border-ft-primary/40 focus:outline-none"
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block text-ft-meta text-ft-secondary">简介（可选）</label>
-                <textarea
-                  value={newDesc}
-                  onChange={(e) => setNewDesc(e.target.value)}
-                  rows={3}
-                  maxLength={300}
-                  className="w-full resize-none rounded-xl border border-ft-border-strong bg-ft-input p-3 text-ft-body text-ft-primary focus:border-ft-primary/40 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={creating}
-                onClick={() => setCreateOpen(false)}
-                className="h-9 rounded-full bg-ft-elevated px-4 text-ft-body text-ft-primary transition-colors hover:bg-ft-active"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                disabled={creating || !newName.trim()}
-                className="flex h-9 items-center gap-2 rounded-full bg-ft-accent px-5 text-ft-body font-medium text-ft-accent-fg transition-colors hover:bg-ft-accent-hover disabled:opacity-45"
-              >
-                {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>创建</span>
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="新建歌单"
+        maxWidthClassName="max-w-md"
+        busy={creating}
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={creating}
+              onClick={() => setCreateOpen(false)}
+              className="rounded-xl bg-ft-elevated px-4 py-2 text-ft-nav font-medium text-ft-primary transition-colors hover:bg-ft-active disabled:opacity-50"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              form="ft-create-playlist-form"
+              disabled={creating || !newName.trim()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-ft-accent px-4 py-2 text-ft-nav font-medium text-ft-accent-fg transition-colors hover:bg-ft-accent-hover disabled:opacity-45"
+            >
+              {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>创建</span>
+            </button>
+          </>
+        }
+      >
+        <form id="ft-create-playlist-form" onSubmit={handleCreateSubmit} className="space-y-3">
+          <div>
+            <label className="mb-1.5 block text-ft-meta text-ft-secondary">歌单名称</label>
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="输入歌单名称"
+              maxLength={80}
+              autoFocus
+              className="h-10 w-full rounded-xl border border-ft-border-strong bg-ft-input px-3 text-ft-body text-ft-primary placeholder-ft-muted focus:border-ft-primary/40 focus:outline-none"
+            />
+          </div>
+          <div>
+            <label className="mb-1.5 block text-ft-meta text-ft-secondary">简介（可选）</label>
+            <textarea
+              value={newDesc}
+              onChange={(e) => setNewDesc(e.target.value)}
+              rows={3}
+              maxLength={300}
+              className="w-full resize-none rounded-xl border border-ft-border-strong bg-ft-input p-3 text-ft-body text-ft-primary focus:border-ft-primary/40 focus:outline-none"
+            />
+          </div>
+        </form>
+      </Modal>
 
       {/* Delete Playlist Confirmation Modal (Cancel left, Danger Confirm right) */}
-      {deletePresence.mounted && displayDeletePlaylist && (
-        <div
-          className={`fixed inset-0 z-[100] flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm ${
-            deletePresence.exiting ? 'ft-backdrop-exit pointer-events-none' : 'ft-backdrop-enter'
-          }`}
-          onClick={() => !deleteBusy && setPendingDeletePlaylist(null)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="删除歌单"
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-sm space-y-4 rounded-2xl border border-ft-border-strong bg-ft-popover p-5 shadow-ft-popover ${
-              deletePresence.exiting ? 'ft-dialog-exit' : 'ft-dialog-enter'
-            }`}
-          >
-            <h3 className="text-ft-section font-semibold text-ft-primary">删除歌单</h3>
-            <p className="text-ft-nav leading-relaxed text-ft-secondary">
-              确定要永久删除歌单「{displayDeletePlaylist.name}」吗？此操作无法撤销，曲库中的原歌曲不会被删除。
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={deleteBusy}
-                onClick={() => setPendingDeletePlaylist(null)}
-                className="h-9 rounded-full bg-ft-elevated px-4 text-ft-body text-ft-primary transition-colors hover:bg-ft-active disabled:opacity-50"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={deleteBusy}
-                onClick={() => void handleConfirmDelete()}
-                className="flex h-9 items-center gap-2 rounded-full bg-rose-500 px-5 text-ft-body font-medium text-white transition-colors hover:bg-rose-400 disabled:opacity-50"
-              >
-                {deleteBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>删除</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        open={Boolean(pendingDeletePlaylist)}
+        onClose={() => setPendingDeletePlaylist(null)}
+        onConfirm={() => void handleConfirmDelete()}
+        title="删除歌单"
+        description={
+          displayDeletePlaylist
+            ? `确定要永久删除歌单「${displayDeletePlaylist.name}」吗？此操作无法撤销，曲库中的原歌曲不会被删除。`
+            : ''
+        }
+        confirmLabel="删除"
+        danger
+        busy={deleteBusy}
+      />
     </div>
   );
 }

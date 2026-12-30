@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Loader2 } from 'lucide-react';
+import { AlertCircle, Loader2, X } from 'lucide-react';
 import { ContextMenuHost } from './components/common/ContextMenuHost';
 import { DesktopLyricsView } from './components/lyrics/DesktopLyricsView';
 import { MiniPlayerView } from './components/mini/MiniPlayerView';
@@ -31,6 +31,49 @@ import { usePlaylistStore } from './stores/playlistStore';
 import { useThemeStore } from './stores/themeStore';
 
 type WindowKind = 'main' | 'lyrics' | 'mini';
+
+function LyricsSyncBridge() {
+  useLyricsSyncBroadcaster();
+  return null;
+}
+
+function PlaybackErrorToast() {
+  const status = usePlayerStore((s) => s.status);
+  const error = usePlayerStore((s) => s.error);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+
+  const errorKey =
+    status === 'error' && error ? `${error.code}:${error.message}` : null;
+
+  useEffect(() => {
+    if (!errorKey) {
+      setDismissedKey(null);
+    }
+  }, [errorKey]);
+
+  if (!errorKey || errorKey === dismissedKey || !error) return null;
+
+  return (
+    <div
+      role="alert"
+      className="ft-popover-enter fixed bottom-[90px] left-1/2 z-[60] flex max-w-[min(560px,92vw)] -translate-x-1/2 items-center gap-2.5 rounded-full border border-rose-500/35 bg-ft-popover px-4 py-2 text-ft-nav text-ft-primary shadow-ft-popover backdrop-blur-xl"
+    >
+      <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+      <span className="truncate">
+        {error.message || '播放失败'}
+        {error.code ? <span className="ml-1.5 text-ft-meta text-ft-muted">({error.code})</span> : null}
+      </span>
+      <button
+        type="button"
+        aria-label="关闭错误提示"
+        onClick={() => setDismissedKey(errorKey)}
+        className="ml-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
+}
 
 function getWindowKind(): WindowKind {
   if (typeof window !== 'undefined') {
@@ -108,11 +151,8 @@ function MainWindowApp() {
     }
   }, [stageVisible]);
 
-  // Strict GPU/CPU power-saving hook (stops FFT + rAF when hidden/minimized/unfocused/stage closed)
+  // GPU/CPU power-saving hook (stops FFT + rAF when hidden/minimized/stage closed)
   const isStageActive = useGpuPowerSave();
-
-  // Synchronize lyrics to independent desktop lyrics window when visible
-  useLyricsSyncBroadcaster();
 
   // Initialize tri-state theme (system/light/dark) + Windows 11 Mica sync
   useEffect(() => {
@@ -288,6 +328,10 @@ function MainWindowApp() {
       {authenticated && stageMounted && (
         <ImmersiveStage isActive={isStageActive} visible={stageVisible} />
       )}
+
+      {authenticated && <LyricsSyncBridge />}
+
+      {authenticated && <PlaybackErrorToast />}
 
       {authenticated && <QueueDrawer />}
 

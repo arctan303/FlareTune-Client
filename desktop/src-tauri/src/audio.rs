@@ -24,7 +24,6 @@ use symphonia::core::probe::Hint;
 use symphonia::core::units::Time;
 use tauri::{AppHandle, Emitter, State};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::mpsc;
 
 use crate::api::ApiState;
 use crate::audio_cache::{
@@ -92,6 +91,8 @@ pub struct FftAnalyzer {
     window: Vec<f32>,
     sample_rate: f32,
     ring_window: Vec<f32>,
+    fft_buf: Vec<Complex<f32>>,
+    magnitudes: Vec<f32>,
     write_pos: usize,
     smoothed_bins: [f32; FFT_BINS],
     avg_energy: f32,
@@ -115,6 +116,8 @@ impl FftAnalyzer {
             window,
             sample_rate: (sample_rate.max(8000)) as f32,
             ring_window: vec![0.0; FFT_SIZE],
+            fft_buf: vec![Complex::new(0.0_f32, 0.0_f32); FFT_SIZE],
+            magnitudes: vec![0.0_f32; FFT_SIZE / 2],
             write_pos: 0,
             smoothed_bins: [0.0; FFT_BINS],
             avg_energy: 0.01,
@@ -130,28 +133,26 @@ impl FftAnalyzer {
     }
 
     pub fn compute(&mut self) -> AudioFftEvent {
-        let mut buffer = vec![Complex::new(0.0_f32, 0.0_f32); FFT_SIZE];
         let mut sum_sq = 0.0_f32;
 
         for i in 0..FFT_SIZE {
             let idx = (self.write_pos + i) % FFT_SIZE;
             let sample = self.ring_window[idx];
             sum_sq += sample * sample;
-            buffer[i] = Complex::new(sample * self.window[i], 0.0);
+            self.fft_buf[i] = Complex::new(sample * self.window[i], 0.0);
         }
 
         let rms = ((sum_sq / FFT_SIZE as f32).sqrt() * 2.2).clamp(0.0, 1.0);
 
-        self.fft.process(&mut buffer);
+        self.fft.process(&mut self.fft_buf);
 
         let half = FFT_SIZE / 2;
         let norm = (FFT_SIZE as f32) * 0.25;
-        let mut magnitudes = vec![0.0_f32; half];
         for i in 0..half {
-            magnitudes[i] = buffer[i].norm() / norm;
+            self.magnitudes[i] = self.fft_buf[i].norm() / norm;
         }
 
-        let raw_bins = compute_log_bins(&magnitudes, self.sample_rate, FFT_SIZE, FFT_BINS);
+        let raw_bins = compute_log_bins(&self.magnitudes, self.sample_rate, FFT_SIZE, FFT_BINS);
 
         // Smooth bins with fast attack, gentle decay for 60fps visuals
         let mut bins = Vec::with_capacity(FFT_BINS);
@@ -167,9 +168,9 @@ impl FftAnalyzer {
             bins.push(self.smoothed_bins[i]);
         }
 
-        let bass = band_energy(&magnitudes, self.sample_rate, FFT_SIZE, 20.0, 250.0);
-        let mid = band_energy(&magnitudes, self.sample_rate, FFT_SIZE, 250.0, 2000.0);
-        let treble = band_energy(&magnitudes, self.sample_rate, FFT_SIZE, 2000.0, 16000.0);
+        let bass = band_energy(&self.magnitudes, self.sample_rate, FFT_SIZE, 20.0, 250.0);
+        let mid = band_energy(&self.magnitudes, self.sample_rate, FFT_SIZE, 250.0, 2000.0);
+        let treble = band_energy(&self.magnitudes, self.sample_rate, FFT_SIZE, 2000.0, 16000.0);
 
         // Transient beat impulse detector (bass + low-mid punch against rolling average)
         let punch = bass * 0.75 + mid * 0.25;
@@ -692,7 +693,7 @@ struct ActivePlaybackHandle {
 }
 
 pub struct AudioState {
-    cmd_tx: mpsc::UnboundedSender<EngineCommand>,
+    cmd_tx: Mutex<std::sync::mpsc::Sender<EngineCommand>>,
     snapshot: Arc<RwLock<AudioStateEvent>>,
     fft_enabled: Arc<AtomicBool>,
     cache: Arc<AudioCacheManager>,
@@ -732,7 +733,7 @@ impl AudioState {
         let snapshot = Arc::new(RwLock::new(initial_state));
         let fft_enabled = Arc::new(AtomicBool::new(false));
         let prefs = Arc::new(RwLock::new(loaded_prefs));
-        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel::<EngineCommand>();
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel::<EngineCommand>();
 
         let snapshot_clone = Arc::clone(&snapshot);
         let fft_enabled_clone = Arc::clone(&fft_enabled);
@@ -758,13 +759,20 @@ impl AudioState {
             .expect("failed to spawn audio engine thread");
 
         Self {
-            cmd_tx,
+            cmd_tx: Mutex::new(cmd_tx),
             snapshot,
             fft_enabled,
             cache,
             prefs,
             prefs_file,
         }
+    }
+
+    fn send_cmd(&self, cmd: EngineCommand) -> Result<(), IpcError> {
+        self.cmd_tx
+            .lock()
+            .send(cmd)
+            .map_err(|_| IpcError::new("AUDIO_ENGINE_STOPPED", "Audio engine is not running"))
     }
 
     pub fn current_state(&self) -> AudioStateEvent {
@@ -900,7 +908,7 @@ fn run_audio_engine(
     app: AppHandle,
     api: ApiState,
     native: Arc<NativeState>,
-    mut cmd_rx: mpsc::UnboundedReceiver<EngineCommand>,
+    cmd_rx: std::sync::mpsc::Receiver<EngineCommand>,
     snapshot: Arc<RwLock<AudioStateEvent>>,
     fft_enabled: Arc<AtomicBool>,
     cache: Arc<AudioCacheManager>,
@@ -1003,8 +1011,24 @@ fn run_audio_engine(
     };
 
     loop {
-        // Drain all pending commands without blocking too long so we can emit 100ms progress ticks
-        while let Ok(cmd) = cmd_rx.try_recv() {
+        // Wait for a command directly on std::sync::mpsc (never blocks on Tokio runtime)
+        let is_active_playback = matches!(
+            snapshot.read().status,
+            PlaybackStatus::Playing | PlaybackStatus::Loading
+        );
+        let wait_dur = if is_active_playback {
+            Duration::from_millis(50)
+        } else {
+            Duration::from_millis(500)
+        };
+        let first_cmd = match cmd_rx.recv_timeout(wait_dur) {
+            Ok(cmd) => Some(cmd),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+
+        let mut pending_cmd = first_cmd;
+        while let Some(cmd) = pending_cmd.take().or_else(|| cmd_rx.try_recv().ok()) {
             match cmd {
                 EngineCommand::Play {
                     track,
@@ -1629,6 +1653,7 @@ fn run_audio_engine(
             }
         };
         if let Some(err) = maybe_err {
+            eprintln!("[flaretune-audio] playback error ({}): {}", err.code, err.message);
             fft_playing_flag.store(false, Ordering::Release);
             {
                 let mut s = snapshot.write();
@@ -1663,8 +1688,8 @@ fn run_audio_engine(
             }
         }
 
-        // Periodic ~100ms progress update while playing or loading
-        if last_state_emit.elapsed() >= Duration::from_millis(100) {
+        // Periodic ~500ms progress update while playing or loading (frontends interpolate at 60fps locally)
+        if last_state_emit.elapsed() >= Duration::from_millis(500) {
             let status = snapshot.read().status;
             if matches!(status, PlaybackStatus::Playing | PlaybackStatus::Loading) {
                 if let Some(ref handle) = current_handle {
@@ -1699,8 +1724,6 @@ fn run_audio_engine(
                 last_state_emit = Instant::now();
             }
         }
-
-        std::thread::sleep(Duration::from_millis(15));
     }
 }
 
@@ -2220,30 +2243,21 @@ pub fn audio_play(
     start_position_sec: Option<f64>,
 ) -> Result<(), IpcError> {
     let resolved_quality = quality.unwrap_or_else(|| state.snapshot.read().quality);
-    state
-        .cmd_tx
-        .send(EngineCommand::Play {
-            track,
-            quality: resolved_quality,
-            start_position_sec: start_position_sec.unwrap_or(0.0).max(0.0),
-        })
-        .map_err(|_| IpcError::new("AUDIO_ENGINE_STOPPED", "Audio engine is not running"))
+    state.send_cmd(EngineCommand::Play {
+        track,
+        quality: resolved_quality,
+        start_position_sec: start_position_sec.unwrap_or(0.0).max(0.0),
+    })
 }
 
 #[tauri::command]
 pub fn audio_pause(state: State<'_, AudioState>) -> Result<(), IpcError> {
-    state
-        .cmd_tx
-        .send(EngineCommand::Pause)
-        .map_err(|_| IpcError::new("AUDIO_ENGINE_STOPPED", "Audio engine is not running"))
+    state.send_cmd(EngineCommand::Pause)
 }
 
 #[tauri::command]
 pub fn audio_resume(state: State<'_, AudioState>) -> Result<(), IpcError> {
-    state
-        .cmd_tx
-        .send(EngineCommand::Resume)
-        .map_err(|_| IpcError::new("AUDIO_ENGINE_STOPPED", "Audio engine is not running"))
+    state.send_cmd(EngineCommand::Resume)
 }
 
 #[tauri::command]
@@ -2254,10 +2268,7 @@ pub fn audio_seek(state: State<'_, AudioState>, position_sec: f64) -> Result<(),
             "positionSec must be a non-negative finite number",
         ));
     }
-    state
-        .cmd_tx
-        .send(EngineCommand::Seek(position_sec))
-        .map_err(|_| IpcError::new("AUDIO_ENGINE_STOPPED", "Audio engine is not running"))
+    state.send_cmd(EngineCommand::Seek(position_sec))
 }
 
 #[tauri::command]
@@ -2265,18 +2276,12 @@ pub fn audio_set_volume(state: State<'_, AudioState>, volume: f32) -> Result<(),
     if !volume.is_finite() {
         return Err(IpcError::new("INVALID_REQUEST", "volume must be finite"));
     }
-    state
-        .cmd_tx
-        .send(EngineCommand::SetVolume(volume.clamp(0.0, 1.0)))
-        .map_err(|_| IpcError::new("AUDIO_ENGINE_STOPPED", "Audio engine is not running"))
+    state.send_cmd(EngineCommand::SetVolume(volume.clamp(0.0, 1.0)))
 }
 
 #[tauri::command]
 pub fn audio_set_crossfade(state: State<'_, AudioState>, duration_ms: u32) -> Result<(), IpcError> {
-    state
-        .cmd_tx
-        .send(EngineCommand::SetCrossfade(duration_ms.min(MAX_CROSSFADE_MS)))
-        .map_err(|_| IpcError::new("AUDIO_ENGINE_STOPPED", "Audio engine is not running"))
+    state.send_cmd(EngineCommand::SetCrossfade(duration_ms.min(MAX_CROSSFADE_MS)))
 }
 
 #[tauri::command]
@@ -2285,13 +2290,10 @@ pub fn audio_set_replay_gain(
     enabled: bool,
     preamp_db: Option<f32>,
 ) -> Result<(), IpcError> {
-    state
-        .cmd_tx
-        .send(EngineCommand::SetReplayGain {
-            enabled,
-            preamp_db: preamp_db.unwrap_or(0.0),
-        })
-        .map_err(|_| IpcError::new("AUDIO_ENGINE_STOPPED", "Audio engine is not running"))
+    state.send_cmd(EngineCommand::SetReplayGain {
+        enabled,
+        preamp_db: preamp_db.unwrap_or(0.0),
+    })
 }
 
 #[tauri::command]
@@ -2299,19 +2301,13 @@ pub fn audio_set_quality(
     state: State<'_, AudioState>,
     quality: AudioQuality,
 ) -> Result<(), IpcError> {
-    state
-        .cmd_tx
-        .send(EngineCommand::SetQuality(quality))
-        .map_err(|_| IpcError::new("AUDIO_ENGINE_STOPPED", "Audio engine is not running"))
+    state.send_cmd(EngineCommand::SetQuality(quality))
 }
 
 #[tauri::command]
 pub fn audio_set_fft_enabled(state: State<'_, AudioState>, enabled: bool) -> Result<(), IpcError> {
     state.fft_enabled.store(enabled, Ordering::Release);
-    state
-        .cmd_tx
-        .send(EngineCommand::SetFftEnabled(enabled))
-        .map_err(|_| IpcError::new("AUDIO_ENGINE_STOPPED", "Audio engine is not running"))
+    state.send_cmd(EngineCommand::SetFftEnabled(enabled))
 }
 
 #[tauri::command]

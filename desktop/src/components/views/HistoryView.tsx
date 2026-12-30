@@ -11,7 +11,6 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { usePresence } from '../../hooks/usePresence';
 import { isTrackPlayable, resolveMediaUrl } from '../../lib/media';
 import { buildAlbumMenuItems, buildArtistMenuItems } from '../../lib/menuBuilders';
 import { useAuthStore } from '../../stores/authStore';
@@ -22,6 +21,7 @@ import { usePlaylistStore } from '../../stores/playlistStore';
 import type { UnifiedTrack } from '../../types/ipc';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { ConfirmDialog } from '../common/Modal';
 import { SlidingTabs } from '../common/SlidingTabs';
 import { SplitCollectionLayout } from '../common/SplitCollectionLayout';
 import { TrackListRow } from './TrackListRow';
@@ -68,7 +68,6 @@ export function HistoryView() {
   const [activeTab, setActiveTab] = useState<HistoryTab>('songs');
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
-  const clearModalPresence = usePresence(confirmClearOpen, 145);
 
   const accountId = useAuthStore((s) => s.user?.accountId ?? s.user?.username ?? null);
   const [pastQueues, setPastQueues] = useState<LocalQueueSnapshot[]>(() =>
@@ -534,49 +533,20 @@ export function HistoryView() {
       </SplitCollectionLayout>
 
       {/* Clear History Confirmation Modal (Cancel left, Danger Confirm right) */}
-      {clearModalPresence.mounted && (
-        <div
-          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm ${
-            clearModalPresence.exiting
-              ? 'ft-backdrop-exit pointer-events-none'
-              : 'ft-backdrop-enter'
-          }`}
-          onClick={() => !clearing && setConfirmClearOpen(false)}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-sm rounded-2xl border border-ft-border-strong bg-ft-popover p-5 shadow-ft-popover backdrop-blur-xl ${
-              clearModalPresence.exiting ? 'ft-dialog-exit' : 'ft-dialog-enter'
-            }`}
-          >
-            <h3 className="text-ft-body font-semibold text-ft-primary">确认清空历史记录？</h3>
-            <p className="mt-2 text-ft-nav leading-relaxed text-ft-secondary">
-              {activeTab === 'queues'
-                ? '这将清空本机保存的所有历史队列快照，且无法恢复。'
-                : '这将清空当前分类下同账号云端保存的历史记录，且无法恢复。'}
-            </p>
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={clearing}
-                onClick={() => setConfirmClearOpen(false)}
-                className="rounded-full border border-ft-border-strong px-4 py-1.5 text-ft-nav text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary disabled:opacity-50"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={clearing}
-                onClick={() => void handleConfirmClear()}
-                className="flex items-center gap-1.5 rounded-full bg-rose-600 px-4 py-1.5 text-ft-nav font-medium text-white transition-colors hover:bg-rose-500 disabled:opacity-50"
-              >
-                {clearing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>确认清空</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        open={confirmClearOpen}
+        onClose={() => setConfirmClearOpen(false)}
+        onConfirm={() => void handleConfirmClear()}
+        title="确认清空历史记录？"
+        description={
+          activeTab === 'queues'
+            ? '这将清空本机保存的所有历史队列快照，且无法恢复。'
+            : '这将清空当前分类下同账号云端保存的历史记录，且无法恢复。'
+        }
+        confirmLabel="确认清空"
+        danger
+        busy={clearing}
+      />
     </div>
   );
 }

@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { fftBuffer } from '../../lib/fftBuffer';
-import { computeLyricsFrame, type LyricsFrame } from '../../lib/lyricsEngine';
+import { buildWordSweepGradient, computeLyricsFrame, type LyricsFrame } from '../../lib/lyricsEngine';
 import { resolveMediaUrl, type CoverPalette } from '../../lib/media';
 import { usePlayerStore } from '../../stores/playerStore';
 import { InterludeDots } from './InterludeDots';
@@ -10,14 +10,20 @@ interface Vinyl3DStageProps {
   isActive: boolean;
 }
 
+let cachedVinylTextures: {
+  bumpMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+} | null = null;
+
 /**
- * Generates procedural concentric micro-grooves bump & roughness textures for the 3D vinyl record.
+ * Generates (and caches at module scope) procedural concentric micro-grooves bump & roughness textures.
  */
-function createVinylGrooveTextures(): {
+function getOrCreateVinylGrooveTextures(): {
   bumpMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
 } {
-  const size = 1024;
+  if (cachedVinylTextures) return cachedVinylTextures;
+  const size = 512;
   const center = size / 2;
 
   const bumpCanvas = document.createElement('canvas');
@@ -35,12 +41,12 @@ function createVinylGrooveTextures(): {
   rCtx.fillRect(0, 0, size, size);
 
   // Subtle radial anisotropic reflection bands
-  for (let a = 0; a < 360; a += 2) {
+  for (let a = 0; a < 360; a += 3) {
     const rad = (a * Math.PI) / 180;
     const wave = 0.5 + 0.5 * Math.cos(rad * 2 - 0.6);
     const val = Math.round(42 + wave * 34);
     rCtx.strokeStyle = `rgba(${val},${val},${val},0.16)`;
-    rCtx.lineWidth = 10;
+    rCtx.lineWidth = 6;
     rCtx.beginPath();
     rCtx.moveTo(center, center);
     rCtx.lineTo(center + Math.cos(rad) * center, center + Math.sin(rad) * center);
@@ -50,14 +56,14 @@ function createVinylGrooveTextures(): {
   // Concentric micro-grooves between inner label radius and outer rim
   const innerR = size * 0.185;
   const outerR = size * 0.488;
-  for (let r = innerR; r < outerR; r += 2.2) {
+  for (let r = innerR; r < outerR; r += 1.8) {
     const isBandGap =
-      Math.abs(r - size * 0.28) < 2.2 ||
-      Math.abs(r - size * 0.37) < 2.2 ||
-      Math.abs(r - size * 0.44) < 1.8;
-    const shade = isBandGap ? 210 : 108 + Math.round(Math.sin(r * 1.9) * 32);
+      Math.abs(r - size * 0.28) < 1.6 ||
+      Math.abs(r - size * 0.37) < 1.6 ||
+      Math.abs(r - size * 0.44) < 1.2;
+    const shade = isBandGap ? 210 : 108 + Math.round(Math.sin(r * 2.3) * 32);
     bCtx.strokeStyle = `rgb(${shade},${shade},${shade})`;
-    bCtx.lineWidth = isBandGap ? 2.2 : 1.05;
+    bCtx.lineWidth = isBandGap ? 1.5 : 0.85;
     bCtx.beginPath();
     bCtx.arc(center, center, r, 0, Math.PI * 2);
     bCtx.stroke();
@@ -67,7 +73,8 @@ function createVinylGrooveTextures(): {
   bumpMap.anisotropy = 4;
   const roughnessMap = new THREE.CanvasTexture(roughCanvas);
   roughnessMap.anisotropy = 4;
-  return { bumpMap, roughnessMap };
+  cachedVinylTextures = { bumpMap, roughnessMap };
+  return cachedVinylTextures;
 }
 
 function createFallbackLabelTexture(title: string, artist: string, palette: CoverPalette): THREE.CanvasTexture {
@@ -104,11 +111,12 @@ function createFallbackLabelTexture(title: string, artist: string, palette: Cove
   return tex;
 }
 
-export function Vinyl3DStage({ isActive }: Vinyl3DStageProps) {
+export const Vinyl3DStage = React.memo(function Vinyl3DStage({ isActive }: Vinyl3DStageProps) {
   const track = usePlayerStore((s) => s.track);
   const status = usePlayerStore((s) => s.status);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const showTranslation = usePlayerStore((s) => s.showTranslation);
+  const showLyricInterludes = usePlayerStore((s) => s.preferences.showLyricInterludes !== false);
   const palette = usePlayerStore((s) => s.palette);
   const getInterpolatedPositionSec = usePlayerStore((s) => s.getInterpolatedPositionSec);
 
@@ -289,7 +297,7 @@ export function Vinyl3DStage({ isActive }: Vinyl3DStageProps) {
     const vinylGroup = new THREE.Group();
     turntableGroup.add(vinylGroup);
 
-    const { bumpMap, roughnessMap } = createVinylGrooveTextures();
+    const { bumpMap, roughnessMap } = getOrCreateVinylGrooveTextures();
 
     const vinylGeo = new THREE.CylinderGeometry(2.02, 2.02, 0.036, 96);
     const vinylMat = new THREE.MeshPhysicalMaterial({
@@ -589,8 +597,13 @@ export function Vinyl3DStage({ isActive }: Vinyl3DStageProps) {
             if (!m) continue;
             const std = m as THREE.MeshStandardMaterial;
             std.map?.dispose();
-            std.bumpMap?.dispose();
-            std.roughnessMap?.dispose();
+            // Do NOT dispose shared module-cached vinyl groove textures
+            if (std.bumpMap && std.bumpMap !== cachedVinylTextures?.bumpMap) {
+              std.bumpMap.dispose();
+            }
+            if (std.roughnessMap && std.roughnessMap !== cachedVinylTextures?.roughnessMap) {
+              std.roughnessMap.dispose();
+            }
             m.dispose();
           }
         }
@@ -657,7 +670,13 @@ export function Vinyl3DStage({ isActive }: Vinyl3DStageProps) {
       {/* Clean Floating Current Lyric Line above controls */}
       <div className="pointer-events-none absolute bottom-24 left-0 right-0 z-10 flex flex-col items-center px-8 text-center">
         {lyricFrame.isInterlude ? (
-          <InterludeDots progress={lyricFrame.interludeProgress} size="md" />
+          showLyricInterludes ? (
+            <InterludeDots
+              progress={lyricFrame.interludeProgress}
+              size="md"
+              playing={status === 'playing'}
+            />
+          ) : null
         ) : lyricFrame.activeLine ? (
           <div
             key={`${track?.id ?? 'none'}:${lyricFrame.lineIndex}`}
@@ -677,10 +696,7 @@ export function Vinyl3DStage({ isActive }: Vinyl3DStageProps) {
                         key={wIdx}
                         className="lyric-word-fill inline-block whitespace-pre"
                         style={{
-                          backgroundImage: `linear-gradient(90deg, rgba(255,255,255,0.98) ${pct}%, rgba(255,255,255,0.38) ${Math.min(
-                            100,
-                            pct + 8
-                          )}%)`,
+                          backgroundImage: buildWordSweepGradient(pct, 0.38, 8),
                         }}
                       >
                         {word.text}
@@ -699,4 +715,4 @@ export function Vinyl3DStage({ isActive }: Vinyl3DStageProps) {
       </div>
     </div>
   );
-}
+});

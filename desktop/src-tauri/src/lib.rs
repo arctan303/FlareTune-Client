@@ -115,13 +115,14 @@ pub fn run() {
 
                 let app_handle = app.handle().clone();
                 let native_for_close = Arc::clone(&native_state);
-                let lyrics_win_clone = lyrics_window.clone();
                 lyrics_window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        let _ = lyrics_win_clone.hide();
-                        let next_state = native_for_close.set_lyrics_visible(false);
-                        let _ = app_handle.emit("lyrics://window-state", next_state);
+                        let _ = native::toggle_lyrics_window_internal(
+                            &app_handle,
+                            &native_for_close,
+                            Some(false),
+                        );
                     }
                 });
             }

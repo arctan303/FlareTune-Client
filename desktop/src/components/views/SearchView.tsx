@@ -4,24 +4,31 @@ import {
   ChevronLeft,
   Clock,
   Disc,
+  ListEnd,
   ListMusic,
   MoreVertical,
   Play,
   Search,
-  Star,
+  Shuffle,
   Trash2,
   User,
   X,
 } from 'lucide-react';
 import { isTrackPlayable, resolveMediaUrl } from '../../lib/media';
-import { buildAlbumMenuItems, buildArtistMenuItems } from '../../lib/menuBuilders';
+import {
+  buildAlbumMenuItems,
+  buildArtistMenuItems,
+  buildPlaylistCardMenuItems,
+  buildSourceFilterSubmenu,
+} from '../../lib/menuBuilders';
 import { useAuthStore } from '../../stores/authStore';
 import { useLibraryStore, type SourceFilter } from '../../stores/libraryStore';
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
-import { CascadeMenu } from '../common/CascadeMenu';
+import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
 import { SectionHeading } from '../common/SectionHeading';
 import { SongColumnShelf } from '../common/SongColumnShelf';
@@ -163,6 +170,65 @@ export function SearchView() {
     setSearchSource((next ?? 'all') as SourceFilter);
   };
 
+  const songsMoreMenuItems = useMemo<CascadeMenuItem[]>(() => {
+    const player = usePlayerStore.getState();
+    const list: CascadeMenuItem[] = [
+      {
+        id: 'play-all',
+        label: '播放全部',
+        icon: <Play className="h-4 w-4" />,
+        disabled: playableSearchTracks.length === 0,
+        onSelect: () => {
+          if (playableSearchTracks.length > 0) {
+            void playTrack(playableSearchTracks[0], playableSearchTracks);
+          }
+        },
+      },
+      {
+        id: 'shuffle-all',
+        label: '随机播放',
+        icon: <Shuffle className="h-4 w-4" />,
+        disabled: playableSearchTracks.length === 0,
+        onSelect: () => {
+          if (playableSearchTracks.length === 0) return;
+          const idx = Math.floor(Math.random() * playableSearchTracks.length);
+          usePlayerStore.setState({ playMode: 'shuffle' });
+          void playTrack(playableSearchTracks[idx], playableSearchTracks);
+        },
+      },
+      {
+        id: 'add-queue',
+        label: '加入播放队列',
+        icon: <ListEnd className="h-4 w-4" />,
+        disabled: playableSearchTracks.length === 0,
+        onSelect: () => player.addToQueue(playableSearchTracks),
+      },
+      {
+        id: 'multi-select',
+        label: multiSelectActive ? '退出多选' : '多选',
+        icon: <CheckSquare className="h-4 w-4" />,
+        dividerBefore: true,
+        onSelect: () =>
+          multiSelectActive ? exitMultiSelect() : enterMultiSelect({ source: 'search' }),
+      },
+    ];
+    if (sourceIds.length >= 2) {
+      list.push({
+        ...buildSourceFilterSubmenu(sourceIds, activeSource, handleSourceChange),
+        dividerBefore: true,
+      });
+    }
+    return list;
+  }, [
+    playableSearchTracks,
+    multiSelectActive,
+    sourceIds,
+    activeSource,
+    playTrack,
+    enterMultiSelect,
+    exitMultiSelect,
+  ]);
+
   const hasAnyResults =
     searchTracks.length > 0 ||
     searchArtists.length > 0 ||
@@ -254,21 +320,6 @@ export function SearchView() {
             </div>
 
             <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  multiSelectActive ? exitMultiSelect() : enterMultiSelect({ source: 'search' })
-                }
-                title={multiSelectActive ? '退出多选' : '多选'}
-                aria-label={multiSelectActive ? '退出多选' : '多选'}
-                className={`flex h-[34px] w-[34px] items-center justify-center rounded-full border transition-colors ${
-                  multiSelectActive
-                    ? 'border-ft-accent bg-ft-accent text-ft-accent-fg'
-                    : 'border-ft-border bg-ft-surface text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
-                }`}
-              >
-                <CheckSquare className="h-4 w-4" />
-              </button>
               <SourceFilterButton
                 sources={sourceIds}
                 value={activeSource}
@@ -276,6 +327,12 @@ export function SearchView() {
                 warnings={sourceWarnings}
                 onRetrySource={(src) => void retrySearchSource(src)}
                 ariaLabel="按音源筛选"
+              />
+              <CascadeMenu
+                items={songsMoreMenuItems}
+                ariaLabel="搜索单曲更多操作"
+                align="right"
+                triggerClassName="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
               />
             </div>
           </div>
@@ -641,18 +698,31 @@ export function SearchView() {
                     const isFav = pl.kind === 'favorite';
                     const name = isFav ? '我的收藏' : pl.name;
                     const cover = !isFav ? resolveMediaUrl(pl.coverUrl) : null;
+                    const menu = buildPlaylistCardMenuItems(pl);
                     return (
-                      <button
+                      <div
                         key={pl.id}
-                        type="button"
+                        role="button"
+                        tabIndex={0}
                         onClick={() => openPlaylist(pl.id)}
-                        className="group flex flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openPlaylist(pl.id);
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          openContextMenu(e.clientX, e.clientY, menu, {
+                            ariaLabel: `${name} 歌单选项`,
+                          });
+                        }}
+                        className="group relative flex cursor-pointer flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
                       >
-                        <div className="aspect-square w-full overflow-hidden rounded-lg border border-ft-border bg-ft-elevated">
+                        <div className="relative aspect-square w-full overflow-hidden rounded-lg border border-ft-border bg-ft-elevated">
                           {isFav ? (
-                            <div className="flex h-full w-full items-center justify-center bg-zinc-50">
-                              <Star className="h-12 w-12 fill-[#F43F5E] text-[#F43F5E]" />
-                            </div>
+                            <FavoriteCoverArt iconClassName="h-12 w-12" />
                           ) : cover ? (
                             <img
                               src={cover}
@@ -664,6 +734,17 @@ export function SearchView() {
                               <ListMusic className="h-8 w-8" />
                             </div>
                           )}
+                          <div
+                            className="absolute right-2 top-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <CascadeMenu
+                              items={menu}
+                              ariaLabel={`${name} 更多操作`}
+                              trigger={<MoreVertical className="h-4 w-4" />}
+                              triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 backdrop-blur hover:bg-black/85 hover:text-white"
+                            />
+                          </div>
                         </div>
                         <div className="min-w-0">
                           <div className="truncate text-ft-nav font-medium text-ft-primary">
@@ -673,7 +754,7 @@ export function SearchView() {
                             {pl.songCount} 首
                           </div>
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>

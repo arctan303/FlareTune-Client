@@ -37,6 +37,24 @@ function clamp01(value: number): number {
 }
 
 /**
+ * Build a clean feathered word-by-word highlight gradient.
+ * Strictly solid-dim at pct <= 0 (no 10% left-edge white ghost stripe on unplayed words)
+ * and solid-bright at pct >= 100.
+ */
+export function buildWordSweepGradient(pct: number, dimAlpha = 0.34, feather = 10): string {
+  if (pct <= 0) {
+    return `linear-gradient(90deg, rgba(255,255,255,${dimAlpha}) 0%, rgba(255,255,255,${dimAlpha}) 100%)`;
+  }
+  if (pct >= 100) {
+    return 'linear-gradient(90deg, rgba(255,255,255,0.98) 0%, rgba(255,255,255,0.98) 100%)';
+  }
+  const half = feather * 0.5;
+  const start = Math.max(0, Math.round(pct - half));
+  const end = Math.min(100, Math.round(pct + half));
+  return `linear-gradient(90deg, rgba(255,255,255,0.98) ${start}%, rgba(255,255,255,${dimAlpha}) ${end}%)`;
+}
+
+/**
  * Compute active lyric line, syllable word progress, and interlude indicator progress
  * for a given playback time (in seconds).
  */

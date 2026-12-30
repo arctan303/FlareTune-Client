@@ -63,6 +63,43 @@ const CHECKPOINT_SYNC_DEBOUNCE_MS = 1800;
 const LOCAL_PLAYBACK_TICK_SAVE_INTERVAL_MS = 5000;
 const REMOTE_SUMMARY_POLL_MIN_INTERVAL_MS = 5000;
 
+/* --------------------------------------------------------------------------
+ * Externalized high-frequency playback clock (zero React re-renders on tick)
+ * -------------------------------------------------------------------------- */
+const playbackClock = {
+  positionSec: 0,
+  bufferedSec: 0,
+  localPerfTimestampMs: typeof performance !== 'undefined' ? performance.now() : 0,
+};
+let lastStateTimestampMs = 0;
+const seekGuard = {
+  targetSec: 0,
+  expiresAtPerfMs: 0,
+};
+const clockListeners = new Set<() => void>();
+
+export function subscribePlaybackClock(fn: () => void): () => void {
+  clockListeners.add(fn);
+  return () => {
+    clockListeners.delete(fn);
+  };
+}
+
+function notifyPlaybackClock(): void {
+  for (const fn of clockListeners) {
+    fn();
+  }
+}
+
+function writePlaybackClock(posSec: number, bufferedSec?: number): void {
+  playbackClock.positionSec = Math.max(0, posSec);
+  if (bufferedSec !== undefined) {
+    playbackClock.bufferedSec = Math.max(0, bufferedSec);
+  }
+  playbackClock.localPerfTimestampMs = performance.now();
+  notifyPlaybackClock();
+}
+
 interface LocalPlaybackSnapshot {
   version: 1;
   queue: UnifiedTrack[];
@@ -614,49 +651,91 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const prev = get();
       if (
         ev.timestampMs > 0 &&
-        prev.stateTimestampMs > 0 &&
-        ev.timestampMs < prev.stateTimestampMs &&
-        prev.stateTimestampMs - ev.timestampMs < 60000
+        lastStateTimestampMs > 0 &&
+        ev.timestampMs < lastStateTimestampMs &&
+        lastStateTimestampMs - ev.timestampMs < 60000
       ) {
         return;
       }
 
+      const nowPerf = performance.now();
+
       // Preserve locally/remotely restored paused track before first `audioPlay`
       if (ev.status === 'idle' && !ev.track && prev.needsAudioLoad && prev.track) {
-        set({
-          volume: ev.volume,
-          muted: ev.volume === 0,
-          ...(ev.volume > 0 ? { prevVolume: ev.volume } : {}),
-          crossfadeMs: ev.crossfadeMs,
-          replayGainEnabled: ev.replayGainEnabled,
-          appliedGainDb: ev.appliedGainDb,
-          quality: ev.quality,
-          stateTimestampMs: ev.timestampMs,
-        });
+        lastStateTimestampMs = ev.timestampMs;
+        const patch: Partial<PlayerStoreState> = {};
+        if (prev.volume !== ev.volume) patch.volume = ev.volume;
+        const nextMuted = ev.volume === 0;
+        if (prev.muted !== nextMuted) patch.muted = nextMuted;
+        if (ev.volume > 0 && prev.prevVolume !== ev.volume) patch.prevVolume = ev.volume;
+        if (prev.crossfadeMs !== ev.crossfadeMs) patch.crossfadeMs = ev.crossfadeMs;
+        if (prev.replayGainEnabled !== ev.replayGainEnabled) {
+          patch.replayGainEnabled = ev.replayGainEnabled;
+        }
+        if (prev.appliedGainDb !== ev.appliedGainDb) patch.appliedGainDb = ev.appliedGainDb;
+        if (prev.quality !== ev.quality) patch.quality = ev.quality;
+        if (Object.keys(patch).length > 0) {
+          set(patch);
+        }
         return;
       }
 
       const trackChanged = ev.track?.id !== prev.track?.id;
+      const statusChanged = ev.status !== prev.status;
       const endedNow = ev.status === 'ended' && prev.status !== 'ended';
+      const nextTrack = trackChanged ? ev.track : prev.track;
+      const nextDuration = ev.durationSec > 0 ? ev.durationSec : ev.track?.duration ?? 0;
+      const nextError = ev.error ?? null;
+      const nextMuted = ev.volume === 0;
 
-      set({
-        status: ev.status,
-        track: ev.track,
-        positionSec: ev.positionSec,
-        durationSec: ev.durationSec > 0 ? ev.durationSec : ev.track?.duration ?? 0,
-        bufferedSec: ev.bufferedSec,
-        volume: ev.volume,
-        muted: ev.volume === 0,
-        ...(ev.volume > 0 ? { prevVolume: ev.volume } : {}),
-        crossfadeMs: ev.crossfadeMs,
-        replayGainEnabled: ev.replayGainEnabled,
-        appliedGainDb: ev.appliedGainDb,
-        quality: ev.quality,
-        error: ev.error ?? null,
-        stateTimestampMs: ev.timestampMs,
-        localPerfTimestampMs: performance.now(),
-        ...(ev.track ? { needsAudioLoad: false } : {}),
-      });
+      // Ignore stale pre-seek audio://state positions during optimistic seek guard window
+      let nextPos = ev.positionSec;
+      if (
+        !trackChanged &&
+        !statusChanged &&
+        nowPerf < seekGuard.expiresAtPerfMs &&
+        Math.abs(ev.positionSec - seekGuard.targetSec) > 0.4
+      ) {
+        nextPos = seekGuard.targetSec;
+      } else if (nowPerf >= seekGuard.expiresAtPerfMs || trackChanged) {
+        seekGuard.expiresAtPerfMs = 0;
+      }
+
+      lastStateTimestampMs = ev.timestampMs;
+      writePlaybackClock(nextPos, ev.bufferedSec);
+
+      // Only commit discrete reactive fields to Zustand (avoid 10Hz full-app re-renders)
+      const patch: Partial<PlayerStoreState> = {};
+      if (statusChanged) patch.status = ev.status;
+      if (trackChanged) patch.track = nextTrack;
+      if (prev.durationSec !== nextDuration) patch.durationSec = nextDuration;
+      if (prev.volume !== ev.volume) patch.volume = ev.volume;
+      if (prev.muted !== nextMuted) patch.muted = nextMuted;
+      if (ev.volume > 0 && prev.prevVolume !== ev.volume) patch.prevVolume = ev.volume;
+      if (prev.crossfadeMs !== ev.crossfadeMs) patch.crossfadeMs = ev.crossfadeMs;
+      if (prev.replayGainEnabled !== ev.replayGainEnabled) {
+        patch.replayGainEnabled = ev.replayGainEnabled;
+      }
+      if (prev.appliedGainDb !== ev.appliedGainDb) patch.appliedGainDb = ev.appliedGainDb;
+      if (prev.quality !== ev.quality) patch.quality = ev.quality;
+      if (prev.error !== nextError) patch.error = nextError;
+      if (ev.track && prev.needsAudioLoad) patch.needsAudioLoad = false;
+
+      // Keep reactive positionSec accurate on discrete transitions without churning on ticks
+      if (trackChanged || (statusChanged && ev.status !== 'playing')) {
+        patch.positionSec = nextPos;
+        patch.bufferedSec = ev.bufferedSec;
+        patch.stateTimestampMs = ev.timestampMs;
+        patch.localPerfTimestampMs = nowPerf;
+      }
+
+      if (Object.keys(patch).length > 0) {
+        set(patch);
+      }
+
+      if (ev.status === 'error' && statusChanged && nextError) {
+        console.error('[FlareTune audio error]', nextError);
+      }
 
       if (trackChanged && ev.track) {
         resetListenTracker(ev.track.id, listenTracker.mode, listenTracker.origin);
@@ -678,12 +757,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     getInterpolatedPositionSec: () => {
-      const { status, positionSec, durationSec, localPerfTimestampMs } = get();
+      const { status, durationSec } = get();
       if (status !== 'playing') {
-        return Math.max(0, positionSec);
+        return Math.max(0, playbackClock.positionSec);
       }
-      const elapsedSec = Math.max(0, (performance.now() - localPerfTimestampMs) / 1000);
-      const interpolated = positionSec + elapsedSec;
+      const elapsedSec = Math.max(
+        0,
+        (performance.now() - playbackClock.localPerfTimestampMs) / 1000
+      );
+      const interpolated = playbackClock.positionSec + elapsedSec;
       return durationSec > 0 ? Math.min(durationSec, interpolated) : interpolated;
     },
 
@@ -761,13 +843,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const resolvedIdx = idx >= 0 ? idx : 0;
 
       resetListenTracker(track.id, opts?.mode ?? 'manual', opts?.origin);
+      const startPos = opts?.startPositionSec ?? 0;
+      seekGuard.expiresAtPerfMs = 0;
+      writePlaybackClock(startPos, 0);
 
       set({
         queue: resolvedQueue,
         queueIndex: resolvedIdx,
         track,
         status: 'loading',
-        positionSec: opts?.startPositionSec ?? 0,
+        positionSec: startPos,
         durationSec: track.duration ?? 0,
         bufferedSec: 0,
         error: null,
@@ -775,7 +860,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         syncedSourceLabel: null,
         checkpointHint: null,
         pendingCheckpoint: null,
-        localPerfTimestampMs: performance.now(),
+        localPerfTimestampMs: playbackClock.localPerfTimestampMs,
       });
 
       claimLocalControl();
@@ -897,10 +982,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (status === 'playing') {
         const pos = get().getInterpolatedPositionSec();
         await audioPause();
+        writePlaybackClock(pos);
         set({
           status: 'paused',
           positionSec: pos,
-          localPerfTimestampMs: performance.now(),
+          localPerfTimestampMs: playbackClock.localPerfTimestampMs,
         });
         listenTracker.lastTickMs = null;
         void get().syncFftPowerState();
@@ -914,8 +1000,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           return;
         }
         await audioResume();
-        set({ status: 'playing', localPerfTimestampMs: performance.now() });
-        listenTracker.lastTickMs = performance.now();
+        writePlaybackClock(playbackClock.positionSec);
+        set({ status: 'playing', localPerfTimestampMs: playbackClock.localPerfTimestampMs });
+        listenTracker.lastTickMs = playbackClock.localPerfTimestampMs;
         void get().syncFftPowerState();
         claimLocalControl();
       } else if (track) {
@@ -968,12 +1055,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     seek: async (positionSec) => {
       const clamped = Math.max(0, Math.min(get().durationSec || positionSec, positionSec));
+      const nowPerf = performance.now();
+      seekGuard.targetSec = clamped;
+      seekGuard.expiresAtPerfMs = nowPerf + 300;
+      writePlaybackClock(clamped);
       set({
         positionSec: clamped,
-        localPerfTimestampMs: performance.now(),
+        localPerfTimestampMs: nowPerf,
       });
       // Seeking does not add to accumulated listen time
-      listenTracker.lastTickMs = get().status === 'playing' ? performance.now() : null;
+      listenTracker.lastTickMs = get().status === 'playing' ? nowPerf : null;
       claimLocalControl();
 
       if (get().needsAudioLoad) {
@@ -1093,8 +1184,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     syncFftPowerState: async () => {
-      const { windowActive, stageOpen, status, fftEnabled } = get();
-      const shouldEnable = windowActive && stageOpen && status === 'playing';
+      const { windowActive, stageOpen, stageMode, status, fftEnabled } = get();
+      const shouldEnable =
+        windowActive && stageOpen && stageMode === 'vinyl' && status === 'playing';
       if (shouldEnable === fftEnabled) return;
       set({ fftEnabled: shouldEnable });
       if (!shouldEnable) {
@@ -1196,6 +1288,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
           if (restoredTrack) {
             applyingRemote = true;
+            writePlaybackClock(localSaved.positionSec, 0);
             set({
               queue: localSaved.queue,
               queueIndex: resolvedIdx,
@@ -1205,7 +1298,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
               playMode: localSaved.playMode,
               status: 'paused',
               needsAudioLoad: true,
-              localPerfTimestampMs: performance.now(),
+              localPerfTimestampMs: playbackClock.localPerfTimestampMs,
             });
             applyingRemote = false;
 
@@ -1318,6 +1411,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         lastSyncedFingerprint = checkpointPayloadFingerprint(restoredPayload);
 
         applyingRemote = true;
+        writePlaybackClock(nextPositionSec, 0);
         set({
           track: plan.targetTrack,
           queue: plan.playableQueue,
@@ -1332,7 +1426,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
             deviceLabel: label,
             updatedAt: checkpoint.updatedAt != null ? String(checkpoint.updatedAt) : null,
           },
-          localPerfTimestampMs: performance.now(),
+          localPerfTimestampMs: playbackClock.localPerfTimestampMs,
         });
         applyingRemote = false;
 
@@ -1448,6 +1542,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       lastRemoteSummaryCheckMs = 0;
       resetFftBuffer();
       resetListenTracker(null);
+      seekGuard.expiresAtPerfMs = 0;
+      lastStateTimestampMs = 0;
+      writePlaybackClock(0, 0);
       void audioPause().catch(() => {});
       void audioSetFftEnabled({ enabled: false }).catch(() => {});
       set({

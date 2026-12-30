@@ -70,8 +70,7 @@ export function InterludeDots({
         const eased = easeOutCubic(local);
         const borderAlpha = 0.3 + 0.66 * eased;
         const fillOpacity = 0.08 + 0.92 * eased;
-        const glowBlur = (size === 'sm' ? 6 : 12) * eased;
-        const glowAlpha = 0.32 * eased;
+        const glowOpacity = Math.min(1, eased);
 
         const dotEl = (
           <span
@@ -80,12 +79,16 @@ export function InterludeDots({
             }`}
             style={{
               border: `1.25px solid rgba(255, 255, 255, ${borderAlpha.toFixed(3)})`,
-              boxShadow:
-                glowAlpha > 0.005
-                  ? `0 0 ${glowBlur.toFixed(2)}px rgba(255, 255, 255, ${glowAlpha.toFixed(3)})`
-                  : 'none',
             }}
           >
+            {/* Static GPU-composited halo layer (opacity only, zero per-frame box-shadow repaint) */}
+            <span
+              aria-hidden="true"
+              className={`pointer-events-none absolute rounded-full bg-white/40 ${
+                size === 'sm' ? '-inset-1 blur-[4px]' : '-inset-1.5 blur-[6px]'
+              }`}
+              style={{ opacity: glowOpacity }}
+            />
             <span
               className="absolute inset-0 rounded-full bg-white"
               style={{ opacity: fillOpacity }}

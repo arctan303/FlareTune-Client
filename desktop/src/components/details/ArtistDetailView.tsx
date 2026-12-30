@@ -523,7 +523,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                         {sourceFilter && (
                           <span
                             aria-hidden="true"
-                            className="absolute -right-2.5 -top-2.5 h-1.5 w-1.5 rounded-full bg-amber-400 ring-2 ring-black/60"
+                            className="absolute -right-2.5 -top-2.5 h-1.5 w-1.5 rounded-full bg-ft-primary ring-2 ring-black/60"
                           />
                         )}
                       </span>

@@ -1,4 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
+import { usePresence } from '../../hooks/usePresence';
 
 export interface ScrubBarProps {
   value: number;
@@ -145,6 +146,13 @@ export const ScrubBar: React.FC<ScrubBarProps> = ({
   const resolvedThumb =
     thumbClassName ?? (isEdge ? 'bg-ft-accent' : 'bg-white');
 
+  const tooltipActive = Boolean(showTooltip && formatTooltip);
+  const { mounted: tooltipMounted, exiting: tooltipExiting } = usePresence(tooltipActive, 110);
+  const lastTooltipRef = useRef({ value: tooltipValue, pct: clampedTooltipPct });
+  if (tooltipActive) {
+    lastTooltipRef.current = { value: tooltipValue, pct: clampedTooltipPct };
+  }
+
   return (
     <div
       ref={railRef}
@@ -172,16 +180,18 @@ export const ScrubBar: React.FC<ScrubBarProps> = ({
       } ${disabled ? 'cursor-default opacity-45' : 'cursor-pointer'} ${className}`}
     >
       {/* Frosted glass preview tooltip */}
-      {showTooltip && formatTooltip && (
+      {tooltipMounted && formatTooltip && (
         <div
-          className={`ft-tooltip-enter pointer-events-none absolute bottom-full z-40 rounded-lg border px-2.5 py-1 text-ft-meta font-medium tabular-nums shadow-ft-popover backdrop-blur-xl whitespace-nowrap ${
+          className={`pointer-events-none absolute bottom-full z-40 rounded-lg border px-2.5 py-1 text-ft-meta font-medium tabular-nums shadow-ft-popover backdrop-blur-xl whitespace-nowrap ${
+            tooltipExiting ? 'ft-tooltip-exit' : 'ft-tooltip-enter'
+          } ${
             isEdge
               ? 'mb-1.5 border-ft-border-strong bg-ft-popover text-ft-primary'
               : 'mb-2 border-white/15 bg-zinc-900/90 text-zinc-100'
           }`}
-          style={{ left: `${clampedTooltipPct}%` }}
+          style={{ left: `${lastTooltipRef.current.pct}%` }}
         >
-          {formatTooltip(tooltipValue)}
+          {formatTooltip(lastTooltipRef.current.value)}
         </div>
       )}
 
@@ -201,8 +211,8 @@ export const ScrubBar: React.FC<ScrubBarProps> = ({
         }}
       >
         <div
-          className={`h-full ${isEdge ? 'rounded-r-full' : 'rounded-full'} ${resolvedFill}`}
-          style={{ width: `${pct}%` }}
+          className={`h-full w-full origin-left will-change-transform ${isEdge ? 'rounded-r-full' : 'rounded-full'} ${resolvedFill}`}
+          style={{ transform: `scaleX(${Math.max(0, Math.min(1, pct / 100))})` }}
         />
       </div>
 

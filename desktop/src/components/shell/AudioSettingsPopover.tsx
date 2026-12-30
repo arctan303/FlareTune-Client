@@ -4,6 +4,7 @@ import { getQualityLabel } from '../../lib/media';
 import { usePlayerStore } from '../../stores/playerStore';
 import type { AudioQuality } from '../../types/ipc';
 import { SlidingTabs } from '../common/SlidingTabs';
+import { ToggleSwitch } from '../common/ToggleSwitch';
 
 interface AudioSettingsPopoverProps {
   open: boolean;
@@ -114,24 +115,12 @@ export function AudioSettingsPopover({
             </div>
           )}
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={replayGainEnabled}
-          aria-label="ReplayGain 响度均衡"
-          onClick={() => void setReplayGain(!replayGainEnabled)}
-          className={`relative h-5 w-9 rounded-full transition-colors duration-160 ${
-            replayGainEnabled ? 'bg-ft-accent' : 'bg-ft-track'
-          }`}
-        >
-          <span
-            className={`absolute top-0.5 h-4 w-4 rounded-full transition-transform duration-160 ${
-              replayGainEnabled
-                ? 'translate-x-4 bg-ft-accent-fg'
-                : 'translate-x-0.5 bg-ft-surface'
-            }`}
-          />
-        </button>
+        <ToggleSwitch
+          checked={replayGainEnabled}
+          onChange={(next) => void setReplayGain(next)}
+          ariaLabel="ReplayGain 响度均衡"
+          size="sm"
+        />
       </div>
 
       <div className="my-3 border-t border-ft-border" />
@@ -140,24 +129,12 @@ export function AudioSettingsPopover({
       <div className="space-y-2.5">
         <div className="flex items-center justify-between">
           <span className="text-ft-nav text-ft-primary">桌面悬浮歌词</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={lyricsWindowVisible}
-            aria-label="桌面悬浮歌词"
-            onClick={() => void toggleLyricsWindow()}
-            className={`relative h-5 w-9 rounded-full transition-colors duration-160 ${
-              lyricsWindowVisible ? 'bg-ft-accent' : 'bg-ft-track'
-            }`}
-          >
-            <span
-              className={`absolute top-0.5 h-4 w-4 rounded-full transition-transform duration-160 ${
-                lyricsWindowVisible
-                  ? 'translate-x-4 bg-ft-accent-fg'
-                  : 'translate-x-0.5 bg-ft-surface'
-              }`}
-            />
-          </button>
+          <ToggleSwitch
+            checked={lyricsWindowVisible}
+            onChange={() => void toggleLyricsWindow()}
+            ariaLabel="桌面悬浮歌词"
+            size="sm"
+          />
         </div>
 
         <div
@@ -168,25 +145,13 @@ export function AudioSettingsPopover({
           <div className="overflow-hidden">
             <div className="flex items-center justify-between pt-0.5">
               <span className="text-ft-nav text-ft-secondary">歌词鼠标穿透</span>
-              <button
-                type="button"
-                role="switch"
-                tabIndex={lyricsWindowVisible ? 0 : -1}
-                aria-checked={lyricsClickThrough}
-                aria-label="歌词鼠标穿透"
-                onClick={() => void setLyricsClickThrough(!lyricsClickThrough)}
-                className={`relative h-5 w-9 rounded-full transition-colors duration-160 ${
-                  lyricsClickThrough ? 'bg-ft-accent' : 'bg-ft-track'
-                }`}
-              >
-                <span
-                  className={`absolute top-0.5 h-4 w-4 rounded-full transition-transform duration-160 ${
-                    lyricsClickThrough
-                      ? 'translate-x-4 bg-ft-accent-fg'
-                      : 'translate-x-0.5 bg-ft-surface'
-                  }`}
-                />
-              </button>
+              <ToggleSwitch
+                checked={lyricsClickThrough}
+                onChange={(next) => void setLyricsClickThrough(next)}
+                ariaLabel="歌词鼠标穿透"
+                disabled={!lyricsWindowVisible}
+                size="sm"
+              />
             </div>
           </div>
         </div>

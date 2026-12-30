@@ -86,7 +86,7 @@ export function Sidebar() {
         <BrandMark className="h-8 w-8 shrink-0 pointer-events-none" />
         <span
           data-tauri-drag-region
-          className="font-display text-[20px] font-bold tracking-tight text-ft-primary"
+          className="font-display text-ft-section font-bold tracking-tight text-ft-primary"
         >
           FlareTune
         </span>
@@ -102,7 +102,7 @@ export function Sidebar() {
               key={item.id}
               type="button"
               onClick={() => setPrimaryTab(item.id)}
-              className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[15px] transition-all duration-150 active:scale-[0.98] ${
+              className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-ft-body transition-all duration-150 active:scale-[0.98] ${
                 active
                   ? 'bg-ft-active font-semibold text-ft-primary'
                   : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
@@ -134,7 +134,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => void handleOpenFavorites()}
-            className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[15px] transition-all duration-150 active:scale-[0.98] ${
+            className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-ft-body transition-all duration-150 active:scale-[0.98] ${
               isFavActive
                 ? 'bg-ft-active font-semibold text-ft-primary'
                 : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
@@ -158,7 +158,7 @@ export function Sidebar() {
           <button
             type="button"
             onClick={() => setPrimaryTab('history')}
-            className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-[15px] transition-all duration-150 active:scale-[0.98] ${
+            className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-ft-body transition-all duration-150 active:scale-[0.98] ${
               isHistoryActive
                 ? 'bg-ft-active font-semibold text-ft-primary'
                 : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
@@ -236,7 +236,7 @@ export function Sidebar() {
                           </div>
                         )}
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[14px] font-medium text-ft-primary">
+                          <div className="truncate text-ft-nav font-medium text-ft-primary">
                             {label}
                           </div>
                           <div className="truncate text-ft-meta text-ft-muted">
@@ -346,7 +346,7 @@ export function Sidebar() {
                       <ListMusic className="h-4 w-4" />
                     </div>
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[14px] font-medium text-ft-primary">
+                      <div className="truncate text-ft-nav font-medium text-ft-primary">
                         {pl.name}
                       </div>
                       <div className="text-ft-meta tabular-nums text-ft-muted">

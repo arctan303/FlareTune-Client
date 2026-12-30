@@ -1,7 +1,7 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { lyricsEmitSync, miniEmitLyricsSync } from '../lib/ipc';
 import { buildLyricsSyncPayload } from '../lib/lyricsEngine';
-import { usePlayerStore } from '../stores/playerStore';
+import { subscribePlaybackClock, usePlayerStore } from '../stores/playerStore';
 import type { LyricsResponse, LyricsSyncEvent } from '../types/ipc';
 
 /**
@@ -53,7 +53,6 @@ export function useLyricsSyncBroadcaster(): void {
   const status = usePlayerStore((s) => s.status);
   const trackId = usePlayerStore((s) => s.track?.id ?? null);
   const lyrics = usePlayerStore((s) => s.lyrics);
-  const localPerfTimestampMs = usePlayerStore((s) => s.localPerfTimestampMs);
 
   const anyVisible = lyricsWindowVisible || miniWindowVisible;
   const lastPushRef = useRef<{
@@ -77,11 +76,10 @@ export function useLyricsSyncBroadcaster(): void {
     }
   };
 
-  // Push immediately on meaningful state changes (track, lyrics, play/pause, visibility, seek)
-  useEffect(() => {
-    if (!anyVisible) return;
-
+  const pushIfNeeded = useCallback((forceDriftCheck = false) => {
     const state = usePlayerStore.getState();
+    if (!state.lyricsWindowVisible && !state.miniWindowVisible) return;
+
     const isPlaying = state.status === 'playing';
     const currentPosSec = state.getInterpolatedPositionSec();
     const payload = buildLyricsSyncPayload(
@@ -100,7 +98,7 @@ export function useLyricsSyncBroadcaster(): void {
       const predictedPos = prev.isPlaying
         ? prev.posSec + Math.max(0, (nowPerf - prev.pushedAtPerfMs) / 1000)
         : prev.posSec;
-      const driftedOrSeeked = Math.abs(currentPosSec - predictedPos) > 0.35;
+      const driftedOrSeeked = Math.abs(currentPosSec - predictedPos) > 0.2;
 
       if (
         prev.trackId !== payload.trackId ||
@@ -110,7 +108,8 @@ export function useLyricsSyncBroadcaster(): void {
         prev.lyricsRef !== state.lyrics ||
         (state.lyricsWindowVisible && !prev.lyricsVis) ||
         (state.miniWindowVisible && !prev.miniVis) ||
-        driftedOrSeeked
+        driftedOrSeeked ||
+        (forceDriftCheck && nowPerf - prev.pushedAtPerfMs >= 3800)
       ) {
         shouldPush = true;
       }
@@ -130,7 +129,21 @@ export function useLyricsSyncBroadcaster(): void {
       };
       emitToTargets(payload, state.lyricsWindowVisible, state.miniWindowVisible);
     }
-  }, [anyVisible, lyricsWindowVisible, miniWindowVisible, status, trackId, lyrics, localPerfTimestampMs]);
+  }, []);
+
+  // Push immediately on discrete state changes (track, lyrics, play/pause, visibility)
+  useEffect(() => {
+    if (!anyVisible) return;
+    pushIfNeeded(false);
+  }, [anyVisible, lyricsWindowVisible, miniWindowVisible, status, trackId, lyrics, pushIfNeeded]);
+
+  // Imperatively observe the external playback clock ONLY when a companion window is visible
+  useEffect(() => {
+    if (!anyVisible) return;
+    return subscribePlaybackClock(() => {
+      pushIfNeeded(false);
+    });
+  }, [anyVisible, pushIfNeeded]);
 
   // Event-driven boundary timer while playing & any companion window is visible
   useEffect(() => {
@@ -152,47 +165,7 @@ export function useLyricsSyncBroadcaster(): void {
 
       timerId = window.setTimeout(() => {
         if (cancelled) return;
-        const nextState = usePlayerStore.getState();
-        if (
-          (!nextState.lyricsWindowVisible && !nextState.miniWindowVisible) ||
-          nextState.status !== 'playing'
-        ) {
-          return;
-        }
-
-        const nextPosSec = nextState.getInterpolatedPositionSec();
-        const payload = buildLyricsSyncPayload(
-          nextState.track,
-          nextState.lyrics,
-          true,
-          nextPosSec,
-          true
-        );
-
-        const nowPerf = performance.now();
-        const prev = lastPushRef.current;
-        const changed =
-          !prev ||
-          prev.trackId !== payload.trackId ||
-          prev.lineIndex !== payload.lineIndex ||
-          prev.isInterlude !== payload.isInterlude ||
-          nowPerf - prev.pushedAtPerfMs >= 3800;
-
-        if (changed) {
-          lastPushRef.current = {
-            trackId: payload.trackId,
-            isPlaying: true,
-            lineIndex: payload.lineIndex,
-            isInterlude: payload.isInterlude,
-            lyricsRef: nextState.lyrics,
-            posSec: nextPosSec,
-            pushedAtPerfMs: nowPerf,
-            lyricsVis: nextState.lyricsWindowVisible,
-            miniVis: nextState.miniWindowVisible,
-          };
-          emitToTargets(payload, nextState.lyricsWindowVisible, nextState.miniWindowVisible);
-        }
-
+        pushIfNeeded(true);
         scheduleNext();
       }, delayMs);
     };
@@ -205,5 +178,5 @@ export function useLyricsSyncBroadcaster(): void {
         window.clearTimeout(timerId);
       }
     };
-  }, [anyVisible, status, trackId, lyrics]);
+  }, [anyVisible, status, trackId, lyrics, pushIfNeeded]);
 }

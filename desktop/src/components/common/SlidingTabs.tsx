@@ -27,11 +27,11 @@ export function SlidingTabs<T extends string>({
   value,
   onChange,
   ariaLabel,
-  className = 'inline-flex items-center gap-1 rounded-xl bg-[#181818] p-1',
-  indicatorClassName = 'rounded-lg bg-zinc-100',
-  tabClassName = 'rounded-lg px-3.5 py-1.5 text-xs font-medium',
-  activeTabClassName = 'text-zinc-950',
-  inactiveTabClassName = 'text-zinc-400 hover:text-zinc-100',
+  className = 'inline-flex items-center gap-1 rounded-xl border border-ft-border bg-ft-elevated p-1',
+  indicatorClassName = 'rounded-lg bg-ft-accent',
+  tabClassName = 'rounded-lg px-3.5 py-1.5 text-ft-meta font-medium',
+  activeTabClassName = 'text-ft-accent-fg',
+  inactiveTabClassName = 'text-ft-secondary hover:text-ft-primary',
 }: SlidingTabsProps<T>) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});

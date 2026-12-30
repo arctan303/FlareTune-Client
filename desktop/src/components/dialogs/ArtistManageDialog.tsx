@@ -653,19 +653,19 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                   <button
                     type="button"
                     disabled={Boolean(busyAction)}
+                    onClick={() => setDissolveConfirm(false)}
+                    className="h-8 px-2.5 rounded-full bg-ft-elevated text-ft-primary text-ft-meta hover:bg-ft-active"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(busyAction)}
                     onClick={() => void handleDissolveGroup()}
                     className="h-8 px-3 rounded-full bg-rose-500 hover:bg-rose-400 text-white text-ft-meta font-medium flex items-center gap-1 transition-colors disabled:opacity-50"
                   >
                     {busyAction === 'dissolve' && <Loader2 className="w-3 h-3 animate-spin" />}
                     <span>确认解散</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(busyAction)}
-                    onClick={() => setDissolveConfirm(false)}
-                    className="h-8 px-2.5 rounded-full bg-ft-elevated text-ft-primary text-ft-meta hover:bg-ft-active"
-                  >
-                    取消
                   </button>
                 </div>
               ) : (

@@ -16,6 +16,7 @@ import { apiUpdateTrack, normalizeIpcError } from '../../lib/ipc';
 import {
   formatFileSize,
   formatTime,
+  formatTrackInfoForCopy,
   getSourceFullName,
   LANGUAGE_PILLS,
   resolveMediaUrl,
@@ -115,14 +116,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
   };
 
   const handleCopyInfo = () => {
-    const lines = [
-      `歌曲：${activeTrack.displayTitle || activeTrack.title}`,
-      `歌手：${activeTrack.artist || '未知歌手'}`,
-      `专辑：${activeTrack.album || '未知专辑'}`,
-      `来源：${getSourceFullName(activeTrack.source)}`,
-      activeTrack.duration ? `时长：${formatTime(activeTrack.duration)}` : null,
-    ].filter(Boolean);
-    void copyText(lines.join('\n'), 'info');
+    void copyText(formatTrackInfoForCopy(activeTrack), 'info');
   };
 
   const handleCopyId = () => {
@@ -131,7 +125,8 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
 
   const handleJumpArtist = (artistId: string, source?: string) => {
     onClose();
-    openArtist(artistId, source ?? null);
+    const isGroup = artistId.startsWith('art_grp_');
+    openArtist(artistId, isGroup ? null : source ?? null);
   };
 
   const handleJumpAlbum = (albumId: string) => {

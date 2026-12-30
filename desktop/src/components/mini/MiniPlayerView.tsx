@@ -35,10 +35,14 @@ import type { AudioStateEvent, LyricsSyncEvent } from '../../types/ipc';
 export function MiniPlayerView() {
   const [audioState, setAudioState] = useState<AudioStateEvent | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [visible, setVisible] = useState(false);
   const [lyricLine, setLyricLine] = useState<string>('');
-  const [positionSec, setPositionSec] = useState(0);
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => new Set());
   const [coverFailed, setCoverFailed] = useState(false);
+
+  const progressFillRef = useRef<HTMLDivElement | null>(null);
+  const currentTimeTextRef = useRef<HTMLSpanElement | null>(null);
+  const lastWholeSecRef = useRef(-1);
 
   const anchorRef = useRef<{ posSec: number; perfMs: number }>({
     posSec: 0,
@@ -51,32 +55,23 @@ export function MiniPlayerView() {
     const unlisteners: Array<() => void> = [];
 
     void miniWindowGetState().then((st) => {
-      if (active) setExpanded(st.expanded);
+      if (active) {
+        setVisible(st.visible);
+        setExpanded(st.expanded);
+      }
     });
 
     void audioGetState().then((st) => {
       if (active && st) {
         anchorRef.current = { posSec: st.positionSec, perfMs: performance.now() };
-        setPositionSec(st.positionSec);
         setAudioState(st);
       }
     });
-
-    void apiListFavorites()
-      .then((res) => {
-        if (!active) return;
-        const ids = new Set<string>((res.playlist?.tracks ?? []).map((t) => t.id));
-        setFavoriteIds(ids);
-      })
-      .catch(() => {
-        // ignore if unauthenticated
-      });
 
     const register = async () => {
       const u1 = await listenAudioState((ev) => {
         if (!active) return;
         anchorRef.current = { posSec: ev.positionSec, perfMs: performance.now() };
-        setPositionSec(ev.positionSec);
         setAudioState(ev);
       });
       if (!active) {
@@ -86,7 +81,10 @@ export function MiniPlayerView() {
       unlisteners.push(u1);
 
       const u2 = await listenMiniWindowState((st) => {
-        if (active) setExpanded(st.expanded);
+        if (active) {
+          setVisible(st.visible);
+          setExpanded(st.expanded);
+        }
       });
       if (!active) {
         u2();
@@ -113,6 +111,24 @@ export function MiniPlayerView() {
     };
   }, []);
 
+  // Refresh favorites whenever the mini player window becomes visible
+  useEffect(() => {
+    if (!visible) return;
+    let active = true;
+    void apiListFavorites()
+      .then((res) => {
+        if (!active) return;
+        const ids = new Set<string>((res.playlist?.tracks ?? []).map((t) => t.id));
+        setFavoriteIds(ids);
+      })
+      .catch(() => {
+        // ignore if unauthenticated
+      });
+    return () => {
+      active = false;
+    };
+  }, [visible]);
+
   const track = audioState?.track ?? null;
   const status = audioState?.status ?? 'idle';
   const isPlaying = status === 'playing';
@@ -127,10 +143,26 @@ export function MiniPlayerView() {
     setCoverFailed(false);
   }, [coverUrl]);
 
-  // Local smooth progress interpolation while playing
+  // Direct-DOM 60fps progress interpolation while visible & playing (zero root re-renders)
   useEffect(() => {
-    if (!isPlaying) {
-      setPositionSec(anchorRef.current.posSec);
+    const applyProgress = (pos: number) => {
+      const ratio = durationSec > 0 ? Math.max(0, Math.min(1, pos / durationSec)) : 0;
+      if (progressFillRef.current) {
+        progressFillRef.current.style.transform = `scaleX(${ratio})`;
+      }
+      const whole = Math.floor(pos);
+      if (whole !== lastWholeSecRef.current) {
+        lastWholeSecRef.current = whole;
+        if (currentTimeTextRef.current) {
+          currentTimeTextRef.current.textContent = formatTime(whole);
+        }
+      }
+    };
+
+    lastWholeSecRef.current = -1;
+    applyProgress(anchorRef.current.posSec);
+
+    if (!visible || !isPlaying) {
       return;
     }
 
@@ -138,16 +170,13 @@ export function MiniPlayerView() {
     const tick = () => {
       const elapsed = Math.max(0, (performance.now() - anchorRef.current.perfMs) / 1000);
       const next = anchorRef.current.posSec + elapsed;
-      setPositionSec(durationSec > 0 ? Math.min(durationSec, next) : next);
+      applyProgress(durationSec > 0 ? Math.min(durationSec, next) : next);
       rafId = requestAnimationFrame(tick);
     };
     rafId = requestAnimationFrame(tick);
 
     return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, durationSec, track?.id]);
-
-  const progressPct =
-    durationSec > 0 ? Math.max(0, Math.min(100, (positionSec / durationSec) * 100)) : 0;
+  }, [visible, isPlaying, durationSec, track?.id, expanded, audioState]);
 
   const title = track?.displayTitle || track?.title || 'FlareTune';
   const artist = track?.artist || '未在播放';
@@ -203,7 +232,14 @@ export function MiniPlayerView() {
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const targetSec = ratio * durationSec;
     anchorRef.current = { posSec: targetSec, perfMs: performance.now() };
-    setPositionSec(targetSec);
+    if (progressFillRef.current) {
+      progressFillRef.current.style.transform = `scaleX(${ratio})`;
+    }
+    const whole = Math.floor(targetSec);
+    lastWholeSecRef.current = whole;
+    if (currentTimeTextRef.current) {
+      currentTimeTextRef.current.textContent = formatTime(whole);
+    }
     void audioSeek({ positionSec: targetSec });
   };
 
@@ -316,8 +352,9 @@ export function MiniPlayerView() {
           >
             <div className="h-[3px] w-full overflow-hidden bg-white/[0.08]">
               <div
-                className="h-full bg-zinc-100 transition-[width] duration-75"
-                style={{ width: `${progressPct}%` }}
+                ref={progressFillRef}
+                className="h-full origin-left bg-zinc-100 will-change-transform"
+                style={{ transform: 'scaleX(0)' }}
               />
             </div>
           </div>
@@ -393,8 +430,11 @@ export function MiniPlayerView() {
           {/* Bottom Row: Full Progress Bar + Transport Controls */}
           <div className="space-y-1.5">
             <div className="flex items-center gap-2">
-              <span className="w-8 shrink-0 tabular-nums text-[10px] text-zinc-400">
-                {formatTime(positionSec)}
+              <span
+                ref={currentTimeTextRef}
+                className="w-8 shrink-0 tabular-nums text-[10px] text-zinc-400"
+              >
+                {formatTime(anchorRef.current.posSec)}
               </span>
               <div
                 data-no-drag="true"
@@ -403,8 +443,9 @@ export function MiniPlayerView() {
               >
                 <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.12]">
                   <div
-                    className="h-full rounded-full bg-zinc-100 transition-[width] duration-75"
-                    style={{ width: `${progressPct}%` }}
+                    ref={progressFillRef}
+                    className="h-full origin-left rounded-full bg-zinc-100 will-change-transform"
+                    style={{ transform: 'scaleX(0)' }}
                   />
                 </div>
               </div>

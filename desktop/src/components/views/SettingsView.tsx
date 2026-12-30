@@ -10,7 +10,6 @@ import {
   Trash2,
   User,
 } from 'lucide-react';
-import { usePresence } from '../../hooks/usePresence';
 import {
   appGetStorageInfo,
   audioClearCache,
@@ -31,6 +30,8 @@ import { usePlaylistStore } from '../../stores/playlistStore';
 import { useThemeStore, type ThemeMode } from '../../stores/themeStore';
 import type { AudioQuality, NativePrefs, SongClickAction, StorageInfo } from '../../types/ipc';
 import { SlidingTabs } from '../common/SlidingTabs';
+import { ConfirmDialog } from '../common/Modal';
+import { ToggleSwitch } from '../common/ToggleSwitch';
 
 type SettingsSectionId = 'account' | 'playback' | 'window' | 'storage' | 'about';
 
@@ -120,7 +121,6 @@ export function SettingsView() {
   // Secondary confirmation modal for clearing cloud history
   const [confirmClearHistoryOpen, setConfirmClearHistoryOpen] = useState(false);
   const [clearingHistory, setClearingHistory] = useState(false);
-  const clearHistoryPresence = usePresence(confirmClearHistoryOpen, 145);
 
   const hasExternalSource = sources.some((s) => s.id !== 'local' && s.id !== 'r2');
 
@@ -395,23 +395,12 @@ export function SettingsView() {
                   </div>
                   <div className="text-ft-meta text-ft-muted">自动平衡不同曲目间的响度差异</div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={replayGainEnabled}
-                  onClick={() => void setReplayGain(!replayGainEnabled)}
-                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                    replayGainEnabled ? 'bg-ft-accent' : 'bg-ft-track'
-                  }`}
-                >
-                  <span
-                    className={`block h-3.5 w-3.5 rounded-full transition-transform ${
-                      replayGainEnabled
-                        ? 'translate-x-[18px] bg-ft-accent-fg'
-                        : 'translate-x-[3px] bg-ft-surface'
-                    }`}
-                  />
-                </button>
+                <ToggleSwitch
+                  checked={replayGainEnabled}
+                  onChange={(next) => void setReplayGain(next)}
+                  ariaLabel="ReplayGain 响度均衡"
+                  size="sm"
+                />
               </div>
 
               {/* Crossfade */}
@@ -440,25 +429,12 @@ export function SettingsView() {
                   <div className="text-ft-body font-medium text-ft-primary">歌词间奏呼吸点</div>
                   <div className="text-ft-meta text-ft-muted">在长间奏段落显示节奏呼吸提示</div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={preferences.showLyricInterludes}
-                  onClick={() =>
-                    void updatePreference('showLyricInterludes', !preferences.showLyricInterludes)
-                  }
-                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                    preferences.showLyricInterludes ? 'bg-ft-accent' : 'bg-ft-track'
-                  }`}
-                >
-                  <span
-                    className={`block h-3.5 w-3.5 rounded-full transition-transform ${
-                      preferences.showLyricInterludes
-                        ? 'translate-x-[18px] bg-ft-accent-fg'
-                        : 'translate-x-[3px] bg-ft-surface'
-                    }`}
-                  />
-                </button>
+                <ToggleSwitch
+                  checked={preferences.showLyricInterludes}
+                  onChange={(next) => void updatePreference('showLyricInterludes', next)}
+                  ariaLabel="歌词间奏呼吸点"
+                  size="sm"
+                />
               </div>
 
               {/* Desktop Lyrics */}
@@ -469,23 +445,12 @@ export function SettingsView() {
                     独立置顶窗口显示实时逐字/逐行歌词
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={lyricsWindowVisible}
-                  onClick={() => void toggleLyricsWindow(!lyricsWindowVisible)}
-                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                    lyricsWindowVisible ? 'bg-ft-accent' : 'bg-ft-track'
-                  }`}
-                >
-                  <span
-                    className={`block h-3.5 w-3.5 rounded-full transition-transform ${
-                      lyricsWindowVisible
-                        ? 'translate-x-[18px] bg-ft-accent-fg'
-                        : 'translate-x-[3px] bg-ft-surface'
-                    }`}
-                  />
-                </button>
+                <ToggleSwitch
+                  checked={lyricsWindowVisible}
+                  onChange={(next) => void toggleLyricsWindow(next)}
+                  ariaLabel="桌面悬浮歌词"
+                  size="sm"
+                />
               </div>
             </div>
           )}
@@ -505,23 +470,12 @@ export function SettingsView() {
                     点击关闭按钮时保留后台播放，可在托盘菜单中随时退出
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={nativePrefs.closeToTray}
-                  onClick={() => void handleToggleCloseToTray()}
-                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                    nativePrefs.closeToTray ? 'bg-ft-accent' : 'bg-ft-track'
-                  }`}
-                >
-                  <span
-                    className={`block h-3.5 w-3.5 rounded-full transition-transform ${
-                      nativePrefs.closeToTray
-                        ? 'translate-x-[18px] bg-ft-accent-fg'
-                        : 'translate-x-[3px] bg-ft-surface'
-                    }`}
-                  />
-                </button>
+                <ToggleSwitch
+                  checked={nativePrefs.closeToTray}
+                  onChange={() => void handleToggleCloseToTray()}
+                  ariaLabel="关闭主窗口时最小化到系统托盘"
+                  size="sm"
+                />
               </div>
 
               <div className="flex items-center justify-between gap-3 border-b border-ft-border pb-5">
@@ -533,23 +487,12 @@ export function SettingsView() {
                     检测到全屏游戏、视频或演示模式时自动避让，退出后恢复显示
                   </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={nativePrefs.autoHideFullscreen}
-                  onClick={() => void handleToggleAutoHideFullscreen()}
-                  className={`relative h-5 w-9 shrink-0 rounded-full transition-colors ${
-                    nativePrefs.autoHideFullscreen ? 'bg-ft-accent' : 'bg-ft-track'
-                  }`}
-                >
-                  <span
-                    className={`block h-3.5 w-3.5 rounded-full transition-transform ${
-                      nativePrefs.autoHideFullscreen
-                        ? 'translate-x-[18px] bg-ft-accent-fg'
-                        : 'translate-x-[3px] bg-ft-surface'
-                    }`}
-                  />
-                </button>
+                <ToggleSwitch
+                  checked={nativePrefs.autoHideFullscreen}
+                  onChange={() => void handleToggleAutoHideFullscreen()}
+                  ariaLabel="全屏或游戏时自动隐藏桌面歌词"
+                  size="sm"
+                />
               </div>
 
               <div className="space-y-3">
@@ -698,50 +641,16 @@ export function SettingsView() {
       </div>
 
       {/* Clear Cloud History Confirmation Modal (Cancel left, Danger Confirm right) */}
-      {clearHistoryPresence.mounted && (
-        <div
-          className={`fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm ${
-            clearHistoryPresence.exiting
-              ? 'ft-backdrop-exit pointer-events-none'
-              : 'ft-backdrop-enter'
-          }`}
-          onClick={() => !clearingHistory && setConfirmClearHistoryOpen(false)}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="确认清空云端收听历史"
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full max-w-sm rounded-2xl border border-ft-border-strong bg-ft-popover p-5 shadow-ft-popover backdrop-blur-xl ${
-              clearHistoryPresence.exiting ? 'ft-dialog-exit' : 'ft-dialog-enter'
-            }`}
-          >
-            <h3 className="text-ft-body font-semibold text-ft-primary">确认清空云端收听历史？</h3>
-            <p className="mt-2 text-ft-nav leading-relaxed text-ft-secondary">
-              这将永久清空同账号云端保存的所有最近播放歌曲、歌手与专辑记录，且无法恢复。
-            </p>
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={clearingHistory}
-                onClick={() => setConfirmClearHistoryOpen(false)}
-                className="rounded-full border border-ft-border-strong px-4 py-1.5 text-ft-nav text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary disabled:opacity-50"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                disabled={clearingHistory}
-                onClick={() => void handleConfirmClearHistory()}
-                className="flex items-center gap-1.5 rounded-full bg-rose-600 px-4 py-1.5 text-ft-nav font-medium text-white transition-colors hover:bg-rose-500 disabled:opacity-50"
-              >
-                {clearingHistory && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                <span>确认清空</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <ConfirmDialog
+        open={confirmClearHistoryOpen}
+        onClose={() => setConfirmClearHistoryOpen(false)}
+        onConfirm={() => void handleConfirmClearHistory()}
+        title="确认清空云端收听历史？"
+        description="这将永久清空同账号云端保存的所有最近播放歌曲、歌手与专辑记录，且无法恢复。"
+        confirmLabel="确认清空"
+        danger
+        busy={clearingHistory}
+      />
     </div>
   );
 }

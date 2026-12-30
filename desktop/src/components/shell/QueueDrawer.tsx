@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ListMusic, MoreVertical, Music, Play, Trash2, X } from 'lucide-react';
 import { usePresence } from '../../hooks/usePresence';
 import { EqualizerBars } from '../common/EqualizerBars';
@@ -19,6 +19,12 @@ import { openContextMenu } from '../common/ContextMenuHost';
 
 export function QueueDrawer() {
   const open = useNavStore((s) => s.queueDrawerOpen);
+  const { mounted: drawerActive } = usePresence(open, 250);
+  if (!drawerActive) return null;
+  return <QueueDrawerContent open={open} />;
+}
+
+function QueueDrawerContent({ open }: { open: boolean }) {
   const setQueueDrawerOpen = useNavStore((s) => s.setQueueDrawerOpen);
 
   const queue = usePlayerStore((s) => s.queue);
@@ -37,7 +43,26 @@ export function QueueDrawer() {
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const showSourceBadge = sourcesCount >= 2;
-  const { mounted: drawerActive } = usePresence(open, 250);
+  const drawerActive = true;
+  const [entered, setEntered] = useState(false);
+
+  // Defer slide-in by one painted frame so freshly mounted drawer animates smoothly
+  useEffect(() => {
+    if (!open) {
+      setEntered(false);
+      return;
+    }
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => setEntered(true));
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [open]);
+
+  const shown = open && entered;
 
   // Manage focus entry & restoration when drawer opens / closes
   useEffect(() => {
@@ -91,7 +116,7 @@ export function QueueDrawer() {
       <div
         onClick={() => setQueueDrawerOpen(false)}
         className={`absolute inset-0 bg-black/45 backdrop-blur-[2px] transition-opacity duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-          open ? 'opacity-100' : 'opacity-0'
+          shown ? 'opacity-100' : 'opacity-0'
         }`}
       />
 
@@ -101,7 +126,7 @@ export function QueueDrawer() {
         aria-modal={open}
         aria-label="播放队列"
         className={`absolute bottom-0 right-0 top-0 flex w-[372px] max-w-[92vw] flex-col border-l border-ft-border-strong bg-ft-popover shadow-ft-popover backdrop-blur-2xl transition-transform duration-[240ms] ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
-          open ? 'translate-x-0' : 'translate-x-full'
+          shown ? 'translate-x-0' : 'translate-x-full'
         }`}
       >
         {/* Header */}

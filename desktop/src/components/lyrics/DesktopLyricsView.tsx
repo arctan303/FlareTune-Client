@@ -37,6 +37,7 @@ import {
   windowStartResizeDragging,
   type WindowResizeDirection,
 } from '../../lib/ipc';
+import { usePresence } from '../../hooks/usePresence';
 import {
   LYRICS_COLOR_PRESETS,
   useLyricsSettingsStore,
@@ -221,7 +222,6 @@ function KaraokeLine({
           fontSize: `${fontSize}px`,
           fontWeight,
           transform: overflowPx > 0 ? `translate3d(${-scrollOffsetPx}px, 0, 0)` : undefined,
-          transition: overflowPx > 0 ? 'transform 80ms linear' : undefined,
         }}
       >
         {hasWords ? (
@@ -328,6 +328,7 @@ export function DesktopLyricsView() {
   const resetDefaults = useLyricsSettingsStore((s) => s.resetDefaults);
 
   const preset = LYRICS_COLOR_PRESETS[colorPreset] ?? LYRICS_COLOR_PRESETS.platinum;
+  const { mounted: settingsMounted, exiting: settingsExiting } = usePresence(settingsOpen, 130);
 
   // Hydrate window lock state & subscribe to Rust/main events
   useEffect(() => {
@@ -396,9 +397,9 @@ export function DesktopLyricsView() {
     };
   }, []);
 
-  // Local 60fps rAF interpolation loop (active ONLY while playing)
+  // Local 60fps rAF interpolation loop (active ONLY while window is visible & playing)
   useEffect(() => {
-    if (!sync.isPlaying) {
+    if (!visible || !sync.isPlaying) {
       setCurrentTimeSec(syncAnchorRef.current.basePosSec);
       return;
     }
@@ -415,7 +416,7 @@ export function DesktopLyricsView() {
     return () => {
       cancelAnimationFrame(rafId);
     };
-  }, [sync.isPlaying, sync.trackId, sync.lineIndex]);
+  }, [visible, sync.isPlaying, sync.trackId, sync.lineIndex]);
 
   // Close settings popover on outside click or Escape
   useEffect(() => {
@@ -697,10 +698,12 @@ export function DesktopLyricsView() {
           </div>
 
           {/* Style Settings Popover */}
-          {settingsOpen && (
+          {settingsMounted && (
             <div
               data-no-drag="true"
-              className="ft-popover-enter mt-1.5 w-[336px] max-h-[calc(100vh-52px)] overflow-y-auto rounded-2xl border border-white/14 bg-zinc-950/94 p-3 text-xs text-zinc-200 shadow-2xl backdrop-blur-2xl"
+              className={`mt-1.5 w-[336px] max-h-[calc(100vh-52px)] overflow-y-auto rounded-2xl border border-white/14 bg-zinc-950/94 p-3 text-xs text-zinc-200 shadow-2xl backdrop-blur-2xl ${
+                settingsExiting ? 'ft-popover-exit' : 'ft-popover-enter'
+              }`}
             >
               <div className="mb-2.5 flex items-center justify-between">
                 <span className="font-medium text-zinc-100">桌面歌词样式</span>
@@ -915,7 +918,11 @@ export function DesktopLyricsView() {
       >
         {sync.isInterlude ? (
           <div className="flex w-full items-center justify-center py-2 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
-            <InterludeDots progress={interpolatedInterludeProgress} size="lg" />
+            <InterludeDots
+              progress={interpolatedInterludeProgress}
+              size="lg"
+              playing={sync.isPlaying}
+            />
           </div>
         ) : (
           <KaraokeLine

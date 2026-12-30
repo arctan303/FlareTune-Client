@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ListMusic,
   Loader2,
@@ -17,14 +17,156 @@ import {
 } from 'lucide-react';
 import { formatTime, resolveMediaUrl } from '../../lib/media';
 import { useNavStore } from '../../stores/navStore';
-import { usePlayerStore } from '../../stores/playerStore';
+import { subscribePlaybackClock, usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import { CrossfadeCover } from '../common/CrossfadeCover';
 import { ScrubBar } from '../common/ScrubBar';
 import { VolumePopover } from '../common/VolumePopover';
 import { AudioSettingsPopover } from './AudioSettingsPopover';
 
-export function PlayerBar() {
+function usePlayerBarProgress(active: boolean) {
+  const status = usePlayerStore((s) => s.status);
+  const trackId = usePlayerStore((s) => s.track?.id ?? null);
+  const stageOpen = usePlayerStore((s) => s.stageOpen);
+  const getInterpolatedPositionSec = usePlayerStore((s) => s.getInterpolatedPositionSec);
+
+  const [displayPos, setDisplayPos] = useState(() => getInterpolatedPositionSec());
+  const pendingSeekRef = useRef<{ value: number; expiresAt: number } | null>(null);
+
+  useEffect(() => {
+    const syncOnce = () => {
+      const pending = pendingSeekRef.current;
+      if (pending && performance.now() < pending.expiresAt) {
+        setDisplayPos(pending.value);
+        return;
+      }
+      pendingSeekRef.current = null;
+      setDisplayPos(getInterpolatedPositionSec());
+    };
+    syncOnce();
+
+    const unsubClock = subscribePlaybackClock(syncOnce);
+
+    if (!active || stageOpen || status !== 'playing') {
+      return () => {
+        unsubClock();
+      };
+    }
+
+    let rafId = 0;
+    let alive = true;
+    const tick = () => {
+      if (!alive) return;
+      if (!document.hidden) {
+        syncOnce();
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      alive = false;
+      cancelAnimationFrame(rafId);
+      unsubClock();
+    };
+  }, [active, stageOpen, status, trackId, getInterpolatedPositionSec]);
+
+  useEffect(() => {
+    pendingSeekRef.current = null;
+  }, [trackId]);
+
+  return { displayPos, setDisplayPos, pendingSeekRef };
+}
+
+const PlayerBarEdgeScrub = React.memo(function PlayerBarEdgeScrub({
+  disabled,
+  maxDuration,
+}: {
+  disabled: boolean;
+  maxDuration: number;
+}) {
+  const seek = usePlayerStore((s) => s.seek);
+  const [draggingPos, setDraggingPos] = useState<number | null>(null);
+  const { displayPos, setDisplayPos, pendingSeekRef } = usePlayerBarProgress(true);
+  const effectivePos = draggingPos ?? displayPos;
+
+  const handleCommitSeek = (v: number) => {
+    const clamped = Math.max(0, Math.min(maxDuration || 0, v));
+    pendingSeekRef.current = { value: clamped, expiresAt: performance.now() + 260 };
+    setDisplayPos(clamped);
+    setDraggingPos(null);
+    void seek(clamped);
+  };
+
+  return (
+    <div
+      data-no-stage-open
+      onClick={(e) => e.stopPropagation()}
+      className="absolute inset-x-0 -top-[5px] z-20 cursor-default"
+    >
+      <ScrubBar
+        variant="edge"
+        value={effectivePos}
+        max={maxDuration || 100}
+        disabled={disabled}
+        ariaLabel="播放进度"
+        formatTooltip={formatTime}
+        onChange={(v) => setDraggingPos(v)}
+        onCommit={handleCommitSeek}
+        className="w-full"
+      />
+    </div>
+  );
+});
+
+const PlayerBarTimeText = React.memo(function PlayerBarTimeText({
+  maxDuration,
+  syncedSourceLabel,
+}: {
+  maxDuration: number;
+  syncedSourceLabel: string | null;
+}) {
+  const status = usePlayerStore((s) => s.status);
+  const trackId = usePlayerStore((s) => s.track?.id ?? null);
+  const stageOpen = usePlayerStore((s) => s.stageOpen);
+  const getInterpolatedPositionSec = usePlayerStore((s) => s.getInterpolatedPositionSec);
+  const [wholeSec, setWholeSec] = useState(() => Math.floor(getInterpolatedPositionSec()));
+
+  useEffect(() => {
+    const syncOnce = () => {
+      const next = Math.floor(getInterpolatedPositionSec());
+      setWholeSec((prev) => (prev === next ? prev : next));
+    };
+    syncOnce();
+    const unsubClock = subscribePlaybackClock(syncOnce);
+
+    if (stageOpen || status !== 'playing') {
+      return () => {
+        unsubClock();
+      };
+    }
+
+    const timer = window.setInterval(() => {
+      if (!document.hidden) syncOnce();
+    }, 250);
+
+    return () => {
+      window.clearInterval(timer);
+      unsubClock();
+    };
+  }, [stageOpen, status, trackId, getInterpolatedPositionSec]);
+
+  return (
+    <span
+      className="shrink-0 tabular-nums text-ft-meta text-ft-muted"
+      title={syncedSourceLabel ? `来自你的 ${syncedSourceLabel} 队列` : undefined}
+    >
+      {formatTime(wholeSec)} / {formatTime(maxDuration)}
+    </span>
+  );
+});
+
+export const PlayerBar = React.memo(function PlayerBar() {
   const track = usePlayerStore((s) => s.track);
   const status = usePlayerStore((s) => s.status);
   const durationSec = usePlayerStore((s) => s.durationSec);
@@ -38,12 +180,10 @@ export function PlayerBar() {
     (s) => s.syncedSourceLabel ?? s.checkpointHint?.deviceLabel ?? null
   );
   const lyricsWindowVisible = usePlayerStore((s) => s.lyricsWindowVisible);
-  const getInterpolatedPositionSec = usePlayerStore((s) => s.getInterpolatedPositionSec);
 
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const playNext = usePlayerStore((s) => s.playNext);
   const playPrev = usePlayerStore((s) => s.playPrev);
-  const seek = usePlayerStore((s) => s.seek);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const toggleMute = usePlayerStore((s) => s.toggleMute);
   const setStageOpen = usePlayerStore((s) => s.setStageOpen);
@@ -57,54 +197,8 @@ export function PlayerBar() {
   const toggleFavorite = usePlaylistStore((s) => s.toggleFavorite);
 
   const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
-  const [draggingPos, setDraggingPos] = useState<number | null>(null);
-  const [displayPos, setDisplayPos] = useState(0);
   const [starPopNonce, setStarPopNonce] = useState(0);
 
-  const rafRef = useRef<number | null>(null);
-  // Anti-bounce optimistic seek lock so the edge progress bar never jumps backward right after a click/drag commit
-  const pendingSeekRef = useRef<{ value: number; expiresAt: number } | null>(null);
-
-  // Smooth 60fps progress interpolation while playing (paused when hidden or not playing)
-  useEffect(() => {
-    const syncOnce = () => {
-      const pending = pendingSeekRef.current;
-      if (pending && performance.now() < pending.expiresAt) {
-        setDisplayPos(pending.value);
-        return;
-      }
-      pendingSeekRef.current = null;
-      setDisplayPos(getInterpolatedPositionSec());
-    };
-    syncOnce();
-
-    if (status !== 'playing') return;
-
-    let active = true;
-    const tick = () => {
-      if (!active) return;
-      if (!document.hidden) {
-        syncOnce();
-      }
-      rafRef.current = requestAnimationFrame(tick);
-    };
-    rafRef.current = requestAnimationFrame(tick);
-
-    return () => {
-      active = false;
-      if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
-        rafRef.current = null;
-      }
-    };
-  }, [status, track?.id, getInterpolatedPositionSec]);
-
-  // Clear pending seek lock on track switch
-  useEffect(() => {
-    pendingSeekRef.current = null;
-  }, [track?.id]);
-
-  const effectivePos = draggingPos ?? displayPos;
   const maxDuration = durationSec > 0 ? durationSec : track?.duration ?? 0;
   const coverUrl = resolveMediaUrl(track?.coverUrl);
   const displayTitle = track ? track.displayTitle || track.title : '未在播放';
@@ -119,14 +213,6 @@ export function PlayerBar() {
 
   const handleToggleLoop = () => {
     usePlayerStore.setState({ playMode: isSingleLoop ? 'sequence' : 'loop' });
-  };
-
-  const handleCommitSeek = (v: number) => {
-    const clamped = Math.max(0, Math.min(maxDuration || 0, v));
-    pendingSeekRef.current = { value: clamped, expiresAt: performance.now() + 260 };
-    setDisplayPos(clamped);
-    setDraggingPos(null);
-    void seek(clamped);
   };
 
   const handleFooterClick = (e: React.MouseEvent<HTMLElement>) => {
@@ -150,23 +236,10 @@ export function PlayerBar() {
       }`}
     >
       {/* Full-width top boundary scrub bar */}
-      <div
-        data-no-stage-open
-        onClick={(e) => e.stopPropagation()}
-        className="absolute inset-x-0 -top-[5px] z-20 cursor-default"
-      >
-        <ScrubBar
-          variant="edge"
-          value={effectivePos}
-          max={maxDuration || 100}
-          disabled={!track || maxDuration <= 0}
-          ariaLabel="播放进度"
-          formatTooltip={formatTime}
-          onChange={(v) => setDraggingPos(v)}
-          onCommit={handleCommitSeek}
-          className="w-full"
-        />
-      </div>
+      <PlayerBarEdgeScrub
+        disabled={!track || maxDuration <= 0}
+        maxDuration={maxDuration}
+      />
 
       <div className="grid h-[76px] w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-4 px-5">
       {/* Left: Cover + Title/Artist + Favorite Star + Lightweight Time */}
@@ -269,12 +342,10 @@ export function PlayerBar() {
             </div>
 
             {track && maxDuration > 0 && (
-              <span
-                className="shrink-0 tabular-nums text-ft-meta text-ft-muted"
-                title={syncedSourceLabel ? `来自你的 ${syncedSourceLabel} 队列` : undefined}
-              >
-                {formatTime(effectivePos)} / {formatTime(maxDuration)}
-              </span>
+              <PlayerBarTimeText
+                maxDuration={maxDuration}
+                syncedSourceLabel={syncedSourceLabel}
+              />
             )}
           </div>
         </div>
@@ -443,4 +514,4 @@ export function PlayerBar() {
       </div>
     </footer>
   );
-}
+});
