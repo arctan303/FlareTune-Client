@@ -3932,6 +3932,11 @@ class ClientViewModel(
         playJob?.cancel()
         playJob = viewModelScope.launch {
             try {
+                if (!valid(ticket, connection) || revision != playRevision) return@launch
+                if (restartCurrentTrackIfSame(stored)) {
+                    showHistoryActionNotice(null)
+                    return@launch
+                }
                 // Stored history never supplies an authenticated or temporary playback URL.
                 val lookupId = connection.api.storedTrackIdForResolve(stored.id)
                 val received = lookupId?.let { withContext(ioDispatcher) { connection.api.song(it) } }
@@ -5135,6 +5140,8 @@ class ClientViewModel(
         playJob?.cancel()
         playJob = viewModelScope.launch {
             try {
+                if (!valid(ticket, connection) || revision != playRevision) return@launch
+                if (restartCurrentTrackIfSame(song)) return@launch
                 val resolved = preparePlaybackSongs(connection, listOf(song)).singleOrNull()?.second
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
                 if (resolved == null || !resolved.canPlay) {
@@ -5816,6 +5823,15 @@ class ClientViewModel(
     override fun next() { beginPlaybackCommand(); playJob?.cancel(); player.next() }
     override fun previous() { beginPlaybackCommand(); playJob?.cancel(); player.previous() }
     override fun seekTo(positionMs: Long) = player.seekTo(positionMs)
+
+    /** Restart the current recording instead of inserting a duplicate copy when "Play" targets the active track. */
+    private fun restartCurrentTrackIfSame(song: Song): Boolean {
+        val current = player.state.value.current ?: mutable.value.playback.current ?: return false
+        if (current.id != song.id || current.recordingVersion != song.recordingVersion) return false
+        player.seekTo(0)
+        if (!player.state.value.playing) player.togglePlay()
+        return true
+    }
     override fun toggleShuffle() = player.toggleShuffle()
     override fun cycleRepeat() = player.cycleRepeat()
     override fun setPlaybackMode(shuffle: Boolean, repeatMode: Int, currentShuffle: Boolean, currentRepeatMode: Int) =

@@ -35,7 +35,7 @@ class LibraryDialogsTest {
         rule.setContent {
             FlareTuneTheme {
                 SongActionsSheet(track, false, false, null,
-                    { calls += "favorite" }, { calls += "next" }, { calls += "queue" }, { calls += "playlist" },
+                    { calls += "favorite" }, { calls += "next" }, { calls += "playlist" },
                     { calls += "artist" }, { calls += "album" }, { calls += "dismiss" }, { calls += "remove" },
                     onPlay = { calls += "play" })
             }
@@ -76,7 +76,7 @@ class LibraryDialogsTest {
         rule.setContent {
             FlareTuneTheme {
                 SongActionsSheet(track.copy(audioUrl = ""), true, busy, ClientNotice.NETWORK,
-                    { calls++ }, { calls++ }, { calls++ }, { calls++ }, { calls++ }, { calls++ }, { calls++ },
+                    { calls++ }, { calls++ }, { calls++ }, { calls++ }, { calls++ }, { calls++ },
                     onPlay = { calls++ })
             }
         }

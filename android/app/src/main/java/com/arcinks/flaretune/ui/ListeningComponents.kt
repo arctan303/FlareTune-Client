@@ -1018,6 +1018,7 @@ internal fun UnifiedSongSectionList(
     selectionActive: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     onLongSelect: ((Song) -> Unit)? = null,
+    menuSourceFor: ((Song, Int) -> SongMenuSource)? = null,
     onSelect: (Song, Int) -> Unit,
 ) {
     val visible = remember(songs, limit) { songs.take(limit) }
@@ -1038,6 +1039,7 @@ internal fun UnifiedSongSectionList(
             selectionActive = selectionActive,
             selectedIds = selectedIds,
             onLongSelect = onLongSelect,
+            menuSourceFor = menuSourceFor,
             onSelect = onSelect,
             modifier = modifier.fillMaxWidth(),
         )
@@ -1056,6 +1058,7 @@ internal fun UnifiedSongSectionList(
                 selectionActive = selectionActive,
                 selectedIds = selectedIds,
                 onLongSelect = onLongSelect,
+                menuSourceFor = menuSourceFor,
                 onSelect = onSelect,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1083,6 +1086,7 @@ private fun UnifiedSongSectionListContent(
     selectionActive: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     onLongSelect: ((Song) -> Unit)? = null,
+    menuSourceFor: ((Song, Int) -> SongMenuSource)? = null,
     onSelect: (Song, Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1116,6 +1120,7 @@ private fun UnifiedSongSectionListContent(
                         selected = song.id in selectedIds,
                         onLongClick = onLongSelect?.let { { it(song) } },
                         unavailableReason = unavailableReason,
+                        menuSource = menuSourceFor?.invoke(song, flatIndex) ?: SongMenuSource.Feed(),
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
                             .testTag(tagPrefix + song.id),

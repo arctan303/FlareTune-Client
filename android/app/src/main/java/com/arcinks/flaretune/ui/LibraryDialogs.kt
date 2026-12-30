@@ -133,6 +133,7 @@ internal fun SongActionsSheet(
     onCopyId: (() -> Unit)? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
     onPlay: (() -> Unit)? = null,
+    playNextEnabled: Boolean = true,
     onEditSongInfo: (() -> Unit)? = null,
     onSelectArtist: ((Artist) -> Unit)? = null,
 ) {
@@ -370,7 +371,7 @@ internal fun SongActionsSheet(
             SongQuickActionTile(
                 label = stringResource(R.string.ft_library_quick_next),
                 icon = ClientIcons.Next,
-                enabled = !busy && localPlayable,
+                enabled = !busy && localPlayable && playNextEnabled,
                 tag = "song_action_next",
                 onClick = onPlayNext,
                 modifier = Modifier.weight(1f),

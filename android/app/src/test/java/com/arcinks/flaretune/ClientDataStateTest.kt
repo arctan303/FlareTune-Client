@@ -400,6 +400,24 @@ class ClientDataStateTest {
         } finally { fixture.close() }
     }
 
+    @Test fun playSingleAsNextOnTheActiveTrackRestartsInsteadOfDuplicatingIt() = runTest {
+        val fixture = DataFixture(this)
+        try {
+            advanceUntilIdle()
+            val s1 = dataSong("s1")
+            val s2 = dataSong("s2")
+            fixture.model.playSongs(listOf(s1, s2), 0)
+            advanceUntilIdle()
+            fixture.player.seeks.clear()
+            fixture.model.playSingleAsNext(s1)
+            advanceUntilIdle()
+            assertEquals(listOf("s1", "s2"), fixture.player.state.value.queue.map { it.id })
+            assertEquals("s1", fixture.player.state.value.current?.id)
+            assertEquals(listOf(0L), fixture.player.seeks)
+            assertTrue(fixture.player.singleAsNextCalls.isEmpty())
+        } finally { fixture.close() }
+    }
+
     @Test fun openingArtistAndStartingPlaylistDoNotCountAsListensWhileQueueSnapshotsRemainLocal() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val extrasScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -734,6 +752,7 @@ private class DataPlayer : PlaybackGateway {
     override val imageLoader: ImageLoader? = null
     override suspend fun connect(connection: ActiveConnection) = Unit
     val singleAsNextCalls = mutableListOf<String>()
+    val seeks = mutableListOf<Long>()
     override fun play(songs: List<Song>, index: Int) {
         state.value = PlaybackSnapshot(current = songs[index], queue = songs, currentIndex = index, playing = true)
     }
@@ -776,7 +795,7 @@ private class DataPlayer : PlaybackGateway {
     override fun togglePlay() = Unit
     override fun next() = Unit
     override fun previous() = Unit
-    override fun seekTo(positionMs: Long) = Unit
+    override fun seekTo(positionMs: Long) { seeks += positionMs }
     override fun toggleShuffle() = Unit
     override fun cycleRepeat() = Unit
     override fun select(index: Int) = Unit

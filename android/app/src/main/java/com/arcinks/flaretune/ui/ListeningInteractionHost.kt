@@ -35,11 +35,24 @@ import com.arcinks.flaretune.model.*
 import java.util.Locale
 
 internal sealed interface SongMenuSource {
-    data object Browse : SongMenuSource
+    /** Feed or search results: "Play" inserts the track right after the current one (插播). */
+    data class Feed(val fromSearch: Boolean = false) : SongMenuSource
+    /** The track currently shown in the player bar. */
     data object Player : SongMenuSource
-    data class Playlist(val id: String) : SongMenuSource
+    /** Playlist detail: "Play" follows the visible (filtered or sorted) playlist order. */
+    data class Playlist(
+        val id: String,
+        val orderedSongs: List<Song>? = null,
+        val index: Int = -1,
+    ) : SongMenuSource
     data object History : SongMenuSource
     data class Queue(val index: Int, val orderedSongs: List<Song>) : SongMenuSource
+    /** Collection-like lists (album, artist, favorites, all songs, rankings): "Play" replaces the queue. */
+    data class Collection(
+        val origin: ListeningOrigin? = null,
+        val orderedSongs: List<Song> = emptyList(),
+        val index: Int = -1,
+    ) : SongMenuSource
 }
 
 private data class SongMenuTarget(val song: Song, val source: SongMenuSource)
@@ -285,7 +298,7 @@ internal fun ListeningInteractionHost(
     val queueSavedFeedbackText = stringResource(R.string.ft_feedback_queue_saved_playlist)
     val interactions = remember(actions, owner, noSaveableQueueTracksText, queueSavedFeedbackText) {
         ListeningInteractions(
-            song = { beginIntent(); song = SongMenuTarget(it, SongMenuSource.Browse) },
+            song = { beginIntent(); song = SongMenuTarget(it, SongMenuSource.Feed()) },
             songInContext = { track, source -> beginIntent(); song = SongMenuTarget(track, source) },
             createPlaylist = { ids -> beginIntent(); initialIds = ids; initialDraftName = ""; draftSubmitFeedback = null; formPlaylist = null; formOpen = true },
             saveQueueAsPlaylist = { songs, defaultName ->
@@ -401,7 +414,7 @@ internal fun ListeningInteractionHost(
             is SongMenuSource.Queue -> R.string.ft_queue_remove_song.takeIf {
                 state.playback.queue == source.orderedSongs && source.orderedSongs.getOrNull(source.index) == selected
             }
-            SongMenuSource.Browse, SongMenuSource.Player -> null
+            else -> null
         }
         val historyRemovedFeedback = stringResource(R.string.ft_feedback_history_removed)
         val isFavorite = selected.id in state.favoriteSongIds
@@ -415,12 +428,27 @@ internal fun ListeningInteractionHost(
         SongActionsSheet(
             song = selected, favorite = isFavorite,
             busy = state.libraryMutationBusy, notice = state.libraryMutationNotice,
+            playNextEnabled = !isCurrentRecording,
             onPlay = {
                 playable?.let { item ->
                     when (val source = target.source) {
-                        is SongMenuSource.Queue -> actions.playSongs(source.orderedSongs, source.index)
-                        is SongMenuSource.Playlist -> actions.playPlaylistSong(source.id, item)
-                        else -> actions.playSingleAsNext(item)
+                        is SongMenuSource.Queue ->
+                            if (state.playback.queue == source.orderedSongs) actions.selectQueueItem(source.index)
+                        is SongMenuSource.Collection ->
+                            if (source.index in source.orderedSongs.indices) {
+                                actions.playCollectionSongs(source.origin, source.orderedSongs, source.index)
+                            }
+                        is SongMenuSource.Playlist -> {
+                            val ordered = source.orderedSongs
+                            if (ordered != null && source.index in ordered.indices) {
+                                actions.playPlaylistSongs(source.id, ordered, source.index)
+                            } else {
+                                actions.playPlaylistSong(source.id, item)
+                            }
+                        }
+                        SongMenuSource.History -> actions.playHistorySong(item)
+                        is SongMenuSource.Feed -> actions.playFromDiscovery(item, emptyList(), source.fromSearch)
+                        SongMenuSource.Player -> actions.playSingleAsNext(item)
                     }
                     songActionsDismiss.dismiss { song = null }
                 }
@@ -500,7 +528,7 @@ internal fun ListeningInteractionHost(
                             is SongMenuSource.Queue -> if (latestState.playback.queue == source.orderedSongs) {
                                 actions.removeQueueItemIfUnchanged(source.index, source.orderedSongs)
                             }
-                            SongMenuSource.Browse, SongMenuSource.Player -> Unit
+                            else -> Unit
                         }
                     }
                 }

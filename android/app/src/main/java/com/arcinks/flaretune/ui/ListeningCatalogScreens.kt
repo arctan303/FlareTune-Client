@@ -820,6 +820,7 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                             modifier = Modifier.testTag("artist_song_" + song.id),
                                             clickEnabled = canClick,
                                             unavailableReason = unavailableReason,
+                                            menuSource = SongMenuSource.Collection(artist.listeningOrigin(), displayedSongs, index),
                                         ) { actions.playCollectionSongs(artist.listeningOrigin(), displayedSongs, index) }
                                     }
                                     if (state.artistHasMore) item {
@@ -1035,6 +1036,9 @@ internal fun ListeningArtistPage(state: ClientUiState, actions: ClientActions, l
                                     loader = loader,
                                     limit = 16,
                                     tagPrefix = "artist_song_",
+                                    menuSourceFor = { _, index ->
+                                        SongMenuSource.Collection(artist.listeningOrigin(), displayedSongs, index)
+                                    },
                                 ) { _, index -> actions.playCollectionSongs(artist.listeningOrigin(), displayedSongs, index) }
                             }
                         }
@@ -1457,6 +1461,7 @@ internal fun ListeningStatsPage(
                             leadingRank = index + 1,
                             trailingMeta = pluralStringResource(R.plurals.ft_listening_play_count, row.playCount.toInt(), row.playCount.toInt()),
                             modifier = Modifier.testTag("stats_song_${row.song.id}"),
+                            menuSource = SongMenuSource.Collection(null, ranked.map { it.song }, index),
                         ) {
                             actions.playSongs(ranked.map { it.song }, index)
                         }
@@ -2169,6 +2174,7 @@ internal fun ListeningSearchPage(
                                                 selectionActive = multiSelect.active,
                                                 selected = song.id in multiSelect.selectedIds,
                                                 onLongClick = { multiSelect.enter(song.id) },
+                                                menuSource = SongMenuSource.Feed(fromSearch = true),
                                                 modifier = Modifier.testTag("song_" + song.id),
                                             ) {
                                                 if (multiSelect.active) multiSelect.toggle(song.id)
@@ -2353,6 +2359,7 @@ internal fun ListeningSearchPage(
                                         selectionActive = multiSelect.active,
                                         selectedIds = multiSelect.selectedIds,
                                         onLongSelect = { multiSelect.enter(it.id) },
+                                        menuSourceFor = { _, _ -> SongMenuSource.Feed(fromSearch = true) },
                                     ) { song, _ ->
                                         if (multiSelect.active) multiSelect.toggle(song.id)
                                         else actions.playFromDiscovery(song, overviewSongs, fromSearch = true)
@@ -4125,10 +4132,11 @@ internal fun ListeningPlaylistDetailPage(state: ClientUiState, actions: ClientAc
         itemsIndexed(sortedEntries, key = { index, entry -> "${index}:${entry.song.id}" }) { _, entry ->
             val canClick = entry.canPlay
             val unavailableReason = if (canClick) null else entry.song.unavailableReason()
+            val playableIndex = sortedSongs.indexOfFirst { it.id == entry.song.id }
             SongRow(
                 entry.song, loader, entry.song.id == state.playback.current?.id, state.playback.playing, state.playback.buffering,
                 modifier = Modifier.testTag("playlist_song_" + entry.song.id),
-                menuSource = SongMenuSource.Playlist(playlist.id),
+                menuSource = SongMenuSource.Playlist(playlist.id, sortedSongs, playableIndex),
                 clickEnabled = canClick || multiSelect.active,
                 selectionActive = multiSelect.active,
                 selected = entry.song.id in multiSelect.selectedIds,
@@ -4214,6 +4222,7 @@ internal fun ListeningDiscoverySection(
                             limit = 16,
                             tagPrefix = "discovery_song_",
                             availableWidth = availableWidth,
+                            menuSourceFor = { _, index -> SongMenuSource.Collection(null, state.songs, index) },
                         ) { _, index -> actions.playSongs(state.songs, index) }
                     }
                 }

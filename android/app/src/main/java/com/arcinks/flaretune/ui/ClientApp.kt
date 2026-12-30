@@ -1158,7 +1158,7 @@ internal fun SongRow(
     selectionActive: Boolean = false,
     selected: Boolean = false,
     onLongClick: (() -> Unit)? = null,
-    menuSource: SongMenuSource = SongMenuSource.Browse,
+    menuSource: SongMenuSource = SongMenuSource.Feed(),
     leadingRank: Int? = null,
     unavailableReason: String? = null,
     trailingMeta: String? = null,

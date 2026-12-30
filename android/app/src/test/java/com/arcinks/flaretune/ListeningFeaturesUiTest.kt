@@ -174,6 +174,8 @@ class ListeningFeaturesUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("song_actions_sheet").assertIsDisplayed()
         rule.onNodeWithTag("song_action_favorite").assertIsSelected()
+        // The active track cannot be queued again as "Play next"; Play restarts it instead.
+        rule.onNodeWithTag("song_action_next").assertIsNotEnabled()
 
         rule.onNodeWithTag("song_action_favorite").performClick()
         rule.waitForIdle()
@@ -350,10 +352,28 @@ class ListeningFeaturesUiTest {
     }
 
     @Test fun songActionFeedbackToastAppearsOnPlayNext() {
-        render(fixture(MainDestination.SEARCH).copy(query = "first"))
+        render(
+            fixture(MainDestination.SEARCH).copy(
+                query = "first",
+                playback = PlaybackSnapshot(songs.last(), listOf(songs.first(), songs.last()), 1, true),
+            ),
+        )
         rule.onNodeWithTag("song_more_first").performClick()
         rule.onNodeWithTag("song_action_next").performClick()
         rule.onNodeWithTag("action_feedback_toast").assertExists()
+    }
+
+    @Test fun songMenuPlayFollowsCollectionContextWhileFeedInsertsNext() {
+        render(fixture().copy(selectedAlbum = album, albumSongs = songs.filter { it.canPlay }))
+        rule.waitForIdle()
+        rule.onNodeWithTag("song_more_first").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("song_action_play").performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("first", "last"), controller.playedList?.first?.map { it.id })
+            assertEquals(0, controller.playedList?.second)
+            assertNull(controller.insertedNext)
+        }
     }
 
     @Test fun fullscreenLyricToolsUseOneSheetForRefreshReplacementAndExistingTiming() {
