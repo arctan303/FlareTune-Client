@@ -136,6 +136,8 @@ internal fun SongActionsSheet(
     playNextEnabled: Boolean = true,
     onEditSongInfo: (() -> Unit)? = null,
     onSelectArtist: ((Artist) -> Unit)? = null,
+    playerOrientationLabel: Int? = null,
+    onTogglePlayerOrientation: (() -> Unit)? = null,
 ) {
     var showFavoriteGuidance by remember(song.id) { mutableStateOf(false) }
     var pendingAction by remember(song.id) { mutableStateOf<String?>(null) }
@@ -368,14 +370,25 @@ internal fun SongActionsSheet(
             horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
             verticalAlignment = Alignment.Top,
         ) {
-            SongQuickActionTile(
-                label = stringResource(R.string.ft_library_quick_next),
-                icon = ClientIcons.Next,
-                enabled = !busy && localPlayable && playNextEnabled,
-                tag = "song_action_next",
-                onClick = onPlayNext,
-                modifier = Modifier.weight(1f),
-            )
+            if (playerOrientationLabel != null && onTogglePlayerOrientation != null) {
+                SongQuickActionTile(
+                    label = stringResource(playerOrientationLabel),
+                    icon = ClientIcons.ScreenRotation,
+                    enabled = !busy,
+                    tag = "song_action_player_orientation",
+                    onClick = onTogglePlayerOrientation,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                SongQuickActionTile(
+                    label = stringResource(R.string.ft_library_quick_next),
+                    icon = ClientIcons.Next,
+                    enabled = !busy && localPlayable && playNextEnabled,
+                    tag = "song_action_next",
+                    onClick = onPlayNext,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             SongQuickActionTile(
                 label = stringResource(if (favorite) R.string.ft_library_quick_favorited else R.string.ft_library_quick_favorite),
                 icon = if (favorite) ClientIcons.StarFilled else ClientIcons.Star,

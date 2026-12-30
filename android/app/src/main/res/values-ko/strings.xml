@@ -419,4 +419,6 @@
     <string name="ft_settings_group_appearance">화면 및 모양</string>
     <string name="ft_settings_group_playback_audio">재생 및 음질</string>
     <string name="ft_settings_group_lyrics_display">가사 및 화면</string>
+    <string name="ft_player_landscape_mode">가로 플레이어</string>
+    <string name="ft_player_exit_landscape">세로 화면으로 돌아가기</string>
 </resources>

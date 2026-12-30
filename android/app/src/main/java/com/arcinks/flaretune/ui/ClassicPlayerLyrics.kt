@@ -282,7 +282,7 @@ internal fun ClassicLyricsViewport(
             Modifier.fillMaxWidth().heightIn(min = (48.dp * controlScale).coerceAtLeast(48.dp))
                 .padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
         }
-        if (twoColumns) {
+        if (twoColumns && (showInlineTranslationToggle || translationNotice != null)) {
             Box(stripModifier, contentAlignment = Alignment.CenterStart) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

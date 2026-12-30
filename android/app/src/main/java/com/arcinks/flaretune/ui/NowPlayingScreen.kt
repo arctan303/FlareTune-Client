@@ -245,6 +245,7 @@ internal fun NowPlayingScreen(
     onDismissLyricWorkbench: () -> Unit = {},
     onSavedLyricWorkbench: () -> Unit = {},
     showLyricInterludes: Boolean = true,
+    onExitLandscape: (() -> Unit)? = null,
 ) {
     val song = state.current ?: return
     val resolvedLyricState by rememberLyricState(lyricState)
@@ -511,7 +512,9 @@ internal fun NowPlayingScreen(
                 .coerceAtLeast(0.dp)
             val screenMaxHeight = (maxHeight - insetPadding.calculateTopPadding() - insetPadding.calculateBottomPadding())
                 .coerceAtLeast(0.dp)
-            val twoColumns = screenMaxWidth >= 1000.dp || (screenMaxWidth >= 600.dp && screenMaxWidth > screenMaxHeight * 1.1f)
+            val shortSide = minOf(maxWidth, maxHeight)
+            val isPhoneLandscape = shortSide < 600.dp && maxWidth > maxHeight
+            val twoColumns = !isPhoneLandscape && (screenMaxWidth >= 1000.dp || (screenMaxWidth >= 600.dp && screenMaxWidth > screenMaxHeight * 1.1f))
             val toolBandHeight = (maxHeight * 0.56f).coerceAtLeast(360.dp)
             val toolBackdropSourceModifier = Modifier.fillMaxSize().flareBackdropSource(
                 state = playerToolBackdrop,
@@ -520,8 +523,8 @@ internal fun NowPlayingScreen(
                 enabled = playerToolBackdropEnabled,
                 freeze = { !isSheetSettled },
             )
-            LaunchedEffect(lyricTimelineActive, twoColumns) {
-                if (lyricTimelineActive && !twoColumns) {
+            LaunchedEffect(lyricTimelineActive, twoColumns, isPhoneLandscape) {
+                if (lyricTimelineActive && !twoColumns && !isPhoneLandscape) {
                     setMobilePane(ClassicMobilePane.LYRICS)
                 }
             }
@@ -854,7 +857,260 @@ internal fun NowPlayingScreen(
                 }
             }
             }
-            if (twoColumns) {
+            if (isPhoneLandscape) {
+                val landscapeContext = LocalContext.current
+                val landscapeAnimatorsEnabled = remember(landscapeContext) { systemAnimatorsEnabled(landscapeContext) }
+                val translationMode = resolveUnifiedTranslationButtonMode(effectiveLyricState)
+                val landscapeControlScale = (screenMaxHeight.value / 390f).coerceIn(0.84f, 0.96f)
+                val landscapeLyricScale = (screenMaxHeight.value / 390f).coerceIn(0.76f, 0.90f)
+                val landscapeButtonSize = (48.dp * landscapeControlScale).coerceAtLeast(48.dp)
+                val landscapeTranslateSlotWidth = 36.dp * landscapeControlScale
+                val landscapeMoreSlotWidth = 24.dp * landscapeControlScale
+                val landscapeTrailingGap = (landscapeButtonSize - (landscapeTranslateSlotWidth + landscapeMoreSlotWidth) / 2f)
+                    .coerceAtLeast(10.dp * landscapeControlScale)
+                val artSize = minOf(
+                    (screenMaxHeight - 28.dp).coerceAtLeast(160.dp),
+                    ((screenMaxWidth - 76.dp) * 0.40f).coerceAtLeast(160.dp),
+                ).coerceIn(160.dp, 320.dp)
+                val isPhoneLandscapeExpanded by remember(unifiedMode, expandProgress) {
+                    derivedStateOf { !unifiedMode || expandProgress() >= 0.999f }
+                }
+                val landscapeBottomMode = when {
+                    lyricWorkbenchActive -> PlayerBottomMode.LYRIC_WORKBENCH
+                    lyricTimelineActive -> PlayerBottomMode.LYRIC_TIMELINE
+                    else -> PlayerBottomMode.TRANSPORT
+                }
+                Box(toolBackdropSourceModifier) {
+                    ClassicPlayerBackdrop(
+                        song = song,
+                        imageLoader = imageLoader,
+                        atmospheric = atmospheric,
+                        animateBreath = isSheetSettled,
+                        landscapeFlameActive = true,
+                        playing = state.playing && isSheetSettled,
+                    )
+                    Box(
+                        Modifier.fillMaxSize()
+                            .windowInsetsPadding(safeInsets)
+                            .padding(start = 12.dp, end = 22.dp, top = 10.dp, bottom = 10.dp),
+                    ) {
+                        Row(
+                            Modifier.fillMaxSize().padding(start = 52.dp),
+                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ClassicArtworkCarousel(
+                                state = state,
+                                actions = actions,
+                                directionTracker = directionTracker,
+                                trackDirection = trackDirection,
+                                artSize = artSize,
+                                imageLoader = imageLoader,
+                                onClick = null,
+                                transitionRegistry = transitionRegistry,
+                                expandProgress = expandProgress,
+                                sheetTranslationY = sheetTranslationY,
+                                unifiedMode = unifiedMode,
+                                modeKey = "phone_landscape",
+                                swipeEnabled = sheetVisible && isPhoneLandscapeExpanded,
+                                modifier = Modifier.size(artSize),
+                            )
+                            Column(
+                                Modifier.weight(1f)
+                                    .fillMaxHeight()
+                                    .widthIn(max = 500.dp)
+                                    .padding(top = 4.dp, bottom = 2.dp),
+                            ) {
+                                // Fixed top metadata row (never shifts on instrumental/no-lyrics tracks).
+                                Row(
+                                    Modifier.fillMaxWidth().then(revealModifier),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AnimatedTrackMetadata(
+                                        song = song,
+                                        direction = trackDirection,
+                                        modifier = Modifier.weight(1f).clipToBounds().padding(end = 8.dp),
+                                    ) { displaySong ->
+                                        Column(Modifier.fillMaxWidth()) {
+                                            MarqueeFadedText(
+                                                text = displaySong.title,
+                                                style = MaterialTheme.typography.titleLarge.copy(
+                                                    fontSize = 20.sp * landscapeControlScale,
+                                                    lineHeight = 25.sp * landscapeControlScale,
+                                                    fontWeight = FontWeight.Bold,
+                                                ),
+                                                color = FlareTokens.ClassicTitle,
+                                                iterations = if (isSheetSettled) Int.MAX_VALUE else 0,
+                                            )
+                                            val artistText = displaySong.artist.ifBlank {
+                                                stringResource(R.string.ft_unknown_artist)
+                                            }
+                                            MarqueeFadedText(
+                                                text = artistText,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontSize = 13.sp * landscapeControlScale,
+                                                    lineHeight = 18.sp * landscapeControlScale,
+                                                ),
+                                                color = FlareTokens.ClassicSubtitle,
+                                                iterations = if (isSheetSettled) Int.MAX_VALUE else 0,
+                                                modifier = Modifier.padding(top = 2.dp),
+                                            )
+                                        }
+                                    }
+                                    var lastVisibleMode by remember { mutableStateOf<UnifiedTranslationButtonMode?>(null) }
+                                    if (translationMode != UnifiedTranslationButtonMode.HIDDEN) {
+                                        lastVisibleMode = translationMode
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(landscapeTrailingGap),
+                                    ) {
+                                        AnimatedVisibility(
+                                            visible = translationMode != UnifiedTranslationButtonMode.HIDDEN,
+                                            enter = if (landscapeAnimatorsEnabled) {
+                                                fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
+                                                    scaleIn(tween(200, easing = FlareMotion.StandardDecelerate), initialScale = 0.85f)
+                                            } else {
+                                                fadeIn(snap())
+                                            },
+                                            exit = if (landscapeAnimatorsEnabled) {
+                                                fadeOut(tween(150)) + scaleOut(tween(160), targetScale = 0.85f)
+                                            } else {
+                                                fadeOut(snap())
+                                            },
+                                            label = "landscape_translate_visibility",
+                                        ) {
+                                            val activeMode = if (translationMode != UnifiedTranslationButtonMode.HIDDEN) {
+                                                translationMode
+                                            } else {
+                                                lastVisibleMode ?: UnifiedTranslationButtonMode.HIDDEN
+                                            }
+                                            ClassicTranslationButton(
+                                                mode = activeMode,
+                                                translationEnabled = effectiveTranslationEnabled,
+                                                targetLanguage = effectiveLyricState.translationTargetLanguage,
+                                                onToggleDisplay = { effectiveOnSetTranslationEnabled(!effectiveTranslationEnabled) },
+                                                onRequestOrRetry = {
+                                                    if (!effectiveTranslationEnabled) effectiveOnSetTranslationEnabled(true)
+                                                    actions.requestLyricTranslation()
+                                                },
+                                                controlScale = landscapeControlScale,
+                                                interactionEnabled = sheetVisible,
+                                                slotWidth = landscapeTranslateSlotWidth,
+                                            )
+                                        }
+                                        PlayerMoreMenu(
+                                            song = song,
+                                            controlScale = landscapeControlScale,
+                                            interactionEnabled = sheetVisible,
+                                        )
+                                    }
+                                }
+                                // Fixed-flex middle lyrics slot.
+                                ClassicLyricsViewport(
+                                    song = song,
+                                    showLyricInterludes = showLyricInterludes,
+                                    lyricState = effectiveLyricState,
+                                    translationEnabled = effectiveTranslationEnabled,
+                                    translationNotice = effectiveTranslationNotice,
+                                    playbackPositionMs = state.positionMs,
+                                    playing = state.playing && isSheetSettled,
+                                    buffering = state.buffering,
+                                    twoColumns = true,
+                                    showInlineTranslationToggle = false,
+                                    onSeekTo = actions::seekTo,
+                                    onRetry = effectiveOnRetryLyrics,
+                                    onSetTranslationEnabled = effectiveOnSetTranslationEnabled,
+                                    onTranslate = actions::requestLyricTranslation,
+                                    trackDirection = trackDirection,
+                                    lyricScale = landscapeLyricScale,
+                                    controlScale = landscapeControlScale,
+                                    previewOffsetMs = activePreviewOffsetMs,
+                                    computeActiveFromPosition = isPreviewingCandidate,
+                                    modifier = Modifier.weight(1f).fillMaxWidth().then(lyricsRevealModifier),
+                                )
+                                // Fixed bottom controls / lyric tool bar.
+                                AnimatedContent(
+                                    targetState = landscapeBottomMode,
+                                    transitionSpec = {
+                                        if (!landscapeAnimatorsEnabled) {
+                                            fadeIn(snap()) togetherWith fadeOut(snap())
+                                        } else {
+                                            (fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
+                                                slideInVertically(tween(220, easing = FlareMotion.StandardDecelerate)) { it / 3 }) togetherWith
+                                                (fadeOut(tween(140)) +
+                                                    slideOutVertically(tween(160, easing = FlareMotion.StandardDecelerate)) { it / 3 })
+                                        }
+                                    },
+                                    label = "landscape_bottom_slot",
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(if (lyricWorkbenchActive) Modifier.imePadding() else Modifier)
+                                        .then(revealModifier),
+                                ) { mode ->
+                                    when (mode) {
+                                        PlayerBottomMode.LYRIC_WORKBENCH -> {
+                                            CompositionLocalProvider(LocalFlareBackdropState provides playerToolBackdrop) {
+                                                LyricWorkbenchBar(
+                                                    song = song,
+                                                    online = online,
+                                                    playing = state.playing || state.buffering,
+                                                    onTogglePlay = actions::togglePlay,
+                                                    actions = actions,
+                                                    onPreviewStateChange = { workbenchPreview = it },
+                                                    onDismiss = onDismissLyricWorkbench,
+                                                    onSaved = onSavedLyricWorkbench,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
+                                        }
+                                        PlayerBottomMode.LYRIC_TIMELINE -> {
+                                            CompositionLocalProvider(LocalFlareBackdropState provides playerToolBackdrop) {
+                                                LyricTimelineBar(
+                                                    song = song,
+                                                    playing = state.playing || state.buffering,
+                                                    onTogglePlay = actions::togglePlay,
+                                                    load = { actions.loadLyricTimeline(song) },
+                                                    save = { delta, etag -> actions.saveLyricTimeline(song, delta, etag) },
+                                                    onPreviewDeltaChange = { lyricPreviewOffsetMs = it },
+                                                    onDismiss = onDismissLyricTimeline,
+                                                    onSaved = onSavedLyricTimeline,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                )
+                                            }
+                                        }
+                                        PlayerBottomMode.TRANSPORT -> {
+                                            ClassicPlayerTransportPanel(
+                                                state = state,
+                                                actions = actions,
+                                                onQueue = onQueue,
+                                                compactVertical = true,
+                                                controlScale = landscapeControlScale,
+                                                onTrackDirectionHint = directionTracker::notifyDirection,
+                                                modifier = Modifier.fillMaxWidth(),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        ClassicGlyphButton(
+                            icon = ClientIcons.ChevronLeft,
+                            description = stringResource(
+                                if (onExitLandscape != null) R.string.ft_player_exit_landscape else R.string.ft_close,
+                            ),
+                            onClick = { onExitLandscape?.invoke() ?: closeAnimated() },
+                            interactive = sheetVisible,
+                            iconSize = 22.dp,
+                            buttonSize = 48.dp,
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .then(headerRevealModifier)
+                                .testTag("player_landscape_back"),
+                        )
+                    }
+                }
+            } else if (twoColumns) {
                 Box(toolBackdropSourceModifier) {
                     ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isSheetSettled)
                     mainPlayerColumn()

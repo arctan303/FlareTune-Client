@@ -125,6 +125,8 @@ internal fun ListeningInteractionHost(
     onOpenLyricTimeline: ((Song) -> Unit)? = null,
     onOpenLyricWorkbench: ((Song) -> Unit)? = null,
     onFeedback: (String) -> Unit = {},
+    playerOrientationLabel: Int? = null,
+    onTogglePlayerOrientation: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     var song by remember { mutableStateOf<SongMenuTarget?>(null) }
@@ -564,6 +566,15 @@ internal fun ListeningInteractionHost(
             dismissHandle = songActionsDismiss,
             online = online,
             localPlayable = playable != null,
+            playerOrientationLabel = if (fromPlayer && isCurrentRecording) playerOrientationLabel else null,
+            onTogglePlayerOrientation = if (fromPlayer && isCurrentRecording && onTogglePlayerOrientation != null) {
+                {
+                    songActionsDismiss.dismiss {
+                        song = null
+                        onTogglePlayerOrientation()
+                    }
+                }
+            } else null,
         )
     }
     if (playerSleepTimerOpen) {

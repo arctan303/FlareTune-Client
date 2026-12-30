@@ -3,6 +3,7 @@ package com.arcinks.flaretune.ui
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.ui.graphics.Brush
 
+import android.content.pm.ActivityInfo
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.Gravity
@@ -330,18 +331,31 @@ private fun ClientAppContent(
     var queueReturnPanel by rememberSaveable { mutableStateOf(PlayerPanel.NONE) }
     var panelIdentity by rememberSaveable { mutableStateOf<String?>(null) }
     var playerMobileLyricsMode by rememberSaveable { mutableStateOf(false) }
-    var lyricTimelineSong by remember(
-        state.navigationIdentity,
-        state.screen,
-        state.playback.current?.id,
-        state.playback.current?.recordingVersion,
-    ) { mutableStateOf<Song?>(null) }
-    var lyricWorkbenchSong by remember(
-        state.navigationIdentity,
-        state.screen,
-        state.playback.current?.id,
-        state.playback.current?.recordingVersion,
-    ) { mutableStateOf<Song?>(null) }
+    var lyricTimelineSongKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var lyricWorkbenchSongKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val currentLyricSongKey = state.playback.current?.let { "${it.id}|${it.recordingVersion.orEmpty()}" }
+    var lastLyricNavIdentity by rememberSaveable { mutableStateOf(state.navigationIdentity) }
+    LaunchedEffect(state.navigationIdentity, state.screen, currentLyricSongKey) {
+        if (lastLyricNavIdentity != state.navigationIdentity) {
+            lastLyricNavIdentity = state.navigationIdentity
+            lyricTimelineSongKey = null
+            lyricWorkbenchSongKey = null
+            return@LaunchedEffect
+        }
+        if (state.screen != ClientScreen.LIBRARY) {
+            lyricTimelineSongKey = null
+            lyricWorkbenchSongKey = null
+            return@LaunchedEffect
+        }
+        if (currentLyricSongKey != null) {
+            if (lyricTimelineSongKey != null && lyricTimelineSongKey != currentLyricSongKey) {
+                lyricTimelineSongKey = null
+            }
+            if (lyricWorkbenchSongKey != null && lyricWorkbenchSongKey != currentLyricSongKey) {
+                lyricWorkbenchSongKey = null
+            }
+        }
+    }
     LaunchedEffect(panel, state.screen) {
         if (panel != PlayerPanel.NONE || state.screen == ClientScreen.RESTORING) {
             focusManager.clearFocus(force = true)
@@ -418,6 +432,46 @@ private fun ClientAppContent(
     val playerOverlayVisible = state.screen == ClientScreen.LIBRARY &&
         state.playback.current != null &&
         (panel == PlayerPanel.PLAYER || (panel == PlayerPanel.QUEUE && queueReturnPanel == PlayerPanel.PLAYER))
+    var manualLandscapeLocked by rememberSaveable { mutableStateOf(false) }
+    val configuration = LocalConfiguration.current
+    val isPhoneDevice = isPhoneConfig(configuration)
+    val isPhoneLandscape = isPhoneLandscapeConfig(configuration)
+    LaunchedEffect(state.screen, state.playback.current?.id, playerOverlayVisible, lyricWorkbenchSongKey != null, isPhoneDevice) {
+        if (manualLandscapeLocked && (
+                !isPhoneDevice ||
+                state.screen != ClientScreen.LIBRARY ||
+                state.playback.current == null ||
+                !playerOverlayVisible ||
+                lyricWorkbenchSongKey != null
+            )
+        ) {
+            manualLandscapeLocked = false
+        }
+    }
+    val orientationHostView = LocalView.current
+    LaunchedEffect(manualLandscapeLocked, isPhoneDevice, orientationHostView) {
+        val activity = orientationHostView.context as? ComponentActivity ?: return@LaunchedEffect
+        val desired = when {
+            !isPhoneDevice -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            manualLandscapeLocked -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        if (activity.requestedOrientation != desired) {
+            activity.requestedOrientation = desired
+        }
+    }
+    val playerOrientationLabel: Int? = when {
+        !isPhoneDevice -> null
+        !isPhoneLandscape -> R.string.ft_player_landscape_mode
+        manualLandscapeLocked -> R.string.ft_player_exit_landscape
+        else -> null
+    }
+    val onTogglePlayerOrientation: (() -> Unit)? = when {
+        !isPhoneDevice -> null
+        !isPhoneLandscape -> { { manualLandscapeLocked = true } }
+        manualLandscapeLocked -> { { manualLandscapeLocked = false } }
+        else -> null
+    }
     val prewarmContext = LocalContext.current
     val prewarmCoverUrl = if (state.screen == ClientScreen.LIBRARY && !splashVisible && canKeepPlayerMounted) {
         state.playback.current?.coverUrl
@@ -596,8 +650,8 @@ private fun ClientAppContent(
         actions = actions,
         imageLoader = imageLoader,
         onNavigateToContent = {
-            lyricTimelineSong = null
-            lyricWorkbenchSong = null
+            lyricTimelineSongKey = null
+            lyricWorkbenchSongKey = null
             if (panel == PlayerPanel.QUEUE) {
                 queueDismissHandle.dismiss {
                     panel = PlayerPanel.NONE
@@ -608,18 +662,20 @@ private fun ClientAppContent(
             }
         },
         onOpenLyricTimeline = { target ->
-            lyricWorkbenchSong = null
-            lyricTimelineSong = target
+            lyricWorkbenchSongKey = null
+            lyricTimelineSongKey = "${target.id}|${target.recordingVersion.orEmpty()}"
             panel = PlayerPanel.PLAYER
             playerMobileLyricsMode = true
         },
         onOpenLyricWorkbench = { target ->
-            lyricTimelineSong = null
-            lyricWorkbenchSong = target
+            lyricTimelineSongKey = null
+            lyricWorkbenchSongKey = "${target.id}|${target.recordingVersion.orEmpty()}"
             panel = PlayerPanel.PLAYER
             playerMobileLyricsMode = true
         },
         onFeedback = showFeedback,
+        playerOrientationLabel = playerOrientationLabel,
+        onTogglePlayerOrientation = onTogglePlayerOrientation,
     ) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(
@@ -744,9 +800,13 @@ private fun ClientAppContent(
             }
             if (state.screen == ClientScreen.LIBRARY && activeSong != null && !splashVisible && (canKeepPlayerMounted || sheetActive)) {
                 BackHandler(enabled = panel == PlayerPanel.PLAYER) {
-                    playerDragging = false
-                    panel = PlayerPanel.NONE
-                    queueReturnPanel = PlayerPanel.NONE
+                    if (isPhoneLandscape && manualLandscapeLocked) {
+                        manualLandscapeLocked = false
+                    } else {
+                        playerDragging = false
+                        panel = PlayerPanel.NONE
+                        queueReturnPanel = PlayerPanel.NONE
+                    }
                 }
                 if (sheetActive) {
                     Box(
@@ -816,12 +876,9 @@ private fun ClientAppContent(
                 ) {
                     val timelineSavedText = stringResource(R.string.ft_timeline_saved)
                     val workbenchSavedText = stringResource(R.string.ft_lyric_management_replaced)
-                    val lyricTimelineActive = lyricTimelineSong != null &&
-                        lyricTimelineSong?.id == activeSong.id &&
-                        lyricTimelineSong?.recordingVersion == activeSong.recordingVersion
-                    val lyricWorkbenchActive = lyricWorkbenchSong != null &&
-                        lyricWorkbenchSong?.id == activeSong.id &&
-                        lyricWorkbenchSong?.recordingVersion == activeSong.recordingVersion
+                    val activeSongKey = "${activeSong.id}|${activeSong.recordingVersion.orEmpty()}"
+                    val lyricTimelineActive = lyricTimelineSongKey == activeSongKey
+                    val lyricWorkbenchActive = lyricWorkbenchSongKey == activeSongKey
                     NowPlayingScreen(
                         state = state.playback,
                         showLyricInterludes = state.listeningPreferences.showLyricInterludes,
@@ -832,14 +889,14 @@ private fun ClientAppContent(
                         actions = actions,
                         imageLoader = imageLoader,
                         onQueue = {
-                            lyricTimelineSong = null
-                            lyricWorkbenchSong = null
+                            lyricTimelineSongKey = null
+                            lyricWorkbenchSongKey = null
                             queueReturnPanel = PlayerPanel.PLAYER
                             panel = PlayerPanel.QUEUE
                         },
                         onClose = {
-                            lyricTimelineSong = null
-                            lyricWorkbenchSong = null
+                            lyricTimelineSongKey = null
+                            lyricWorkbenchSongKey = null
                             playerDragging = false
                             panel = PlayerPanel.NONE
                             queueReturnPanel = PlayerPanel.NONE
@@ -855,17 +912,20 @@ private fun ClientAppContent(
                         onMobileLyricsModeChange = { playerMobileLyricsMode = it },
                         sheetVisible = playerOverlayVisible,
                         lyricTimelineActive = lyricTimelineActive,
-                        onDismissLyricTimeline = { lyricTimelineSong = null },
+                        onDismissLyricTimeline = { lyricTimelineSongKey = null },
                         onSavedLyricTimeline = {
-                            lyricTimelineSong = null
+                            lyricTimelineSongKey = null
                             showFeedback(timelineSavedText)
                         },
                         lyricWorkbenchActive = lyricWorkbenchActive,
-                        onDismissLyricWorkbench = { lyricWorkbenchSong = null },
+                        onDismissLyricWorkbench = { lyricWorkbenchSongKey = null },
                         onSavedLyricWorkbench = {
-                            lyricWorkbenchSong = null
+                            lyricWorkbenchSongKey = null
                             showFeedback(workbenchSavedText)
                         },
+                        onExitLandscape = if (isPhoneLandscape && manualLandscapeLocked) {
+                            { manualLandscapeLocked = false }
+                        } else null,
                     )
                 }
                 if (!isWideMode && sheetActive) {
@@ -1609,10 +1669,16 @@ internal fun QueuePanel(
         }
     }
 
+    val isPhoneLandscape = isPhoneLandscapeConfig(LocalConfiguration.current)
     Column(
         Modifier.fillMaxWidth()
-            .then(if (entries.isEmpty()) Modifier.heightIn(max = sheetHeight) else Modifier.height(sheetHeight))
-            .navigationBarsPadding()
+            .then(
+                when {
+                    isPhoneLandscape -> Modifier.fillMaxSize()
+                    entries.isEmpty() -> Modifier.heightIn(max = sheetHeight).navigationBarsPadding()
+                    else -> Modifier.height(sheetHeight).navigationBarsPadding()
+                },
+            )
             .testTag("queue_panel"),
     ) {
         val defaultQueuePlaylistPrefix = stringResource(R.string.ft_queue_save_default_prefix)

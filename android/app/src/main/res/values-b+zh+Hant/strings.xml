@@ -419,4 +419,6 @@
     <string name="ft_settings_group_appearance">外觀與介面</string>
     <string name="ft_settings_group_playback_audio">播放與音質</string>
     <string name="ft_settings_group_lyrics_display">歌詞與螢幕</string>
+    <string name="ft_player_landscape_mode">橫向播放</string>
+    <string name="ft_player_exit_landscape">返回直向</string>
 </resources>

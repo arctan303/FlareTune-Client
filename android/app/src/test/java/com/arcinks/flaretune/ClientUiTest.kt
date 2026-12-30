@@ -89,7 +89,7 @@ class ClientUiTest {
         rule.onNodeWithTag("account_refresh").performClick()
         rule.onNodeWithTag("home_all_songs").performScrollTo().performClick()
         rule.onNodeWithTag("song_track-0").performClick()
-        rule.runOnIdle { assertEquals("track-0", actions.song?.id) }
+        rule.runOnIdle { assertEquals("track-0", actions.insertedNextSong?.id) }
         rule.onNodeWithTag("nav_search").performClick()
         rule.onNodeWithTag("account_menu").assertDoesNotExist()
         rule.onNodeWithTag("search_field").performTextInput("rain")
@@ -151,7 +151,7 @@ class ClientUiTest {
         screenshot("v2-player-light")
         rule.onNodeWithTag("player_more").performScrollTo().performClick()
         rule.onNodeWithTag("song_actions_sheet").assertExists()
-        rule.onNodeWithTag("song_action_next").assertExists()
+        rule.onNodeWithTag("song_action_player_orientation").assertExists()
         rule.onNodeWithTag("song_action_playlist").assertExists()
         rule.onNodeWithTag("song_action_favorite").assertExists()
         screenshot("v2-player-song-actions")

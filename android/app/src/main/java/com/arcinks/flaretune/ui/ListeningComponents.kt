@@ -68,9 +68,11 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.window.Dialog
@@ -540,6 +542,16 @@ internal fun FlareAlertDialog(
     }
 }
 
+internal fun isPhoneConfig(config: android.content.res.Configuration): Boolean =
+    if (config.smallestScreenWidthDp != android.content.res.Configuration.SMALLEST_SCREEN_WIDTH_DP_UNDEFINED) {
+        config.smallestScreenWidthDp in 1 until 600
+    } else {
+        minOf(config.screenWidthDp, config.screenHeightDp) < 600
+    }
+
+internal fun isPhoneLandscapeConfig(config: android.content.res.Configuration): Boolean =
+    isPhoneConfig(config) && config.screenWidthDp > config.screenHeightDp
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FlareModalSheet(
@@ -551,6 +563,138 @@ internal fun FlareModalSheet(
     onNavigateBack: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val configuration = LocalConfiguration.current
+    if (isPhoneLandscapeConfig(configuration)) {
+        val context = LocalContext.current
+        val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
+        val isRtl = LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+        val scope = rememberCoroutineScope()
+        val latestOnDismiss by rememberUpdatedState(onDismissRequest)
+        val slideProgress = remember { Animatable(0f) }
+        var dismissing by remember { mutableStateOf(false) }
+        LaunchedEffect(animatorsEnabled) {
+            if (animatorsEnabled) {
+                slideProgress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 260, easing = FlareMotion.StandardDecelerate),
+                )
+            } else {
+                slideProgress.snapTo(1f)
+            }
+        }
+        val animatedDismiss: (() -> Unit) -> Unit = { afterHide ->
+            if (!dismissing) {
+                dismissing = true
+                scope.launch {
+                    var completed = false
+                    try {
+                        if (animatorsEnabled) {
+                            slideProgress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(durationMillis = 200, easing = FlareMotion.StandardDecelerate),
+                            )
+                        } else {
+                            slideProgress.snapTo(0f)
+                        }
+                        completed = true
+                    } finally {
+                        dismissing = false
+                        if (completed || slideProgress.value <= 0.001f) {
+                            afterHide()
+                        }
+                    }
+                }
+            }
+        }
+        SideEffect {
+            dismissHandle?.dismissWithAction = animatedDismiss
+        }
+        val modalHost = LocalModalOverlayHost.current
+        DisposableEffect(modalHost) {
+            val release = modalHost?.register()
+            onDispose { release?.invoke() }
+        }
+        DisposableEffect(dismissHandle) {
+            onDispose {
+                dismissHandle?.dismissWithAction = null
+            }
+        }
+        val drawerWidth = (configuration.screenWidthDp.dp * 0.50f).coerceIn(320.dp, 420.dp)
+        val density = LocalDensity.current
+        val drawerWidthPx = with(density) { (drawerWidth + 24.dp).toPx() }
+        val signedDrawerOffsetPx = if (isRtl) -drawerWidthPx else drawerWidthPx
+        val safeInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        val requestClose: () -> Unit = {
+            if (!blockDismiss && !dismissing) {
+                animatedDismiss { latestOnDismiss() }
+            }
+        }
+        Dialog(
+            onDismissRequest = {
+                if (!blockDismiss && !dismissing) {
+                    if (onNavigateBack != null) onNavigateBack()
+                    else animatedDismiss { latestOnDismiss() }
+                }
+            },
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnBackPress = !blockDismiss && onNavigateBack == null,
+                dismissOnClickOutside = false,
+            ),
+        ) {
+            val sheetView = LocalView.current
+            SideEffect {
+                (sheetView.parent as? DialogWindowProvider)?.window?.let(::configureEdgeToEdgeOverlayWindow)
+            }
+            Box(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier.fillMaxSize()
+                        .graphicsLayer { alpha = slideProgress.value.coerceIn(0f, 1f) }
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            enabled = !blockDismiss,
+                            onClick = requestClose,
+                        ),
+                )
+                Box(
+                    Modifier.fillMaxSize()
+                        .windowInsetsPadding(safeInsets)
+                        .padding(10.dp),
+                    contentAlignment = Alignment.CenterEnd,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 2.dp,
+                        shadowElevation = 16.dp,
+                        modifier = modifier
+                            .width(drawerWidth)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                translationX = (1f - slideProgress.value.coerceIn(0f, 1f)) * signedDrawerOffsetPx
+                            },
+                    ) {
+                        CompositionLocalProvider(
+                            LocalFlareSheetDismiss provides animatedDismiss,
+                            LocalFlareGlassMenuHost provides null,
+                            LocalFlareBackdropState provides null,
+                        ) {
+                            BackHandler(enabled = onNavigateBack != null) {
+                                if (!blockDismiss) onNavigateBack?.invoke()
+                            }
+                            Column(Modifier.fillMaxSize()) {
+                                content()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val latestOnDismiss by rememberUpdatedState(onDismissRequest)

@@ -1,36 +1,53 @@
 package com.arcinks.flaretune.ui
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.graphics.RuntimeShader
 import android.graphics.drawable.BitmapDrawable
+import android.os.Build
+import android.os.PowerManager
 import android.util.LruCache
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
@@ -45,12 +62,15 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private data class ClassicBackdropPalette(
     val dominant: Color,
@@ -519,6 +539,8 @@ internal fun ClassicPlayerBackdrop(
     imageLoader: ImageLoader?,
     atmospheric: Boolean,
     animateBreath: Boolean = true,
+    landscapeFlameActive: Boolean = false,
+    playing: Boolean = false,
 ) {
     val context = LocalContext.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
@@ -620,6 +642,173 @@ internal fun ClassicPlayerBackdrop(
                             ),
                         ),
                     ),
+                )
+            }
+        }
+        if (landscapeFlameActive) {
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        0.0f to Color.Black.copy(alpha = 0.56f),
+                        0.62f to Color.Black.copy(alpha = 0.42f),
+                        1.0f to Color.Black.copy(alpha = 0.24f),
+                    ),
+                ),
+            )
+            LandscapeBottomFlameLayer(
+                baseColor = rendered.palette.secondary,
+                playing = playing,
+                animate = animatorsEnabled && animateBreath,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.32f),
+            )
+        }
+    }
+}
+
+private const val LANDSCAPE_FLAME_AGSL = """
+uniform float2 uResolution;
+uniform float uTime;
+uniform float uIntensity;
+uniform float3 uColor;
+
+half4 main(float2 fragCoord) {
+    float2 res = max(uResolution, float2(1.0, 1.0));
+    float u = fragCoord.x / res.x;
+    float v = fragCoord.y / res.y; // 0 = top of band, 1 = bottom edge
+    float y = 1.0 - v;             // 0 = bottom edge, 1 = top of band
+
+    float beat = pow(0.5 + 0.5 * sin(uTime * 3.8), 2.0) * uIntensity;
+    float swell = sin(u * 4.2 - uTime * 1.9) * 0.48 +
+                  sin(u * 7.1 + uTime * 2.5 + 1.3) * 0.32 +
+                  sin(u * 2.4 + uTime * 1.1) * 0.20;
+    float h = clamp(0.28 + (0.20 + 0.14 * beat) * mix(0.25, 1.0, uIntensity) * (0.52 + 0.48 * swell), 0.10, 0.72);
+
+    float ratio = y / max(h, 0.08);
+    float mist = exp(-ratio * ratio * 1.55);
+    float floorBoost = exp(-y * y * 14.0) * 0.32;
+    float topFade = 1.0 - smoothstep(0.12, 0.98, y);
+
+    float alpha = clamp((mist * 0.62 + floorBoost) * topFade * mix(0.28, 0.84, uIntensity), 0.0, 0.68);
+    float3 col = clamp(uColor * (0.92 + 0.26 * floorBoost), 0.0, 1.0);
+
+    return half4(half3(col * alpha), half(alpha));
+}
+"""
+
+private fun deriveMonochromaticWaveColor(color: Color): Color {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(color.toArgb(), hsv)
+    if (hsv[1] < 0.06f) {
+        hsv[2] = 0.80f
+    } else {
+        hsv[1] = (hsv[1] * 1.12f).coerceIn(0.26f, 0.64f)
+        hsv[2] = max(hsv[2] * 1.32f, 0.72f).coerceAtMost(0.90f)
+    }
+    return Color(android.graphics.Color.HSVToColor(hsv))
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun createLandscapeFlameShader(): RuntimeShader? =
+    runCatching { RuntimeShader(LANDSCAPE_FLAME_AGSL) }.getOrNull()
+
+@Composable
+private fun LandscapeBottomFlameLayer(
+    baseColor: Color,
+    playing: Boolean,
+    animate: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    val powerManager = remember(context) {
+        context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    }
+    var powerSave by remember(powerManager) {
+        mutableStateOf(powerManager?.isPowerSaveMode == true)
+    }
+    DisposableEffect(context, powerManager) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                powerSave = powerManager?.isPowerSaveMode == true
+            }
+        }
+        val filter = IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        runCatching { context.registerReceiver(receiver, filter) }
+        onDispose {
+            runCatching { context.unregisterReceiver(receiver) }
+        }
+    }
+    val targetColor = remember(baseColor) { deriveMonochromaticWaveColor(baseColor) }
+    val primaryColor by animateColorAsState(
+        targetValue = targetColor,
+        animationSpec = if (animate) tween(500, easing = FlareMotion.StandardDecelerate) else snap(),
+        label = "flame_primary_color",
+    )
+    val intensity by animateFloatAsState(
+        targetValue = if (playing) 1f else 0.25f,
+        animationSpec = if (animate) tween(450, easing = FlareMotion.StandardDecelerate) else snap(),
+        label = "flame_intensity",
+    )
+    val phase = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(playing, animate, powerSave) {
+        if (!playing || !animate || powerSave) return@LaunchedEffect
+        var lastNanos = 0L
+        while (isActive) {
+            withFrameNanos { frameNanos ->
+                if (lastNanos != 0L) {
+                    val dtSec = ((frameNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    phase.floatValue += dtSec
+                }
+                lastNanos = frameNanos
+            }
+        }
+    }
+    val agslShader = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) createLandscapeFlameShader() else null
+    }
+    val shaderBrush = remember(agslShader) {
+        agslShader?.let(::ShaderBrush)
+    }
+    Canvas(modifier.clipToBounds()) {
+        val w = size.width
+        val h = size.height
+        if (w <= 1f || h <= 1f) return@Canvas
+        val t = phase.floatValue
+        val power = intensity
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && agslShader != null && shaderBrush != null) {
+            agslShader.setFloatUniform("uResolution", w, h)
+            agslShader.setFloatUniform("uTime", t)
+            agslShader.setFloatUniform("uIntensity", power)
+            agslShader.setFloatUniform("uColor", primaryColor.red, primaryColor.green, primaryColor.blue)
+            drawRect(brush = shaderBrush)
+        } else {
+            val beat = (0.5f + 0.5f * sin(t * 3.8f)).pow(2.0f) * power
+            val baseAlpha = (0.20f + 0.36f * power).coerceAtMost(0.56f)
+            val lobes = 3
+            for (i in 0 until lobes) {
+                val baseCenter = when (i) {
+                    0 -> 0.20f
+                    1 -> 0.52f
+                    else -> 0.82f
+                }
+                val drift = 0.08f * sin(t * (0.9f + i * 0.25f) + i * 2.1f) * power
+                val cx = w * (baseCenter + drift)
+                val cy = h * (1.02f - 0.14f * beat - 0.08f * (0.5f + 0.5f * cos(t * (1.4f + i * 0.3f) + i * 1.7f)) * power)
+                val radius = min(w * 0.44f, h * (1.05f + 0.20f * beat))
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            primaryColor.copy(alpha = baseAlpha),
+                            primaryColor.copy(alpha = baseAlpha * 0.38f),
+                            Color.Transparent,
+                        ),
+                        center = Offset(cx, cy),
+                        radius = radius,
+                    ),
+                    radius = radius,
+                    center = Offset(cx, cy),
                 )
             }
         }
