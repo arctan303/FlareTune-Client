@@ -428,7 +428,6 @@ internal fun ListeningInteractionHost(
         SongActionsSheet(
             song = selected, favorite = isFavorite,
             busy = state.libraryMutationBusy, notice = state.libraryMutationNotice,
-            playNextEnabled = !isCurrentRecording,
             onPlay = {
                 playable?.let { item ->
                     when (val source = target.source) {

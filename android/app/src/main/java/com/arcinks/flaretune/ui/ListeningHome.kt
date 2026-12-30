@@ -756,8 +756,8 @@ internal fun DiscoverScreen(
                                 limit = 16,
                                 tagPrefix = "discover_song_",
                                 availableWidth = discoverAvailableWidth,
-                                menuSourceFor = { _, index -> SongMenuSource.Collection(null, state.songs, index) },
-                            ) { _, index -> actions.playSongs(state.songs, index) }
+                                menuSourceFor = { _, _ -> SongMenuSource.Feed() },
+                            ) { song, _ -> actions.playFromDiscovery(song, state.songs) }
                         }
                     }
                 }
