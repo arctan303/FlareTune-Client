@@ -162,6 +162,7 @@
     <string name="ft_drawer_recent_plays">최근 재생</string>
     <string name="ft_drawer_sleep_timer">취침 타이머</string>
     <string name="ft_drawer_settings">설정 및 계정</string>
+    <string name="ft_drawer_settings_update_badge">업데이트 가능</string>
     <string name="ft_sleep_timer_title">취침 타이머</string>
     <string name="ft_sleep_timer_subtitle">시간이 다 되면 소리가 점점 작아지며 자동으로 일시정지됩니다.</string>
     <string name="ft_sleep_timer_off">사용 안 함</string>
@@ -179,6 +180,7 @@
     <string name="ft_sleep_timer_turn_off">타이머 해제</string>
     <string name="ft_settings_title">설정 및 계정</string>
     <string name="ft_settings_section_profile">프로필 및 아바타</string>
+    <string name="ft_settings_section_profile_accounts">프로필 및 계정</string>
     <string name="ft_profile_edit_nickname">닉네임 수정</string>
     <string name="ft_profile_nickname_label">닉네임</string>
     <string name="ft_profile_nickname_hint">비워 두면 사용자 이름이 표시됩니다</string>
@@ -199,7 +201,7 @@
     <string name="ft_settings_surface_frosted">프로스트</string>
     <string name="ft_settings_surface_clear">투명</string>
     <string name="ft_settings_current_instance">현재 인스턴스</string>
-    <string name="ft_settings_section_playback">재생 및 외관</string>
+    <string name="ft_settings_section_playback">재생 설정</string>
     <string name="ft_settings_translation_title">가사 번역 기본 표시</string>
     <string name="ft_settings_translation_desc">번역이 있으면 원문 가사 아래에 표시합니다.</string>
     <string name="ft_settings_bluetooth_lyrics_title">블루투스 가사</string>

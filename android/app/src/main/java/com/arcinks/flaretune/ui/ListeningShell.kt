@@ -241,7 +241,9 @@ internal fun ListeningShell(
     val safeTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
     val topInset = max(safeTopInset, 24.dp)
     val bottomSystemInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val compactBottomClearance = max(bottomSystemInset, 14.dp)
+    // Keep a 6dp breathing gap above the system navigation bar (three-button bars included)
+    // while preserving the original 14dp minimum on devices without a bottom inset.
+    val compactBottomClearance = max(bottomSystemInset + 6.dp, 14.dp)
 
     val openStats: () -> Unit = remember(actions) {
         {

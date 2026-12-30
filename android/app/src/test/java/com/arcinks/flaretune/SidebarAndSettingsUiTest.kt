@@ -9,6 +9,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertContentDescriptionEquals
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
@@ -29,6 +34,7 @@ import androidx.compose.ui.unit.width
 import com.arcinks.flaretune.data.AppLanguage
 import com.arcinks.flaretune.data.AppSurfaceStyle
 import com.arcinks.flaretune.data.AppThemeMode
+import com.arcinks.flaretune.data.AppUpdateRelease
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.SavedAccountSummary
 import com.arcinks.flaretune.model.Album
@@ -42,6 +48,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import com.arcinks.flaretune.playback.SleepTimerMode
 import com.arcinks.flaretune.playback.SleepTimerState
+import com.arcinks.flaretune.ui.AppUpdateState
+import com.arcinks.flaretune.ui.AppUpdateStatus
 import com.arcinks.flaretune.ui.ClientActions
 import com.arcinks.flaretune.ui.ClientApp
 import com.arcinks.flaretune.ui.ClientScreen
@@ -478,8 +486,106 @@ class SidebarAndSettingsUiTest {
         rule.waitForIdle()
         assertEquals("acc-alt", actions.removedAccount)
 
+        // Sign-out lives only at the settings directory bottom, never inside the detail page.
+        rule.onNodeWithTag("sign_out").assertDoesNotExist()
+        rule.onNodeWithTag("settings_back").performClick()
+        rule.waitForIdle()
+        rule.onAllNodesWithTag("sign_out").assertCountEquals(1)
         scrollAboveDockAndClick("sign_out")
         assertEquals(1, actions.loggedOutCalls)
+    }
+
+    @Test
+    fun compactSettingsDirectoryLabelsProfileCardAndKeepsSignOutOutOfDetail() {
+        val actions = FakeSidebarActions()
+        val uiState = ClientUiState(
+            screen = ClientScreen.LIBRARY,
+            destination = MainDestination.HOME,
+            instanceUrl = "https://music.example.com",
+            username = "alice",
+            accountName = "Alice",
+            savedAccounts = accounts,
+            songs = listOf(track),
+        )
+        rule.setContent {
+            FlareTuneTheme {
+                ClientApp(state = uiState, actions = actions)
+            }
+        }
+
+        rule.onNodeWithTag("account_menu").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("drawer_settings").performClick()
+        rule.waitForIdle()
+
+        // The compact profile card carries a visible category title.
+        rule.onNodeWithText(rule.activity.getString(R.string.ft_settings_section_profile_accounts)).assertIsDisplayed()
+        // Compact directory keeps its grouped cards.
+        assertTrue(rule.onAllNodesWithTag("settings_section_card").fetchSemanticsNodes().isNotEmpty())
+        // Exactly one sign-out entry, at the directory bottom.
+        rule.onAllNodesWithTag("sign_out").assertCountEquals(1)
+
+        rule.onNodeWithTag("settings_category_profile_accounts").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onAllNodesWithTag("sign_out").assertCountEquals(0)
+        rule.onNodeWithTag("settings_back").performClick()
+        rule.waitForIdle()
+        rule.onAllNodesWithTag("sign_out").assertCountEquals(1)
+    }
+
+    @Test
+    @Config(qualifiers = "zh-rCN-w390dp-h844dp-mdpi")
+    fun drawerSettingsUpdateDotAnnouncesAvailableUpdateToTalkBack() {
+        val release = AppUpdateRelease(
+            tagName = "v0.2.0",
+            versionName = "0.2.0",
+            releaseName = "FlareTune 0.2.0",
+            body = "Bug fixes",
+            publishedAt = "2026-12-01T00:00:00Z",
+            isPrerelease = false,
+            htmlUrl = "https://github.com/arctan303/FlareTune-Client/releases/tag/v0.2.0",
+            apkDownloadUrl = "https://github.com/arctan303/FlareTune-Client/releases/download/v0.2.0/app.apk",
+            apkFileName = "app.apk",
+            apkSizeBytes = 8_000_000L,
+            apkSha256 = "0".repeat(64),
+        )
+        var appUpdate by mutableStateOf(
+            AppUpdateState(
+                currentVersion = "0.1.0",
+                status = AppUpdateStatus.AVAILABLE,
+                availableRelease = release,
+            ),
+        )
+        rule.setContent {
+            FlareTuneTheme {
+                ClientApp(
+                    state = ClientUiState(
+                        screen = ClientScreen.LIBRARY,
+                        destination = MainDestination.HOME,
+                        instanceUrl = "https://music.example.com",
+                        username = "alice",
+                        accountName = "Alice",
+                        savedAccounts = accounts,
+                        songs = listOf(track),
+                        appUpdate = appUpdate,
+                    ),
+                    actions = FakeSidebarActions(),
+                )
+            }
+        }
+
+        rule.onNodeWithTag("account_menu").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("drawer_settings")
+            .assertContentDescriptionEquals("设置与账号")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "有可用更新"))
+
+        // Without a pending update the red dot is gone and no update state is announced.
+        appUpdate = appUpdate.copy(status = AppUpdateStatus.IDLE, availableRelease = null)
+        rule.waitForIdle()
+        rule.onNodeWithTag("drawer_settings")
+            .assertContentDescriptionEquals("设置与账号")
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
     }
 
     @Test
@@ -734,6 +840,10 @@ class SidebarAndSettingsUiTest {
         assertTrue("Split divider must sit right of nav pane", dividerBounds.left >= navBounds.right - 1.dp)
         assertTrue("Detail pane must sit right of split divider", detailBounds.left >= dividerBounds.right - 1.dp)
         assertTrue("Split divider must span down toward bottom of screen", dividerBounds.bottom >= 600.dp)
+
+        // Wide split-pane sections stay flat: no nested gray cards in either pane.
+        assertTrue(rule.onAllNodesWithTag("settings_section_card").fetchSemanticsNodes().isEmpty())
+        assertTrue(rule.onAllNodesWithTag("settings_flat_section").fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test

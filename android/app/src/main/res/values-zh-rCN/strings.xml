@@ -162,6 +162,7 @@
     <string name="ft_drawer_recent_plays">最近播放</string>
     <string name="ft_drawer_sleep_timer">定时休眠</string>
     <string name="ft_drawer_settings">设置与账号</string>
+    <string name="ft_drawer_settings_update_badge">有可用更新</string>
     <string name="ft_sleep_timer_title">定时休眠</string>
     <string name="ft_sleep_timer_subtitle">计时结束后会先渐弱音量再自动暂停播放。</string>
     <string name="ft_sleep_timer_off">不开启</string>
@@ -179,6 +180,7 @@
     <string name="ft_sleep_timer_turn_off">取消定时</string>
     <string name="ft_settings_title">设置与账号</string>
     <string name="ft_settings_section_profile">个人资料与头像</string>
+    <string name="ft_settings_section_profile_accounts">个人资料与账号</string>
     <string name="ft_profile_edit_nickname">修改昵称</string>
     <string name="ft_profile_nickname_label">昵称</string>
     <string name="ft_profile_nickname_hint">留空则默认显示用户名</string>
@@ -199,7 +201,7 @@
     <string name="ft_settings_surface_frosted">磨砂</string>
     <string name="ft_settings_surface_clear">通透</string>
     <string name="ft_settings_current_instance">当前实例</string>
-    <string name="ft_settings_section_playback">播放与外观</string>
+    <string name="ft_settings_section_playback">播放设置</string>
     <string name="ft_settings_translation_title">默认显示歌词译文</string>
     <string name="ft_settings_translation_desc">存在可用译文时默认展示在原词下方。</string>
     <string name="ft_settings_bluetooth_lyrics_title">蓝牙歌词</string>
