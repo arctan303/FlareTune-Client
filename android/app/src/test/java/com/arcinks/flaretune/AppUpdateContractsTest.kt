@@ -453,6 +453,7 @@ class AppUpdateContractsTest {
         }
 
         var canInstall = false
+        var allowDirectInstall = true
         var openedSettingsCalls = 0
         var installedPaths = mutableListOf<String>()
         val fakeInstaller = object : AppUpdateInstaller {
@@ -462,6 +463,7 @@ class AppUpdateContractsTest {
                 return true
             }
             override fun installApk(apkFile: File): Boolean {
+                if (!allowDirectInstall) return false
                 installedPaths += apkFile.absolutePath
                 return true
             }
@@ -523,11 +525,20 @@ class AppUpdateContractsTest {
             advanceUntilIdle()
             assertEquals(AppUpdateStatus.AVAILABLE, model.state.value.appUpdate.status)
 
-            // Complete download with missing install permission -> opens settings, then resumes on foreground.
+            // Complete download without permanent unknown-sources grant -> hands off directly to PackageInstaller first.
             holdDownload = false
             canInstall = false
+            allowDirectInstall = true
             model.startAppUpdateDownload()
             advanceUntilIdle()
+            assertEquals(AppUpdateStatus.READY_TO_INSTALL, model.state.value.appUpdate.status)
+            assertEquals(0, openedSettingsCalls)
+            assertEquals(listOf(apkFile.absolutePath), installedPaths)
+
+            // If direct PackageInstaller launch fails and permission is missing -> opens settings, then resumes on foreground.
+            installedPaths.clear()
+            allowDirectInstall = false
+            model.installDownloadedAppUpdate()
             assertEquals(AppUpdateStatus.INSTALL_PERMISSION_REQUIRED, model.state.value.appUpdate.status)
             assertEquals(1, openedSettingsCalls)
             assertTrue(installedPaths.isEmpty())
@@ -539,6 +550,7 @@ class AppUpdateContractsTest {
 
             // Granting permission and returning to foreground auto-launches package installer.
             canInstall = true
+            allowDirectInstall = true
             model.onForegroundResume()
             assertEquals(AppUpdateStatus.READY_TO_INSTALL, model.state.value.appUpdate.status)
             assertEquals(listOf(apkFile.absolutePath), installedPaths)

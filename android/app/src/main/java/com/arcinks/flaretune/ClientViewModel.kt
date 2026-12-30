@@ -2201,6 +2201,13 @@ class ClientViewModel(
             }
             return
         }
+        val launched = installer.installApk(apkFile)
+        if (launched) {
+            updateAppUpdateState {
+                it.copy(status = AppUpdateStatus.READY_TO_INSTALL, errorKind = null)
+            }
+            return
+        }
         if (!installer.canRequestPackageInstalls()) {
             val openedSettings = installer.openUnknownSourcesSettings()
             updateAppUpdateState {
@@ -2218,13 +2225,8 @@ class ClientViewModel(
             }
             return
         }
-        val launched = installer.installApk(apkFile)
         updateAppUpdateState {
-            if (launched) {
-                it.copy(status = AppUpdateStatus.READY_TO_INSTALL, errorKind = null)
-            } else {
-                it.copy(status = AppUpdateStatus.FAILED, errorKind = AppUpdateError.INSTALL_FAILED)
-            }
+            it.copy(status = AppUpdateStatus.FAILED, errorKind = AppUpdateError.INSTALL_FAILED)
         }
     }
 
