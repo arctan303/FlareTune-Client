@@ -205,6 +205,14 @@ class AndroidPlaybackGateway(private val context: Context, private val runtime: 
             }
         }
     }
+    override fun restartCurrent(): Boolean {
+        val currentController = controller ?: return false
+        if (currentController.currentMediaItem == null) return false
+        currentController.seekTo(0)
+        currentController.play()
+        livePositionMs.value = 0L
+        return true
+    }
     override fun next() { controller?.let(::nextTrack) }
     override fun previous() { controller?.let(::previousTrack) }
     override fun seekTo(positionMs: Long) {

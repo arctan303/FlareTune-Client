@@ -3933,6 +3933,8 @@ class ClientViewModel(
         playJob = viewModelScope.launch {
             try {
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
+                connectPlayer(connection)
+                if (!valid(ticket, connection) || revision != playRevision) return@launch
                 if (restartCurrentTrackIfSame(stored)) {
                     showHistoryActionNotice(null)
                     return@launch
@@ -5141,6 +5143,8 @@ class ClientViewModel(
         playJob = viewModelScope.launch {
             try {
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
+                connectPlayer(connection)
+                if (!valid(ticket, connection) || revision != playRevision) return@launch
                 if (restartCurrentTrackIfSame(song)) return@launch
                 val resolved = preparePlaybackSongs(connection, listOf(song)).singleOrNull()?.second
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
@@ -5826,11 +5830,12 @@ class ClientViewModel(
 
     /** Restart the current recording instead of inserting a duplicate copy when "Play" targets the active track. */
     private fun restartCurrentTrackIfSame(song: Song): Boolean {
-        val current = player.state.value.current ?: mutable.value.playback.current ?: return false
-        if (current.id != song.id || current.recordingVersion != song.recordingVersion) return false
-        player.seekTo(0)
-        if (!player.state.value.playing) player.togglePlay()
-        return true
+        val current = player.state.value.current ?: return false
+        if (current.id != song.id) return false
+        if (current.recordingVersion != null && song.recordingVersion != null &&
+            current.recordingVersion != song.recordingVersion
+        ) return false
+        return player.restartCurrent()
     }
     override fun toggleShuffle() = player.toggleShuffle()
     override fun cycleRepeat() = player.cycleRepeat()
