@@ -539,8 +539,6 @@ internal fun HomeScreen(
                             title = stringResource(R.string.ft_from_your_library),
                             showAll = openAllSongs,
                             actionTag = "home_all_songs",
-                            playAll = if (homeSongs.isNotEmpty()) {{ actions.playSongs(homeSongs, 0) }} else null,
-                            playAllTag = "home_library_play_all",
                         )
                         Crossfade(
                             targetState = homeLoading && homeSongs.isEmpty(),

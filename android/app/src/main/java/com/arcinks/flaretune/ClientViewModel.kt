@@ -3935,7 +3935,7 @@ class ClientViewModel(
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
                 connectPlayer(connection)
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
-                if (restartCurrentTrackIfSame(stored)) {
+                if (toggleCurrentTrackIfSame(stored)) {
                     showHistoryActionNotice(null)
                     return@launch
                 }
@@ -5145,7 +5145,7 @@ class ClientViewModel(
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
                 connectPlayer(connection)
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
-                if (restartCurrentTrackIfSame(song)) return@launch
+                if (toggleCurrentTrackIfSame(song)) return@launch
                 val resolved = preparePlaybackSongs(connection, listOf(song)).singleOrNull()?.second
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
                 if (resolved == null || !resolved.canPlay) {
@@ -5211,6 +5211,24 @@ class ClientViewModel(
                 connectPlayer(connection)
                 if (valid(ticket, connection) && revision == playRevision) {
                     val resolvedSongs = indexed.map { it.second }
+                    val playbackState = player.state.value
+                    val currentTrack = playbackState.current
+                    val targetSong = resolvedSongs[target]
+                    val sameRecording = currentTrack != null &&
+                        currentTrack.id == targetSong.id &&
+                        currentTrack.albumId == targetSong.albumId &&
+                        currentTrack.coverUrl == targetSong.coverUrl &&
+                        !(currentTrack.recordingVersion != null && targetSong.recordingVersion != null &&
+                            currentTrack.recordingVersion != targetSong.recordingVersion)
+                    val sameQueue = sameRecording &&
+                        !shuffle &&
+                        playbackState.currentIndex == target &&
+                        playbackState.queue.size == resolvedSongs.size &&
+                        playbackState.queue.indices.all { playbackState.queue[it].id == resolvedSongs[it].id }
+                    if (sameQueue) {
+                        player.togglePlay()
+                        return@launch
+                    }
                     captureQueueSnapshotBeforeReplacement(resolvedSongs)
                     activeQueueOriginType = originType
                     activeQueueOriginLabel = originLabel
@@ -5828,14 +5846,15 @@ class ClientViewModel(
     override fun previous() { beginPlaybackCommand(); playJob?.cancel(); player.previous() }
     override fun seekTo(positionMs: Long) = player.seekTo(positionMs)
 
-    /** Restart the current recording instead of inserting a duplicate copy when "Play" targets the active track. */
-    private fun restartCurrentTrackIfSame(song: Song): Boolean {
+    /** Kugou-style toggle play/pause instead of inserting a duplicate or restarting when clicking the active track. */
+    private fun toggleCurrentTrackIfSame(song: Song): Boolean {
         val current = player.state.value.current ?: return false
         if (current.id != song.id) return false
         if (current.recordingVersion != null && song.recordingVersion != null &&
             current.recordingVersion != song.recordingVersion
         ) return false
-        return player.restartCurrent()
+        player.togglePlay()
+        return true
     }
     override fun toggleShuffle() = player.toggleShuffle()
     override fun cycleRepeat() = player.cycleRepeat()
@@ -5844,7 +5863,12 @@ class ClientViewModel(
     override fun selectQueueItem(index: Int) {
         beginPlaybackCommand()
         playJob?.cancel()
-        player.select(index)
+        val playbackState = player.state.value
+        if (index == playbackState.currentIndex && playbackState.current != null) {
+            player.togglePlay()
+        } else {
+            player.select(index)
+        }
     }
     override fun retryPlayback() {
         player.retry()

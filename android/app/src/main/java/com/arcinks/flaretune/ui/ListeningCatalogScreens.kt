@@ -1461,9 +1461,9 @@ internal fun ListeningStatsPage(
                             leadingRank = index + 1,
                             trailingMeta = pluralStringResource(R.plurals.ft_listening_play_count, row.playCount.toInt(), row.playCount.toInt()),
                             modifier = Modifier.testTag("stats_song_${row.song.id}"),
-                            menuSource = SongMenuSource.Collection(null, ranked.map { it.song }, index),
+                            menuSource = SongMenuSource.Feed(),
                         ) {
-                            actions.playSongs(ranked.map { it.song }, index)
+                            actions.playFromDiscovery(row.song, emptyList())
                         }
                     }
                 }
@@ -4222,8 +4222,8 @@ internal fun ListeningDiscoverySection(
                             limit = 16,
                             tagPrefix = "discovery_song_",
                             availableWidth = availableWidth,
-                            menuSourceFor = { _, _ -> SongMenuSource.Feed() },
-                        ) { song, _ -> actions.playFromDiscovery(song, state.songs) }
+                            menuSourceFor = { _, index -> SongMenuSource.Collection(null, state.songs, index) },
+                        ) { _, index -> actions.playSongs(state.songs, index) }
                     }
                 }
             }

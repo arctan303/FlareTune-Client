@@ -695,11 +695,11 @@ internal fun SongFeed(
                             selectionActive = selectionActive,
                             selected = song.id in selectedIds,
                             onLongClick = onLongSelect?.let { { it(song) } },
-                            menuSource = SongMenuSource.Collection(null, state.songs, index),
+                            menuSource = SongMenuSource.Feed(),
                             modifier = Modifier.testTag("song_" + song.id),
                         ) {
                             if (selectionActive && onToggleSelect != null) onToggleSelect(song)
-                            else actions.playCollectionSongs(null, state.songs, index)
+                            else actions.playFromDiscovery(song, emptyList())
                         }
                     }
                     if (state.hasMore) {

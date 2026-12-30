@@ -390,7 +390,7 @@ class ListeningFeaturesUiTest {
         }
     }
 
-    @Test fun allSongsRowClickAndMenuPlayUseTheSameFeedListAndIndex() {
+    @Test fun allSongsRowClickAndMenuPlayBothInsertAsNext() {
         render(
             fixture(MainDestination.HOME).copy(
                 songs = songs,
@@ -404,18 +404,21 @@ class ListeningFeaturesUiTest {
 
         rule.onNodeWithTag("song_last").performScrollTo().performClick()
         rule.waitForIdle()
-        val rowCall = controller.playedList
         rule.runOnIdle {
-            assertEquals(songs.map { it.id }, rowCall?.first?.map { it.id })
-            assertEquals(2, rowCall?.second)
+            assertEquals("last", controller.insertedNext?.id)
+            assertNull(controller.playedList)
         }
 
+        controller.insertedNext = null
         controller.playedList = null
         rule.onNodeWithTag("song_more_last").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("song_action_play").performClick()
         rule.waitForIdle()
-        rule.runOnIdle { assertEquals(rowCall, controller.playedList) }
+        rule.runOnIdle {
+            assertEquals("last", controller.insertedNext?.id)
+            assertNull(controller.playedList)
+        }
     }
 
     @Test fun fullscreenLyricToolsUseOneSheetForRefreshReplacementAndExistingTiming() {
@@ -1218,17 +1221,12 @@ class ListeningFeaturesUiTest {
                 recentSearches = listOf(SearchEntity.fromSong(songs[2])),
             ),
         )
-        // 1. Home "From your library": clicking single song uses playSingleAsNext; Play All replaces queue.
-        rule.onNodeWithTag("home_library_play_all").performScrollTo()
-        rule.onNodeWithTag("home_song_last").performClick()
+        // 1. Home "From your library": clicking single song uses playSingleAsNext; Play All button is omitted.
+        rule.onNodeWithTag("home_library_play_all").assertDoesNotExist()
+        rule.onNodeWithTag("home_song_last").performScrollTo().performClick()
         rule.runOnIdle {
             assertEquals("last", controller.insertedNext?.id)
             assertNull(controller.playedList)
-        }
-        rule.onNodeWithTag("home_library_play_all").performClick()
-        rule.runOnIdle {
-            assertEquals(listOf("first", "last"), controller.playedList?.first?.map { it.id })
-            assertEquals(0, controller.playedList?.second)
         }
 
         // 2. Search pre-search recent song & search overview: clicking single song uses playSingleAsNext; Play All replaces queue.
@@ -1253,7 +1251,7 @@ class ListeningFeaturesUiTest {
         }
     }
 
-    @Test fun homeRandomDiscoveryShelfRowClickAndMenuPlayBothInsertAsNext() {
+    @Test fun homeRandomDiscoveryShelfRowClickAndMenuPlayBothReplaceQueue() {
         render(
             fixture(MainDestination.HOME).copy(
                 discoverySongs = listOf(songs[2]),
@@ -1265,17 +1263,19 @@ class ListeningFeaturesUiTest {
         )
         rule.onNodeWithTag("discovery_song_last").performScrollTo().performClick()
         rule.runOnIdle {
-            assertEquals("last", controller.insertedNext?.id)
-            assertNull(controller.playedList)
+            assertEquals(listOf("last"), controller.playedList?.first?.map { it.id })
+            assertEquals(0, controller.playedList?.second)
+            assertNull(controller.insertedNext)
         }
-        controller.insertedNext = null
+        controller.playedList = null
         rule.onNodeWithTag("song_more_last").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("song_action_play").performClick()
         rule.waitForIdle()
         rule.runOnIdle {
-            assertEquals("last", controller.insertedNext?.id)
-            assertNull(controller.playedList)
+            assertEquals(listOf("last"), controller.playedList?.first?.map { it.id })
+            assertEquals(0, controller.playedList?.second)
+            assertNull(controller.insertedNext)
         }
     }
 
@@ -1544,15 +1544,11 @@ class ListeningFeaturesUiTest {
             largeText = true,
         )
 
-        val playAllHome = rule.onNodeWithTag("home_library_play_all").performScrollTo().assertIsDisplayed()
-        playAllHome.assertHeightIsAtLeast(48.dp)
+        rule.onNodeWithTag("home_library_play_all").assertDoesNotExist()
         val allHome = rule.onNodeWithTag("home_all_songs").performScrollTo().assertIsDisplayed()
         allHome.assertHeightIsAtLeast(48.dp)
-        val playAllHomeRect = playAllHome.getUnclippedBoundsInRoot()
         val allHomeRect = allHome.getUnclippedBoundsInRoot()
-        assertTrue(allHomeRect.right <= playAllHomeRect.left + 1.dp || allHomeRect.bottom <= playAllHomeRect.top + 1.dp)
         assertTrue(allHomeRect.right <= viewportMaxWidth + 1.dp)
-        assertTrue(playAllHomeRect.right <= viewportMaxWidth + 1.dp)
 
         rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
         rule.onNodeWithTag("home_history").performClick()
