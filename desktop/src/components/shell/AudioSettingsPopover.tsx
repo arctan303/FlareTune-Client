@@ -1,3 +1,4 @@
+import { useT, type MessageKey } from '../../i18n';
 import { useEffect, useRef } from 'react';
 import { usePresence } from '../../hooks/usePresence';
 import { getQualityLabel } from '../../lib/media';
@@ -13,7 +14,7 @@ interface AudioSettingsPopoverProps {
   align?: 'top' | 'bottom';
 }
 
-const QUALITY_TAB_ITEMS: Array<{ id: AudioQuality; label: string }> = [
+const QUALITY_TAB_ITEMS: Array<{ id: AudioQuality; label: MessageKey }> = [
   { id: 'standard', label: getQualityLabel('standard') },
   { id: 'high', label: getQualityLabel('high') },
   { id: 'lossless', label: getQualityLabel('lossless') },
@@ -24,6 +25,7 @@ export function AudioSettingsPopover({
   onClose,
   align = 'top',
 }: AudioSettingsPopoverProps) {
+  const translate = useT();
   const ref = useRef<HTMLDivElement>(null);
   const lastCrossfadeMsRef = useRef(5000);
   const hasExternalSource = useLibraryStore((s) => s.sources.some((src) => src.isExternal));
@@ -73,12 +75,12 @@ export function AudioSettingsPopover({
       {/* Online quality selector (only when external sources are enabled) */}
       {hasExternalSource && (
         <div>
-          <div className="mb-2 text-ft-meta font-medium text-ft-secondary">在线音质</div>
+          <div className="mb-2 text-ft-meta font-medium text-ft-secondary">{translate("在线音质")}</div>
           <SlidingTabs
-            items={QUALITY_TAB_ITEMS}
+            items={QUALITY_TAB_ITEMS.map((item) => ({ ...item, label: translate(item.label) }))}
             value={quality}
             onChange={(q) => void setQuality(q)}
-            ariaLabel="在线音质"
+            ariaLabel={translate("在线音质")}
             className="grid grid-cols-3 gap-1 rounded-lg bg-ft-elevated p-1"
             indicatorClassName="rounded-md bg-ft-accent"
             tabClassName="rounded-md py-1.5 text-ft-meta font-medium"
@@ -91,11 +93,11 @@ export function AudioSettingsPopover({
       {/* Crossfade: switch first, expandable 1-12s duration slider when enabled */}
       <div className={hasExternalSource ? 'border-t border-ft-border pt-3.5' : ''}>
         <div className="flex items-center justify-between">
-          <span className="text-ft-nav text-ft-primary">切歌淡入淡出</span>
+          <span className="text-ft-nav text-ft-primary">{translate("切歌淡入淡出")}</span>
           <ToggleSwitch
             checked={crossfadeEnabled}
             onChange={(next) => void setCrossfade(next ? lastCrossfadeMsRef.current : 0)}
-            ariaLabel="切歌淡入淡出"
+            ariaLabel={translate("切歌淡入淡出")}
             size="sm"
           />
         </div>
@@ -115,11 +117,11 @@ export function AudioSettingsPopover({
                 value={crossfadeEnabled ? crossfadeSec * 1000 : lastCrossfadeMsRef.current}
                 onChange={(e) => void setCrossfade(Number(e.target.value))}
                 disabled={!crossfadeEnabled}
-                aria-label="淡入淡出时长"
+                aria-label={translate("淡入淡出时长")}
                 className="ft-slider flex-1"
               />
               <span className="w-8 shrink-0 text-right text-ft-meta tabular-nums text-ft-secondary">
-                {crossfadeEnabled ? `${crossfadeSec} 秒` : ''}
+                {crossfadeEnabled ? translate("{p0} 秒", { p0: (crossfadeSec) }) : ''}
               </span>
             </div>
           </div>
@@ -128,11 +130,11 @@ export function AudioSettingsPopover({
 
       {/* ReplayGain switch */}
       <div className="flex items-center justify-between border-t border-ft-border pt-3.5">
-        <span className="text-ft-nav text-ft-primary">音量均衡</span>
+        <span className="text-ft-nav text-ft-primary">{translate("音量均衡")}</span>
         <ToggleSwitch
           checked={replayGainEnabled}
           onChange={(next) => void setReplayGain(next)}
-          ariaLabel="音量均衡"
+          ariaLabel={translate("音量均衡")}
           size="sm"
         />
       </div>

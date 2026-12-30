@@ -1,3 +1,4 @@
+import { formatColon, useLocale, t as translate } from '../../i18n';
 import type { ReactNode } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 
@@ -19,13 +20,14 @@ export interface ErrorStateProps {
  * and offers a retry action. Uses the ft design tokens for both dark/light themes.
  */
 export function ErrorState({
-  title = '加载失败',
+  title = translate("加载失败"),
   description,
   onRetry,
-  retryLabel = '重试',
+  retryLabel = translate("重试"),
   inline = false,
   className = '',
 }: ErrorStateProps) {
+  useLocale();
   const retryButton = onRetry ? (
     <button
       type="button"
@@ -48,7 +50,7 @@ export function ErrorState({
           <span className="min-w-0">
             <span className="font-medium text-ft-primary">{title}</span>
             {description ? (
-              <span className="text-ft-secondary">：{description}</span>
+              <span className="text-ft-secondary">{formatColon()}{description}</span>
             ) : null}
           </span>
         </span>

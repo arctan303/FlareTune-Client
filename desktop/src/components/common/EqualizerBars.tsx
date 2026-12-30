@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 import React from 'react';
 
 interface EqualizerBarsProps {
@@ -15,6 +16,7 @@ export const EqualizerBars: React.FC<EqualizerBarsProps> = ({
   className = '',
   barHeightClassName = 'h-3.5',
 }) => {
+  useLocale();
   return (
     <div className={`flex items-end gap-[2px] ${barHeightClassName} ${className}`} aria-hidden="true">
       <span

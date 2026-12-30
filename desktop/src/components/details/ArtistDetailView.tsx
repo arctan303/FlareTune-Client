@@ -1,3 +1,5 @@
+import { compareByLocale, useLocale, useT } from '../../i18n';
+import { describeError } from '../../i18n/errorMessages';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Disc3,
@@ -44,6 +46,8 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   artistId,
   initialSource = null,
 }) => {
+  const translate = useT();
+  const locale = useLocale();
   const mountKey = useMemo(
     () => getMountKey({ kind: 'artist', artistId, source: initialSource }),
     [artistId, initialSource]
@@ -196,13 +200,14 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
     const copy = [...list];
     if (sortBy === 'title') {
       copy.sort((a, b) =>
-        (a.displayTitle || a.title).localeCompare(b.displayTitle || b.title, 'zh-CN')
+        compareByLocale(a.displayTitle || a.title, b.displayTitle || b.title)
       );
     } else if (sortBy === 'duration') {
       copy.sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0));
     }
     return copy;
-  }, [detail?.tracks, sortBy]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.tracks, sortBy, locale]);
 
   useSelectableTracks(sortedTracks);
 
@@ -249,7 +254,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
     }
   }, [detail, isGroup, openArtistManage]);
 
-  const sortLabel = sortBy === 'title' ? '按歌名' : sortBy === 'duration' ? '按时长' : '默认排序';
+  const sortLabel = sortBy === 'title' ? translate("按歌名") : sortBy === 'duration' ? translate("按时长") : translate("默认排序");
 
   const topbarMenuItems = useMemo<CascadeMenuItem[]>(
     () =>
@@ -271,9 +276,9 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
           sortBy,
           sortValueLabel: sortLabel,
           sortOptions: [
-            { value: 'default', label: '默认排序' },
-            { value: 'title', label: '按歌名 (A-Z)' },
-            { value: 'duration', label: '按时长' },
+            { value: 'default', label: translate("默认排序") },
+            { value: 'title', label: translate("按歌名 (A-Z)") },
+            { value: 'duration', label: translate("按时长") },
           ],
           onSortChange: (v) => setSortBy(v as ArtistTrackSort),
           availableSources,
@@ -300,6 +305,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
       enterMultiSelect,
       handleOpenManage,
       pinnedItems,
+      locale,
     ]
   );
 
@@ -325,10 +331,11 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                 <h1 className="truncate font-display text-ft-page font-bold tracking-tight text-ft-primary">
                   {detail.name}
                   <span className="mx-1.5 font-normal text-ft-muted">·</span>
-                  全部歌曲
+                  
+                  {translate("全部歌曲")}
                 </h1>
                 <span className="shrink-0 text-ft-meta tabular-nums text-ft-muted">
-                  {sortedTracks.length} 首{detail.nextCursor ? '+' : ''}
+                  {translate("{p0} 首", { p0: `${sortedTracks.length}${detail.nextCursor ? '+' : ''}`, count: sortedTracks.length })}
                 </span>
               </div>
 
@@ -337,11 +344,11 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                   sources={availableSources}
                   value={sourceFilter}
                   onChange={setSourceFilter}
-                  ariaLabel="按音源筛选"
+                  ariaLabel={translate("按音源筛选")}
                 />
                 <CascadeMenu
                   items={topbarMenuItems}
-                  ariaLabel="歌手更多操作"
+                  ariaLabel={translate("歌手更多操作")}
                   align="right"
                   triggerClassName="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
                 />
@@ -350,7 +357,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
 
             {sortedTracks.length === 0 ? (
               <div className="py-16 text-center text-ft-body text-ft-muted">
-                {sourceFilter ? '当前来源下暂无歌曲' : '暂无歌曲'}
+                {sourceFilter ? translate("当前来源下暂无歌曲") : translate("暂无歌曲")}
               </div>
             ) : (
               <>
@@ -406,7 +413,8 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
               <div className="min-w-0">
                 <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">{detail.name}</p>
                 <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
-                  全部专辑
+                  
+                  {translate("全部专辑")}
                 </h1>
               </div>
 
@@ -415,7 +423,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                   sources={availableSources}
                   value={sourceFilter}
                   onChange={setSourceFilter}
-                  ariaLabel="按音源筛选"
+                  ariaLabel={translate("按音源筛选")}
                 />
               </div>
             </div>
@@ -440,7 +448,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                       e.preventDefault();
                       e.stopPropagation();
                       openContextMenu(e.clientX, e.clientY, buildAlbumMenuItems(album), {
-                        ariaLabel: `${album.title} 专辑选项`,
+                        ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (album.title) },
                       });
                     }}
                     className="group relative cursor-pointer rounded-2xl p-2 text-left transition-colors hover:bg-ft-hover"
@@ -465,7 +473,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                       >
                         <CascadeMenu
                           items={buildAlbumMenuItems(album)}
-                          ariaLabel={`${album.title} 更多操作`}
+                          ariaLabel={translate("{p0} 更多操作", { p0: (album.title) })}
                           trigger={<MoreVertical className="h-4 w-4" />}
                           triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                         />
@@ -508,8 +516,8 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
         ) : error && !detail ? (
           <div className="flex h-full w-full flex-col items-center justify-center p-8">
             <ErrorState
-              title="加载歌手详情失败"
-              description={error.message || '请稍后重试'}
+              title={translate("加载歌手详情失败")}
+              description={describeError(error, "请稍后重试")}
               onRetry={() => void fetchArtist()}
               className="w-full max-w-md"
             />
@@ -518,7 +526,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
           <div className="ft-content-fade pb-16">
             {/* Full-bleed Immersive Hero Banner (top-flush, max 1680px subject + mirrored blurred edges) */}
             <section
-              aria-label="歌手视觉大图"
+              aria-label={translate("歌手视觉大图")}
               className="relative h-[420px] w-full select-none overflow-hidden bg-zinc-950 md:h-[500px]"
             >
               {bannerUrl ? (
@@ -591,7 +599,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                 <div className="mt-5 flex items-center gap-3.5">
                   <CascadeMenu
                     items={topbarMenuItems}
-                    ariaLabel="歌手更多操作"
+                    ariaLabel={translate("歌手更多操作")}
                     align="left"
                     triggerClassName="relative flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md shadow-md transition-transform duration-150 hover:scale-105 hover:bg-black/65 active:scale-95"
                     trigger={
@@ -610,8 +618,8 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                     type="button"
                     disabled={playableTracks.length === 0}
                     onClick={handlePlayAll}
-                    title="播放全部"
-                    aria-label="播放全部"
+                    title={translate("播放全部")}
+                    aria-label={translate("播放全部")}
                     className="flex h-14 w-14 items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-[0_8px_28px_rgba(0,0,0,0.3)] transition-transform duration-150 hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     <Play className="ml-0.5 h-6 w-6 fill-current" />
@@ -620,8 +628,8 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                     type="button"
                     disabled={playableTracks.length === 0}
                     onClick={handleShufflePlay}
-                    title="随机播放"
-                    aria-label="随机播放"
+                    title={translate("随机播放")}
+                    aria-label={translate("随机播放")}
                     className="flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md shadow-md transition-transform duration-150 hover:scale-105 hover:bg-black/65 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
                   >
                     <Shuffle className="h-[18px] w-[18px]" />
@@ -635,7 +643,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
               {/* Songs Section: 4-row horizontal SongColumnShelf (max 24) + `歌曲 >` */}
               <section className="space-y-3.5">
                 <SectionHeading
-                  title="歌曲"
+                  title={translate("歌曲")}
                   onViewAll={canOpenAllSongs ? () => setArtistSubView('songs') : null}
                   right={
                     loading ? (
@@ -646,7 +654,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
 
                 {overviewTracks.length === 0 ? (
                   <div className="py-12 text-center text-ft-body text-ft-muted">
-                    {sourceFilter ? '当前来源下暂无歌曲' : '暂无歌曲'}
+                    {sourceFilter ? translate("当前来源下暂无歌曲") : translate("暂无歌曲")}
                   </div>
                 ) : (
                   <SongColumnShelf
@@ -656,7 +664,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                     showSourceBadge={showSourceBadge}
                     multiSelectContext={{ source: 'artist' }}
                     onOverflowChange={setSongOverflow}
-                    ariaLabel="歌手歌曲"
+                    ariaLabel={translate("歌手歌曲")}
                   />
                 )}
               </section>
@@ -665,7 +673,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
               {allAlbums.length > 0 && (
                 <section className="space-y-3.5">
                   <SectionHeading
-                    title="专辑"
+                    title={translate("专辑")}
                     onViewAll={canOpenAllAlbums ? () => setArtistSubView('albums') : null}
                   />
                   <ResponsiveCardGrid
@@ -693,7 +701,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                             e.preventDefault();
                             e.stopPropagation();
                             openContextMenu(e.clientX, e.clientY, buildAlbumMenuItems(album), {
-                              ariaLabel: `${album.title} 专辑选项`,
+                              ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (album.title) },
                             });
                           }}
                           className="group relative cursor-pointer rounded-2xl p-2 text-left transition-colors hover:bg-ft-hover"
@@ -718,7 +726,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                             >
                               <CascadeMenu
                                 items={buildAlbumMenuItems(album)}
-                                ariaLabel={`${album.title} 更多操作`}
+                                ariaLabel={translate("{p0} 更多操作", { p0: (album.title) })}
                                 trigger={<MoreVertical className="h-4 w-4" />}
                                 triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                               />

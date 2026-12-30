@@ -8,11 +8,13 @@
  * - random:   随机播放 —— auto-advance picks a random other playable track
  */
 
+import type { MessageKey } from '../i18n';
+
 export type PlayMode = 'sequence' | 'loop' | 'single' | 'random';
 
 export const PLAY_MODES: readonly PlayMode[] = ['sequence', 'loop', 'single', 'random'];
 
-export const PLAY_MODE_LABELS: Record<PlayMode, string> = {
+export const PLAY_MODE_LABELS: Record<PlayMode, MessageKey> = {
   sequence: '顺序播放',
   loop: '列表循环',
   single: '单曲循环',

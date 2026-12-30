@@ -1,3 +1,4 @@
+import { useLocale, useT } from '../../i18n';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ListMusic, Loader2, Star } from 'lucide-react';
 import { useRetainedValue } from '../../hooks/usePresence';
@@ -26,6 +27,7 @@ import { TitleBar } from './TitleBar';
 const MAX_PLAYLIST_TRACKS = 500;
 
 function AddToPlaylistModal() {
+  const translate = useT();
   const tracks = useNavStore((s) => s.addToPlaylistTracks);
   const closeAddToPlaylist = useNavStore((s) => s.closeAddToPlaylist);
   const exitMultiSelect = useNavStore((s) => s.exitMultiSelect);
@@ -58,7 +60,7 @@ function AddToPlaylistModal() {
     <Modal
       open={open && displayTracks.length > 0}
       onClose={closeAddToPlaylist}
-      title={`添加 ${displayTracks.length} 首曲目到歌单`}
+      title={translate("添加 {p0} 首曲目到歌单", { p0: (displayTracks.length) })}
       maxWidthClassName="max-w-sm"
       busy={submittingId !== null}
     >
@@ -82,12 +84,14 @@ function AddToPlaylistModal() {
                 <ListMusic className="h-4 w-4 shrink-0 text-ft-secondary" />
               )}
               <div className="min-w-0 flex-1">
-                <div className="truncate text-ft-nav font-medium text-ft-primary">{pl.name}</div>
+                <div className="truncate text-ft-nav font-medium text-ft-primary">
+                  {pl.kind === 'favorite' ? translate('我的收藏') : pl.name}
+                </div>
                 <div className="flex items-center gap-2 text-ft-meta tabular-nums text-ft-muted">
-                  <span>{pl.songCount} 首</span>
+                  <span>{translate("{p0} 首", { p0: pl.songCount, count: pl.songCount })}</span>
                   {wouldExceed && (
                     <span className="text-rose-500">
-                      {atCap ? `已达 ${MAX_PLAYLIST_TRACKS} 首上限` : `超出 ${MAX_PLAYLIST_TRACKS} 首上限`}
+                      {atCap ? translate("已达 {p0} 首上限", { p0: (MAX_PLAYLIST_TRACKS) }) : translate("超出 {p0} 首上限", { p0: (MAX_PLAYLIST_TRACKS) })}
                     </span>
                   )}
                 </div>
@@ -102,6 +106,7 @@ function AddToPlaylistModal() {
 }
 
 export function LibraryShell() {
+  useLocale();
   const route = useNavStore((s) => s.route);
   const navDirection = useNavStore((s) => s.navDirection);
   const returningToCached = useNavStore((s) => s.returningToCached);

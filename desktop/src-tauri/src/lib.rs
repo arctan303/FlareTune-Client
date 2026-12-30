@@ -2,6 +2,7 @@ mod api;
 mod api_phase1;
 mod audio;
 mod audio_cache;
+mod loopback_pages;
 mod models;
 mod native;
 mod playback_store;
@@ -9,6 +10,7 @@ mod smtc;
 mod storage;
 mod taskbar;
 mod tray;
+mod ui_strings;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -201,6 +203,7 @@ pub fn run() {
             native::take_google_callback,
             native::start_google_loopback_listener,
             native::cancel_google_loopback_listener,
+            ui_strings::native_set_ui_strings,
             native::take_failed_shortcuts,
             native::open_external_url,
             api::api_fetch_tracks,

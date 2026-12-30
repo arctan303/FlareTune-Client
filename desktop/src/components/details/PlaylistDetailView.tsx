@@ -1,3 +1,5 @@
+import { compareByLocale, useLocale, useT, type MessageKey } from '../../i18n';
+import { describeError } from '../../i18n/errorMessages';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ListMusic, Loader2, X } from 'lucide-react';
 import { apiGetPlaylist, normalizeIpcError } from '../../lib/ipc';
@@ -31,7 +33,14 @@ export interface PlaylistDetailViewProps {
 
 type PlaylistSort = 'default' | 'title' | 'artist' | 'duration';
 
+interface EditErrorNotice {
+  key: MessageKey;
+  params?: Record<string, string | number>;
+}
+
 export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlistId, onBack }) => {
+  const translate = useT();
+  const locale = useLocale();
   const mountKey = useMemo(() => getMountKey({ kind: 'playlist', playlistId }), [playlistId]);
   const savedViewState = useNavStore.getState().viewStates[mountKey];
   const initialSort: PlaylistSort =
@@ -61,7 +70,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
   const [editName, setEditName] = useState('');
   const [editDesc, setEditDesc] = useState('');
   const [editBusy, setEditBusy] = useState(false);
-  const [editError, setEditError] = useState<string | null>(null);
+  const [editError, setEditError] = useState<EditErrorNotice | null>(null);
 
   // Delete confirmation modal
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
@@ -177,15 +186,16 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
     const copy = [...list];
     if (sortBy === 'title') {
       copy.sort((a, b) =>
-        (a.displayTitle || a.title).localeCompare(b.displayTitle || b.title, 'zh-CN')
+        compareByLocale(a.displayTitle || a.title, b.displayTitle || b.title)
       );
     } else if (sortBy === 'artist') {
-      copy.sort((a, b) => (a.artist || '').localeCompare(b.artist || '', 'zh-CN'));
+      copy.sort((a, b) => compareByLocale(a.artist || '', b.artist || ''));
     } else if (sortBy === 'duration') {
       copy.sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0));
     }
     return copy;
-  }, [detail?.tracks, sourceFilter, searchQuery, sortBy]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.tracks, sourceFilter, searchQuery, sortBy, locale]);
 
   useSelectableTracks(visibleTracks);
 
@@ -237,7 +247,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
     if (!detail) return;
     const trimmed = editName.trim();
     if (!trimmed) {
-      setEditError('歌单名称不能为空');
+      setEditError({ key: "歌单名称不能为空" });
       return;
     }
     setEditBusy(true);
@@ -248,7 +258,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
       setDetail(updated);
       setEditOpen(false);
     } else {
-      setEditError('保存失败，请重试');
+      setEditError({ key: "保存失败，请重试" });
     }
   };
 
@@ -266,12 +276,12 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
 
   const sortLabel =
     sortBy === 'title'
-      ? '按歌名'
+      ? translate("按歌名")
       : sortBy === 'artist'
-        ? '按歌手'
+        ? translate("按歌手")
         : sortBy === 'duration'
-          ? '按时长'
-          : '默认顺序';
+          ? translate("按时长")
+          : translate("默认顺序");
 
   const topbarMenuItems = useMemo<CascadeMenuItem[]>(
     () =>
@@ -297,10 +307,10 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
           sortBy,
           sortValueLabel: sortLabel,
           sortOptions: [
-            { value: 'default', label: '默认顺序' },
-            { value: 'title', label: '按歌名 (A-Z)' },
-            { value: 'artist', label: '按歌手 (A-Z)' },
-            { value: 'duration', label: '按时长' },
+            { value: 'default', label: translate("默认顺序") },
+            { value: 'title', label: translate("按歌名 (A-Z)") },
+            { value: 'artist', label: translate("按歌手 (A-Z)") },
+            { value: 'duration', label: translate("按时长") },
           ],
           onSortChange: (v) => setSortBy(v as PlaylistSort),
           availableSources,
@@ -315,6 +325,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
           onDelete: !isFavoritesPlaylist && detail ? () => setDeleteConfirmOpen(true) : undefined,
         }
       ),
+    // locale intentionally retriggers translated menu items
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [
       detail,
       playlistId,
@@ -330,6 +342,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
       sourceFilter,
       enterMultiSelect,
       handleOpenEdit,
+      translate,
+      locale,
     ]
   );
 
@@ -357,8 +371,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
       ) : error && !detail ? (
         <div className="flex h-full flex-col items-center justify-center p-8">
           <ErrorState
-            title="加载歌单失败"
-            description={error.message || '请稍后重试'}
+            title={translate("加载歌单失败")}
+            description={describeError(error, "请稍后重试")}
             onRetry={() => void fetchPlaylist()}
             className="w-full max-w-md"
           />
@@ -381,7 +395,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
               </div>
             )
           }
-          title={isFavoritesPlaylist ? '我的收藏' : detail.name}
+          title={isFavoritesPlaylist ? translate("我的收藏") : detail.name}
           description={
             detail.description && !isFavoritesPlaylist ? (
               <p className="line-clamp-3">{detail.description}</p>
@@ -389,8 +403,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
           }
           meta={
             <>
-              {detail.tracks.length} 首歌曲
-              {(sourceFilter || searchQuery) && ` · 当前显示 ${visibleTracks.length} 首`}
+              {translate("{p0} 首歌曲", { p0: detail.tracks.length, count: detail.tracks.length })}
+              {(sourceFilter || searchQuery) && translate("· 当前显示 {p0} 首", { p0: (visibleTracks.length) })}
             </>
           }
           extraMeta={
@@ -400,7 +414,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                 onClick={() => setSourceFilter(null)}
                 className="inline-flex items-center gap-1 rounded-full border border-ft-border bg-ft-surface px-2.5 py-0.5 text-ft-meta text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
               >
-                <span>音源：{getSourceFullName(sourceFilter)}</span>
+                <span>{translate("音源：")}{getSourceFullName(sourceFilter)}</span>
                 <X className="h-3 w-3" />
               </button>
             ) : undefined
@@ -410,7 +424,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
           onShuffle={handleShufflePlay}
           shuffleDisabled={playableTracks.length === 0}
           moreMenuItems={topbarMenuItems}
-          moreMenuAriaLabel="歌单更多操作"
+          moreMenuAriaLabel={translate("歌单更多操作")}
           moreMenuBadge={sourceFilter ? 'active' : null}
         >
           <div
@@ -425,7 +439,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                   tabIndex={searchOpen ? 0 : -1}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="搜索歌名、歌手或专辑…"
+                  placeholder={translate("搜索歌名、歌手或专辑…")}
                   className="flex-1 bg-transparent text-ft-body text-ft-primary placeholder-ft-muted focus:outline-none"
                 />
                 {searchQuery && (
@@ -433,7 +447,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                     type="button"
                     tabIndex={searchOpen ? 0 : -1}
                     onClick={() => setSearchQuery('')}
-                    aria-label="清除搜索"
+                    aria-label={translate("清除搜索")}
                     className="p-1 text-ft-secondary hover:text-ft-primary"
                   >
                     <X className="h-4 w-4" />
@@ -446,8 +460,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
           {playlistStoreError && (
             <ErrorState
               inline
-              title="歌单同步失败"
-              description={playlistStoreError.message || '请稍后重试'}
+              title={translate("歌单同步失败")}
+              description={describeError(playlistStoreError, "请稍后重试")}
               onRetry={() => void (isFavoritesPlaylist ? refreshFavorites() : refreshPlaylists())}
               className="mb-4"
             />
@@ -457,9 +471,9 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
             <div className="py-16 text-center text-ft-body text-ft-muted">
               {detail.tracks.length === 0
                 ? isFavoritesPlaylist
-                  ? '还没有收藏任何歌曲'
-                  : '歌单里还没有歌曲'
-                : '没有匹配的歌曲'}
+                  ? translate("还没有收藏任何歌曲")
+                  : translate("歌单里还没有歌曲")
+                : translate("没有匹配的歌曲")}
             </div>
           ) : (
             <>
@@ -487,7 +501,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                       playlistId: detail.id,
                     }}
                     onRemove={(t) => void handleRemoveSingle(t)}
-                    removeLabel={isFavoritesPlaylist ? '从收藏中移出' : '移出歌单'}
+                    removeLabel={isFavoritesPlaylist ? translate("从收藏中移出") : translate("移出歌单")}
                   />
                 ))}
               </div>
@@ -500,7 +514,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
       <Modal
         open={editOpen}
         onClose={() => setEditOpen(false)}
-        title="编辑歌单信息"
+        title={translate("编辑歌单信息")}
         maxWidthClassName="max-w-md"
         busy={editBusy}
         footer={
@@ -511,7 +525,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
               onClick={() => setEditOpen(false)}
               className="rounded-xl bg-ft-elevated px-4 py-2 text-ft-nav font-medium text-ft-primary transition-colors hover:bg-ft-active disabled:opacity-50"
             >
-              取消
+              
+              {translate("取消")}
             </button>
             <button
               type="submit"
@@ -520,14 +535,14 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
               className="inline-flex items-center gap-1.5 rounded-xl bg-ft-accent px-4 py-2 text-ft-nav font-medium text-ft-accent-fg transition-colors hover:bg-ft-accent-hover disabled:opacity-50"
             >
               {editBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>保存</span>
+              <span>{translate("保存")}</span>
             </button>
           </>
         }
       >
         <form id="ft-edit-playlist-form" onSubmit={handleSaveEdit} className="space-y-3">
           <div>
-            <label className="mb-1.5 block text-ft-meta text-ft-secondary">歌单名称</label>
+            <label className="mb-1.5 block text-ft-meta text-ft-secondary">{translate("歌单名称")}</label>
             <input
               type="text"
               value={editName}
@@ -538,7 +553,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-ft-meta text-ft-secondary">简介（可选）</label>
+            <label className="mb-1.5 block text-ft-meta text-ft-secondary">{translate("简介（可选）")}</label>
             <textarea
               value={editDesc}
               onChange={(e) => setEditDesc(e.target.value)}
@@ -547,7 +562,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
               maxLength={300}
             />
           </div>
-          {editError && <p className="text-ft-meta text-ft-danger">{editError}</p>}
+          {editError && <p className="text-ft-meta text-ft-danger">{translate(editError.key, editError.params)}</p>}
         </form>
       </Modal>
 
@@ -556,13 +571,13 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
         open={deleteConfirmOpen && Boolean(detail)}
         onClose={() => setDeleteConfirmOpen(false)}
         onConfirm={() => void handleConfirmDelete()}
-        title="删除歌单"
+        title={translate("删除歌单")}
         description={
           detail
-            ? `确定要永久删除歌单「${detail.name}」吗？此操作无法撤销，曲库中的原歌曲不会被删除。`
+            ? translate("确定要永久删除歌单「{p0}」吗？此操作无法撤销，曲库中的原歌曲不会被删除。", { p0: (detail.name) })
             : ''
         }
-        confirmLabel="删除"
+        confirmLabel={translate("删除")}
         danger
         busy={deleteBusy}
       />

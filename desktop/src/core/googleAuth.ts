@@ -8,6 +8,8 @@
  * 5. POST `/api/auth/google/exchange` with `{ code, codeVerifier }` to obtain a normal session.
  */
 
+import type { MessageKey } from '../i18n';
+
 export const GOOGLE_NATIVE_CLIENT = 'desktop';
 export const GOOGLE_LOOPBACK_HOST = '127.0.0.1';
 export const GOOGLE_CALLBACK_PATH = '/auth/google/callback';
@@ -86,7 +88,7 @@ export function parseGoogleCallbackUrl(raw: string): GoogleCallbackPayload | nul
   return null;
 }
 
-export function googleCallbackErrorMessage(error: string): string {
+export function googleCallbackErrorMessage(error: string): MessageKey {
   switch (error) {
     case 'cancelled':
       return '已取消 Google 登录';
@@ -101,7 +103,10 @@ export function googleCallbackErrorMessage(error: string): string {
   }
 }
 
-export function googleExchangeErrorMessage(code: string | undefined, fallback: string): string {
+export function googleExchangeErrorMessage(
+  code: string | undefined,
+  fallback: MessageKey
+): MessageKey {
   switch (code) {
     case 'GOOGLE_UNAVAILABLE':
       return '实例的 Google 登录暂不可用，请检查服务端配置';

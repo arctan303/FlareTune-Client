@@ -102,7 +102,8 @@ describe('playerStore seek', () => {
     expect(s.getInterpolatedPositionSec()).toBe(30);
     const toasts = errorToasts();
     expect(toasts).toHaveLength(1);
-    expect(toasts[0].message).toBe('跳转失败');
+    expect(toasts[0].messageKey).toBe('跳转播放进度失败');
+    expect(toasts[0].message).toBe('跳转播放进度失败');
     expect(toasts[0].code).toBe('E_SEEK');
   });
 
@@ -126,6 +127,7 @@ describe('playerStore volume / crossfade / replay gain rollback', () => {
     expect(s.muted).toBe(false);
     expect(s.prevVolume).toBe(0.5);
     expect(errorToasts()).toHaveLength(1);
+    expect(errorToasts()[0].messageKey).toBe('设置音量失败');
     expect(errorToasts()[0].message).toBe('设置音量失败');
   });
 
@@ -139,7 +141,7 @@ describe('playerStore volume / crossfade / replay gain rollback', () => {
     expect(s.volume).toBe(0.8);
     expect(s.muted).toBe(false);
     expect(s.prevVolume).toBe(0.5);
-    expect(errorToasts()[0]?.message).toBe('音量写入失败');
+    expect(errorToasts()[0]?.messageKey).toBe('设置音量失败');
   });
 
   it('rolls back crossfade and replay gain when their commands reject', async () => {
@@ -162,7 +164,7 @@ describe('playerStore togglePlayPause failures', () => {
     await expect(usePlayerStore.getState().togglePlayPause()).resolves.toBeUndefined();
 
     expect(usePlayerStore.getState().status).toBe('playing');
-    expect(errorToasts()[0]?.message).toBe('暂停失败');
+    expect(errorToasts()[0]?.messageKey).toBe('暂停播放失败');
   });
 
   it('never rejects and keeps paused state when resume fails', async () => {
@@ -172,7 +174,7 @@ describe('playerStore togglePlayPause failures', () => {
     await expect(usePlayerStore.getState().togglePlayPause()).resolves.toBeUndefined();
 
     expect(usePlayerStore.getState().status).toBe('paused');
-    expect(errorToasts()[0]?.message).toBe('继续失败');
+    expect(errorToasts()[0]?.messageKey).toBe('继续播放失败');
   });
 });
 

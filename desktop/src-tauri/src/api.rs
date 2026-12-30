@@ -260,7 +260,7 @@ impl ApiState {
             if Instant::now() < until {
                 return Err(IpcError::with_status(
                     "RATE_LIMITED",
-                    "请求过于频繁，请稍后重试",
+                    "Too many requests. Please try again later.",
                     429,
                 ));
             }

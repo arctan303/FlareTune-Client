@@ -5,24 +5,8 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: [
-          '"Segoe UI Variable"',
-          '"Segoe UI"',
-          '"PingFang SC"',
-          '"Microsoft YaHei UI"',
-          '"Noto Sans SC"',
-          'system-ui',
-          'sans-serif',
-        ],
-        display: [
-          '"Segoe UI Variable"',
-          '"Segoe UI"',
-          '"PingFang SC"',
-          '"Microsoft YaHei UI"',
-          '"Noto Sans SC"',
-          'system-ui',
-          'sans-serif',
-        ],
+        sans: ['var(--ft-font-sans)'],
+        display: ['var(--ft-font-display)'],
       },
       fontSize: {
         'ft-page': ['var(--ft-text-page-title)', { lineHeight: '1.3', letterSpacing: '-0.02em' }],

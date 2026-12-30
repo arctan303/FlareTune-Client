@@ -4,10 +4,16 @@ import reactHooks from 'eslint-plugin-react-hooks';
 
 export default tseslint.config(
   {
-    ignores: ['dist/**', 'node_modules/**', 'src-tauri/**', '*.config.*'],
+    ignores: ['dist/**', 'node_modules/**', 'src-tauri/**', '*.config.*', '.tmp/**'],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
+  {
+    files: ['scripts/**/*.mjs'],
+    languageOptions: {
+      globals: { process: 'readonly', console: 'readonly', URL: 'readonly' },
+    },
+  },
   {
     files: ['src/**/*.{ts,tsx}'],
     plugins: {

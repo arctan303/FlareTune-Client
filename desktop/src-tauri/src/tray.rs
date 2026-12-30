@@ -3,6 +3,7 @@
 //! - Left click toggles main window show/hide.
 //! - Right-click menu exposes main window toggle, mini-player toggle, desktop lyrics
 //!   toggle & click-through lock/unlock, media controls (play/pause, prev, next), and quit.
+//! - Labels come from `ui_strings` pushed by the webview and update live on language switch.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -17,6 +18,7 @@ use crate::native::{
     set_lyrics_click_through_internal, toggle_lyrics_window_internal, toggle_mini_window_internal,
     NativeState,
 };
+use crate::ui_strings::UiStrings;
 
 const TRAY_ID: &str = "flaretune-tray";
 
@@ -31,11 +33,18 @@ const MENU_QUIT: &str = "tray_quit";
 
 pub struct TrayMenuHandles {
     pub tray: TrayIcon<Wry>,
-    pub toggle_lyrics: MenuItem<Wry>,
-    pub toggle_lyrics_lock: MenuItem<Wry>,
-    pub media_play_pause: MenuItem<Wry>,
+    toggle_main: MenuItem<Wry>,
+    toggle_mini: MenuItem<Wry>,
+    toggle_lyrics: MenuItem<Wry>,
+    toggle_lyrics_lock: MenuItem<Wry>,
+    media_play_pause: MenuItem<Wry>,
+    media_prev: MenuItem<Wry>,
+    media_next: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
     last_playing: AtomicBool,
     has_synced_playing: AtomicBool,
+    lyrics_visible: AtomicBool,
+    lyrics_click_through: AtomicBool,
 }
 
 impl TrayMenuHandles {
@@ -43,19 +52,49 @@ impl TrayMenuHandles {
         let _ = self.tray.set_tooltip(Some(text));
     }
 
-    pub fn sync_lyrics_state(&self, visible: bool, click_through: bool) {
+    /// Refresh every menu label from `strings`, preserving state-dependent variants.
+    pub fn apply_strings(&self, strings: &UiStrings) {
+        let _ = self.toggle_main.set_text(&strings.toggle_main);
+        let _ = self.toggle_mini.set_text(&strings.toggle_mini);
+        let _ = self.media_prev.set_text(&strings.prev);
+        let _ = self.media_next.set_text(&strings.next);
+        let _ = self.quit.set_text(&strings.quit);
+        self.apply_lyrics_strings(strings);
+        self.apply_play_pause_strings(strings);
+    }
+
+    fn apply_lyrics_strings(&self, strings: &UiStrings) {
+        let visible = self.lyrics_visible.load(Ordering::Acquire);
+        let click_through = self.lyrics_click_through.load(Ordering::Acquire);
         let lyrics_label = if visible {
-            "隐藏桌面歌词"
+            &strings.lyrics_hide
         } else {
-            "显示桌面歌词"
+            &strings.lyrics_show
         };
         let lock_label = if click_through {
-            "解锁桌面歌词"
+            &strings.lyrics_unlock
         } else {
-            "锁定桌面歌词"
+            &strings.lyrics_lock
         };
         let _ = self.toggle_lyrics.set_text(lyrics_label);
         let _ = self.toggle_lyrics_lock.set_text(lock_label);
+    }
+
+    fn apply_play_pause_strings(&self, strings: &UiStrings) {
+        let is_playing = self.last_playing.load(Ordering::Acquire);
+        let label = if is_playing {
+            &strings.pause
+        } else {
+            &strings.play
+        };
+        let _ = self.media_play_pause.set_text(label);
+    }
+
+    pub fn sync_lyrics_state(&self, visible: bool, click_through: bool) {
+        self.lyrics_visible.store(visible, Ordering::Release);
+        self.lyrics_click_through
+            .store(click_through, Ordering::Release);
+        self.apply_lyrics_strings(&crate::ui_strings::get());
     }
 
     pub fn sync_playing(&self, is_playing: bool) {
@@ -64,9 +103,32 @@ impl TrayMenuHandles {
         if was_synced && prev == is_playing {
             return;
         }
-        let label = if is_playing { "暂停" } else { "播放" };
-        let _ = self.media_play_pause.set_text(label);
+        self.apply_play_pause_strings(&crate::ui_strings::get());
     }
+}
+
+/// Resolve dynamic tray labels for the active language (unit-test helper).
+#[cfg(test)]
+pub fn resolve_tray_labels(
+    strings: &UiStrings,
+    visible: bool,
+    click_through: bool,
+    playing: bool,
+) -> [&str; 4] {
+    [
+        if visible {
+            &strings.lyrics_hide
+        } else {
+            &strings.lyrics_show
+        },
+        if click_through {
+            &strings.lyrics_unlock
+        } else {
+            &strings.lyrics_lock
+        },
+        if playing { &strings.pause } else { &strings.play },
+        &strings.play_pause,
+    ]
 }
 
 /// Toggle main window visibility: hide if visible & not minimized, otherwise restore & focus.
@@ -94,24 +156,28 @@ pub fn init_system_tray(
     app: &AppHandle,
     native_state: Arc<NativeState>,
 ) -> tauri::Result<TrayMenuHandles> {
-    let item_main = MenuItem::with_id(app, MENU_TOGGLE_MAIN, "显示 / 隐藏主窗口", true, None::<&str>)?;
-    let item_mini = MenuItem::with_id(app, MENU_TOGGLE_MINI, "迷你播放器", true, None::<&str>)?;
+    let strings = crate::ui_strings::get();
+    let item_main =
+        MenuItem::with_id(app, MENU_TOGGLE_MAIN, &strings.toggle_main, true, None::<&str>)?;
+    let item_mini =
+        MenuItem::with_id(app, MENU_TOGGLE_MINI, &strings.toggle_mini, true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
-    let item_lyrics = MenuItem::with_id(app, MENU_TOGGLE_LYRICS, "显示桌面歌词", true, None::<&str>)?;
+    let item_lyrics =
+        MenuItem::with_id(app, MENU_TOGGLE_LYRICS, &strings.lyrics_show, true, None::<&str>)?;
     let item_lyrics_lock = MenuItem::with_id(
         app,
         MENU_TOGGLE_LYRICS_LOCK,
-        "锁定桌面歌词",
+        &strings.lyrics_lock,
         true,
         None::<&str>,
     )?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let item_play_pause =
-        MenuItem::with_id(app, MENU_MEDIA_PLAY_PAUSE, "播放 / 暂停", true, None::<&str>)?;
-    let item_prev = MenuItem::with_id(app, MENU_MEDIA_PREV, "上一首", true, None::<&str>)?;
-    let item_next = MenuItem::with_id(app, MENU_MEDIA_NEXT, "下一首", true, None::<&str>)?;
+        MenuItem::with_id(app, MENU_MEDIA_PLAY_PAUSE, &strings.play_pause, true, None::<&str>)?;
+    let item_prev = MenuItem::with_id(app, MENU_MEDIA_PREV, &strings.prev, true, None::<&str>)?;
+    let item_next = MenuItem::with_id(app, MENU_MEDIA_NEXT, &strings.next, true, None::<&str>)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
-    let item_quit = MenuItem::with_id(app, MENU_QUIT, "退出程序", true, None::<&str>)?;
+    let item_quit = MenuItem::with_id(app, MENU_QUIT, &strings.quit, true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
@@ -212,11 +278,18 @@ pub fn init_system_tray(
 
     Ok(TrayMenuHandles {
         tray,
+        toggle_main: item_main,
+        toggle_mini: item_mini,
         toggle_lyrics: item_lyrics,
         toggle_lyrics_lock: item_lyrics_lock,
         media_play_pause: item_play_pause,
+        media_prev: item_prev,
+        media_next: item_next,
+        quit: item_quit,
         last_playing: AtomicBool::new(false),
         has_synced_playing: AtomicBool::new(false),
+        lyrics_visible: AtomicBool::new(false),
+        lyrics_click_through: AtomicBool::new(false),
     })
 }
 
@@ -228,4 +301,19 @@ fn take_single_click_slot() -> bool {
     let now = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
     let prev = LAST_MS.swap(now, Ordering::AcqRel);
     prev == u64::MAX || now.saturating_sub(prev) > 350
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_labels_follow_language_and_state() {
+        let strings = UiStrings::default();
+        let labels = resolve_tray_labels(&strings, true, false, true);
+        assert_eq!(labels[0], strings.lyrics_hide);
+        assert_eq!(labels[1], strings.lyrics_lock);
+        assert_eq!(labels[2], strings.pause);
+        assert_eq!(labels[3], strings.play_pause);
+    }
 }

@@ -143,6 +143,6 @@ describe('playlistStore refresh error handling', () => {
     expect(s.favoritesError).toBeNull();
     expect(s.pinsError).toBeNull();
     const toasts = useToastStore.getState().toasts;
-    expect(toasts.map((t) => t.message)).toEqual(['创建失败', '删除失败']);
+    expect(toasts.map((t) => t.message)).toEqual(['创建歌单失败', '删除歌单失败']);
   });
 });

@@ -1,3 +1,5 @@
+import { useLocale, t as translate } from '../../i18n';
+import { displayArtistName } from '../../core/unknownValues';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ListMusic,
@@ -9,6 +11,7 @@ import {
   Subtitles,
 } from 'lucide-react';
 import { PLAY_MODE_LABELS } from '../../core/playbackModes';
+import { DEFAULT_DEVICE_LABEL } from '../../i18n/keys';
 import { PlayModeIcon } from '../common/PlayModeIcon';
 import { rescrapeTrackLyrics } from '../../lib/lyricsActions';
 import {
@@ -89,6 +92,7 @@ const PlayerBarEdgeScrub = React.memo(function PlayerBarEdgeScrub({
   disabled: boolean;
   maxDuration: number;
 }) {
+  useLocale();
   const seek = usePlayerStore((s) => s.seek);
   const [draggingPos, setDraggingPos] = useState<number | null>(null);
   const { displayPos, setDisplayPos, pendingSeekRef } = usePlayerBarProgress(true);
@@ -113,7 +117,7 @@ const PlayerBarEdgeScrub = React.memo(function PlayerBarEdgeScrub({
         value={effectivePos}
         max={maxDuration || 100}
         disabled={disabled}
-        ariaLabel="播放进度"
+        ariaLabel={translate("播放进度")}
         formatTooltip={formatTime}
         onChange={(v) => setDraggingPos(v)}
         onCommit={handleCommitSeek}
@@ -130,6 +134,7 @@ const PlayerBarTimeText = React.memo(function PlayerBarTimeText({
   maxDuration: number;
   syncedSourceLabel: string | null;
 }) {
+  useLocale();
   const status = usePlayerStore((s) => s.status);
   const trackId = usePlayerStore((s) => s.track?.id ?? null);
   const stageOpen = usePlayerStore((s) => s.stageOpen);
@@ -163,7 +168,7 @@ const PlayerBarTimeText = React.memo(function PlayerBarTimeText({
   return (
     <span
       className="shrink-0 tabular-nums text-ft-meta text-ft-muted"
-      title={syncedSourceLabel ? `来自你的 ${syncedSourceLabel} 队列` : undefined}
+      title={syncedSourceLabel ? translate("来自你的 {p0} 队列", { p0: (syncedSourceLabel) }) : undefined}
     >
       {formatTime(wholeSec)} / {formatTime(maxDuration)}
     </span>
@@ -199,6 +204,7 @@ const PlayerBarLyricPreview = React.memo(function PlayerBarLyricPreview({
   trackId: string | null;
   hoveringMeta: boolean;
 }) {
+  useLocale();
   const lyrics = usePlayerStore((s) => s.lyrics);
   const showTranslation = usePlayerStore((s) => s.showTranslation);
   const status = usePlayerStore((s) => s.status);
@@ -331,15 +337,16 @@ const PlayerBarLyricPreview = React.memo(function PlayerBarLyricPreview({
           syncedSourceLabel ? (
             <span
               className="truncate text-ft-secondary"
-              title={`${artistText} · 来自你的 ${syncedSourceLabel} 队列`}
+              title={translate("{p0} · 来自你的 {p1} 队列", { p0: (artistText), p1: (syncedSourceLabel) })}
             >
-              来自你的 {syncedSourceLabel} 队列
+              
+              {translate("来自你的 {p0} 队列", { p0: syncedSourceLabel })}
             </span>
           ) : (
             artistText
           )
         ) : (
-          '从曲库选择一首开始播放'
+          translate("从曲库选择一首开始播放")
         )}
       </div>
     </div>
@@ -505,6 +512,7 @@ function TransportNextIcon({ className }: { className?: string }) {
 }
 
 export const PlayerBar = React.memo(function PlayerBar() {
+  const locale = useLocale();
   const track = usePlayerStore((s) => s.track);
   const status = usePlayerStore((s) => s.status);
   const durationSec = usePlayerStore((s) => s.durationSec);
@@ -516,9 +524,13 @@ export const PlayerBar = React.memo(function PlayerBar() {
   const showTranslation = usePlayerStore((s) => s.showTranslation);
   const playMode = usePlayerStore((s) => s.playMode);
   const queueLength = usePlayerStore((s) => s.queue.length);
-  const syncedSourceLabel = usePlayerStore(
+  const rawSyncedSourceLabel = usePlayerStore(
     (s) => s.syncedSourceLabel ?? s.checkpointHint?.deviceLabel ?? null
   );
+  const syncedSourceLabel =
+    rawSyncedSourceLabel === DEFAULT_DEVICE_LABEL
+      ? translate(DEFAULT_DEVICE_LABEL)
+      : rawSyncedSourceLabel;
   const lyricsWindowVisible = usePlayerStore((s) => s.lyricsWindowVisible);
 
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
@@ -584,16 +596,17 @@ export const PlayerBar = React.memo(function PlayerBar() {
       replayGainEnabled,
       lyricBusy,
       handleRefreshLyrics,
+      locale,
     ]
   );
 
   const maxDuration = durationSec > 0 ? durationSec : track?.duration ?? 0;
   const coverUrl = resolveMediaUrl(track?.coverUrl);
-  const displayTitle = track ? track.displayTitle || track.title : '未在播放';
-  const artistText = track?.artist || '未知歌手';
+  const displayTitle = track ? track.displayTitle || track.title : translate("未在播放");
+  const artistText = displayArtistName(track?.artist, translate("未知歌手"));
 
   const effectsActive = crossfadeMs > 0 || replayGainEnabled;
-  const playModeTitle = PLAY_MODE_LABELS[playMode];
+  const playModeTitle = translate(PLAY_MODE_LABELS[playMode]);
 
   const handleFooterClick = (e: React.MouseEvent<HTMLElement>) => {
     if (!track) return;
@@ -635,7 +648,7 @@ export const PlayerBar = React.memo(function PlayerBar() {
             setStageOpen(true);
           }}
           disabled={!track}
-          title={track ? '进入全屏播放器' : undefined}
+          title={track ? translate("进入全屏播放器") : undefined}
           className="group relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-ft-elevated disabled:cursor-default"
         >
           <CrossfadeCover
@@ -692,8 +705,8 @@ export const PlayerBar = React.memo(function PlayerBar() {
           type="button"
           onClick={() => void playPrev()}
           disabled={!track}
-          aria-label="上一首"
-          title="上一首"
+          aria-label={translate("上一首")}
+          title={translate("上一首")}
           className="flex h-9 w-9 items-center justify-center rounded-lg text-ft-primary/90 transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary disabled:opacity-35 disabled:hover:bg-transparent"
         >
           <TransportPrevIcon className="h-5 w-5" />
@@ -703,8 +716,8 @@ export const PlayerBar = React.memo(function PlayerBar() {
           type="button"
           onClick={() => void togglePlayPause()}
           disabled={!track}
-          aria-label={status === 'playing' ? '暂停' : '播放'}
-          title={status === 'playing' ? '暂停' : '播放'}
+          aria-label={status === 'playing' ? translate("暂停") : translate("播放")}
+          title={status === 'playing' ? translate("暂停") : translate("播放")}
           className="flex h-10 w-10 items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-sm transition-all duration-150 hover:scale-105 hover:bg-ft-accent-hover active:scale-[0.94] disabled:opacity-35 disabled:hover:scale-100 disabled:active:scale-100"
         >
           {status === 'loading' ? (
@@ -720,8 +733,8 @@ export const PlayerBar = React.memo(function PlayerBar() {
           type="button"
           onClick={() => void playNext(true)}
           disabled={!track}
-          aria-label="下一首"
-          title="下一首"
+          aria-label={translate("下一首")}
+          title={translate("下一首")}
           className="flex h-9 w-9 items-center justify-center rounded-lg text-ft-primary/90 transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary disabled:opacity-35 disabled:hover:bg-transparent"
         >
           <TransportNextIcon className="h-5 w-5" />
@@ -730,7 +743,7 @@ export const PlayerBar = React.memo(function PlayerBar() {
         {track ? (
           <CascadeMenu
             items={moreMenuItems}
-            ariaLabel="更多歌曲操作"
+            ariaLabel={translate("更多歌曲操作")}
             align="right"
             trigger={<MoreVertical className="h-[18px] w-[18px]" strokeWidth={2.2} />}
             triggerClassName="flex h-9 w-9 items-center justify-center rounded-lg text-ft-primary/75 transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
@@ -739,8 +752,8 @@ export const PlayerBar = React.memo(function PlayerBar() {
           <button
             type="button"
             disabled
-            aria-label="更多歌曲操作"
-            title="更多歌曲操作"
+            aria-label={translate("更多歌曲操作")}
+            title={translate("更多歌曲操作")}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-ft-primary/75 opacity-35"
           >
             <MoreVertical className="h-[18px] w-[18px]" strokeWidth={2.2} />
@@ -775,8 +788,8 @@ export const PlayerBar = React.memo(function PlayerBar() {
         <button
           type="button"
           onClick={() => void toggleLyricsWindow()}
-          title="桌面歌词"
-          aria-label="桌面歌词"
+          title={translate("桌面歌词")}
+          aria-label={translate("桌面歌词")}
           aria-pressed={lyricsWindowVisible}
           className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
             lyricsWindowVisible
@@ -794,8 +807,8 @@ export const PlayerBar = React.memo(function PlayerBar() {
         <button
           type="button"
           onClick={() => setAudioSettingsOpen((v) => !v)}
-          title="音质与音效设置"
-          aria-label="音质与音效设置"
+          title={translate("音质与音效设置")}
+          aria-label={translate("音质与音效设置")}
           aria-expanded={audioSettingsOpen}
           className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
             audioSettingsOpen
@@ -813,8 +826,8 @@ export const PlayerBar = React.memo(function PlayerBar() {
         <button
           type="button"
           onClick={toggleQueueDrawer}
-          title={queueLength > 0 ? `播放队列 (${queueLength})` : '播放队列'}
-          aria-label="播放队列"
+          title={queueLength > 0 ? translate("播放队列 ({p0})", { p0: (queueLength) }) : translate("播放队列")}
+          aria-label={translate("播放队列")}
           aria-expanded={queueDrawerOpen}
           className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
             queueDrawerOpen
@@ -837,9 +850,9 @@ export const PlayerBar = React.memo(function PlayerBar() {
         open={rescrapeConfirmOpen}
         onClose={() => setRescrapeConfirmOpen(false)}
         onConfirm={() => void handleConfirmRescrape()}
-        title="重新刮削歌词"
-        description="找到合适的歌词后，将替换本站共用的歌词。确定要重新刮削吗？"
-        confirmLabel="确认重新刮削"
+        title={translate("重新刮削歌词")}
+        description={translate("找到合适的歌词后，将替换本站共用的歌词。确定要重新刮削吗？")}
+        confirmLabel={translate("确认重新刮削")}
         busy={lyricBusy}
       />
     </footer>

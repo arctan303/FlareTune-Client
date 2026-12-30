@@ -1,3 +1,5 @@
+import { useT, type MessageKey } from '../../i18n';
+import { GENERIC_ERROR_KEY } from '../../i18n/keys';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -61,16 +63,34 @@ export interface ArtistManageDialogProps {
 const MAX_PHOTO_DIM = 1600;
 const ALLOWED_PHOTO_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
+interface Notice {
+  key: MessageKey;
+  params?: Record<string, string | number>;
+}
+
+function errorNotice(err: unknown, fallback: MessageKey): Notice {
+  const normalized = normalizeIpcError(err);
+  return normalized.messageKey === GENERIC_ERROR_KEY
+    ? { key: fallback }
+    : { key: normalized.messageKey, params: normalized.params };
+}
+
+class PhotoValidationError extends Error {
+  constructor(readonly messageKey: MessageKey) {
+    super(messageKey);
+  }
+}
+
 async function encodeFileToWebp(file: File): Promise<{ bytes: Uint8Array; mimeType: string }> {
   if (!ALLOWED_PHOTO_TYPES.has((file.type || 'image/jpeg').toLowerCase())) {
-    throw new Error('仅支持 JPG、PNG 或 WebP 图片');
+    throw new PhotoValidationError("仅支持 JPG、PNG 或 WebP 图片");
   }
   const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
       el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('无法读取图片文件'));
+      el.onerror = () => reject(new PhotoValidationError("无法读取图片文件"));
       el.src = url;
     });
     const scale = Math.min(1, MAX_PHOTO_DIM / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
@@ -80,13 +100,13 @@ async function encodeFileToWebp(file: File): Promise<{ bytes: Uint8Array; mimeTy
     canvas.width = width;
     canvas.height = height;
     const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('无法初始化图片画布');
+    if (!ctx) throw new PhotoValidationError("无法初始化图片画布");
     ctx.drawImage(img, 0, 0, width, height);
 
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, 'image/webp', 0.88)
     );
-    if (!blob) throw new Error('图片编码失败');
+    if (!blob) throw new PhotoValidationError("图片编码失败");
     const buf = await blob.arrayBuffer();
     return { bytes: new Uint8Array(buf), mimeType: 'image/webp' };
   } finally {
@@ -101,6 +121,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
   onClose,
   onSaved,
 }) => {
+  const translate = useT();
   const user = useAuthStore((s) => s.user);
   const isAdmin = user?.role === 'admin';
 
@@ -140,8 +161,8 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
   // Mutation busy & feedback states
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [dissolveConfirm, setDissolveConfirm] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<Notice | null>(null);
+  const [noticeMsg, setNoticeMsg] = useState<Notice | null>(null);
 
   const activeGroup = useMemo(
     () => (activeGroupId ? groups.find((g) => g.id === activeGroupId) ?? null : null),
@@ -242,7 +263,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
           await loadPhotoWorkspace(targetId);
         }
       } catch (err) {
-        setErrorMsg(normalizeIpcError(err).message || '加载歌手管理数据失败');
+        setErrorMsg(errorNotice(err, "加载歌手管理数据失败"));
       } finally {
         setLoading(false);
       }
@@ -266,17 +287,17 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
   const handlePhotoError = async (err: unknown) => {
     const normalized = normalizeIpcError(err);
     if (normalized.code === 'CANDIDATE_EXPIRED') {
-      setErrorMsg('候选写真已过期，已刷新状态，请重新搜索候选。');
+      setErrorMsg({ key: "候选写真已过期，已刷新状态，请重新搜索候选。" });
       setPhotoCandidates([]);
       setPreviewCandidate(null);
       setPhotoSearched(false);
       await loadPhotoWorkspace(photoTargetId);
     } else if (normalized.status === 409 || normalized.code === 'ARTIST_PHOTO_CHANGED') {
-      setErrorMsg('歌手写真已被其他操作更新，已刷新最新状态。');
+      setErrorMsg({ key: "歌手写真已被其他操作更新，已刷新最新状态。" });
       setPreviewCandidate(null);
       await loadPhotoWorkspace(photoTargetId);
     } else {
-      setErrorMsg(normalized.message || '写真操作失败');
+      setErrorMsg(errorNotice(err, "写真操作失败"));
     }
   };
 
@@ -295,12 +316,12 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       });
       setPreviewCandidate(null);
       if (res.outcome === 'updated') {
-        showToast('success', '已自动匹配并更新歌手写真');
+        showToast('success', "已自动匹配并更新歌手写真");
         onSaved?.(activeGroup?.id ?? null);
       } else if (res.outcome === 'unchanged') {
-        showToast('info', '当前已是最佳写真，未作更改');
+        showToast('info', "当前已是最佳写真，未作更改");
       } else {
-        showToast('info', '未找到合适的自动匹配写真，可尝试「刮削挑选」或手动上传');
+        showToast('info', "未找到合适的自动匹配写真，可尝试「刮削挑选」或手动上传");
       }
     } catch (err) {
       await handlePhotoError(err);
@@ -340,7 +361,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       setPhotoWorkspace(updated);
       setPreviewCandidate(null);
       setPhotoPickerOpen(false);
-      showToast('success', '歌手写真已更新');
+      showToast('success', "歌手写真已更新");
       onSaved?.(activeGroup?.id ?? null);
     } catch (err) {
       await handlePhotoError(err);
@@ -366,10 +387,11 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       );
       setPhotoWorkspace(updated);
       setPreviewCandidate(null);
-      showToast('success', '歌手写真已上传');
+      showToast('success', "歌手写真已上传");
       onSaved?.(activeGroup?.id ?? null);
     } catch (err) {
-      await handlePhotoError(err);
+      if (err instanceof PhotoValidationError) setErrorMsg({ key: err.messageKey });
+      else await handlePhotoError(err);
     } finally {
       setPhotoBusy(false);
     }
@@ -391,7 +413,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       }
       setHasSearched(true);
     } catch (err) {
-      setErrorMsg(normalizeIpcError(err).message || '搜索候选歌手失败');
+      setErrorMsg(errorNotice(err, "搜索候选歌手失败"));
     } finally {
       setSearching(false);
     }
@@ -418,15 +440,15 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       normalized.code === 'ARTIST_ALREADY_LINKED'
     ) {
       await loadGroups(true);
-      setErrorMsg('数据版本已更新，已自动刷新最新状态，请重试操作。');
+      setErrorMsg({ key: "数据版本已更新，已自动刷新最新状态，请重试操作。" });
     } else {
-      setErrorMsg(normalized.message || '操作失败');
+      setErrorMsg(errorNotice(err, "操作失败"));
     }
   };
 
   const handleCreateGroup = async () => {
     if (draftMembers.length < 2) {
-      setErrorMsg('新建总歌手至少需要 2 位成员');
+      setErrorMsg({ key: "新建总歌手至少需要 2 位成员" });
       return;
     }
     setBusyAction('create');
@@ -445,7 +467,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
         setActiveGroupId(res.group.id);
         syncFormFromGroup(res.group);
         setDraftMembers([]);
-        setNoticeMsg('总歌手已创建');
+        setNoticeMsg({ key: "总歌手已创建" });
         await loadPhotoWorkspace(res.group.id);
         onSaved?.(res.group.id);
       }
@@ -460,7 +482,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
     if (!activeGroup) return;
     const trimmedName = nameInput.trim();
     if (!trimmedName) {
-      setErrorMsg('总歌手名称不能为空');
+      setErrorMsg({ key: "总歌手名称不能为空" });
       return;
     }
     setBusyAction('update');
@@ -477,8 +499,8 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       if (res.group) {
         setGroups((prev) => prev.map((g) => (g.id === res.group!.id ? res.group! : g)));
         syncFormFromGroup(res.group);
-        setNoticeMsg('资料已保存');
-        showToast('success', '歌手资料已保存');
+        setNoticeMsg({ key: "资料已保存" });
+        showToast('success', "歌手资料已保存");
         onSaved?.(res.group.id);
       }
     } catch (err) {
@@ -492,7 +514,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
     if (!catalogArtist || !isAdmin) return;
     const trimmed = singleNameInput.trim();
     if (!trimmed) {
-      setErrorMsg('展示名不能为空');
+      setErrorMsg({ key: "展示名不能为空" });
       return;
     }
     setBusyAction('rename-single');
@@ -506,8 +528,8 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       });
       setCatalogArtist(updated);
       setSingleNameInput(updated.displayName?.trim() || updated.originalName);
-      setNoticeMsg('歌手展示名已更新');
-      showToast('success', '歌手展示名已更新');
+      setNoticeMsg({ key: "歌手展示名已更新" });
+      showToast('success', "歌手展示名已更新");
       onSaved?.(null);
     } catch (err) {
       const normalized = normalizeIpcError(err);
@@ -519,9 +541,9 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
         } catch {
           // ignore
         }
-        setErrorMsg('歌手信息已被其他操作更新，已刷新，请重试保存。');
+        setErrorMsg({ key: "歌手信息已被其他操作更新，已刷新，请重试保存。" });
       } else {
-        setErrorMsg(normalized.message || '更新展示名失败');
+        setErrorMsg(errorNotice(err, "更新展示名失败"));
       }
     } finally {
       setBusyAction(null);
@@ -556,7 +578,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       setRevision(res.revision);
       if (res.group) {
         setGroups((prev) => prev.map((g) => (g.id === res.group!.id ? res.group! : g)));
-        setNoticeMsg(`已添加成员「${cand.name}」`);
+        setNoticeMsg({ key: "已添加成员「{p0}」", params: { p0: cand.name } });
         onSaved?.(res.group.id);
       }
     } catch (err) {
@@ -584,13 +606,13 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       setRevision(res.revision);
       if (res.group) {
         setGroups((prev) => prev.map((g) => (g.id === res.group!.id ? res.group! : g)));
-        setNoticeMsg(`已移出成员「${member.name}」`);
+        setNoticeMsg({ key: "已移出成员「{p0}」", params: { p0: member.name } });
         onSaved?.(res.group.id);
       } else if (res.dissolved) {
         setGroups((prev) => prev.filter((g) => g.id !== activeGroup.id));
         setActiveGroupId(null);
         syncFormFromGroup(null);
-        setNoticeMsg('总歌手已解散');
+        setNoticeMsg({ key: "总歌手已解散" });
         onSaved?.(null);
       }
     } catch (err) {
@@ -614,7 +636,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       setActiveGroupId(null);
       setDissolveConfirm(false);
       syncFormFromGroup(null);
-      showToast('success', '已解散合并总歌手');
+      showToast('success', "已解散合并总歌手");
       onSaved?.(null);
       onClose();
     } catch (err) {
@@ -637,7 +659,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
     <Modal
       open={open}
       onClose={onClose}
-      ariaLabel="歌手管理"
+      ariaLabel={translate("歌手管理")}
       maxWidthClassName="max-w-[880px]"
       zIndexClassName="z-[110]"
       hideCloseButton
@@ -649,7 +671,11 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <Users className="w-4 h-4 text-ft-secondary shrink-0" />
           <h2 className="font-display text-ft-body font-semibold text-ft-primary truncate">
-            {activeGroup ? `歌手管理 · ${activeGroup.name}` : `歌手管理 · ${initialMember?.name || '新建总歌手'}`}
+            {activeGroup
+              ? translate("歌手管理 · {p0}", { p0: activeGroup.name })
+              : translate("歌手管理 · {p0}", {
+                  p0: initialMember?.name || translate('新建总歌手'),
+                })}
           </h2>
           {loading && <Loader2 className="w-3.5 h-3.5 animate-spin text-ft-muted shrink-0" />}
         </div>
@@ -657,7 +683,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
           type="button"
           onClick={onClose}
           disabled={isBusy}
-          aria-label="关闭"
+          aria-label={translate("关闭")}
           className="h-7 w-7 rounded-full flex items-center justify-center text-ft-secondary hover:text-ft-primary hover:bg-ft-hover transition-colors disabled:opacity-40"
         >
           <X className="w-4 h-4" />
@@ -670,13 +696,13 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
           {errorMsg && (
             <div className="flex items-center gap-2 rounded-xl bg-rose-500/10 px-3 py-2 text-ft-meta text-rose-500">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span className="flex-1">{errorMsg}</span>
+              <span className="flex-1">{translate(errorMsg.key, errorMsg.params)}</span>
             </div>
           )}
           {noticeMsg && !errorMsg && (
             <div className="flex items-center gap-2 rounded-xl bg-ft-elevated px-3 py-2 text-ft-meta text-ft-primary">
               <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-              <span className="flex-1">{noticeMsg}</span>
+              <span className="flex-1">{translate(noticeMsg.key, noticeMsg.params)}</span>
             </div>
           )}
         </div>
@@ -691,10 +717,11 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
             {photoTargetId && photoWorkspace?.managed ? (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-ft-meta font-medium text-ft-secondary">歌手写真（16:9）</span>
+                  <span className="text-ft-meta font-medium text-ft-secondary">{translate("歌手写真（16:9）")}</span>
                   {previewCandidate && (
                     <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-500">
-                      预览中 · 未保存
+                      
+                      {translate("预览中 · 未保存")}
                     </span>
                   )}
                 </div>
@@ -703,13 +730,13 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                   {activePhotoUrl ? (
                     <img
                       src={activePhotoUrl}
-                      alt={activeGroup?.name || initialMember?.name || '歌手写真'}
+                      alt={activeGroup?.name || initialMember?.name || translate("歌手写真")}
                       className="h-full w-full object-cover"
                     />
                   ) : (
                     <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-ft-muted">
                       <ImagePlus className="h-6 w-6" />
-                      <span className="text-ft-meta">暂无固定写真</span>
+                      <span className="text-ft-meta">{translate("暂无固定写真")}</span>
                     </div>
                   )}
 
@@ -736,7 +763,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-ft-meta font-medium text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-45"
                   >
                     <Sparkles className="h-3.5 w-3.5 text-ft-secondary" />
-                    <span>自动匹配</span>
+                    <span>{translate("自动匹配")}</span>
                   </button>
                   <button
                     type="button"
@@ -749,7 +776,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                     }`}
                   >
                     <Search className="h-3.5 w-3.5 text-ft-secondary" />
-                    <span>{photoPickerOpen ? '收起候选' : '刮削挑选'}</span>
+                    <span>{photoPickerOpen ? translate("收起候选") : translate("刮削挑选")}</span>
                   </button>
                   <button
                     type="button"
@@ -758,7 +785,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-ft-meta font-medium text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-45"
                   >
                     <ImagePlus className="h-3.5 w-3.5 text-ft-secondary" />
-                    <span>上传图片</span>
+                    <span>{translate("上传图片")}</span>
                   </button>
                   {previewCandidate && (
                     <button
@@ -768,7 +795,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                       className="ml-auto inline-flex h-8 items-center gap-1 rounded-lg bg-ft-accent px-3 text-ft-meta font-medium text-ft-accent-fg hover:bg-ft-accent-hover disabled:opacity-45"
                     >
                       <Check className="h-3.5 w-3.5" />
-                      <span>使用此照片</span>
+                      <span>{translate("使用此照片")}</span>
                     </button>
                   )}
                 </div>
@@ -776,15 +803,15 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                 {/* Attribution */}
                 {!previewCandidate && (attribution?.credit || attribution?.license || attribution?.pageUrl) && (
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ft-muted">
-                    {attribution.credit && <span>摄影：{attribution.credit}</span>}
-                    {attribution.license && <span>许可：{attribution.license}</span>}
+                    {attribution.credit && <span>{translate("摄影：")}{attribution.credit}</span>}
+                    {attribution.license && <span>{translate("许可：")}{attribution.license}</span>}
                     {attribution.pageUrl && (
                       <button
                         type="button"
                         onClick={() => void openExternalUrl(attribution.pageUrl!)}
                         className="inline-flex items-center gap-0.5 text-ft-secondary hover:text-ft-primary hover:underline"
                       >
-                        <span>来源页</span>
+                        <span>{translate("来源页")}</span>
                         <ExternalLink className="h-2.5 w-2.5" />
                       </button>
                     )}
@@ -799,7 +826,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                         type="text"
                         value={photoQuery}
                         onChange={(e) => setPhotoQuery(e.target.value)}
-                        placeholder="搜索歌手写真关键词…"
+                        placeholder={translate("搜索歌手写真关键词…")}
                         className="h-8 flex-1 rounded-lg border border-ft-border bg-ft-input px-2.5 text-ft-meta text-ft-primary outline-none focus:border-ft-primary/40"
                       />
                       <button
@@ -807,13 +834,14 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                         disabled={photoBusy}
                         className="h-8 rounded-lg bg-ft-accent px-3 text-ft-meta font-medium text-ft-accent-fg disabled:opacity-45"
                       >
-                        搜索
+                        
+                        {translate("搜索")}
                       </button>
                     </form>
 
                     {photoCandidates.length === 0 ? (
                       <div className="py-4 text-center text-ft-meta text-ft-muted">
-                        {photoSearched ? '未找到候选写真，可调整关键词重试' : '点击搜索查找可选写真'}
+                        {photoSearched ? translate("未找到候选写真，可调整关键词重试") : translate("点击搜索查找可选写真")}
                       </div>
                     ) : (
                       <div className="grid grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-0.5">
@@ -834,7 +862,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                             >
                               <img
                                 src={cand.url}
-                                alt={cand.credit || '候选写真'}
+                                alt={cand.credit || translate("候选写真")}
                                 loading="lazy"
                                 className="h-full w-full object-cover"
                               />
@@ -857,7 +885,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
             {activeGroup ? (
               <div className="space-y-3 border-t border-ft-border pt-3.5">
                 <div>
-                  <label className="block text-ft-meta text-ft-secondary mb-1">总歌手名称</label>
+                  <label className="block text-ft-meta text-ft-secondary mb-1">{translate("总歌手名称")}</label>
                   <input
                     type="text"
                     maxLength={256}
@@ -868,10 +896,10 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                 </div>
 
                 <div>
-                  <label className="block text-ft-meta text-ft-secondary mb-1">别名</label>
+                  <label className="block text-ft-meta text-ft-secondary mb-1">{translate("别名")}</label>
                   <div className="flex flex-wrap gap-1.5 mb-2">
                     {aliases.length === 0 ? (
-                      <span className="text-ft-meta text-ft-muted">暂无别名</span>
+                      <span className="text-ft-meta text-ft-muted">{translate("暂无别名")}</span>
                     ) : (
                       aliases.map((alias) => (
                         <span
@@ -882,7 +910,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                           <button
                             type="button"
                             onClick={() => handleRemoveAlias(alias)}
-                            aria-label={`移除别名 ${alias}`}
+                            aria-label={translate("移除别名 {p0}", { p0: (alias) })}
                             className="text-ft-muted hover:text-ft-primary"
                           >
                             <X className="h-3 w-3" />
@@ -902,7 +930,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                           handleAddAlias();
                         }
                       }}
-                      placeholder="输入别名并回车添加"
+                      placeholder={translate("输入别名并回车添加")}
                       className="h-8 flex-1 rounded-lg border border-ft-border bg-ft-input px-2.5 text-ft-meta text-ft-primary outline-none"
                     />
                     <button
@@ -911,7 +939,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                       className="inline-flex h-8 items-center gap-1 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-ft-meta text-ft-primary hover:bg-ft-hover"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      <span>添加</span>
+                      <span>{translate("添加")}</span>
                     </button>
                   </div>
                 </div>
@@ -921,7 +949,8 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                 {isAdmin && catalogArtist ? (
                   <div>
                     <label className="block text-ft-meta text-ft-secondary mb-1">
-                      展示名
+                      
+                      {translate("展示名")}
                     </label>
                     <div className="flex gap-1.5">
                       <input
@@ -937,7 +966,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                         onClick={() => void handleSaveSingleArtistName()}
                         className="h-9 shrink-0 rounded-xl bg-ft-accent px-3.5 text-ft-meta font-medium text-ft-accent-fg hover:bg-ft-accent-hover disabled:opacity-45"
                       >
-                        {busyAction === 'rename-single' ? '保存中…' : '保存名称'}
+                        {busyAction === 'rename-single' ? translate("保存中…") : translate("保存名称")}
                       </button>
                     </div>
                   </div>
@@ -945,14 +974,15 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
 
                 <div>
                   <label className="block text-ft-meta text-ft-secondary mb-1">
-                    总歌手名称
+                    
+                    {translate("总歌手名称")}
                   </label>
                   <input
                     type="text"
                     maxLength={256}
                     value={nameInput}
                     onChange={(e) => setNameInput(e.target.value)}
-                    placeholder="合并后的总歌手名称"
+                    placeholder={translate("合并后的总歌手名称")}
                     className="h-9 w-full rounded-xl border border-ft-border-strong bg-ft-input px-3 text-ft-body text-ft-primary outline-none focus:border-ft-primary/40"
                   />
                 </div>
@@ -965,13 +995,14 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-ft-meta font-medium text-ft-secondary">
-                  {activeGroup ? `已合并来源成员 (${displayedMembers.length})` : `待合并成员 (${displayedMembers.length})`}
+                  {activeGroup ? translate("已合并来源成员 ({p0})", { p0: (displayedMembers.length) }) : translate("待合并成员 ({p0})", { p0: (displayedMembers.length) })}
                 </span>
               </div>
               <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
                 {displayedMembers.length === 0 ? (
                   <div className="rounded-xl border border-ft-border bg-ft-input/40 py-4 text-center text-ft-meta text-ft-muted">
-                    暂无成员，请在下方搜索并添加
+                    
+                    {translate("暂无成员，请在下方搜索并添加")}
                   </div>
                 ) : (
                   displayedMembers.map((member) => {
@@ -1004,8 +1035,8 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleRemoveMember(member)}
-                          title="移出成员"
-                          aria-label={`移出成员 ${member.name}`}
+                          title={translate("移出成员")}
+                          aria-label={translate("移出成员 {p0}", { p0: (member.name) })}
                           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ft-muted transition-colors hover:bg-rose-500/10 hover:text-rose-500 disabled:opacity-40"
                         >
                           <UserMinus className="h-3.5 w-3.5" />
@@ -1019,13 +1050,13 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
 
             {/* Manual Candidate Search */}
             <div className="space-y-2 border-t border-ft-border pt-3.5">
-              <div className="text-ft-meta font-medium text-ft-secondary">搜索合并来源成员</div>
+              <div className="text-ft-meta font-medium text-ft-secondary">{translate("搜索合并来源成员")}</div>
               <form onSubmit={(e) => void handleManualSearch(e)} className="flex gap-1.5">
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="输入歌手名搜索…"
+                  placeholder={translate("输入歌手名搜索…")}
                   className="h-8 flex-1 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-ft-meta text-ft-primary outline-none focus:border-ft-primary/40"
                 />
                 <button
@@ -1038,17 +1069,18 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                   ) : (
                     <Search className="h-3.5 w-3.5" />
                   )}
-                  <span>搜索</span>
+                  <span>{translate("搜索")}</span>
                 </button>
               </form>
 
               <div className="max-h-56 overflow-y-auto space-y-1.5 pr-0.5">
                 {!hasSearched ? (
                   <div className="py-4 text-center text-ft-meta text-ft-muted">
-                    输入关键词搜索
+                    
+                    {translate("输入关键词搜索")}
                   </div>
                 ) : candidates.length === 0 ? (
-                  <div className="py-4 text-center text-ft-meta text-ft-muted">未找到匹配的候选歌手</div>
+                  <div className="py-4 text-center text-ft-meta text-ft-muted">{translate("未找到匹配的候选歌手")}</div>
                 ) : (
                   candidates.map((cand) => {
                     const already = displayedMembers.some((m) => m.id === cand.id);
@@ -1084,11 +1116,11 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-[11px] font-medium text-ft-primary hover:bg-ft-hover disabled:opacity-40"
                         >
                           {already ? (
-                            <span>已添加</span>
+                            <span>{translate("已添加")}</span>
                           ) : (
                             <>
                               <UserPlus className="h-3 w-3" />
-                              <span>添加</span>
+                              <span>{translate("添加")}</span>
                             </>
                           )}
                         </button>
@@ -1108,14 +1140,15 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
           {activeGroup ? (
             dissolveConfirm ? (
               <div className="flex items-center gap-2">
-                <span className="text-ft-meta text-rose-500">确定解散该合并总歌手？</span>
+                <span className="text-ft-meta text-rose-500">{translate("确定解散该合并总歌手？")}</span>
                 <button
                   type="button"
                   disabled={isBusy}
                   onClick={() => void handleDissolve()}
                   className="rounded-lg bg-ft-danger px-2.5 py-1 text-ft-meta font-medium text-ft-danger-fg hover:bg-ft-danger-hover disabled:opacity-50"
                 >
-                  确认解散
+                  
+                  {translate("确认解散")}
                 </button>
                 <button
                   type="button"
@@ -1123,7 +1156,8 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                   onClick={() => setDissolveConfirm(false)}
                   className="rounded-lg px-2 py-1 text-ft-meta text-ft-secondary hover:bg-ft-hover"
                 >
-                  取消
+                  
+                  {translate("取消")}
                 </button>
               </div>
             ) : (
@@ -1134,7 +1168,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-ft-meta font-medium text-rose-500 hover:bg-rose-500/10 disabled:opacity-40"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                <span>解散合并</span>
+                <span>{translate("解散合并")}</span>
               </button>
             )
           ) : null}
@@ -1147,7 +1181,8 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
             onClick={onClose}
             className="h-9 rounded-full bg-ft-elevated px-4 text-ft-nav text-ft-primary hover:bg-ft-active disabled:opacity-45"
           >
-            取消
+            
+            {translate("取消")}
           </button>
           {activeGroup ? (
             <button
@@ -1157,7 +1192,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
               className="inline-flex h-9 items-center gap-1.5 rounded-full bg-ft-accent px-5 text-ft-nav font-medium text-ft-accent-fg hover:bg-ft-accent-hover disabled:opacity-45"
             >
               {busyAction === 'update' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>完成</span>
+              <span>{translate("完成")}</span>
             </button>
           ) : (
             <button
@@ -1167,7 +1202,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
               className="inline-flex h-9 items-center gap-1.5 rounded-full bg-ft-accent px-5 text-ft-nav font-medium text-ft-accent-fg hover:bg-ft-accent-hover disabled:opacity-45"
             >
               {busyAction === 'create' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>创建总歌手</span>
+              <span>{translate("创建总歌手")}</span>
             </button>
           )}
         </div>

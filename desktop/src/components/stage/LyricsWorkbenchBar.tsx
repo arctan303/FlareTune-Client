@@ -1,3 +1,5 @@
+import { t as translate, useT, type MessageKey } from '../../i18n';
+import { GENERIC_ERROR_KEY } from '../../i18n/keys';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -67,11 +69,11 @@ function formatLyricSourceName(source: string, sourceNames: Record<string, strin
     case 'lrclib':
       return 'LRCLIB';
     case 'netease':
-      return '网易云';
+      return translate("网易云");
     case 'qq':
-      return 'QQ音乐';
+      return translate("QQ音乐");
     case 'kugou':
-      return '酷狗';
+      return translate("酷狗");
     case 'youtube':
       return 'YouTube';
     default:
@@ -225,7 +227,20 @@ function rankCandidates(
   });
 }
 
+interface ErrorNotice {
+  key: MessageKey;
+  params?: Record<string, string | number>;
+}
+
+function errorNotice(err: unknown, fallback: MessageKey): ErrorNotice {
+  const normalized = normalizeIpcError(err);
+  return normalized.messageKey === GENERIC_ERROR_KEY
+    ? { key: fallback }
+    : { key: normalized.messageKey, params: normalized.params };
+}
+
 export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, onClose }) => {
+  const translate = useT();
   const open = track !== null;
   const { mounted, exiting } = usePresence(open, 145);
   const displayTrack = useRetainedValue(track);
@@ -235,7 +250,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
   const [savedLyrics, setSavedLyrics] = useState<LyricsResponse | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [timelineUnavailable, setTimelineUnavailable] = useState(false);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<ErrorNotice | null>(null);
 
   // Timeline calibration state
   const [deltaMs, setDeltaMs] = useState(0);
@@ -306,7 +321,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
       if (normalized.status === 404 || normalized.status === 422) {
         setTimelineUnavailable(true);
       } else {
-        setErrorMessage(normalized.message || '加载歌词工作区失败');
+        setErrorMessage(errorNotice(normalized, "加载歌词工作区失败"));
       }
       if (fallbackStoreLyrics) setSavedLyrics(fallbackStoreLyrics);
     } finally {
@@ -441,18 +456,18 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
       );
       applyLyricsUpdate(track.id, updated);
       clearLyricsPreview();
-      showToast('success', '时间轴校准已保存');
+      showToast('success', "时间轴校准已保存");
     } catch (err) {
       const normalized = normalizeIpcError(err);
       if (normalized.status === 409) {
-        setErrorMessage('歌词版本已更新，已重新加载最新状态，请重试保存。');
+        setErrorMessage({ key: "歌词版本已更新，已重新加载最新状态，请重试保存。" });
         await loadWorkspace(track);
       } else if (normalized.status === 404 || normalized.status === 422) {
         setTimelineUnavailable(true);
-        setErrorMessage('当前歌词不支持时间轴校准');
+        setErrorMessage({ key: "当前歌词不支持时间轴校准" });
       } else {
-        setErrorMessage(normalized.message || '保存时间轴失败');
-        toastError(err, '保存时间轴失败');
+        setErrorMessage(errorNotice(normalized, "保存时间轴失败"));
+        toastError(err, "保存时间轴失败");
       }
     } finally {
       setSavingOffset(false);
@@ -486,15 +501,15 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
       );
       applyLyricsUpdate(track.id, updated);
       clearLyricsPreview();
-      showToast('success', '已重新刮削并更新歌词');
+      showToast('success', "已重新刮削并更新歌词");
     } catch (err) {
       const normalized = normalizeIpcError(err);
       if (normalized.status === 409) {
-        setErrorMessage('歌词版本冲突，已刷新最新状态。');
+        setErrorMessage({ key: "歌词版本冲突，已刷新最新状态。" });
         await loadWorkspace(track);
       } else {
-        setErrorMessage(normalized.message || '重新刮削失败');
-        toastError(err, '重新刮削失败');
+        setErrorMessage(errorNotice(normalized, "重新刮削失败"));
+        toastError(err, "重新刮削失败");
       }
     } finally {
       setRescraping(false);
@@ -551,7 +566,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
               durationDeltaSec: null,
               translationLanguage: null,
               hasWordSync: false,
-              error: '预览失败',
+              error: translate("预览失败"),
             };
           }
         }
@@ -576,7 +591,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
             durationDeltaSec: null,
             translationLanguage: null,
             hasWordSync: false,
-            error: '预览失败',
+            error: translate("预览失败"),
           };
         }
         setInspections((prev) => ({ ...prev, ...failed }));
@@ -591,7 +606,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
         }
       }
     },
-    []
+    [ translate ]
   );
 
   const runCandidateSearch = useCallback(async () => {
@@ -637,7 +652,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
       }
     } catch (err) {
       if (inspectionSessionRef.current === sessionId) {
-        setErrorMessage(normalizeIpcError(err).message || '搜索候选歌词失败');
+        setErrorMessage(errorNotice(err, "搜索候选歌词失败"));
         setSearching(false);
       }
     }
@@ -719,15 +734,15 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
       );
       applyLyricsUpdate(track.id, updated);
       clearLyricsPreview();
-      showToast('success', '已应用所选歌词');
+      showToast('success', "已应用所选歌词");
     } catch (err) {
       const normalized = normalizeIpcError(err);
       if (normalized.status === 409) {
-        setErrorMessage('歌词版本冲突，已刷新最新状态，请重试应用。');
+        setErrorMessage({ key: "歌词版本冲突，已刷新最新状态，请重试应用。" });
         await loadWorkspace(track);
       } else {
-        setErrorMessage(normalized.message || '应用候选歌词失败');
-        toastError(err, '应用候选歌词失败');
+        setErrorMessage(errorNotice(normalized, "应用候选歌词失败"));
+        toastError(err, "应用候选歌词失败");
       }
     } finally {
       setApplyingCandidate(false);
@@ -739,10 +754,10 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
   const isPlayingCurrent = isCurrentPlayingTrack && playerStatus === 'playing';
   const offsetDirectionLabel =
     deltaMs < 0
-      ? `提前 ${-deltaMs} ms`
+      ? translate("提前 {p0} ms", { p0: (-deltaMs) })
       : deltaMs > 0
-        ? `推后 ${deltaMs} ms`
-        : '未偏移';
+        ? translate("推后 {p0} ms", { p0: (deltaMs) })
+        : translate("未偏移");
   const hasSavedLyrics = Boolean(savedLyrics && savedLyrics.lines.length > 0);
 
   return (
@@ -752,7 +767,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
     >
       <div
         role="region"
-        aria-label="歌词工作台"
+        aria-label={translate("歌词工作台")}
         data-ft-modal="true"
         className={`pointer-events-auto w-full max-w-[860px] rounded-[22px] border border-white/[0.14] bg-zinc-950/86 px-4 py-3 text-white shadow-[0_18px_52px_rgba(0,0,0,0.58)] backdrop-blur-2xl ${
           exiting ? 'ft-bar-exit' : 'ft-bar-enter'
@@ -763,12 +778,12 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
           <div className="flex min-w-0 items-center gap-2.5">
             <SlidingTabs<WorkbenchTab>
               items={[
-                { id: 'timeline', label: '时间轴校准', icon: <Clock className="h-3.5 w-3.5" /> },
-                { id: 'candidates', label: '搜词候选', icon: <Search className="h-3.5 w-3.5" /> },
+                { id: 'timeline', label: translate("时间轴校准"), icon: <Clock className="h-3.5 w-3.5" /> },
+                { id: 'candidates', label: translate("搜词候选"), icon: <Search className="h-3.5 w-3.5" /> },
               ]}
               value={activeTab}
               onChange={handleTabChange}
-              ariaLabel="歌词工作台模式"
+              ariaLabel={translate("歌词工作台模式")}
               className="flex shrink-0 items-center gap-0.5 rounded-full bg-white/[0.08] p-0.5 ring-1 ring-white/[0.1]"
               indicatorClassName="rounded-full bg-white/[0.2]"
               tabClassName="rounded-full px-3 py-1 text-[11px] font-medium"
@@ -781,7 +796,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                 <button
                   type="button"
                   onClick={() => setDeltaMs(0)}
-                  title="点击归零偏移"
+                  title={translate("点击归零偏移")}
                   className="shrink-0 rounded-full bg-white/[0.16] px-2 py-0.5 text-[10px] font-medium tabular-nums text-white hover:bg-white/[0.24]"
                 >
                   {offsetDirectionLabel}
@@ -808,7 +823,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
               ) : (
                 <Play className="h-3 w-3 translate-x-[0.5px] fill-current" />
               )}
-              <span>{isCurrentPlayingTrack ? (isPlayingCurrent ? '暂停' : '播放') : '试听'}</span>
+              <span>{isCurrentPlayingTrack ? (isPlayingCurrent ? translate("暂停") : translate("播放")) : translate("试听")}</span>
             </button>
 
             <button
@@ -822,14 +837,14 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
               ) : (
                 <Sparkles className="h-3 w-3" />
               )}
-              <span>重新刮削</span>
+              <span>{translate("重新刮削")}</span>
             </button>
 
             <button
               type="button"
               onClick={handleClose}
-              aria-label="关闭歌词工作台"
-              title="关闭 (Esc)"
+              aria-label={translate("关闭歌词工作台")}
+              title={translate("关闭 (Esc)")}
               className="flex h-7 w-7 items-center justify-center rounded-full text-white/65 transition-colors hover:bg-white/[0.14] hover:text-white"
             >
               <X className="h-4 w-4" />
@@ -842,13 +857,14 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
           <div className="space-y-2 border-t border-white/[0.08] pt-2.5">
             {(!hasSavedLyrics || timelineUnavailable) && !loadingWorkspace ? (
               <div className="flex items-center justify-between gap-3 py-1 text-xs text-white/65">
-                <span>{timelineUnavailable ? '不支持时间轴校准' : '暂无歌词'}</span>
+                <span>{timelineUnavailable ? translate("不支持时间轴校准") : translate("暂无歌词")}</span>
                 <button
                   type="button"
                   onClick={() => handleTabChange('candidates')}
                   className="shrink-0 rounded-full bg-white/90 px-3 py-1 text-[11px] font-medium text-zinc-950 transition-colors hover:bg-white"
                 >
-                  搜词候选
+                  
+                  {translate("搜词候选")}
                 </button>
               </div>
             ) : (
@@ -878,7 +894,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                     step={OFFSET_STEP_MS}
                     value={deltaMs}
                     onChange={(e) => setDeltaMs(clampOffset(Number(e.target.value)))}
-                    aria-label="歌词时间轴偏移"
+                    aria-label={translate("歌词时间轴偏移")}
                     className="ft-slider flex-1"
                   />
                   <span className="w-[78px] text-right text-xs font-medium tabular-nums text-white/90">
@@ -905,8 +921,8 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                     type="button"
                     disabled={deltaMs === 0}
                     onClick={() => setDeltaMs(0)}
-                    title="归零偏移"
-                    aria-label="归零偏移"
+                    title={translate("归零偏移")}
+                    aria-label={translate("归零偏移")}
                     className="flex h-7 w-7 items-center justify-center rounded-full bg-white/[0.08] text-white/80 transition-colors hover:bg-white/[0.16] disabled:opacity-35"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
@@ -920,7 +936,8 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                     onClick={handleClose}
                     className="h-7 rounded-full px-3 text-[11px] font-medium text-white/75 transition-colors hover:bg-white/[0.1] hover:text-white disabled:opacity-40"
                   >
-                    取消
+                    
+                    {translate("取消")}
                   </button>
                   <button
                     type="button"
@@ -933,14 +950,14 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                     ) : (
                       <Check className="h-3 w-3 stroke-[2.5]" />
                     )}
-                    <span>保存校准</span>
+                    <span>{translate("保存校准")}</span>
                   </button>
                 </div>
               </div>
             )}
 
             {errorMessage && (
-              <p className="text-[11px] text-rose-400">{errorMessage}</p>
+              <p className="text-[11px] text-rose-400">{translate(errorMessage.key, errorMessage.params)}</p>
             )}
           </div>
         ) : (
@@ -957,14 +974,14 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                 type="text"
                 value={searchTitle}
                 onChange={(e) => setSearchTitle(e.target.value)}
-                placeholder="歌名"
+                placeholder={translate("歌名")}
                 className="h-8 min-w-0 flex-1 rounded-xl border border-white/[0.12] bg-white/[0.07] px-3 text-xs text-white placeholder-white/40 outline-none focus:border-white/30"
               />
               <input
                 type="text"
                 value={searchArtist}
                 onChange={(e) => setSearchArtist(e.target.value)}
-                placeholder="歌手"
+                placeholder={translate("歌手")}
                 className="h-8 min-w-0 flex-1 rounded-xl border border-white/[0.12] bg-white/[0.07] px-3 text-xs text-white placeholder-white/40 outline-none focus:border-white/30"
               />
               <button
@@ -977,7 +994,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                 ) : (
                   <Search className="h-3.5 w-3.5" />
                 )}
-                <span>搜索</span>
+                <span>{translate("搜索")}</span>
               </button>
             </form>
 
@@ -988,7 +1005,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
               </div>
             ) : displayedCandidates.length === 0 ? (
               <div className="flex h-[82px] items-center justify-center text-xs text-white/55">
-                {searchedOnce ? '无匹配结果' : ''}
+                {searchedOnce ? translate("无匹配结果") : ''}
               </div>
             ) : (
               <div className="group/cand relative">
@@ -1015,7 +1032,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                     const failed = Boolean(info?.error);
                     const isWord = info ? info.hasWordSync : Boolean(cand.hasWordSync);
                     const scoreVal = info && !info.error ? info.score : null;
-                    const transLabel = info?.translationLanguage || (cand.hasTranslation ? '译' : null);
+                    const transLabel = info?.translationLanguage || (cand.hasTranslation ? translate("译") : null);
                     const cardTitle =
                       cand.matchedTitle?.trim() ||
                       cand.title?.trim() ||
@@ -1073,12 +1090,14 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                           <span className="truncate">{sourceLabel}</span>
                           {!failed && isWord && (
                             <span className="shrink-0 rounded bg-white/[0.12] px-1 py-0.5 text-white/80">
-                              逐字
+                              
+                              {translate("逐字")}
                             </span>
                           )}
                           {!failed && !isWord && info && (
                             <span className="shrink-0 rounded bg-white/[0.08] px-1 py-0.5 text-white/65">
-                              逐行
+                              
+                              {translate("逐行")}
                             </span>
                           )}
                           {!failed && transLabel && (
@@ -1092,7 +1111,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                             </span>
                           )}
                           {failed && (
-                            <span className="ml-auto shrink-0 text-rose-400">重试</span>
+                            <span className="ml-auto shrink-0 text-rose-400">{translate("重试")}</span>
                           )}
                         </div>
                       </div>
@@ -1103,7 +1122,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                 {scrollState.left && (
                   <button
                     type="button"
-                    aria-label="向左滚动候选"
+                    aria-label={translate("向左滚动候选")}
                     onClick={() =>
                       candidatesScrollRef.current?.scrollBy({ left: -472, behavior: 'smooth' })
                     }
@@ -1116,7 +1135,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                 {scrollState.right && (
                   <button
                     type="button"
-                    aria-label="向右滚动候选"
+                    aria-label={translate("向右滚动候选")}
                     onClick={() =>
                       candidatesScrollRef.current?.scrollBy({ left: 472, behavior: 'smooth' })
                     }
@@ -1132,9 +1151,9 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0 flex-1 truncate text-[11px]">
                 {errorMessage ? (
-                  <span className="text-rose-400">{errorMessage}</span>
+                  <span className="text-rose-400">{translate(errorMessage.key, errorMessage.params)}</span>
                 ) : inspectingKeys.size > 0 ? (
-                  <span className="text-white/50">评分中…</span>
+                  <span className="text-white/50">{translate("评分中…")}</span>
                 ) : null}
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
@@ -1144,7 +1163,8 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                   onClick={handleClose}
                   className="h-7 rounded-full px-3 text-[11px] font-medium text-white/75 transition-colors hover:bg-white/[0.1] hover:text-white disabled:opacity-40"
                 >
-                  取消
+                  
+                  {translate("取消")}
                 </button>
                 <button
                   type="button"
@@ -1157,7 +1177,7 @@ export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, o
                   ) : (
                     <Check className="h-3 w-3 stroke-[2.5]" />
                   )}
-                  <span>应用此歌词</span>
+                  <span>{translate("应用此歌词")}</span>
                 </button>
               </div>
             </div>

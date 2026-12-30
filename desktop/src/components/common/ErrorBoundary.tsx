@@ -1,3 +1,4 @@
+import { subscribeLanguage, t as translate } from '../../i18n';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 
 interface ErrorBoundaryProps {
@@ -11,9 +12,19 @@ interface ErrorBoundaryState {
 /** Last line of defense: keeps one render failure from blanking the whole window. */
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   state: ErrorBoundaryState = { error: null };
+  private unsubscribeLanguage: (() => void) | null = null;
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return { error };
+  }
+
+  componentDidMount() {
+    this.unsubscribeLanguage = subscribeLanguage(() => this.forceUpdate());
+  }
+
+  componentWillUnmount() {
+    this.unsubscribeLanguage?.();
+    this.unsubscribeLanguage = null;
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
@@ -33,9 +44,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           </span>
         </div>
         <div className="space-y-1">
-          <h1 className="text-ft-section font-medium">界面出现异常</h1>
+          <h1 className="text-ft-section font-medium">{translate("界面出现异常")}</h1>
           <p className="max-w-[420px] text-ft-body text-ft-secondary">
-            当前窗口的界面渲染失败，播放不会因此停止。可以重新加载界面恢复。
+            
+            {translate("当前窗口的界面渲染失败，播放不会因此停止。可以重新加载界面恢复。")}
           </p>
           <p className="max-w-[420px] truncate text-ft-meta text-ft-muted">
             {this.state.error.message}
@@ -46,7 +58,8 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
           onClick={() => window.location.reload()}
           className="rounded-full bg-ft-accent px-4 py-2 text-ft-nav text-ft-accent-fg transition-colors hover:bg-ft-accent-hover"
         >
-          重新加载
+          
+          {translate("重新加载")}
         </button>
       </div>
     );

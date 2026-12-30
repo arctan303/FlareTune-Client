@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { MessageKey } from '../i18n';
 
 export type LyricsAlign = 'left' | 'center' | 'right' | 'staggered';
 export type LyricsLayout = 'single' | 'double';
@@ -6,7 +7,7 @@ export type LyricsColorPresetId = 'gold' | 'cyan' | 'sky' | 'rose' | 'white' | '
 
 export interface LyricsColorPreset {
   id: Exclude<LyricsColorPresetId, 'custom'>;
-  label: string;
+  label: MessageKey;
   swatch: string;
   activeColor: string;
   activeGradient?: string;
@@ -15,8 +16,8 @@ export interface LyricsColorPreset {
 
 export const LYRICS_PRIMARY_STROKE_COLOR = 'rgba(24, 24, 27, 0.56)';
 export const LYRICS_SECONDARY_STROKE_COLOR = 'rgba(24, 24, 27, 0.50)';
-export const LYRICS_FONT_FAMILY =
-  '"Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif';
+/** Resolved from the active locale's CSS font stack so CJK lyrics use native glyphs. */
+export const LYRICS_FONT_FAMILY = 'var(--ft-font-lyrics)';
 
 export const LYRICS_COLOR_PRESETS: Record<
   Exclude<LyricsColorPresetId, 'custom'>,

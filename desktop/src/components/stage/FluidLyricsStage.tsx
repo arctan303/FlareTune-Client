@@ -1,3 +1,6 @@
+import { useLocale, t as translate } from '../../i18n';
+import { describeError } from '../../i18n/errorMessages';
+import { displayArtistName } from '../../core/unknownValues';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ListMusic,
@@ -78,6 +81,7 @@ const ClassicPlaybackTimeline = React.memo(function ClassicPlaybackTimeline({
 }: {
   isActive: boolean;
 }) {
+  useLocale();
   const track = usePlayerStore((s) => s.track);
   const status = usePlayerStore((s) => s.status);
   const durationSec = usePlayerStore((s) => s.durationSec);
@@ -151,7 +155,7 @@ const ClassicPlaybackTimeline = React.memo(function ClassicPlaybackTimeline({
         value={effectivePos}
         max={maxDuration || 100}
         disabled={!track || maxDuration <= 0}
-        ariaLabel="播放进度"
+        ariaLabel={translate("播放进度")}
         formatTooltip={formatTime}
         onChange={(v) => setDraggingPos(v)}
         onCommit={(v) => {
@@ -204,6 +208,7 @@ const StageInterludeHost = React.memo(function StageInterludeHost({
   onSeekDot: (timeSec: number) => void;
   children: React.ReactNode;
 }) {
+  useLocale();
   const [retainedWindow, setRetainedWindow] = useState<InterludeWindow | null>(
     active ? interludeWindow : null
   );
@@ -370,6 +375,7 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
   moreMenuOpen,
   onMoreMenuOpenChange,
 }: FluidLyricsStageProps) {
+  useLocale();
   const track = usePlayerStore((s) => s.track);
   const status = usePlayerStore((s) => s.status);
   const lyrics = usePlayerStore(selectStageLyrics);
@@ -715,7 +721,7 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
     return computeLyricsFrame(lyrics, getInterpolatedPositionSec());
   }, [snap.lineIndex, lyrics, getInterpolatedPositionSec]);
 
-  const displayTitle = track ? track.displayTitle || track.title : '未在播放';
+  const displayTitle = track ? track.displayTitle || track.title : translate("未在播放");
 
   return (
     <div
@@ -804,7 +810,7 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
               <div className="flex shrink-0 items-center">
                 <CascadeMenu
                   items={moreMenuItems}
-                  ariaLabel="更多播放器操作"
+                  ariaLabel={translate("更多播放器操作")}
                   align="right"
                   open={moreMenuOpen}
                   onOpenChange={onMoreMenuOpenChange}
@@ -838,10 +844,10 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                   }}
                   className="hover:text-white hover:underline"
                 >
-                  {track.artist || '未知歌手'}
+                  {displayArtistName(track.artist, translate("未知歌手"))}
                 </button>
               ) : (
-                <span>{track?.artist || '未知歌手'}</span>
+                <span>{displayArtistName(track?.artist, translate("未知歌手"))}</span>
               )}
               {track?.album ? ` · ${track.album}` : ''}
             </p>
@@ -861,8 +867,8 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
             <button
               type="button"
               onClick={cyclePlayMode}
-              title={PLAY_MODE_LABELS[playMode]}
-              aria-label="切换播放模式"
+              title={translate(PLAY_MODE_LABELS[playMode])}
+              aria-label={translate("切换播放模式")}
               className={`flex items-center justify-center rounded-full transition-colors duration-150 hover:bg-white/[0.1] hover:text-white ${
                 playMode !== 'sequence' ? 'text-white' : 'text-white/75'
               }`}
@@ -889,8 +895,8 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                 type="button"
                 onClick={() => void playPrev()}
                 disabled={!track}
-                aria-label="上一首"
-                title="上一首"
+                aria-label={translate("上一首")}
+                title={translate("上一首")}
                 className="flex items-center justify-center rounded-full text-white/90 transition-all duration-150 hover:bg-white/[0.08] hover:text-white active:scale-95 disabled:opacity-35"
                 style={{
                   width: 'calc(44 * var(--classic-ctrl-unit))',
@@ -911,9 +917,9 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                 onClick={() => void togglePlayPause()}
                 disabled={!track}
                 aria-label={
-                  status === 'loading' ? '加载中' : status === 'playing' ? '暂停' : '播放'
+                  status === 'loading' ? translate("加载中") : status === 'playing' ? translate("暂停") : translate("播放")
                 }
-                title={status === 'playing' ? '暂停' : '播放'}
+                title={status === 'playing' ? translate("暂停") : translate("播放")}
                 className="flex items-center justify-center rounded-full text-white/95 transition-all duration-150 hover:scale-105 hover:bg-white/[0.1] hover:text-white active:scale-95 disabled:opacity-35 disabled:hover:scale-100"
                 style={{
                   width: 'calc(54 * var(--classic-ctrl-unit))',
@@ -951,8 +957,8 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                 type="button"
                 onClick={() => void playNext(true)}
                 disabled={!track}
-                aria-label="下一首"
-                title="下一首"
+                aria-label={translate("下一首")}
+                title={translate("下一首")}
                 className="flex items-center justify-center rounded-full text-white/90 transition-all duration-150 hover:bg-white/[0.08] hover:text-white active:scale-95 disabled:opacity-35"
                 style={{
                   width: 'calc(44 * var(--classic-ctrl-unit))',
@@ -972,8 +978,8 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
             <button
               type="button"
               onClick={toggleQueueDrawer}
-              title={`播放队列 (${queueLength})`}
-              aria-label="打开播放队列"
+              title={translate("播放队列 ({p0})", { p0: (queueLength) })}
+              aria-label={translate("打开播放队列")}
               aria-expanded={queueDrawerOpen}
               className={`flex items-center justify-center rounded-full transition-all duration-150 active:scale-95 ${
                 queueDrawerOpen
@@ -1016,7 +1022,8 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                 className="flex h-full items-center text-sm"
                 style={{ color: 'rgba(255, 255, 255, 0.55)' }}
               >
-                正在加载歌词...
+                
+                {translate("正在加载歌词...")}
               </div>
             ) : lyricsError ? (
               <div className="flex h-full flex-col items-start justify-center gap-3">
@@ -1024,10 +1031,11 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                   className="text-xl font-medium"
                   style={{ color: 'rgba(255, 255, 255, 0.62)' }}
                 >
-                  歌词加载失败
+                  
+                  {translate("歌词加载失败")}
                 </div>
                 <p className="text-sm" style={{ color: 'rgba(255, 255, 255, 0.45)' }}>
-                  {lyricsError.message}
+                  {describeError(lyricsError, "歌词加载失败")}
                 </p>
                 <button
                   type="button"
@@ -1036,7 +1044,8 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                   }}
                   className="rounded-full border border-white/25 px-4 py-1.5 text-sm text-white/85 transition-colors hover:bg-white/10"
                 >
-                  重试
+                  
+                  {translate("重试")}
                 </button>
               </div>
             ) : !lyrics || lyrics.status === 'not_needed' ? (
@@ -1044,14 +1053,15 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                 className="flex h-full items-center text-xl font-medium"
                 style={{ color: 'rgba(255, 255, 255, 0.55)' }}
               >
-                {lyrics?.reason === 'instrumental' ? '纯音乐，请欣赏' : '暂无歌词'}
+                {lyrics?.reason === 'instrumental' ? translate("纯音乐，请欣赏") : translate("暂无歌词")}
               </div>
             ) : lyrics.status === 'not_found' || lyrics.lines.length === 0 ? (
               <div
                 className="flex h-full items-center text-xl font-medium"
                 style={{ color: 'rgba(255, 255, 255, 0.55)' }}
               >
-                暂无歌词
+                
+                {translate("暂无歌词")}
               </div>
             ) : (
               <div

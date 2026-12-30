@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 import React, { useEffect, useRef, useState } from 'react';
 
 export interface CrossfadeCoverProps {
@@ -20,6 +21,7 @@ export const CrossfadeCover: React.FC<CrossfadeCoverProps> = ({
   imgClassName = 'h-full w-full object-cover',
   fallback,
 }) => {
+  useLocale();
   const normalizedSrc = src || null;
   const [activeSrc, setActiveSrc] = useState<string | null>(normalizedSrc);
   const [prevSrc, setPrevSrc] = useState<string | null>(null);

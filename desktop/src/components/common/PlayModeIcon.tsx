@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 import { Repeat, Repeat1, Shuffle } from 'lucide-react';
 import type { PlayMode } from '../../core/playbackModes';
 
@@ -21,6 +22,7 @@ function SequenceIcon({
   style?: React.CSSProperties;
   strokeWidth?: number;
 }) {
+  useLocale();
   return (
     <svg
       viewBox="0 0 24 24"
@@ -43,6 +45,7 @@ function SequenceIcon({
 
 /** One icon per playback mode, shared by the player bar and both stages. */
 export function PlayModeIcon({ mode, className, style, strokeWidth = 2.2 }: PlayModeIconProps) {
+  useLocale();
   if (mode === 'single') return <Repeat1 className={className} style={style} strokeWidth={strokeWidth} />;
   if (mode === 'loop') return <Repeat className={className} style={style} strokeWidth={strokeWidth} />;
   if (mode === 'random') return <Shuffle className={className} style={style} strokeWidth={strokeWidth} />;

@@ -1,3 +1,5 @@
+import { useLocale, t as translate, useT } from '../../i18n';
+import { displayArtistName } from '../../core/unknownValues';
 import { useMemo, useState } from 'react';
 import {
   Check,
@@ -85,6 +87,7 @@ export function TrackListHeader({
   onSortTitle,
   onSortDuration,
 }: TrackListHeaderProps) {
+  const translate = useT();
   const gridClass = getTrackTableGridClass({
     showIndex,
     showAlbumColumn: !hideAlbum,
@@ -106,14 +109,14 @@ export function TrackListHeader({
             activeSort === 'title' ? 'text-ft-primary' : ''
           }`}
         >
-          <span>标题</span>
+          <span>{translate("标题")}</span>
           {activeSort === 'title' && <span aria-hidden="true">↓</span>}
         </button>
       ) : (
-        <span className="truncate text-left">标题</span>
+        <span className="truncate text-left">{translate("标题")}</span>
       )}
 
-      {!hideAlbum && <span className="hidden truncate text-left md:block">专辑</span>}
+      {!hideAlbum && <span className="hidden truncate text-left md:block">{translate("专辑")}</span>}
 
       {extraColumnLabel && <span className="truncate text-right">{extraColumnLabel}</span>}
 
@@ -126,10 +129,10 @@ export function TrackListHeader({
           }`}
         >
           {activeSort === 'duration' && <span aria-hidden="true">↓</span>}
-          <span>时长</span>
+          <span>{translate("时长")}</span>
         </button>
       ) : (
-        <span className="text-right">时长</span>
+        <span className="text-right">{translate("时长")}</span>
       )}
     </div>
   );
@@ -179,6 +182,7 @@ export function TrackListRow({
   onPlayOverride,
   showDivider = false,
 }: TrackListRowProps) {
+  const locale = useLocale();
   const [menuOpen, setMenuOpen] = useState(false);
 
   const currentTrackId = usePlayerStore((s) => s.track?.id);
@@ -229,7 +233,7 @@ export function TrackListRow({
       }),
     // Recompute when favorite status or playlist list changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [track, contextQueue, origin, playContext, multiSelectContext, onPlayOverride, onRemove, removeLabel, isFav, playlists]
+    [track, contextQueue, origin, playContext, multiSelectContext, onPlayOverride, onRemove, removeLabel, isFav, playlists, locale]
   );
 
   const openRowMenu = (x: number, y: number) => {
@@ -245,7 +249,7 @@ export function TrackListRow({
         onRemove,
         removeLabel,
       }),
-      { ariaLabel: `${displayTitle} 歌曲选项` }
+      { ariaLabelKey: "{p0} 歌曲选项", ariaLabelParams: { p0: (displayTitle) } }
     );
   };
 
@@ -270,10 +274,10 @@ export function TrackListRow({
       onClick={(e) => {
         e.stopPropagation();
         playNextInQueue(track);
-        showToast('info', '已设为下一首播放', { durationMs: 1400 });
+        showToast('info', "已设为下一首播放", { durationMs: 1400 });
       }}
-      aria-label="下一首播放"
-      title="下一首播放"
+      aria-label={translate("下一首播放")}
+      title={translate("下一首播放")}
       className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ft-focus"
     >
       <ListPlus className="h-4 w-4" />
@@ -287,8 +291,8 @@ export function TrackListRow({
         e.stopPropagation();
         void toggleFavorite(track.id);
       }}
-      aria-label={isFav ? '取消收藏' : '收藏'}
-      title={isFav ? '取消收藏' : '收藏'}
+      aria-label={isFav ? translate("取消收藏") : translate("收藏")}
+      title={isFav ? translate("取消收藏") : translate("收藏")}
       className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150 hover:bg-ft-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ft-focus ${
         isFav ? 'text-rose-500' : 'text-ft-secondary hover:text-ft-primary'
       }`}
@@ -305,7 +309,7 @@ export function TrackListRow({
           e.stopPropagation();
           toggleSelectTrack(track);
         }}
-        aria-label={isSelected ? '取消选择' : '选择'}
+        aria-label={isSelected ? translate("取消选择") : translate("选择")}
         className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-colors ${
           isSelected
             ? 'border-ft-accent bg-ft-accent text-ft-accent-fg'
@@ -359,7 +363,7 @@ export function TrackListRow({
     </div>
   ) : null;
 
-  const artistLink = <span className="truncate">{track.artist || '未知歌手'}</span>;
+  const artistLink = <span className="truncate">{displayArtistName(track.artist, translate("未知歌手"))}</span>;
 
   const albumLink = track.album ? <span className="truncate">{track.album}</span> : null;
 
@@ -368,7 +372,7 @@ export function TrackListRow({
       items={menuItems}
       open={menuOpen}
       onOpenChange={setMenuOpen}
-      ariaLabel={`${displayTitle} 更多操作`}
+      ariaLabel={translate("{p0} 更多操作", { p0: (displayTitle) })}
       trigger={<MoreVertical className="h-4 w-4" />}
       triggerClassName={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ft-focus ${
         menuOpen ? 'bg-ft-active text-ft-primary' : ''

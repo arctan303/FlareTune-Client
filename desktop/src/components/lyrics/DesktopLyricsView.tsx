@@ -1,3 +1,4 @@
+import { useLocale, t as translate } from '../../i18n';
 import {
   useCallback,
   useEffect,
@@ -60,7 +61,7 @@ const DEFAULT_SYNC: LyricsSyncEvent = {
   isPlaying: false,
   syncMode: 'none',
   lineIndex: -1,
-  text: 'FlareTune 桌面歌词',
+  text: '',
   translation: null,
   nextText: null,
   nextNextText: null,
@@ -239,6 +240,7 @@ function DesktopLyricRow({
   align,
   onTextHover,
 }: DesktopLyricRowProps) {
+  useLocale();
   const { containerRef, contentRef, overflowPx } = useHorizontalOverflow<HTMLDivElement>([
     text,
     words,
@@ -369,6 +371,7 @@ function DesktopInterludeCountdown({
   activeColor,
   onHover,
 }: DesktopInterludeCountdownProps) {
+  useLocale();
   const accentBg = useMemo(
     () => resolveDotAccentBackground(colorPreset, activeColor),
     [colorPreset, activeColor]
@@ -391,7 +394,7 @@ function DesktopInterludeCountdown({
         className={`ft-desktop-interlude-dots px-1.5 py-0.5 ${
           visible ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
-        aria-label={visible ? '间奏倒计时' : undefined}
+        aria-label={visible ? translate("间奏倒计时") : undefined}
         role={visible ? 'status' : undefined}
       >
         {[0, 1, 2].map((idx) => {
@@ -445,6 +448,7 @@ function ProgressSyncedLine({
   align,
   onTextHover,
 }: ProgressSyncedLineProps) {
+  useLocale();
   const { containerRef, contentRef, overflowPx } = useHorizontalOverflow<HTMLSpanElement>([
     text,
     fontSize,
@@ -499,6 +503,7 @@ const RESIZE_HANDLES: Array<{ dir: WindowResizeDirection; className: string }> =
 ];
 
 export function DesktopLyricsView() {
+  useLocale();
   const [sync, setSync] = useState<LyricsSyncEvent>(DEFAULT_SYNC);
   const [visible, setVisible] = useState(true);
   const [hovered, setHovered] = useState(false);
@@ -726,7 +731,7 @@ export function DesktopLyricsView() {
       }
       retryReadyForResultRef.current = true;
     } catch (err) {
-      toastError(err, '重试加载歌词失败');
+      toastError(err, "重试加载歌词失败");
       finishLyricsRetry();
     }
   };
@@ -936,13 +941,13 @@ export function DesktopLyricsView() {
   const emptyStatusLabel = !hasEmptyState
     ? null
     : sync.lyricsStatus === 'not_needed' || sync.lyricsReason === 'instrumental'
-      ? '纯音乐，请欣赏'
+      ? translate("纯音乐，请欣赏")
       : sync.lyricsStatus === 'loading'
-        ? '正在加载歌词…'
+        ? translate("正在加载歌词…")
         : sync.lyricsStatus === 'error'
-          ? '歌词加载失败'
+          ? translate("歌词加载失败")
           : sync.lyricsStatus === 'not_found'
-            ? '暂无歌词'
+            ? translate("暂无歌词")
             : null;
   const hasTranslation = Boolean(showTranslation && sync.translation && !emptyStatusLabel);
 
@@ -963,7 +968,7 @@ export function DesktopLyricsView() {
     a === 'left' ? 'text-left' : a === 'right' ? 'text-right' : 'text-center';
   const translationAlignClass = alignClassOf(resolvedAlign);
 
-  const displayText = emptyStatusLabel || sync.text || sync.title || 'FlareTune 桌面歌词';
+  const displayText = emptyStatusLabel || sync.text || sync.title || translate("FlareTune 桌面歌词");
   const trackCaption =
     emptyStatusLabel && sync.trackId
       ? sync.artist
@@ -1056,7 +1061,7 @@ export function DesktopLyricsView() {
             className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-zinc-900/92 px-3 text-[11px] font-medium text-zinc-100 shadow-xl backdrop-blur-xl transition-colors hover:border-white/35 hover:bg-zinc-800/95"
           >
             <Unlock className="h-3 w-3 text-cyan-300" />
-            <span>解锁歌词</span>
+            <span>{translate("解锁歌词")}</span>
             <kbd className="rounded bg-white/10 px-1 py-0.5 font-sans text-[9px] text-zinc-300">
               Ctrl+Alt+L
             </kbd>
@@ -1078,7 +1083,7 @@ export function DesktopLyricsView() {
                 markResizing();
                 void windowStartDragging().finally(() => markResizing());
               }}
-              title="拖动歌词窗口"
+              title={translate("拖动歌词窗口")}
               className="flex h-6 cursor-move items-center px-1 text-zinc-400 hover:text-zinc-200"
             >
               <GripHorizontal className="h-3.5 w-3.5" />
@@ -1087,8 +1092,8 @@ export function DesktopLyricsView() {
             <button
               type="button"
               onClick={() => void handlePrev()}
-              title="上一首"
-              aria-label="上一首"
+              title={translate("上一首")}
+              aria-label={translate("上一首")}
               className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
             >
               <SkipBack className="h-3.5 w-3.5 fill-current" />
@@ -1097,8 +1102,8 @@ export function DesktopLyricsView() {
             <button
               type="button"
               onClick={() => void handleTogglePlay()}
-              title={sync.isPlaying ? '暂停' : '播放'}
-              aria-label={sync.isPlaying ? '暂停' : '播放'}
+              title={sync.isPlaying ? translate("暂停") : translate("播放")}
+              aria-label={sync.isPlaying ? translate("暂停") : translate("播放")}
               className="flex h-6 w-6 items-center justify-center rounded-full bg-white/12 text-white transition-colors hover:bg-white/20"
             >
               {sync.isPlaying ? (
@@ -1111,8 +1116,8 @@ export function DesktopLyricsView() {
             <button
               type="button"
               onClick={() => void handleNext()}
-              title="下一首"
-              aria-label="下一首"
+              title={translate("下一首")}
+              aria-label={translate("下一首")}
               className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
             >
               <SkipForward className="h-3.5 w-3.5 fill-current" />
@@ -1123,8 +1128,8 @@ export function DesktopLyricsView() {
             <button
               type="button"
               onClick={() => void openMainLyricsSettings()}
-              title="桌面歌词设置"
-              aria-label="桌面歌词设置"
+              title={translate("桌面歌词设置")}
+              aria-label={translate("桌面歌词设置")}
               className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
             >
               <Settings className="h-3.5 w-3.5" />
@@ -1133,8 +1138,8 @@ export function DesktopLyricsView() {
             <button
               type="button"
               onClick={() => void handleSetLocked(true)}
-              title="锁定并开启鼠标穿透 (Ctrl+Alt+L)"
-              aria-label="锁定鼠标穿透"
+              title={translate("锁定并开启鼠标穿透 (Ctrl+Alt+L)")}
+              aria-label={translate("锁定鼠标穿透")}
               className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
             >
               <Lock className="h-3 w-3" />
@@ -1143,8 +1148,8 @@ export function DesktopLyricsView() {
             <button
               type="button"
               onClick={() => void handleClose()}
-              title="关闭桌面歌词 (Ctrl+Alt+D)"
-              aria-label="关闭桌面歌词"
+              title={translate("关闭桌面歌词 (Ctrl+Alt+D)")}
+              aria-label={translate("关闭桌面歌词")}
               className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-300 transition-colors hover:bg-red-500/80 hover:text-white"
             >
               <X className="h-3.5 w-3.5" />
@@ -1245,7 +1250,7 @@ export function DesktopLyricsView() {
               className="pointer-events-auto flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-zinc-900/88 px-3 text-[11px] font-medium text-zinc-100 shadow-xl backdrop-blur-xl transition-colors hover:border-white/35 hover:bg-zinc-800/95 disabled:opacity-70"
             >
               <RefreshCw className={`h-3 w-3 ${retryingLyrics ? 'animate-spin' : ''}`} />
-              <span>{retryingLyrics ? '正在重试…' : '重试加载歌词'}</span>
+              <span>{retryingLyrics ? translate("正在重试…") : translate("重试加载歌词")}</span>
             </button>
           </div>
         )}

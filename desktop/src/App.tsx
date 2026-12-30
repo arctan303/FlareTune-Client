@@ -1,3 +1,5 @@
+import { t as translate, useLocale } from './i18n';
+import { localizeError } from './i18n/errorMessages';
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Loader2 } from 'lucide-react';
@@ -18,6 +20,7 @@ import { useLyricsSyncBroadcaster } from './hooks/useLyricsSyncBroadcaster';
 import { usePresence } from './hooks/usePresence';
 import { useWindowMaximized } from './hooks/useWindowMaximized';
 import { updateFftBuffer } from './lib/fftBuffer';
+import { pushNativeUiStrings } from './lib/nativeStrings';
 import { routeGlobalShortcut, SEEK_STEP_SECONDS, VOLUME_STEP } from './core/shortcuts';
 import {
   audioGetState,
@@ -43,6 +46,7 @@ import {
 import { loadBrowsingSnapshot } from './lib/browsingSnapshot';
 import { persistCurrentBrowsingSnapshot } from './lib/refreshCoordinator';
 import { useAuthStore } from './stores/authStore';
+import { useLanguageStore } from './stores/languageStore';
 import { useLibraryStore } from './stores/libraryStore';
 import { useNavStore } from './stores/navStore';
 import { usePlayerStore } from './stores/playerStore';
@@ -71,7 +75,14 @@ function PlaybackErrorBridge() {
     }
     if (lastKeyRef.current === key) return;
     lastKeyRef.current = key;
-    showToast('error', error?.message || '播放失败', { code: error?.code ?? null });
+    const localized = localizeError({
+      code: error?.code ?? undefined,
+      message: error?.message ?? undefined,
+    });
+    showToast('error', localized.messageKey, {
+      code: localized.code,
+      params: localized.params,
+    });
   }, [status, error]);
 
   return null;
@@ -86,7 +97,7 @@ function WindowResizeGrip() {
     <div
       data-no-stage-open
       aria-hidden="true"
-      title="拖动调整窗口大小"
+      title={translate("拖动调整窗口大小")}
       onClick={(e) => e.stopPropagation()}
       onMouseDown={(e) => {
         if (e.button !== 0) return;
@@ -196,29 +207,29 @@ function MainWindowApp() {
           [
             {
               id: 'cut',
-              label: '剪切',
+              label: translate("剪切"),
               disabled: !hasSelection || input.readOnly || input.disabled,
               onSelect: () => document.execCommand('cut'),
             },
             {
               id: 'copy',
-              label: '复制',
+              label: translate("复制"),
               disabled: !hasSelection,
               onSelect: () => document.execCommand('copy'),
             },
             {
               id: 'paste',
-              label: '粘贴',
+              label: translate("粘贴"),
               disabled: input.readOnly || input.disabled,
               onSelect: () => document.execCommand('paste'),
             },
             {
               id: 'select-all',
-              label: '全选',
+              label: translate("全选"),
               onSelect: () => input.select(),
             },
           ],
-          { ariaLabel: '编辑菜单' }
+          { ariaLabelKey: "编辑菜单" }
         );
         return;
       }
@@ -285,14 +296,20 @@ function MainWindowApp() {
           e.preventDefault();
           const next = Math.min(1, Math.round((player.volume + VOLUME_STEP) * 10) / 10);
           void player.setVolume(next);
-          showToast('info', `音量：${Math.round(next * 100)}%`, { durationMs: 1200 });
+          showToast('info', "音量：{p0}%", {
+            params: { p0: Math.round(next * 100) },
+            durationMs: 1200,
+          });
           break;
         }
         case 'volume-down': {
           e.preventDefault();
           const next = Math.max(0, Math.round((player.volume - VOLUME_STEP) * 10) / 10);
           void player.setVolume(next);
-          showToast('info', `音量：${Math.round(next * 100)}%`, { durationMs: 1200 });
+          showToast('info', "音量：{p0}%", {
+            params: { p0: Math.round(next * 100) },
+            durationMs: 1200,
+          });
           break;
         }
         case 'toggle-stage':
@@ -457,7 +474,7 @@ function MainWindowApp() {
         const player = usePlayerStore.getState();
         if (player.status === 'playing') {
           void player.togglePlayPause();
-          showToast('info', '定时关闭已暂停播放');
+          showToast('info', "定时关闭已暂停播放");
         }
       }
     }, 1000);
@@ -570,7 +587,10 @@ function MainWindowApp() {
 
       const u9 = await listenShortcutStatus((failed) => {
         if (!active || failed.length === 0) return;
-        showToast('error', `全局快捷键被占用：${failed.join('、')}`, { durationMs: 8000 });
+        showToast('error', "全局快捷键被占用：{p0}", {
+          paramLists: { p0: failed },
+          durationMs: 8000,
+        });
       });
       if (!active) {
         u9();
@@ -580,7 +600,10 @@ function MainWindowApp() {
 
       void takeFailedShortcuts().then((failed) => {
         if (!active || failed.length === 0) return;
-        showToast('error', `全局快捷键被占用：${failed.join('、')}`, { durationMs: 8000 });
+        showToast('error', "全局快捷键被占用：{p0}", {
+          paramLists: { p0: failed },
+          durationMs: 8000,
+        });
       });
     };
 
@@ -664,6 +687,12 @@ function MainWindowApp() {
 
 export default function App() {
   const kind = getWindowKind();
+  const locale = useLocale();
+  const initLanguage = useLanguageStore((s) => s.initLanguage);
+  useEffect(() => initLanguage(), [initLanguage]);
+  useEffect(() => {
+    if (kind === 'main') void pushNativeUiStrings();
+  }, [kind, locale]);
   return (
     <ErrorBoundary>
       {kind === 'lyrics' ? (

@@ -1170,13 +1170,19 @@ pub async fn api_update_track(
 
 fn validate_image_upload(bytes: &[u8], mime_type: &str) -> Result<(&'static str, &'static str), IpcError> {
     if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
-        return Err(IpcError::new("INVALID_REQUEST", "图片大小须在 1 字节到 10 MB 之间"));
+        return Err(IpcError::new(
+            "IMAGE_SIZE_INVALID",
+            "Cover image must be between 1 byte and 10 MB",
+        ));
     }
     match mime_type.trim().to_ascii_lowercase().as_str() {
         "image/jpeg" | "image/jpg" => Ok(("jpg", "image/jpeg")),
         "image/png" => Ok(("png", "image/png")),
         "image/webp" => Ok(("webp", "image/webp")),
-        _ => Err(IpcError::new("INVALID_REQUEST", "仅支持 JPG、PNG 或 WebP 图片")),
+        _ => Err(IpcError::new(
+            "IMAGE_TYPE_UNSUPPORTED",
+            "Only JPG, PNG or WebP images are supported",
+        )),
     }
 }
 

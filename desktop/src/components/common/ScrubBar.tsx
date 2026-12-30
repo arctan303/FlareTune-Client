@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 import React, { useCallback, useRef, useState } from 'react';
 import { SEEK_STEP_SECONDS, VOLUME_STEP } from '../../core/shortcuts';
 import { usePresence } from '../../hooks/usePresence';
@@ -41,6 +42,7 @@ export const ScrubBar: React.FC<ScrubBarProps> = ({
   fillClassName,
   thumbClassName,
 }) => {
+  useLocale();
   const railRef = useRef<HTMLDivElement | null>(null);
   const draggingRef = useRef(false);
   const lastDragValRef = useRef<number>(value);

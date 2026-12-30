@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { FAVORITE_PLAYLIST_NAME } from '../i18n/keys';
 import {
   apiAddPlaylistTracks,
   apiCreatePlaylist,
@@ -70,14 +71,14 @@ interface PlaylistStoreState {
 
 function normalizePlaylistSummary(playlist: PlaylistSummary): PlaylistSummary {
   if (playlist.kind === 'favorite') {
-    return { ...playlist, name: '我的收藏' };
+    return { ...playlist, name: FAVORITE_PLAYLIST_NAME };
   }
   return playlist;
 }
 
 function normalizePlaylistDetail(playlist: PlaylistDetail): PlaylistDetail {
   if (playlist.kind === 'favorite') {
-    return { ...playlist, name: '我的收藏', description: '' };
+    return { ...playlist, name: FAVORITE_PLAYLIST_NAME, description: '' };
   }
   return playlist;
 }
@@ -238,7 +239,7 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
           p.id === normalized?.id
             ? {
                 ...p,
-                name: '我的收藏',
+                name: FAVORITE_PLAYLIST_NAME,
                 songCount: normalized.songCount,
                 revision: normalized.revision,
               }

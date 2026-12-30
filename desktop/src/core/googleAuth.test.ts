@@ -41,12 +41,17 @@ describe('googleAuth', () => {
     expect(parseGoogleCallbackUrl('not a url')).toBeNull();
   });
 
-  it('maps server error codes to readable Chinese messages', () => {
+  it('maps server error codes to stable message keys', () => {
     expect(googleCallbackErrorMessage('cancelled')).toBe('已取消 Google 登录');
-    expect(googleCallbackErrorMessage('unbound')).toContain('尚未绑定');
-    expect(googleCallbackErrorMessage('rate_limited')).toContain('尝试次数过多');
+    expect(googleCallbackErrorMessage('unbound')).toBe('该 Google 账号尚未绑定任何 FlareTune 账号');
+    expect(googleCallbackErrorMessage('rate_limited')).toBe('尝试次数过多，请稍后再试');
+    expect(googleCallbackErrorMessage('google_unavailable')).toBe(
+      '实例的 Google 登录暂不可用，请检查服务端配置'
+    );
     expect(googleCallbackErrorMessage('weird')).toBe('Google 登录失败，请重试');
-    expect(googleExchangeErrorMessage('GOOGLE_FAILED', 'x')).toContain('校验失败');
-    expect(googleExchangeErrorMessage(undefined, '网络错误')).toBe('网络错误');
+    expect(googleExchangeErrorMessage('GOOGLE_FAILED', '操作失败，请重试')).toBe(
+      'Google 登录校验失败，请重新发起登录'
+    );
+    expect(googleExchangeErrorMessage(undefined, '操作失败，请重试')).toBe('操作失败，请重试');
   });
 });

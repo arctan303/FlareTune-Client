@@ -1,3 +1,5 @@
+import { compareByLocale, useLocale, useT } from '../../i18n';
+import { describeError } from '../../i18n/errorMessages';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Disc3 } from 'lucide-react';
 import { apiGetAlbum, normalizeIpcError } from '../../lib/ipc';
@@ -31,6 +33,8 @@ export interface AlbumDetailViewProps {
 type AlbumTrackSort = 'trackNumber' | 'title' | 'duration';
 
 export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => {
+  const translate = useT();
+  const locale = useLocale();
   const mountKey = useMemo(() => getMountKey({ kind: 'album', albumId }), [albumId]);
   const savedViewState = useNavStore.getState().viewStates[mountKey];
   const initialSort: AlbumTrackSort =
@@ -136,13 +140,14 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
     const copy = [...list];
     if (sortBy === 'title') {
       copy.sort((a, b) =>
-        (a.displayTitle || a.title).localeCompare(b.displayTitle || b.title, 'zh-CN')
+        compareByLocale(a.displayTitle || a.title, b.displayTitle || b.title)
       );
     } else if (sortBy === 'duration') {
       copy.sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0));
     }
     return copy;
-  }, [detail?.tracks, sortBy]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [detail?.tracks, sortBy, locale]);
 
   useSelectableTracks(sortedTracks);
 
@@ -169,7 +174,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
   }, [playableTracks, playTrack, detail?.id, albumId]);
 
   const sortLabel =
-    sortBy === 'title' ? '按歌名' : sortBy === 'duration' ? '按时长' : '专辑曲序';
+    sortBy === 'title' ? translate("按歌名") : sortBy === 'duration' ? translate("按时长") : translate("专辑曲序");
 
   const topbarMenuItems = useMemo<CascadeMenuItem[]>(
     () =>
@@ -190,9 +195,9 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
           sortBy,
           sortValueLabel: sortLabel,
           sortOptions: [
-            { value: 'trackNumber', label: '专辑曲序' },
-            { value: 'title', label: '按歌名 (A-Z)' },
-            { value: 'duration', label: '按时长' },
+            { value: 'trackNumber', label: translate("专辑曲序") },
+            { value: 'title', label: translate("按歌名 (A-Z)") },
+            { value: 'duration', label: translate("按时长") },
           ],
           onSortChange: (v) => setSortBy(v as AlbumTrackSort),
           onEnterMultiSelect: () => enterMultiSelect({ source: 'album' }),
@@ -210,6 +215,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
       sortLabel,
       enterMultiSelect,
       pinnedItems,
+      locale,
     ]
   );
 
@@ -233,8 +239,8 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
       ) : error && !detail ? (
         <div className="flex h-full flex-col items-center justify-center p-8">
           <ErrorState
-            title="加载专辑详情失败"
-            description={error.message || '请稍后重试'}
+            title={translate("加载专辑详情失败")}
+            description={describeError(error, "请稍后重试")}
             onRetry={() => void fetchAlbum()}
             className="w-full max-w-md"
           />
@@ -274,7 +280,10 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
               ? getSourceFullName(detail.source)
               : null,
             detail.year ? String(detail.year) : null,
-            `${detail.tracks.length} 首歌曲`,
+            translate("{p0} 首歌曲", {
+              p0: detail.tracks.length,
+              count: detail.tracks.length,
+            }),
             totalDurationSec > 0 ? formatTime(totalDurationSec) : null,
           ]
             .filter(Boolean)
@@ -284,10 +293,10 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
           onShuffle={handleShufflePlay}
           shuffleDisabled={playableTracks.length === 0}
           moreMenuItems={topbarMenuItems}
-          moreMenuAriaLabel="专辑更多操作"
+          moreMenuAriaLabel={translate("专辑更多操作")}
         >
           {sortedTracks.length === 0 ? (
-            <div className="py-16 text-center text-ft-body text-ft-muted">专辑暂无歌曲</div>
+            <div className="py-16 text-center text-ft-body text-ft-muted">{translate("专辑暂无歌曲")}</div>
           ) : (
             <>
               <TrackListHeader

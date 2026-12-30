@@ -1,3 +1,4 @@
+import { t as translate, useLocale, useT } from '../../i18n';
 import React, { useMemo } from 'react';
 import { ArrowUpDown, Filter, ListFilter, RefreshCw } from 'lucide-react';
 import { getSourceBadge, getSourceFullName } from '../../lib/media';
@@ -42,8 +43,10 @@ export const SourceFilterButton: React.FC<SourceFilterButtonProps> = ({
   warnings = [],
   onRetrySource,
   onHero = false,
-  ariaLabel = '筛选与排序',
+  ariaLabel = translate("筛选与排序"),
 }) => {
+  const locale = useLocale();
+  const translate = useT();
   const normalizedValue = value && value !== 'all' ? value : null;
   const hasMultipleSources = sources.length > 1 || Boolean(normalizedValue);
   const hasSort = Boolean(sortOptions && sortOptions.length > 0 && onSortChange);
@@ -72,7 +75,7 @@ export const SourceFilterButton: React.FC<SourceFilterButtonProps> = ({
         // When both sort & source exist, group them cleanly as submenus
         list.push({
           id: 'sort-group',
-          label: '排序方式',
+          label: translate("排序方式"),
           valueLabel: activeSortLabel,
           icon: <ArrowUpDown className="h-4 w-4" />,
           children: sortOptions.map((opt) => ({
@@ -98,7 +101,7 @@ export const SourceFilterButton: React.FC<SourceFilterButtonProps> = ({
       const sourceChildren: CascadeMenuItem[] = [
         {
           id: 'src-all',
-          label: '全部来源',
+          label: translate("全部来源"),
           checked: !normalizedValue,
           onSelect: () => onChange(null),
         },
@@ -107,7 +110,7 @@ export const SourceFilterButton: React.FC<SourceFilterButtonProps> = ({
           return {
             id: `src-${src}`,
             label: getSourceFullName(src),
-            valueLabel: warn ? '暂不可用' : undefined,
+            valueLabel: warn ? translate("暂不可用") : undefined,
             checked: normalizedValue === src,
             onSelect: () => onChange(src),
           };
@@ -118,7 +121,7 @@ export const SourceFilterButton: React.FC<SourceFilterButtonProps> = ({
         for (const [src] of warningBySource) {
           sourceChildren.push({
             id: `retry-${src}`,
-            label: `重试 ${getSourceFullName(src)}`,
+            label: translate("重试 {p0}", { p0: (getSourceFullName(src)) }),
             icon: <RefreshCw className="h-3.5 w-3.5" />,
             dividerBefore: src === Array.from(warningBySource.keys())[0],
             onSelect: () => onRetrySource(src),
@@ -129,8 +132,8 @@ export const SourceFilterButton: React.FC<SourceFilterButtonProps> = ({
       if (hasSort) {
         list.push({
           id: 'source-group',
-          label: '按音源筛选',
-          valueLabel: normalizedValue ? shortBadge ?? normalizedValue : '全部',
+          label: translate("按音源筛选"),
+          valueLabel: normalizedValue ? shortBadge ?? normalizedValue : translate("全部"),
           icon: <Filter className="h-4 w-4" />,
           children: sourceChildren,
         });
@@ -140,6 +143,8 @@ export const SourceFilterButton: React.FC<SourceFilterButtonProps> = ({
     }
 
     return list;
+    // locale intentionally retriggers translated menu items
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     hasSort,
     sortOptions,
@@ -153,6 +158,8 @@ export const SourceFilterButton: React.FC<SourceFilterButtonProps> = ({
     warningBySource,
     hasWarnings,
     onRetrySource,
+    translate,
+    locale,
   ]);
 
   if (!hasMultipleSources && !hasSort) return null;

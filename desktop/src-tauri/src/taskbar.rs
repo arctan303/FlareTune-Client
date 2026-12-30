@@ -80,6 +80,21 @@ impl TaskbarController {
             let _ = app;
         }
     }
+
+    /// Refresh thumbnail button tooltips after a language switch.
+    pub fn set_strings(&self, app: &AppHandle) {
+        #[cfg(target_os = "windows")]
+        {
+            let strings = crate::ui_strings::get();
+            let _ = app.run_on_main_thread(move || {
+                win_impl::update_strings(&strings);
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (app, crate::ui_strings::get());
+        }
+    }
 }
 
 /// Pure normalized glyph rasterizers shared across DPIs and light/dark themes.
@@ -212,6 +227,8 @@ mod win_impl {
 
     use tauri::{AppHandle, Emitter, Manager};
     use windows::core::w;
+
+    use crate::ui_strings::UiStrings;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, TRUE, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -281,6 +298,7 @@ mod win_impl {
         is_playing: Arc<AtomicBool>,
         images: Option<ToolbarImageList>,
         buttons_added: bool,
+        strings: UiStrings,
     }
 
     static RESYNC_NEEDED: AtomicBool = AtomicBool::new(false);
@@ -387,6 +405,7 @@ mod win_impl {
             }
         }
 
+        let strings = crate::ui_strings::get();
         let size = query_icon_size(hwnd);
         let light = is_system_light_theme();
         let images = build_image_list(size, light);
@@ -394,7 +413,7 @@ mod win_impl {
 
         let (taskbar, buttons_added) = match (create_taskbar_list3(), images.as_ref()) {
             (Some(taskbar), Some(img)) => {
-                match attach_buttons(&taskbar, hwnd, img.himl, initial_playing) {
+                match attach_buttons(&taskbar, hwnd, img.himl, &strings, initial_playing) {
                     Ok(()) => (Some(taskbar), true),
                     Err(_) => {
                         RESYNC_NEEDED.store(true, Ordering::Release);
@@ -415,6 +434,7 @@ mod win_impl {
                 is_playing: Arc::clone(&is_playing),
                 images,
                 buttons_added,
+                strings,
             });
         });
 
@@ -490,7 +510,7 @@ mod win_impl {
                     // Only drop the previous HIMAGELIST after ThumbBarSetImageList hands off the new one.
                     tb.images = Some(new_img);
                 }
-                let btn = make_play_pause_button(playing);
+                let btn = make_play_pause_button(&tb.strings, playing);
                 if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]) }.is_ok() {
                     RESYNC_NEEDED.store(false, Ordering::Release);
                     return;
@@ -506,7 +526,7 @@ mod win_impl {
                 return;
             };
             if let Some(taskbar) = create_taskbar_list3() {
-                if attach_buttons(&taskbar, tb.hwnd, img.himl, playing).is_ok() {
+                if attach_buttons(&taskbar, tb.hwnd, img.himl, &tb.strings, playing).is_ok() {
                     tb.taskbar = Some(taskbar);
                     tb.buttons_added = true;
                     RESYNC_NEEDED.store(false, Ordering::Release);
@@ -523,7 +543,7 @@ mod win_impl {
                 tb.is_playing.store(playing, Ordering::Release);
                 if tb.buttons_added {
                     if let Some(taskbar) = tb.taskbar.as_ref() {
-                        let btn = make_play_pause_button(playing);
+                        let btn = make_play_pause_button(&tb.strings, playing);
                         if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]) }.is_err() {
                             RESYNC_NEEDED.store(true, Ordering::Release);
                         }
@@ -551,7 +571,7 @@ mod win_impl {
             };
             if tb.buttons_added {
                 let playing = tb.is_playing.load(Ordering::Acquire);
-                let buttons = make_all_buttons(playing);
+                let buttons = make_all_buttons(&tb.strings, playing);
                 if unsafe { taskbar.ThumbBarSetImageList(tb.hwnd, new_img.himl) }.is_err()
                     || unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &buttons) }.is_err()
                 {
@@ -563,6 +583,25 @@ mod win_impl {
                 tb.images = Some(new_img);
             } else {
                 tb.images = Some(new_img);
+            }
+        });
+    }
+
+    pub fn update_strings(strings: &UiStrings) {
+        MAIN_TOOLBAR.with(|slot| {
+            if let Some(tb) = slot.borrow_mut().as_mut() {
+                tb.strings = strings.clone();
+                if tb.buttons_added {
+                    let buttons =
+                        make_all_buttons(&tb.strings, tb.is_playing.load(Ordering::Acquire));
+                    if let Some(taskbar) = tb.taskbar.as_ref() {
+                        if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &buttons) }.is_err() {
+                            RESYNC_NEEDED.store(true, Ordering::Release);
+                        }
+                        return;
+                    }
+                }
+                RESYNC_NEEDED.store(true, Ordering::Release);
             }
         });
     }
@@ -600,17 +639,19 @@ mod win_impl {
                 }
             } else if ctx.taskbar_created_msg != 0 && msg == ctx.taskbar_created_msg {
                 let playing = ctx.is_playing.load(Ordering::Acquire);
+                let strings = crate::ui_strings::get();
                 MAIN_TOOLBAR.with(|slot| {
                     let mut borrow = slot.borrow_mut();
                     let Some(tb) = borrow.as_mut() else {
                         return;
                     };
+                    tb.strings = strings.clone();
                     if let Some(new_img) = prepare_new_images_if_needed(tb) {
                         tb.images = Some(new_img);
                     }
                     let created = create_taskbar_list3().and_then(|taskbar| {
                         let img = tb.images.as_ref()?;
-                        attach_buttons(&taskbar, hwnd, img.himl, playing).ok()?;
+                        attach_buttons(&taskbar, hwnd, img.himl, &strings, playing).ok()?;
                         Some(taskbar)
                     });
                     match created {
@@ -675,19 +716,19 @@ mod win_impl {
         }
     }
 
-    fn make_play_pause_button(playing: bool) -> THUMBBUTTON {
+    fn make_play_pause_button(strings: &UiStrings, playing: bool) -> THUMBBUTTON {
         if playing {
-            make_button(BTN_PLAY_PAUSE, IMG_PAUSE, "暂停")
+            make_button(BTN_PLAY_PAUSE, IMG_PAUSE, &strings.pause)
         } else {
-            make_button(BTN_PLAY_PAUSE, IMG_PLAY, "播放")
+            make_button(BTN_PLAY_PAUSE, IMG_PLAY, &strings.play)
         }
     }
 
-    fn make_all_buttons(playing: bool) -> [THUMBBUTTON; 3] {
+    fn make_all_buttons(strings: &UiStrings, playing: bool) -> [THUMBBUTTON; 3] {
         [
-            make_button(BTN_PREV, IMG_PREV, "上一首"),
-            make_play_pause_button(playing),
-            make_button(BTN_NEXT, IMG_NEXT, "下一首"),
+            make_button(BTN_PREV, IMG_PREV, &strings.prev),
+            make_play_pause_button(strings, playing),
+            make_button(BTN_NEXT, IMG_NEXT, &strings.next),
         ]
     }
 
@@ -695,11 +736,12 @@ mod win_impl {
         taskbar: &ITaskbarList3,
         hwnd: HWND,
         himl: HIMAGELIST,
+        strings: &UiStrings,
         playing: bool,
     ) -> windows::core::Result<()> {
         unsafe {
             taskbar.ThumbBarSetImageList(hwnd, himl)?;
-            taskbar.ThumbBarAddButtons(hwnd, &make_all_buttons(playing))
+            taskbar.ThumbBarAddButtons(hwnd, &make_all_buttons(strings, playing))
         }
     }
 
