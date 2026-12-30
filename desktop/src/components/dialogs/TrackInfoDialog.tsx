@@ -25,6 +25,7 @@ import { useAuthStore } from '../../stores/authStore';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
+import { resolveAndOpenArtist } from '../../lib/menuBuilders';
 import type { UnifiedTrack } from '../../types/ipc';
 
 export interface TrackInfoDialogProps {
@@ -49,7 +50,6 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
   const user = useAuthStore((s) => s.user);
   const isAdmin = user?.role === 'admin';
 
-  const openArtist = useNavStore((s) => s.openArtist);
   const openAlbum = useNavStore((s) => s.openAlbum);
   const syncPlayerTrack = usePlayerStore((s) => s.syncTrackMetadata);
   const syncLibraryTrack = useLibraryStore((s) => s.syncTrackMetadata);
@@ -91,11 +91,21 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
 
   const artistRefs = useMemo(() => {
     if (!displayTrack) return [];
+    const isUnknown = (name: string) =>
+      !name || name === '未知歌手' || name === '未知艺术家';
     if (displayTrack.artists && displayTrack.artists.length > 0) {
-      return displayTrack.artists;
+      const normalized = displayTrack.artists
+        .map((ref) => ({
+          id: ref.id || (displayTrack.artists!.length === 1 ? displayTrack.artistId ?? '' : ''),
+          name: (ref.name || '').trim(),
+          source: ref.source || displayTrack.source,
+        }))
+        .filter((ref) => !isUnknown(ref.name));
+      if (normalized.length > 0) return normalized;
     }
-    if (displayTrack.artistId && displayTrack.artist) {
-      return [{ id: displayTrack.artistId, name: displayTrack.artist, source: displayTrack.source }];
+    const fallbackName = (displayTrack.artist || '').trim();
+    if (!isUnknown(fallbackName)) {
+      return [{ id: displayTrack.artistId ?? '', name: fallbackName, source: displayTrack.source }];
     }
     return [];
   }, [displayTrack]);
@@ -123,14 +133,15 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
     void copyText(activeTrack.id, 'id');
   };
 
-  const handleJumpArtist = (artistId: string, source?: string) => {
+  const handleJumpArtist = (target: { id?: string | null; name?: string | null; source?: string | null }) => {
     onClose();
-    const isGroup = artistId.startsWith('art_grp_');
-    openArtist(artistId, isGroup ? null : source ?? null);
+    void resolveAndOpenArtist(target);
   };
 
   const handleJumpAlbum = (albumId: string) => {
     onClose();
+    useNavStore.getState().setQueueDrawerOpen(false);
+    usePlayerStore.getState().setStageOpen(false);
     openAlbum(albumId);
   };
 
@@ -231,11 +242,11 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                   <dt className="text-ft-meta text-ft-secondary shrink-0 pt-1">歌手</dt>
                   <dd className="flex flex-wrap justify-end gap-1.5 min-w-0">
                     {artistRefs.length > 0 ? (
-                      artistRefs.map((ref) => (
+                      artistRefs.map((ref, idx) => (
                         <button
-                          key={ref.id}
+                          key={ref.id || `${ref.name}-${idx}`}
                           type="button"
-                          onClick={() => handleJumpArtist(ref.id, ref.source)}
+                          onClick={() => handleJumpArtist(ref)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-ft-elevated hover:bg-ft-active text-ft-meta text-ft-primary transition-colors"
                         >
                           <User className="w-3 h-3 text-ft-secondary" />

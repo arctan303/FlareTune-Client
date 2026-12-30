@@ -76,15 +76,36 @@ export function TitleBar() {
   const query = useLibraryStore((s) => s.query);
   const activeQuery = useLibraryStore((s) => s.activeQuery);
   const searchLoading = useLibraryStore((s) => s.searchLoading);
+  const randomLoading = useLibraryStore((s) => s.randomLoading);
+  const historyLoading = useLibraryStore((s) => s.historyLoading);
+  const playStatsLoading = useLibraryStore((s) => s.playStatsLoading);
+  const artistsLoading = useLibraryStore((s) => s.artistsLoading);
+  const albumsLoading = useLibraryStore((s) => s.albumsLoading);
+  const tracksLoading = useLibraryStore((s) => s.loading);
   const setQuery = useLibraryStore((s) => s.setQuery);
   const runSearch = useLibraryStore((s) => s.runSearch);
   const clearSearch = useLibraryStore((s) => s.clearSearch);
   const resetLibrary = useLibraryStore((s) => s.reset);
 
   const resetPlayer = usePlayerStore((s) => s.resetSessionState);
+  const playlistLoading = usePlaylistStore((s) => s.loading);
   const resetPlaylists = usePlaylistStore((s) => s.reset);
   const themeMode = useThemeStore((s) => s.mode);
   const cycleThemeMode = useThemeStore((s) => s.cycleMode);
+
+  const isRouteLoading =
+    route.kind === 'search'
+      ? searchLoading
+      : route.kind === 'home'
+        ? randomLoading || historyLoading || tracksLoading
+        : route.kind === 'discover'
+          ? artistsLoading || albumsLoading || tracksLoading
+          : route.kind === 'library'
+            ? playlistLoading
+            : route.kind === 'history'
+              ? historyLoading || playStatsLoading
+              : false;
+  const isRefreshing = refreshSpinning || isRouteLoading;
 
   const THEME_LABEL: Record<ThemeMode, string> = {
     system: '跟随系统',
@@ -215,16 +236,16 @@ export function TitleBar() {
             </span>
           </div>
         ) : (
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={goBack}
               disabled={!canGoBack}
               title="后退 (Alt+←)"
               aria-label="后退"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ft-secondary"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ft-secondary"
             >
-              <ArrowLeft className="h-3.5 w-3.5" />
+              <ArrowLeft className="h-[17px] w-[17px]" strokeWidth={2.15} />
             </button>
             <button
               type="button"
@@ -232,19 +253,24 @@ export function TitleBar() {
               disabled={!canGoForward}
               title="前进 (Alt+→)"
               aria-label="前进"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ft-secondary"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ft-secondary"
             >
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-[17px] w-[17px]" strokeWidth={2.15} />
             </button>
             <button
               type="button"
               onClick={handleRefresh}
               title="刷新当前页"
               aria-label="刷新当前页"
-              className="flex h-7 w-7 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.95]"
+              className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.95] ${
+                isRefreshing
+                  ? 'bg-ft-hover text-ft-primary'
+                  : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+              }`}
             >
               <RotateCw
-                className={`h-3.5 w-3.5 ${refreshSpinning ? 'animate-spin' : ''}`}
+                className={`h-[17px] w-[17px] ${isRefreshing ? 'animate-spin' : ''}`}
+                strokeWidth={2.15}
               />
             </button>
           </div>
@@ -334,10 +360,8 @@ export function TitleBar() {
                 onClick={() => setAccountOpen((v) => !v)}
                 aria-haspopup="menu"
                 aria-expanded={accountOpen}
-                className={`flex h-8 max-w-[180px] items-center gap-2 rounded-full border px-1.5 pr-2.5 transition-colors duration-150 ${
-                  accountOpen
-                    ? 'border-ft-border-strong bg-ft-active text-ft-primary'
-                    : 'border-ft-border bg-ft-input text-ft-primary hover:border-ft-border-strong hover:bg-ft-hover'
+                className={`flex h-8 max-w-[180px] items-center gap-2 rounded-lg px-1.5 text-ft-primary transition-colors duration-150 ${
+                  accountOpen ? 'bg-ft-active' : 'hover:bg-ft-hover'
                 }`}
               >
                 {showAvatarImg ? (
@@ -345,10 +369,10 @@ export function TitleBar() {
                     src={avatarUrl!}
                     alt={accountName}
                     onError={() => setAvatarFailed(true)}
-                    className="h-5 w-5 shrink-0 rounded-full object-cover"
+                    className="h-6 w-6 shrink-0 rounded-full object-cover"
                   />
                 ) : (
-                  <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-ft-active text-[11px] font-semibold text-ft-primary">
+                  <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-ft-active text-[11px] font-semibold text-ft-primary">
                     {accountInitial}
                   </div>
                 )}
@@ -499,30 +523,32 @@ export function TitleBar() {
         )}
 
         {/* Native Windows Controls */}
-        <button
-          type="button"
-          onClick={() => void windowMinimize()}
-          aria-label="最小化"
-          className="flex h-full w-11 items-center justify-center text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
-        >
-          <Minus className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleToggleMaximize()}
-          aria-label={maximized ? '还原窗口' : '最大化'}
-          className="flex h-full w-11 items-center justify-center text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
-        >
-          {maximized ? <Minimize2 className="h-3 w-3" /> : <Square className="h-3 w-3" />}
-        </button>
-        <button
-          type="button"
-          onClick={() => void windowClose()}
-          aria-label="关闭窗口"
-          className="flex h-full w-11 items-center justify-center text-ft-secondary transition-colors duration-150 hover:bg-red-600/90 hover:text-white"
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex items-center gap-0.5 pr-2">
+          <button
+            type="button"
+            onClick={() => void windowMinimize()}
+            aria-label="最小化"
+            className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
+          >
+            <Minus className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleToggleMaximize()}
+            aria-label={maximized ? '还原窗口' : '最大化'}
+            className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
+          >
+            {maximized ? <Minimize2 className="h-3 w-3" /> : <Square className="h-3 w-3" />}
+          </button>
+          <button
+            type="button"
+            onClick={() => void windowClose()}
+            aria-label="关闭窗口"
+            className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-red-600/90 hover:text-white"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
       </div>
     </header>
   );

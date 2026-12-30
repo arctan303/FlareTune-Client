@@ -9,7 +9,7 @@ use crate::models::{
     AccountLibraryResponse, AlbumListResponse, ArtistListResponse, IpcError, LibraryPinItem,
     LyricCandidateRef, LyricsResponse, PlayEventInput, PlaylistDeleteResponse,
     PlaylistDetailResponse, PlaylistListResponse, PlaylistMutationResponse, RandomTracksResponse,
-    SourceListResponse, StringOrVec, ToggleFavoriteResponse, UnifiedTrack,
+    SourceListResponse, StringOrVec, ToggleFavoriteResponse, UnifiedArtist, UnifiedTrack,
 };
 
 fn require_non_empty<'a>(value: &'a str, field_name: &str) -> Result<&'a str, IpcError> {
@@ -486,6 +486,27 @@ pub async fn api_get_artist(
 }
 
 #[tauri::command]
+pub async fn api_resolve_artist(
+    state: State<'_, ApiState>,
+    name: String,
+) -> Result<Option<UnifiedArtist>, IpcError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let path = format!("/api/artists/resolve?name={}", url_encode_component(trimmed));
+    let (data, _) = state
+        .send_json::<Value>(Method::GET, &path, None, false)
+        .await?;
+    match data.get("artist") {
+        Some(val) if !val.is_null() => serde_json::from_value::<UnifiedArtist>(val.clone())
+            .map(Some)
+            .map_err(|e| IpcError::new("PARSE_ERROR", format!("Failed parsing artist resolve response: {e}"))),
+        _ => Ok(None),
+    }
+}
+
+#[tauri::command]
 pub async fn api_list_albums(
     state: State<'_, ApiState>,
     limit: Option<u32>,
@@ -714,6 +735,19 @@ pub async fn api_record_listen(
     let body = json!({ "events": events });
     let (data, _) = state
         .send_json::<Value>(Method::POST, "/api/account/play-events", Some(body), false)
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_get_play_stats(
+    state: State<'_, ApiState>,
+    limit: Option<u32>,
+) -> Result<Value, IpcError> {
+    let limit_val = limit.unwrap_or(50).clamp(1, 100);
+    let path = format!("/api/account/play-events?limit={limit_val}");
+    let (data, _) = state
+        .send_json::<Value>(Method::GET, &path, None, false)
         .await?;
     Ok(data)
 }

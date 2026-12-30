@@ -164,6 +164,76 @@ where
     Ok(opt.filter(|s| !s.is_empty()).unwrap_or_else(default_media_type))
 }
 
+fn deserialize_opt_i32_lenient<'de, D>(deserializer: D) -> Result<Option<i32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(serde_json::Value::Number(n)) => n
+            .as_i64()
+            .and_then(|v| i32::try_from(v).ok())
+            .or_else(|| n.as_f64().map(|v| v as i32)),
+        Some(serde_json::Value::String(s)) => {
+            let trimmed = s.trim();
+            if let Ok(parsed) = trimmed.parse::<i32>() {
+                Some(parsed)
+            } else {
+                let digits: String = trimmed.chars().take_while(|c| c.is_ascii_digit()).collect();
+                digits.parse::<i32>().ok()
+            }
+        }
+        _ => None,
+    })
+}
+
+fn deserialize_opt_u32_lenient<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(serde_json::Value::Number(n)) => n
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .or_else(|| {
+                n.as_f64()
+                    .filter(|&v| v.is_finite() && v >= 0.0 && v <= u32::MAX as f64)
+                    .map(|v| v as u32)
+            }),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<u32>().ok(),
+        _ => None,
+    })
+}
+
+fn deserialize_opt_u64_lenient<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(serde_json::Value::Number(n)) => n.as_u64().or_else(|| {
+            n.as_f64()
+                .filter(|&v| v.is_finite() && v >= 0.0 && v <= u64::MAX as f64)
+                .map(|v| v as u64)
+        }),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    })
+}
+
+fn deserialize_opt_f64_lenient<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match val {
+        Some(serde_json::Value::Number(n)) => n.as_f64().filter(|v| v.is_finite()),
+        Some(serde_json::Value::String(s)) => s.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
+        _ => None,
+    })
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackArtistRef {
@@ -201,15 +271,15 @@ pub struct UnifiedTrack {
     pub album_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub artists: Option<Vec<TrackArtistRef>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32_lenient")]
     pub track_number: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u32_lenient")]
     pub disc_number: Option<u32>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_f64_lenient")]
     pub duration: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_u64_lenient")]
     pub file_size: Option<u64>,
     #[serde(default)]
     pub track_gain_db: Option<f32>,
@@ -239,33 +309,35 @@ fn default_media_type() -> String {
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedArtist {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub source: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub source_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub name: String,
     #[serde(default)]
     pub cover_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail_url: Option<String>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedAlbum {
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub source: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub source_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_null_default")]
     pub artist: String,
     #[serde(default)]
     pub artist_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_opt_i32_lenient")]
     pub year: Option<i32>,
     #[serde(default)]
     pub cover_url: Option<String>,
@@ -668,6 +740,10 @@ pub struct PlaylistSummary {
     #[serde(default)]
     pub cover_url: Option<String>,
     #[serde(default)]
+    pub custom_cover_url: Option<String>,
+    #[serde(default)]
+    pub preview_covers: Vec<String>,
+    #[serde(default)]
     pub updated_at: Option<serde_json::Value>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -689,6 +765,10 @@ pub struct PlaylistDetail {
     pub song_count: u64,
     #[serde(default)]
     pub cover_url: Option<String>,
+    #[serde(default)]
+    pub custom_cover_url: Option<String>,
+    #[serde(default)]
+    pub preview_covers: Vec<String>,
     #[serde(default)]
     pub updated_at: Option<serde_json::Value>,
     #[serde(default)]

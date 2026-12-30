@@ -27,6 +27,10 @@ import { useLibraryStore } from '../../stores/libraryStore';
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
+import {
+  useShowSourceBadges,
+  writeStoredShowSourceBadges,
+} from '../../stores/sourceBadgePreference';
 import { useThemeStore, type ThemeMode } from '../../stores/themeStore';
 import type { AudioQuality, NativePrefs, SongClickAction, StorageInfo } from '../../types/ipc';
 import { SlidingTabs } from '../common/SlidingTabs';
@@ -123,6 +127,8 @@ export function SettingsView() {
   const [clearingHistory, setClearingHistory] = useState(false);
 
   const hasExternalSource = sources.some((s) => s.id !== 'local' && s.id !== 'r2');
+  const hasMultipleSources = sources.length >= 2;
+  const showSourceBadges = useShowSourceBadges();
 
   const refreshStorageInfo = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -383,6 +389,24 @@ export function SettingsView() {
                     tabClassName="rounded-md px-3 py-1 text-ft-meta font-medium"
                     activeTabClassName="text-ft-accent-fg"
                     inactiveTabClassName="text-ft-secondary hover:text-ft-primary"
+                  />
+                </div>
+              )}
+
+              {/* Source Badges (shown when multiple sources are enabled) */}
+              {hasMultipleSources && (
+                <div className="flex items-center justify-between gap-3 border-b border-ft-border pb-5">
+                  <div>
+                    <div className="text-ft-body font-medium text-ft-primary">显示音源标识</div>
+                    <div className="text-ft-meta text-ft-muted">
+                      在混合列表、搜索、队列与详情中显示曲目及歌手/专辑来源标识
+                    </div>
+                  </div>
+                  <ToggleSwitch
+                    checked={showSourceBadges}
+                    onChange={(next) => writeStoredShowSourceBadges(next)}
+                    ariaLabel="显示音源标识"
+                    size="sm"
                   />
                 </div>
               )}

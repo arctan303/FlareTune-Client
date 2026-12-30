@@ -76,6 +76,7 @@ export interface UnifiedArtist {
   coverUrl: string | null;
   thumbnailUrl?: string | null;
   isGroup?: boolean;
+  merged?: boolean;
   sources?: string[];
   aliases?: string[];
   trackCount?: number | null;
@@ -168,6 +169,8 @@ export interface PlaylistSummary {
   revision: number;
   songCount: number;
   coverUrl?: string | null;
+  customCoverUrl?: string | null;
+  previewCovers?: string[];
   coverUrls?: string[];
   createdAt?: string | number | null;
   updatedAt?: string | number | null;
@@ -337,6 +340,17 @@ export interface HistoryResponse {
   tracks: HistoryTrackItem[];
   artists: HistoryArtistItem[];
   collections: HistoryCollectionItem[];
+}
+
+export interface PlayStatsTrackItem extends UnifiedTrack {
+  playCount: number;
+  lastPlayedAt?: number | string | null;
+}
+
+export interface PlayStatsResponse {
+  tracks: PlayStatsTrackItem[];
+  totalUniqueSongs?: number;
+  totalPlays?: number;
 }
 
 export type HistoryClearKind = 'track' | 'artist' | 'album' | 'playlist' | 'collection' | 'all';

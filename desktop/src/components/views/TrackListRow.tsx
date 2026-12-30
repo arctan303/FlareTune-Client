@@ -17,6 +17,7 @@ import { buildTrackMenuItems } from '../../lib/menuBuilders';
 import { useNavStore, type MultiSelectContext } from '../../stores/navStore';
 import { usePlayerStore, type PlayContextOrigin } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
+import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
 import type { UnifiedTrack } from '../../types/ipc';
 import { CascadeMenu } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
@@ -27,6 +28,8 @@ interface TrackListRowProps {
   contextQueue?: UnifiedTrack[];
   origin?: PlayContextOrigin;
   showSourceBadge?: boolean;
+  /** Bypass the global source-badge preference (used in full-source mixed search). */
+  alwaysShowSourceBadge?: boolean;
   multiSelectContext?: MultiSelectContext;
   index?: number;
   showIndex?: boolean;
@@ -46,6 +49,7 @@ export function TrackListRow({
   contextQueue,
   origin,
   showSourceBadge = false,
+  alwaysShowSourceBadge = false,
   multiSelectContext,
   index,
   showIndex = false,
@@ -75,12 +79,16 @@ export function TrackListRow({
   const openArtist = useNavStore((s) => s.openArtist);
   const openAlbum = useNavStore((s) => s.openAlbum);
 
+  const showSourceBadgesPref = useShowSourceBadges();
   const playable = isTrackPlayable(track);
   const isCurrent = currentTrackId === track.id;
   const isPlayingCurrent = isCurrent && status === 'playing';
   const coverUrl = resolveMediaUrl(track.coverUrl);
   const displayTitle = track.displayTitle || track.title;
-  const badge = showSourceBadge ? getSourceBadge(track.source) : null;
+  const badge =
+    showSourceBadge && (alwaysShowSourceBadge || showSourceBadgesPref)
+      ? getSourceBadge(track.source)
+      : null;
   const unavailableReason = playable ? undefined : getTrackUnavailableReason(track);
 
   const menuItems = useMemo(

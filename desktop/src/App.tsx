@@ -12,6 +12,7 @@ import { TitleBar } from './components/shell/TitleBar';
 import { ImmersiveStage } from './components/stage/ImmersiveStage';
 import { useGpuPowerSave } from './hooks/useGpuPowerSave';
 import { useLyricsSyncBroadcaster } from './hooks/useLyricsSyncBroadcaster';
+import { usePresence } from './hooks/usePresence';
 import { updateFftBuffer } from './lib/fftBuffer';
 import {
   audioGetState,
@@ -23,6 +24,8 @@ import {
   listenMiniWindowState,
   lyricsWindowGetState,
   miniWindowGetState,
+  windowIsMaximized,
+  windowStartResizeDragging,
 } from './lib/ipc';
 import { useAuthStore } from './stores/authStore';
 import { useLibraryStore } from './stores/libraryStore';
@@ -75,6 +78,62 @@ function PlaybackErrorToast() {
   );
 }
 
+function WindowResizeGrip() {
+  const [maximized, setMaximized] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const sync = () => {
+      void windowIsMaximized().then((next) => {
+        if (active) setMaximized(next);
+      });
+    };
+    sync();
+
+    window.addEventListener('resize', sync);
+    let unlistenResize: (() => void) | null = null;
+    if (isTauriRuntime()) {
+      void getCurrentWindow()
+        .onResized(() => sync())
+        .then((fn) => {
+          if (!active) fn();
+          else unlistenResize = fn;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+      window.removeEventListener('resize', sync);
+      unlistenResize?.();
+    };
+  }, []);
+
+  if (maximized) return null;
+
+  return (
+    <div
+      data-no-stage-open
+      aria-hidden="true"
+      title="拖动调整窗口大小"
+      onClick={(e) => e.stopPropagation()}
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void windowStartResizeDragging('SouthEast');
+      }}
+      className="fixed bottom-0 right-0 z-30 flex h-4 w-4 cursor-nwse-resize select-none items-end justify-end p-[3px] text-ft-muted/55 transition-colors hover:text-ft-secondary"
+    >
+      <svg viewBox="0 0 10 10" className="h-2.5 w-2.5" aria-hidden="true">
+        <line x1="9" y1="1" x2="1" y2="9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+        <line x1="9" y1="4.5" x2="4.5" y2="9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+        <line x1="9" y1="8" x2="8" y2="9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+      </svg>
+    </div>
+  );
+}
+
 function getWindowKind(): WindowKind {
   if (typeof window !== 'undefined') {
     if (window.location.hash.startsWith('#/lyrics')) return 'lyrics';
@@ -105,51 +164,16 @@ function MainWindowApp() {
 
   const micaApplied = useThemeStore((s) => s.micaApplied);
   const initTheme = useThemeStore((s) => s.initTheme);
-  const [stageMounted, setStageMounted] = useState(false);
-  const [stageVisible, setStageVisible] = useState(false);
-  const stageUnmountTimerRef = useRef<number | null>(null);
+  const stagePresence = usePresence(authenticated && stageOpen, 320);
   const shellRef = useRef<HTMLDivElement | null>(null);
-
-  // Interruptible Android Pad wide-sheet mount/unmount lifecycle (420ms slide-up / 340ms slide-down, releases GPU when closed)
-  useEffect(() => {
-    if (stageUnmountTimerRef.current !== null) {
-      window.clearTimeout(stageUnmountTimerRef.current);
-      stageUnmountTimerRef.current = null;
-    }
-
-    if (authenticated && stageOpen) {
-      setStageMounted(true);
-      let raf2 = 0;
-      const raf1 = requestAnimationFrame(() => {
-        raf2 = requestAnimationFrame(() => setStageVisible(true));
-      });
-      return () => {
-        cancelAnimationFrame(raf1);
-        if (raf2) cancelAnimationFrame(raf2);
-      };
-    }
-
-    setStageVisible(false);
-    stageUnmountTimerRef.current = window.setTimeout(() => {
-      setStageMounted(false);
-      stageUnmountTimerRef.current = null;
-    }, 370);
-
-    return () => {
-      if (stageUnmountTimerRef.current !== null) {
-        window.clearTimeout(stageUnmountTimerRef.current);
-        stageUnmountTimerRef.current = null;
-      }
-    };
-  }, [authenticated, stageOpen]);
 
   // Prevent keyboard Tab focus penetration into the background shell while full-screen stage is open
   useEffect(() => {
     const el = shellRef.current as (HTMLDivElement & { inert?: boolean }) | null;
     if (el) {
-      el.inert = stageVisible;
+      el.inert = stagePresence.mounted && !stagePresence.exiting;
     }
-  }, [stageVisible]);
+  }, [stagePresence.mounted, stagePresence.exiting]);
 
   // GPU/CPU power-saving hook (stops FFT + rAF when hidden/minimized/stage closed)
   const isStageActive = useGpuPowerSave();
@@ -288,9 +312,9 @@ function MainWindowApp() {
     >
       <div
         ref={shellRef}
-        aria-hidden={stageVisible || undefined}
+        aria-hidden={(stagePresence.mounted && !stagePresence.exiting) || undefined}
         className={`flex h-full w-full flex-col overflow-hidden ${
-          stageVisible ? 'pointer-events-none' : ''
+          stagePresence.mounted && !stagePresence.exiting ? 'pointer-events-none' : ''
         }`}
       >
         {initializing ? (
@@ -314,19 +338,20 @@ function MainWindowApp() {
       </div>
 
       {/* Android Pad-style black dim scrim behind the rising full-screen player sheet (alpha 0 -> 0.36) */}
-      {authenticated && stageMounted && (
+      {authenticated && stagePresence.mounted && (
         <div
           aria-hidden="true"
-          className={`pointer-events-none fixed inset-0 z-[39] bg-black/35 transition-opacity will-change-[opacity] ${
-            stageVisible
-              ? 'duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] opacity-100'
-              : 'duration-[340ms] ease-[cubic-bezier(0.32,0.72,0,1)] opacity-0'
+          className={`pointer-events-none fixed inset-0 z-[39] bg-black/35 will-change-[opacity] ${
+            stagePresence.exiting ? 'ft-scrim-exit' : 'ft-scrim-enter'
           }`}
         />
       )}
 
-      {authenticated && stageMounted && (
-        <ImmersiveStage isActive={isStageActive} visible={stageVisible} />
+      {authenticated && stagePresence.mounted && (
+        <ImmersiveStage
+          isActive={isStageActive || stagePresence.exiting}
+          exiting={stagePresence.exiting}
+        />
       )}
 
       {authenticated && <LyricsSyncBridge />}
@@ -334,6 +359,8 @@ function MainWindowApp() {
       {authenticated && <PlaybackErrorToast />}
 
       {authenticated && <QueueDrawer />}
+
+      {!stageOpen && <WindowResizeGrip />}
 
       <ContextMenuHost />
     </div>

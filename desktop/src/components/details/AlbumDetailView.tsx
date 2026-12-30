@@ -1,11 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Disc3, RefreshCw } from 'lucide-react';
 import { apiGetAlbum, normalizeIpcError } from '../../lib/ipc';
-import { formatTime, isTrackPlayable, resolveMediaUrl } from '../../lib/media';
+import {
+  formatTime,
+  getSourceFullName,
+  isTrackPlayable,
+  resolveMediaUrl,
+} from '../../lib/media';
 import { buildAlbumMenuItems } from '../../lib/menuBuilders';
+import { useLibraryStore } from '../../stores/libraryStore';
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
+import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
 import type { AlbumDetailResponse, IpcError } from '../../types/ipc';
 import type { CascadeMenuItem } from '../common/CascadeMenu';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
@@ -14,7 +21,6 @@ import { TrackListRow } from '../views/TrackListRow';
 
 export interface AlbumDetailViewProps {
   albumId: string;
-  onBack?: () => void;
 }
 
 type AlbumTrackSort = 'trackNumber' | 'title' | 'duration';
@@ -28,6 +34,8 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
 
   const openArtist = useNavStore((s) => s.openArtist);
   const refreshNonce = useNavStore((s) => s.refreshNonce);
+  const sourcesCount = useLibraryStore((s) => s.sources.length);
+  const showSourceBadgesPref = useShowSourceBadges();
   const enterMultiSelect = useNavStore((s) => s.enterMultiSelect);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
@@ -168,7 +176,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-ft-base text-ft-primary transition-colors duration-200">
       {loading && !detail ? (
-        <div className="mx-auto flex w-full max-w-6xl animate-pulse flex-col gap-8 p-8 lg:flex-row">
+        <div className="flex w-full animate-pulse flex-col gap-8 p-8 lg:flex-row">
           <div className="mx-auto h-60 w-60 shrink-0 rounded-2xl bg-ft-elevated lg:mx-0" />
           <div className="flex-1 space-y-3">
             {Array.from({ length: 7 }).map((_, idx) => (
@@ -215,13 +223,16 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
               <p className="text-ft-body text-ft-secondary">{detail.artist}</p>
             )
           }
-          meta={
-            <>
-              {detail.year ? `${detail.year} · ` : ''}
-              {detail.tracks.length} 首歌曲
-              {totalDurationSec > 0 ? ` · ${formatTime(totalDurationSec)}` : ''}
-            </>
-          }
+          meta={[
+            sourcesCount >= 2 && showSourceBadgesPref && detail.source
+              ? getSourceFullName(detail.source)
+              : null,
+            detail.year ? String(detail.year) : null,
+            `${detail.tracks.length} 首歌曲`,
+            totalDurationSec > 0 ? formatTime(totalDurationSec) : null,
+          ]
+            .filter(Boolean)
+            .join(' · ')}
           onPlay={handlePlayAll}
           playDisabled={playableTracks.length === 0}
           onShuffle={handleShufflePlay}

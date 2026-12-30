@@ -29,22 +29,33 @@ export const useAuthStore = create<AuthStoreState>((set) => ({
 
   initSession: async () => {
     set({ initializing: true, error: null });
-    try {
-      const session = await apiGetSession();
-      set({
-        baseUrl: session.baseUrl || DEFAULT_BASE_URL,
-        authenticated: session.authenticated,
-        mustChangePassword: session.mustChangePassword,
-        user: session.user,
-        initializing: false,
-      });
-    } catch (err) {
-      set({
-        authenticated: false,
-        user: null,
-        initializing: false,
-        error: normalizeIpcError(err),
-      });
+    const maxAttempts = 15;
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        const session = await apiGetSession();
+        set({
+          baseUrl: session.baseUrl || DEFAULT_BASE_URL,
+          authenticated: session.authenticated,
+          mustChangePassword: session.mustChangePassword,
+          user: session.user,
+          initializing: false,
+        });
+        return;
+      } catch (err) {
+        const normalized = normalizeIpcError(err);
+        const isUnmanagedRace = normalized.message.includes('state not managed');
+        if (isUnmanagedRace && attempt < maxAttempts - 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 100));
+          continue;
+        }
+        set({
+          authenticated: false,
+          user: null,
+          initializing: false,
+          error: normalized,
+        });
+        return;
+      }
     }
   },
 

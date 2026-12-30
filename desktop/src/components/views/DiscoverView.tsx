@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
-  ChevronLeft,
   Disc,
   Loader2,
   MoreVertical,
@@ -9,7 +8,13 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { isTrackPlayable, LANGUAGE_PILLS, resolveMediaUrl } from '../../lib/media';
+import {
+  getSourceBadge,
+  isMergedArtist,
+  isTrackPlayable,
+  LANGUAGE_PILLS,
+  resolveMediaUrl,
+} from '../../lib/media';
 import {
   buildAlbumMenuItems,
   buildArtistMenuItems,
@@ -25,9 +30,11 @@ import {
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
+import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
+import { ResponsiveCardGrid } from '../common/ResponsiveCardGrid';
 import { SectionHeading } from '../common/SectionHeading';
 import { SlidingTabs } from '../common/SlidingTabs';
 import { SongColumnShelf } from '../common/SongColumnShelf';
@@ -47,13 +54,13 @@ const SONG_SORT_OPTIONS: Array<{ value: SortOrder; label: string }> = [
 export function DiscoverView() {
   const [artistFilter, setArtistFilter] = useState('');
   const [songShelfOverflow, setSongShelfOverflow] = useState(false);
+  const [artistVisibleCount, setArtistVisibleCount] = useState(0);
+  const [albumVisibleCount, setAlbumVisibleCount] = useState(0);
 
   const subView = useNavStore((s) =>
     s.route.kind === 'discover' ? s.route.subView ?? 'overview' : 'overview'
   );
   const setDiscoverSubView = useNavStore((s) => s.setDiscoverSubView);
-  const canGoBack = useNavStore((s) => s.canGoBack);
-  const goBack = useNavStore((s) => s.goBack);
 
   const sources = useLibraryStore((s) => s.sources);
   const discoverLanguage = useLibraryStore((s) => s.discoverLanguage);
@@ -64,16 +71,20 @@ export function DiscoverView() {
   const setSort = useLibraryStore((s) => s.setSort);
 
   const artists = useLibraryStore((s) => s.artists);
+  const artistsLoaded = useLibraryStore((s) => s.artistsLoaded);
+  const artistsError = useLibraryStore((s) => s.artistsError);
   const artistsNextCursor = useLibraryStore((s) => s.artistsNextCursor);
   const artistsLoading = useLibraryStore((s) => s.artistsLoading);
   const artistsLoadingMore = useLibraryStore((s) => s.artistsLoadingMore);
 
   const albums = useLibraryStore((s) => s.albums);
+  const albumsLoaded = useLibraryStore((s) => s.albumsLoaded);
   const albumsNextCursor = useLibraryStore((s) => s.albumsNextCursor);
   const albumsLoading = useLibraryStore((s) => s.albumsLoading);
   const albumsLoadingMore = useLibraryStore((s) => s.albumsLoadingMore);
 
   const tracks = useLibraryStore((s) => s.tracks);
+  const tracksLoaded = useLibraryStore((s) => s.tracksLoaded);
   const nextCursor = useLibraryStore((s) => s.nextCursor);
   const tracksLoading = useLibraryStore((s) => s.loading);
   const tracksLoadingMore = useLibraryStore((s) => s.loadingMore);
@@ -97,29 +108,30 @@ export function DiscoverView() {
 
   const sourceIds = useMemo(() => sources.map((s) => s.id), [sources]);
   const activeSource = source === 'all' ? null : source;
-  const showSourceBadge = sources.length >= 2 && !activeSource;
+  const showSourceBadgesPref = useShowSourceBadges();
+  const showSourceBadge = sources.length >= 2 && !activeSource && showSourceBadgesPref;
 
   useEffect(() => {
-    if (artists.length === 0 && !artistsLoading) {
+    if (!artistsLoaded && !artistsLoading) {
       void fetchArtists({ language: discoverLanguage, source });
     }
-    if (albums.length === 0 && !albumsLoading) {
+    if (!albumsLoaded && !albumsLoading) {
       void fetchAlbums({ language: discoverLanguage, source });
     }
-    if (tracks.length === 0 && !tracksLoading) {
+    if (!tracksLoaded && !tracksLoading) {
       void fetchTracks(true);
     }
   }, [
-    albums.length,
+    albumsLoaded,
     albumsLoading,
-    artists.length,
+    artistsLoaded,
     artistsLoading,
     discoverLanguage,
     fetchAlbums,
     fetchArtists,
     fetchTracks,
     source,
-    tracks.length,
+    tracksLoaded,
     tracksLoading,
   ]);
 
@@ -209,14 +221,7 @@ export function DiscoverView() {
         <div className="mx-auto max-w-[960px] space-y-5 pb-16">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <button
-                type="button"
-                onClick={() => (canGoBack ? goBack() : setDiscoverSubView('overview'))}
-                className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
-              >
-                <ChevronLeft className="h-4 w-4" />
-                <span>发现</span>
-              </button>
+              <p className="mb-0.5 text-ft-meta text-ft-secondary">发现</p>
               <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
                 全部歌曲
               </h1>
@@ -286,18 +291,11 @@ export function DiscoverView() {
   // =========================================================================
   if (subView === 'artists') {
     return (
-      <div className="flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-6xl space-y-5 pb-16">
+      <div className="flex-1 overflow-y-auto px-7 py-5">
+        <div className="w-full space-y-5 pb-16">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <button
-                type="button"
-                onClick={() => (canGoBack ? goBack() : setDiscoverSubView('overview'))}
-                className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
-              >
-                <ChevronLeft className="h-4 w-4" />
-                <span>发现</span>
-              </button>
+              <p className="mb-0.5 text-ft-meta text-ft-secondary">发现</p>
               <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
                 全部歌手
               </h1>
@@ -328,7 +326,7 @@ export function DiscoverView() {
           {renderLanguageBar()}
 
           {artistsLoading && artists.length === 0 ? (
-            <div className="grid animate-pulse grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-6">
+            <div className="grid animate-pulse grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-4">
               {Array.from({ length: 12 }).map((_, idx) => (
                 <div key={idx} className="flex flex-col items-center gap-2 p-2">
                   <div className="aspect-square w-full max-w-[120px] rounded-full bg-ft-elevated" />
@@ -340,10 +338,14 @@ export function DiscoverView() {
             <div className="py-16 text-center text-ft-body text-ft-muted">暂无匹配歌手</div>
           ) : (
             <>
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-6">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-4">
                 {filteredArtists.map((artist) => {
                   const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
-                  const isGroup = artist.id.startsWith('art_grp_') || artist.isGroup;
+                  const isGroup = isMergedArtist(artist);
+                  const sourceBadge =
+                    !isGroup && showSourceBadge
+                      ? getSourceBadge(artist.source || artist.sources?.[0])
+                      : null;
                   return (
                     <div
                       key={artist.id}
@@ -393,6 +395,9 @@ export function DiscoverView() {
                       <span className="w-full truncate text-ft-nav font-medium text-ft-primary">
                         {artist.name}
                       </span>
+                      {sourceBadge && (
+                        <span className="truncate text-ft-meta text-ft-muted">{sourceBadge}</span>
+                      )}
                     </div>
                   );
                 })}
@@ -416,17 +421,10 @@ export function DiscoverView() {
   // =========================================================================
   if (subView === 'albums') {
     return (
-      <div className="flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-6xl space-y-5 pb-16">
+      <div className="flex-1 overflow-y-auto px-7 py-5">
+        <div className="w-full space-y-5 pb-16">
           <div>
-            <button
-              type="button"
-              onClick={() => (canGoBack ? goBack() : setDiscoverSubView('overview'))}
-              className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
-            >
-              <ChevronLeft className="h-4 w-4" />
-              <span>发现</span>
-            </button>
+            <p className="mb-0.5 text-ft-meta text-ft-secondary">发现</p>
             <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
               全部专辑
             </h1>
@@ -435,7 +433,7 @@ export function DiscoverView() {
           {renderLanguageBar()}
 
           {albumsLoading && albums.length === 0 ? (
-            <div className="grid animate-pulse grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">
+            <div className="grid animate-pulse grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
               {Array.from({ length: 10 }).map((_, idx) => (
                 <div key={idx} className="space-y-2 p-2">
                   <div className="aspect-square rounded-lg bg-ft-elevated" />
@@ -447,9 +445,10 @@ export function DiscoverView() {
             <div className="py-16 text-center text-ft-body text-ft-muted">暂无匹配专辑</div>
           ) : (
             <>
-              <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
                 {albums.map((album) => {
                   const cover = resolveMediaUrl(album.coverUrl);
+                  const sourceBadge = showSourceBadge ? getSourceBadge(album.source) : null;
                   return (
                     <div
                       key={album.id}
@@ -501,8 +500,9 @@ export function DiscoverView() {
                           {album.title}
                         </div>
                         <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">
-                          {album.artist}
-                          {album.year ? ` · ${album.year}` : ''}
+                          {[sourceBadge, album.artist || '未知歌手', album.year ? String(album.year) : null]
+                            .filter(Boolean)
+                            .join(' · ')}
                         </div>
                       </div>
                     </div>
@@ -526,12 +526,11 @@ export function DiscoverView() {
   // =========================================================================
   // Overview: Scrolls together (Heading + 7 Language Pills + Source Filter)
   // =========================================================================
-  const overviewTracks = tracks.slice(0, 20);
-  const overviewAlbums = albums.slice(0, 10);
+  const overviewTracks = tracks.slice(0, 24);
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-6">
-      <div className="ft-content-fade mx-auto max-w-6xl space-y-9 pb-12">
+    <div className="flex-1 overflow-y-auto px-7 py-6">
+      <div className="ft-content-fade w-full space-y-9 pb-12">
         <div className="space-y-4">
           <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
             发现
@@ -539,24 +538,48 @@ export function DiscoverView() {
           {renderLanguageBar()}
         </div>
 
-        {/* 1. Artists Stream (single horizontal row + `歌手 >`) */}
+        {/* 1. Artists Stream (single adaptive row + `歌手 >`) */}
         <section className="space-y-3.5">
           <SectionHeading
             title="歌手"
-            onViewAll={artists.length > 0 ? () => setDiscoverSubView('artists') : null}
+            onViewAll={
+              artists.length > artistVisibleCount || Boolean(artistsNextCursor)
+                ? () => setDiscoverSubView('artists')
+                : null
+            }
             right={
               artistsLoading ? (
                 <Loader2 className="h-4 w-4 animate-spin text-ft-muted" />
               ) : undefined
             }
           />
-          {artists.length === 0 && !artistsLoading ? (
+          {artistsError && artists.length === 0 && !artistsLoading ? (
+            <div className="flex items-center gap-3 text-ft-nav text-ft-secondary">
+              <span>歌手加载失败：{artistsError.message || '请稍后重试'}</span>
+              <button
+                type="button"
+                onClick={() => void fetchArtists({ language: discoverLanguage, source })}
+                className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
+              >
+                重试
+              </button>
+            </div>
+          ) : artists.length === 0 && !artistsLoading ? (
             <p className="text-ft-nav text-ft-muted">暂无匹配歌手</p>
           ) : (
-            <div className="no-scrollbar flex gap-4 overflow-x-auto pb-1">
-              {artists.slice(0, 16).map((artist) => {
+            <ResponsiveCardGrid
+              items={artists}
+              minCardWidth={136}
+              gap={16}
+              maxRows={1}
+              onVisibleCountChange={setArtistVisibleCount}
+              renderItem={(artist) => {
                 const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
-                const isGroup = artist.id.startsWith('art_grp_') || artist.isGroup;
+                const isGroup = isMergedArtist(artist);
+                const sourceBadge =
+                  !isGroup && showSourceBadge
+                    ? getSourceBadge(artist.source || artist.sources?.[0])
+                    : null;
                 return (
                   <div
                     key={artist.id}
@@ -576,7 +599,7 @@ export function DiscoverView() {
                         ariaLabel: `${artist.name} 歌手选项`,
                       });
                     }}
-                    className="group relative flex w-28 shrink-0 cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
+                    className="group relative flex w-full cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
                   >
                     <div
                       className="absolute right-1.5 top-1.5 z-10"
@@ -589,7 +612,7 @@ export function DiscoverView() {
                         triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                       />
                     </div>
-                    <div className="h-24 w-24 overflow-hidden rounded-full bg-ft-elevated">
+                    <div className="aspect-square w-full max-w-[128px] overflow-hidden rounded-full bg-ft-elevated">
                       {cover ? (
                         <img
                           src={cover}
@@ -606,18 +629,25 @@ export function DiscoverView() {
                     <span className="w-full truncate text-ft-nav font-medium text-ft-primary">
                       {artist.name}
                     </span>
+                    {sourceBadge && (
+                      <span className="truncate text-ft-meta text-ft-muted">{sourceBadge}</span>
+                    )}
                   </div>
                 );
-              })}
-            </div>
+              }}
+            />
           )}
         </section>
 
-        {/* 2. Albums Stream (max 2 rows = 10 items + `专辑 >`) */}
+        {/* 2. Albums Stream (max 2 adaptive rows + `专辑 >`) */}
         <section className="space-y-3.5">
           <SectionHeading
             title="专辑"
-            onViewAll={albums.length > 0 ? () => setDiscoverSubView('albums') : null}
+            onViewAll={
+              albums.length > albumVisibleCount || Boolean(albumsNextCursor)
+                ? () => setDiscoverSubView('albums')
+                : null
+            }
             right={
               albumsLoading ? (
                 <Loader2 className="h-4 w-4 animate-spin text-ft-muted" />
@@ -627,9 +657,15 @@ export function DiscoverView() {
           {albums.length === 0 && !albumsLoading ? (
             <p className="text-ft-nav text-ft-muted">暂无匹配专辑</p>
           ) : (
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">
-              {overviewAlbums.map((album) => {
+            <ResponsiveCardGrid
+              items={albums}
+              minCardWidth={180}
+              gap={16}
+              maxRows={2}
+              onVisibleCountChange={setAlbumVisibleCount}
+              renderItem={(album) => {
                 const cover = resolveMediaUrl(album.coverUrl);
+                const sourceBadge = showSourceBadge ? getSourceBadge(album.source) : null;
                 return (
                   <div
                     key={album.id}
@@ -681,14 +717,15 @@ export function DiscoverView() {
                         {album.title}
                       </div>
                       <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">
-                        {album.artist}
-                        {album.year ? ` · ${album.year}` : ''}
+                        {[sourceBadge, album.artist || '未知歌手', album.year ? String(album.year) : null]
+                          .filter(Boolean)
+                          .join(' · ')}
                       </div>
                     </div>
                   </div>
                 );
-              })}
-            </div>
+              }}
+            />
           )}
         </section>
 

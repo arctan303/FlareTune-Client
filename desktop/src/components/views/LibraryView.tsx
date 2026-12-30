@@ -11,7 +11,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useRetainedValue } from '../../hooks/usePresence';
-import { resolveMediaUrl } from '../../lib/media';
+import { resolveMediaUrl, resolvePlaylistCoverUrl } from '../../lib/media';
 import {
   buildAlbumMenuItems,
   buildArtistMenuItems,
@@ -204,8 +204,8 @@ export function LibraryView() {
   );
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-6">
-      <div className="ft-content-fade mx-auto max-w-6xl space-y-6 pb-12">
+    <div className="flex-1 overflow-y-auto px-7 py-6">
+      <div className="ft-content-fade w-full space-y-6 pb-12">
         {/* Header: Title + Kind Filter Pills + max 2 pure-icon actions */}
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3">
@@ -247,7 +247,7 @@ export function LibraryView() {
 
         {/* Grid */}
         {loading && entries.length === 0 ? (
-          <div className="grid animate-pulse grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <div className="grid animate-pulse grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
             {Array.from({ length: 10 }).map((_, idx) => (
               <div key={idx} className="space-y-2 p-2">
                 <div className="aspect-square rounded-xl bg-ft-elevated" />
@@ -262,12 +262,12 @@ export function LibraryView() {
             <p>资料库中暂无内容</p>
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
             {entries.map((entry) => {
               if (entry.kind === 'playlist') {
                 const pl = entry.playlist;
                 const isFav = pl.kind === 'favorite';
-                const cover = !isFav ? resolveMediaUrl(pl.coverUrl) : null;
+                const cover = resolvePlaylistCoverUrl(pl);
                 const menu = buildPlaylistCardMenu(pl);
 
                 return (

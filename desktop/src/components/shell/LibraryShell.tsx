@@ -114,17 +114,16 @@ export function LibraryShell() {
         break;
       case 'discover':
         void Promise.allSettled([
-          lib.fetchArtists({ language: lib.discoverLanguage }),
-          lib.fetchAlbums({ language: lib.discoverLanguage }),
+          lib.fetchArtists({ language: lib.discoverLanguage, source: lib.source }),
+          lib.fetchAlbums({ language: lib.discoverLanguage, source: lib.source }),
+          lib.fetchTracks(true),
         ]);
         break;
       case 'library':
-        if (nav.librarySubTab === 'artists') void lib.fetchArtists();
-        else if (nav.librarySubTab === 'albums') void lib.fetchAlbums();
-        else void lib.fetchTracks(true);
+        void pl.loadAll();
         break;
       case 'history':
-        void lib.fetchHistory();
+        void Promise.allSettled([lib.fetchHistory(), lib.fetchPlayStats(50)]);
         break;
       case 'search':
         if (lib.activeQuery) void lib.runSearch(lib.activeQuery);
@@ -206,11 +205,10 @@ export function LibraryShell() {
               <ArtistDetailView
                 artistId={route.artistId}
                 initialSource={route.source ?? null}
-                onBack={goBack}
               />
             )}
             {route.kind === 'album' && (
-              <AlbumDetailView albumId={route.albumId} onBack={goBack} />
+              <AlbumDetailView albumId={route.albumId} />
             )}
             {route.kind === 'playlist' && (
               <PlaylistDetailView playlistId={route.playlistId} onBack={goBack} />

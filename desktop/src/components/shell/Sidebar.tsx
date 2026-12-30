@@ -1,5 +1,6 @@
-import { FormEvent, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ChevronDown,
   Clock,
   Compass,
   Disc,
@@ -14,16 +15,44 @@ import {
   X,
 } from 'lucide-react';
 import { windowToggleMaximize } from '../../lib/ipc';
-import { resolveMediaUrl } from '../../lib/media';
+import { resolveMediaUrl, resolvePlaylistCoverUrl } from '../../lib/media';
 import { useNavStore, type PrimaryNavTab } from '../../stores/navStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import { BrandMark } from '../common/BrandMark';
+
+function SidebarPlaylistThumb({ cover, name }: { cover: string | null; name: string }) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [cover]);
+
+  if (cover && !failed) {
+    return (
+      <img
+        src={cover}
+        alt={name}
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className="h-8 w-8 shrink-0 rounded bg-ft-elevated object-cover"
+      />
+    );
+  }
+
+  return (
+    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-ft-elevated text-ft-secondary">
+      <ListMusic className="h-4 w-4" />
+    </div>
+  );
+}
 
 const EXPLORE_NAV: Array<{ id: PrimaryNavTab; label: string; icon: typeof Home }> = [
   { id: 'home', label: '首页', icon: Home },
   { id: 'discover', label: '发现', icon: Compass },
   { id: 'library', label: '资料库', icon: Library },
 ];
+
+const PINNED_COLLAPSE_LIMIT = 3;
 
 export function Sidebar() {
   const route = useNavStore((s) => s.route);
@@ -34,7 +63,6 @@ export function Sidebar() {
 
   const playlists = usePlaylistStore((s) => s.playlists);
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
-  const favoriteCount = usePlaylistStore((s) => s.favoriteIds.size);
   const pinnedItems = usePlaylistStore((s) => s.pinnedItems);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
   const refreshFavorites = usePlaylistStore((s) => s.refreshFavorites);
@@ -43,6 +71,28 @@ export function Sidebar() {
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [pinnedExpanded, setPinnedExpanded] = useState(false);
+  const [scrolling, setScrolling] = useState(false);
+  const scrollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleSidebarScroll = useCallback(() => {
+    setScrolling(true);
+    if (scrollTimerRef.current !== null) {
+      window.clearTimeout(scrollTimerRef.current);
+    }
+    scrollTimerRef.current = window.setTimeout(() => {
+      setScrolling(false);
+      scrollTimerRef.current = null;
+    }, 1000);
+  }, []);
 
   const favoritePlaylist = playlists.find((p) => p.kind === 'favorite') ?? null;
   const customPlaylists = playlists.filter((p) => p.kind !== 'favorite');
@@ -76,12 +126,12 @@ export function Sidebar() {
   };
 
   return (
-    <aside className="flex w-[248px] shrink-0 flex-col border-r border-ft-border bg-ft-sidebar transition-colors duration-200">
+    <aside className="flex w-[216px] shrink-0 flex-col border-r border-ft-border bg-ft-sidebar transition-colors duration-200">
       {/* Top Brand Header (seamless, generous breathing room, draggable) */}
       <div
         data-tauri-drag-region
         onDoubleClick={() => void windowToggleMaximize()}
-        className="flex shrink-0 select-none items-center gap-3 px-5 pb-4 pt-6"
+        className="flex shrink-0 select-none items-center gap-3 px-4 pb-3.5 pt-5"
       >
         <BrandMark className="h-8 w-8 shrink-0 pointer-events-none" />
         <span
@@ -92,39 +142,44 @@ export function Sidebar() {
         </span>
       </div>
 
-      {/* Section 1: Explore */}
-      <nav className="shrink-0 space-y-0.5 px-3 pb-3 pt-1" aria-label="探索导航">
-        {EXPLORE_NAV.map((item) => {
-          const Icon = item.icon;
-          const active = route.kind === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => setPrimaryTab(item.id)}
-              className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-ft-body transition-all duration-150 active:scale-[0.98] ${
-                active
-                  ? 'bg-ft-active font-semibold text-ft-primary'
-                  : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`absolute left-1.5 top-2.5 bottom-2.5 w-[3px] rounded-full bg-ft-primary transition-all duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                  active ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'
+      {/* Unified Scrollable Navigation & Playlists */}
+      <div
+        onScroll={handleSidebarScroll}
+        className={`ft-sidebar-scroll flex-1 overflow-y-auto px-3.5 pb-4 pt-1${
+          scrolling ? ' is-scrolling' : ''
+        }`}
+      >
+        {/* Section 1: Explore */}
+        <nav className="space-y-0.5" aria-label="探索导航">
+          {EXPLORE_NAV.map((item) => {
+            const Icon = item.icon;
+            const active = route.kind === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setPrimaryTab(item.id)}
+                className={`relative flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-ft-body transition-all duration-150 active:scale-[0.98] ${
+                  active
+                    ? 'bg-ft-active font-semibold text-ft-primary'
+                    : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
                 }`}
-              />
-              <Icon className="h-[19px] w-[19px] shrink-0" />
-              <span className="truncate">{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+              >
+                <span
+                  aria-hidden="true"
+                  className={`absolute left-1.5 top-2.5 bottom-2.5 w-[3px] rounded-full bg-ft-primary transition-all duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    active ? 'scale-y-100 opacity-100' : 'scale-y-0 opacity-0'
+                  }`}
+                />
+                <Icon className="h-[19px] w-[19px] shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
 
-      <div className="mx-3 border-t border-ft-border" />
+        <div className="my-3 border-t border-ft-border" />
 
-      {/* Scrollable Personal + Custom Playlists */}
-      <div className="flex-1 overflow-y-auto px-3 py-3">
         {/* Section 2: Personal High-Frequency (Favorites + Recent History + Pinned) */}
         <div className="mb-4 space-y-0.5">
           <div className="mb-1.5 px-2 text-ft-meta font-medium tracking-wider text-ft-muted">
@@ -148,11 +203,6 @@ export function Sidebar() {
             />
             <Star className="h-[19px] w-[19px] shrink-0 fill-rose-500 text-rose-500" />
             <span className="flex-1 truncate text-left">我的收藏</span>
-            {(favoritePlaylist?.songCount ?? favoriteCount) > 0 && (
-              <span className="tabular-nums text-ft-meta text-ft-muted">
-                {favoritePlaylist?.songCount ?? favoriteCount}
-              </span>
-            )}
           </button>
 
           <button
@@ -175,96 +225,143 @@ export function Sidebar() {
           </button>
 
           {/* Pinned items */}
-          {pinnedItems.length > 0 && (
-            <div className="pt-2.5">
-              <div className="mb-1 flex items-center gap-1.5 px-2 text-ft-meta font-medium tracking-wider text-ft-muted">
-                <Pin className="h-3 w-3" />
-                <span>已固定</span>
-              </div>
-              <div className="space-y-0.5">
-                {pinnedItems.map((item) => {
-                  const isGroup = item.kind === 'artist' && item.id.startsWith('art_grp_');
-                  const active =
-                    (item.kind === 'artist' &&
-                      route.kind === 'artist' &&
-                      route.artistId === item.id) ||
-                    (item.kind === 'album' &&
-                      route.kind === 'album' &&
-                      route.albumId === item.id);
-                  const label = item.name || item.title || item.id;
-                  const cover = resolveMediaUrl(item.coverUrl);
+          {pinnedItems.length > 0 && (() => {
+            const hasOverflowPinned = pinnedItems.length > PINNED_COLLAPSE_LIMIT;
+            const visiblePinnedItems = hasOverflowPinned
+              ? pinnedItems.slice(0, PINNED_COLLAPSE_LIMIT)
+              : pinnedItems;
+            const overflowPinnedItems = hasOverflowPinned
+              ? pinnedItems.slice(PINNED_COLLAPSE_LIMIT)
+              : [];
 
-                  return (
+            const renderPinnedItem = (item: (typeof pinnedItems)[number], hidden = false) => {
+              const isGroup = item.kind === 'artist' && item.id.startsWith('art_grp_');
+              const active =
+                (item.kind === 'artist' &&
+                  route.kind === 'artist' &&
+                  route.artistId === item.id) ||
+                (item.kind === 'album' &&
+                  route.kind === 'album' &&
+                  route.albumId === item.id);
+              const label = item.name || item.title || item.id;
+              const cover = resolveMediaUrl(item.coverUrl);
+
+              return (
+                <div
+                  key={`${item.kind}_${item.id}_${item.source ?? ''}`}
+                  className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 transition-all duration-150 ${
+                    active
+                      ? 'bg-ft-active text-ft-primary'
+                      : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    tabIndex={hidden ? -1 : 0}
+                    onClick={() => {
+                      if (item.kind === 'artist') {
+                        openArtist(item.id, isGroup ? null : item.source ?? null);
+                      } else if (item.kind === 'album') {
+                        openAlbum(item.id);
+                      }
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                  >
+                    {cover ? (
+                      <img
+                        src={cover}
+                        alt={label}
+                        className={`h-7 w-7 shrink-0 bg-ft-elevated object-cover ${
+                          item.kind === 'artist' ? 'rounded-full' : 'rounded'
+                        }`}
+                      />
+                    ) : (
+                      <div
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center bg-ft-elevated text-ft-muted ${
+                          item.kind === 'artist' ? 'rounded-full' : 'rounded'
+                        }`}
+                      >
+                        {item.kind === 'artist' ? (
+                          <User className="h-3.5 w-3.5" />
+                        ) : (
+                          <Disc className="h-3.5 w-3.5" />
+                        )}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-ft-nav font-medium text-ft-primary">
+                        {label}
+                      </div>
+                      <div className="truncate text-ft-meta text-ft-muted">
+                        {item.kind === 'artist' ? '歌手' : item.artist || '专辑'}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    tabIndex={hidden ? -1 : 0}
+                    onClick={() =>
+                      void togglePin({
+                        kind: item.kind === 'album' ? 'album' : 'artist',
+                        id: item.id,
+                        source: isGroup ? null : item.source ?? null,
+                      })
+                    }
+                    title="取消固定"
+                    aria-label={`取消固定 ${label}`}
+                    className="shrink-0 rounded p-1 text-ft-muted opacity-0 transition-opacity hover:bg-ft-hover hover:text-ft-primary group-hover:opacity-100"
+                  >
+                    <PinOff className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            };
+
+            return (
+              <div className="pt-2.5">
+                <div className="mb-1 flex items-center gap-1.5 px-2 text-ft-meta font-medium tracking-wider text-ft-muted">
+                  <Pin className="h-3 w-3" />
+                  <span>已固定</span>
+                </div>
+                <div className="space-y-0.5">
+                  {visiblePinnedItems.map((item) => renderPinnedItem(item, false))}
+                </div>
+                {hasOverflowPinned && (
+                  <>
                     <div
-                      key={`${item.kind}_${item.id}_${item.source ?? ''}`}
-                      className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 transition-all duration-150 ${
-                        active
-                          ? 'bg-ft-active text-ft-primary'
-                          : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+                      aria-hidden={!pinnedExpanded}
+                      className={`grid transition-[grid-template-rows,opacity] duration-[200ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        pinnedExpanded
+                          ? 'grid-rows-[1fr] opacity-100'
+                          : 'pointer-events-none grid-rows-[0fr] opacity-0'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (item.kind === 'artist') {
-                            openArtist(item.id, isGroup ? null : item.source ?? null);
-                          } else if (item.kind === 'album') {
-                            openAlbum(item.id);
-                          }
-                        }}
-                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
-                      >
-                        {cover ? (
-                          <img
-                            src={cover}
-                            alt={label}
-                            className={`h-7 w-7 shrink-0 bg-ft-elevated object-cover ${
-                              item.kind === 'artist' ? 'rounded-full' : 'rounded'
-                            }`}
-                          />
-                        ) : (
-                          <div
-                            className={`flex h-7 w-7 shrink-0 items-center justify-center bg-ft-elevated text-ft-muted ${
-                              item.kind === 'artist' ? 'rounded-full' : 'rounded'
-                            }`}
-                          >
-                            {item.kind === 'artist' ? (
-                              <User className="h-3.5 w-3.5" />
-                            ) : (
-                              <Disc className="h-3.5 w-3.5" />
-                            )}
-                          </div>
-                        )}
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-ft-nav font-medium text-ft-primary">
-                            {label}
-                          </div>
-                          <div className="truncate text-ft-meta text-ft-muted">
-                            {item.kind === 'artist' ? '歌手' : item.artist || '专辑'}
-                          </div>
+                      <div className="overflow-hidden">
+                        <div className="space-y-0.5 pt-0.5">
+                          {overflowPinnedItems.map((item) => renderPinnedItem(item, !pinnedExpanded))}
                         </div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void togglePin({
-                            kind: item.kind === 'album' ? 'album' : 'artist',
-                            id: item.id,
-                            source: isGroup ? null : item.source ?? null,
-                          })
-                        }
-                        title="取消固定"
-                        aria-label={`取消固定 ${label}`}
-                        className="shrink-0 rounded p-1 text-ft-muted opacity-0 transition-opacity hover:bg-ft-hover hover:text-ft-primary group-hover:opacity-100"
-                      >
-                        <PinOff className="h-3 w-3" />
-                      </button>
+                      </div>
                     </div>
-                  );
-                })}
+                    <button
+                      type="button"
+                      onClick={() => setPinnedExpanded((v) => !v)}
+                      aria-expanded={pinnedExpanded}
+                      className="mt-0.5 flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-ft-meta text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
+                    >
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 transition-transform duration-[200ms] ${
+                          pinnedExpanded ? 'rotate-180' : ''
+                        }`}
+                      />
+                      <span>
+                        {pinnedExpanded ? '收起' : `展开全部 (${pinnedItems.length})`}
+                      </span>
+                    </button>
+                  </>
+                )}
               </div>
-            </div>
-          )}
+            );
+          })()}
         </div>
 
         <div className="mb-3 border-t border-ft-border" />
@@ -342,9 +439,7 @@ export function Sidebar() {
                         : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
                     }`}
                   >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-ft-elevated text-ft-secondary">
-                      <ListMusic className="h-4 w-4" />
-                    </div>
+                    <SidebarPlaylistThumb cover={resolvePlaylistCoverUrl(pl)} name={pl.name} />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-ft-nav font-medium text-ft-primary">
                         {pl.name}

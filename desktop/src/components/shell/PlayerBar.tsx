@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ListMusic,
   Loader2,
   Maximize2,
+  MoreVertical,
   Music,
   Pause,
   Play,
@@ -12,13 +14,18 @@ import {
   SkipBack,
   SkipForward,
   SlidersHorizontal,
-  Star,
   Subtitles,
+  X,
 } from 'lucide-react';
+import { usePresence } from '../../hooks/usePresence';
+import { apiGetLyricsWorkspace, apiRescrapeLyrics } from '../../lib/ipc';
+import { computeLyricsFrame, getLineTranslation } from '../../lib/lyricsEngine';
 import { formatTime, resolveMediaUrl } from '../../lib/media';
+import { buildPlayerStageMenuItems } from '../../lib/menuBuilders';
 import { useNavStore } from '../../stores/navStore';
 import { subscribePlaybackClock, usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
+import { CascadeMenu } from '../common/CascadeMenu';
 import { CrossfadeCover } from '../common/CrossfadeCover';
 import { ScrubBar } from '../common/ScrubBar';
 import { VolumePopover } from '../common/VolumePopover';
@@ -166,6 +173,285 @@ const PlayerBarTimeText = React.memo(function PlayerBarTimeText({
   );
 });
 
+const BAR_ROW_SINGLE_H = 20;
+const BAR_ROW_BILINGUAL_H = 40;
+const BAR_WINDOW_BEFORE = 6;
+const BAR_WINDOW_AFTER = 8;
+
+function buildThemeWordSweepGradient(pct: number): string {
+  const filled = 'var(--ft-text-primary)';
+  const dim = 'color-mix(in srgb, var(--ft-text-primary) 36%, transparent)';
+  if (pct <= 0) return `linear-gradient(90deg, ${dim} 0%, ${dim} 100%)`;
+  if (pct >= 100) return `linear-gradient(90deg, ${filled} 0%, ${filled} 100%)`;
+  const end = Math.min(100, pct + 12);
+  return `linear-gradient(90deg, ${filled} 0%, ${filled} ${pct.toFixed(1)}%, ${dim} ${end.toFixed(1)}%, ${dim} 100%)`;
+}
+
+const PlayerBarLyricPreview = React.memo(function PlayerBarLyricPreview({
+  displayTitle,
+  artistText,
+  syncedSourceLabel,
+  hasTrack,
+  trackId,
+  hoveringMeta,
+}: {
+  displayTitle: string;
+  artistText: string;
+  syncedSourceLabel: string | null;
+  hasTrack: boolean;
+  trackId: string | null;
+  hoveringMeta: boolean;
+}) {
+  const lyrics = usePlayerStore((s) => s.lyrics);
+  const showTranslation = usePlayerStore((s) => s.showTranslation);
+  const status = usePlayerStore((s) => s.status);
+  const stageOpen = usePlayerStore((s) => s.stageOpen);
+  const getInterpolatedPositionSec = usePlayerStore((s) => s.getInterpolatedPositionSec);
+
+  const hasSyncedLyrics = Boolean(
+    lyrics &&
+      lyrics.status === 'ready' &&
+      lyrics.lines.length > 0 &&
+      lyrics.syncMode !== 'none'
+  );
+
+  const [activeIndex, setActiveIndex] = useState<number>(() =>
+    hasSyncedLyrics ? computeLyricsFrame(lyrics, getInterpolatedPositionSec()).lineIndex : -1
+  );
+  const activeIndexRef = useRef(activeIndex);
+  activeIndexRef.current = activeIndex;
+
+  const activeLineWordsRef = useRef<HTMLSpanElement | null>(null);
+  const lastWordPctsRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    lastWordPctsRef.current = [];
+  }, [trackId, activeIndex]);
+
+  useEffect(() => {
+    activeIndexRef.current = -1;
+    setActiveIndex(-1);
+  }, [trackId, hasSyncedLyrics]);
+
+  const layout = useMemo(() => {
+    if (!hasSyncedLyrics || !lyrics) {
+      return { offsets: [] as number[], translations: [] as Array<string | null>, lastHasTranslation: false };
+    }
+    const offsets: number[] = [];
+    const translations: Array<string | null> = [];
+    let acc = 0;
+    for (let i = 0; i < lyrics.lines.length; i += 1) {
+      offsets.push(acc);
+      const tr = showTranslation ? getLineTranslation(lyrics, i) : null;
+      translations.push(tr);
+      acc += tr ? BAR_ROW_BILINGUAL_H : BAR_ROW_SINGLE_H;
+    }
+    const lastHasTranslation = translations.length > 0 && Boolean(translations[translations.length - 1]);
+    return { offsets, translations, lastHasTranslation };
+  }, [hasSyncedLyrics, lyrics, showTranslation]);
+
+  useEffect(() => {
+    if (!hasTrack || !hasSyncedLyrics || !lyrics || stageOpen || syncedSourceLabel) {
+      return;
+    }
+
+    let rafId: number | null = null;
+    let cancelled = false;
+
+    const tick = () => {
+      if (cancelled) return;
+      if (!document.hidden) {
+        const pos = getInterpolatedPositionSec();
+        const frame = computeLyricsFrame(lyrics, pos);
+
+        if (frame.lineIndex !== activeIndexRef.current) {
+          activeIndexRef.current = frame.lineIndex;
+          setActiveIndex(frame.lineIndex);
+        } else if (frame.lineIndex >= 0) {
+          const line = lyrics.lines[frame.lineIndex];
+          const words = line?.words;
+          const container = activeLineWordsRef.current;
+          if (words && words.length > 0 && container) {
+            for (let wIdx = 0; wIdx < words.length; wIdx += 1) {
+              const el = container.children[wIdx] as HTMLElement | undefined;
+              if (!el) continue;
+              const pct =
+                wIdx < frame.activeWordIndex
+                  ? 100
+                  : wIdx === frame.activeWordIndex
+                    ? Math.round(frame.wordProgress * 100)
+                    : 0;
+              if (lastWordPctsRef.current[wIdx] !== pct) {
+                lastWordPctsRef.current[wIdx] = pct;
+                el.style.backgroundImage = buildThemeWordSweepGradient(pct);
+              }
+            }
+          }
+        }
+      }
+
+      if (status === 'playing') {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    tick();
+    const unsubClock = subscribePlaybackClock(() => {
+      if (status !== 'playing') {
+        tick();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubClock();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
+  }, [hasTrack, hasSyncedLyrics, lyrics, stageOpen, syncedSourceLabel, status, trackId, getInterpolatedPositionSec]);
+
+  const showLyrics =
+    hasTrack &&
+    !syncedSourceLabel &&
+    !hoveringMeta &&
+    status === 'playing' &&
+    hasSyncedLyrics &&
+    activeIndex >= 0 &&
+    Boolean(lyrics?.lines[activeIndex]);
+
+  if (!showLyrics || !lyrics) {
+    return (
+      <div className="min-w-0 flex-1">
+        <div
+          key={trackId ?? 'idle-title'}
+          className="ft-text-enter truncate text-ft-body font-medium text-ft-primary"
+        >
+          {displayTitle}
+        </div>
+        <div
+          key={`${trackId ?? 'idle-artist'}:${syncedSourceLabel ?? ''}`}
+          className="ft-text-enter mt-0.5 truncate text-ft-nav text-ft-secondary"
+        >
+          {hasTrack ? (
+            syncedSourceLabel ? (
+              <span
+                className="truncate text-ft-secondary"
+                title={`${artistText} · 来自你的 ${syncedSourceLabel} 队列`}
+              >
+                来自你的 {syncedSourceLabel} 队列
+              </span>
+            ) : (
+              artistText
+            )
+          ) : (
+            '从曲库选择一首开始播放'
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const lines = lyrics.lines;
+  const windowStart = Math.max(0, activeIndex - BAR_WINDOW_BEFORE);
+  const windowEnd = Math.min(lines.length - 1, activeIndex + BAR_WINDOW_AFTER);
+  const spacerHeight = layout.offsets[windowStart] ?? 0;
+  const translateY = layout.offsets[activeIndex] ?? 0;
+  const fallbackMeta = [displayTitle, artistText].filter(Boolean).join(' · ');
+  const initialFrame = computeLyricsFrame(lyrics, getInterpolatedPositionSec());
+
+  const rows: React.ReactNode[] = [];
+  for (let i = windowStart; i <= windowEnd; i += 1) {
+    const line = lines[i];
+    const isActive = i === activeIndex;
+    const primaryText = line.text || '';
+    const tr = layout.translations[i];
+    const hasWords = isActive && Array.isArray(line.words) && line.words.length > 0;
+
+    const primaryContent = hasWords ? (
+      <span ref={activeLineWordsRef}>
+        {line.words!.map((w, wIdx) => {
+          const initPct =
+            initialFrame.lineIndex === i
+              ? wIdx < initialFrame.activeWordIndex
+                ? 100
+                : wIdx === initialFrame.activeWordIndex
+                  ? Math.round(initialFrame.wordProgress * 100)
+                  : 0
+              : 0;
+          return (
+            <span
+              key={wIdx}
+              className="lyric-word-fill"
+              style={{ backgroundImage: buildThemeWordSweepGradient(initPct) }}
+            >
+              {w.text}
+            </span>
+          );
+        })}
+      </span>
+    ) : (
+      primaryText
+    );
+
+    if (tr) {
+      rows.push(
+        <div key={i} className="flex h-[40px] flex-col justify-center overflow-hidden">
+          <div
+            className={`h-[20px] truncate text-ft-body font-medium leading-[20px] transition-opacity duration-200 ${
+              isActive ? 'text-ft-primary opacity-100' : 'text-ft-muted opacity-70'
+            }`}
+          >
+            {primaryContent}
+          </div>
+          <div
+            className={`h-[20px] truncate text-ft-meta leading-[20px] transition-opacity duration-200 ${
+              isActive ? 'text-ft-secondary opacity-90' : 'text-ft-muted opacity-60'
+            }`}
+          >
+            {tr}
+          </div>
+        </div>
+      );
+    } else {
+      rows.push(
+        <div
+          key={i}
+          className={`h-[20px] truncate text-ft-body font-medium leading-[20px] transition-opacity duration-200 ${
+            isActive ? 'text-ft-primary opacity-100' : 'text-ft-muted opacity-70'
+          }`}
+        >
+          {primaryContent}
+        </div>
+      );
+    }
+  }
+
+  if (windowEnd === lines.length - 1 && !layout.lastHasTranslation && fallbackMeta) {
+    rows.push(
+      <div
+        key="trailing-meta"
+        className="h-[20px] truncate text-ft-meta leading-[20px] text-ft-muted opacity-75"
+      >
+        {fallbackMeta}
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative h-[40px] min-w-0 flex-1 overflow-hidden">
+      <div
+        key={trackId ?? 'none'}
+        className="flex w-full flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+        style={{ transform: `translate3d(0, -${translateY}px, 0)` }}
+      >
+        {windowStart > 0 && spacerHeight > 0 && (
+          <div aria-hidden="true" style={{ height: spacerHeight }} />
+        )}
+        {rows}
+      </div>
+    </div>
+  );
+});
+
 export const PlayerBar = React.memo(function PlayerBar() {
   const track = usePlayerStore((s) => s.track);
   const status = usePlayerStore((s) => s.status);
@@ -173,7 +459,9 @@ export const PlayerBar = React.memo(function PlayerBar() {
   const volume = usePlayerStore((s) => s.volume);
   const muted = usePlayerStore((s) => s.muted);
   const crossfadeMs = usePlayerStore((s) => s.crossfadeMs);
+  const quality = usePlayerStore((s) => s.quality);
   const replayGainEnabled = usePlayerStore((s) => s.replayGainEnabled);
+  const showTranslation = usePlayerStore((s) => s.showTranslation);
   const playMode = usePlayerStore((s) => s.playMode);
   const queueLength = usePlayerStore((s) => s.queue.length);
   const syncedSourceLabel = usePlayerStore(
@@ -184,36 +472,106 @@ export const PlayerBar = React.memo(function PlayerBar() {
   const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const playNext = usePlayerStore((s) => s.playNext);
   const playPrev = usePlayerStore((s) => s.playPrev);
+  const cyclePlayMode = usePlayerStore((s) => s.cyclePlayMode);
   const setVolume = usePlayerStore((s) => s.setVolume);
   const toggleMute = usePlayerStore((s) => s.toggleMute);
   const setStageOpen = usePlayerStore((s) => s.setStageOpen);
   const toggleLyricsWindow = usePlayerStore((s) => s.toggleLyricsWindow);
+  const loadLyricsForTrack = usePlayerStore((s) => s.loadLyricsForTrack);
+  const applyLyricsUpdate = usePlayerStore((s) => s.applyLyricsUpdate);
 
   const queueDrawerOpen = useNavStore((s) => s.queueDrawerOpen);
   const toggleQueueDrawer = useNavStore((s) => s.toggleQueueDrawer);
-  const openArtist = useNavStore((s) => s.openArtist);
 
   const isFav = usePlaylistStore((s) => (track ? s.favoriteIds.has(track.id) : false));
-  const toggleFavorite = usePlaylistStore((s) => s.toggleFavorite);
+  const playlists = usePlaylistStore((s) => s.playlists);
 
   const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
-  const [starPopNonce, setStarPopNonce] = useState(0);
+  const [hoveringLeft, setHoveringLeft] = useState(false);
+  const [lyricBusy, setLyricBusy] = useState(false);
+  const [rescrapeConfirmOpen, setRescrapeConfirmOpen] = useState(false);
+  const { mounted: confirmMounted, exiting: confirmExiting } = usePresence(
+    rescrapeConfirmOpen,
+    145
+  );
+
+  useEffect(() => {
+    if (!rescrapeConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !lyricBusy) {
+        setRescrapeConfirmOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [rescrapeConfirmOpen, lyricBusy]);
+
+  const handleRefreshLyrics = useCallback(async () => {
+    if (!track || lyricBusy) return;
+    setLyricBusy(true);
+    try {
+      await loadLyricsForTrack(track.id, true);
+    } finally {
+      setLyricBusy(false);
+    }
+  }, [loadLyricsForTrack, lyricBusy, track]);
+
+  const handleConfirmRescrape = useCallback(async () => {
+    if (!track || lyricBusy) return;
+    setLyricBusy(true);
+    try {
+      const ws = await apiGetLyricsWorkspace({ trackId: track.id });
+      const updated = await apiRescrapeLyrics({
+        trackId: track.id,
+        expectedRevision: ws.revision ?? 0,
+        recordingVersion: ws.recordingVersion ?? '',
+        etag: ws.etag ?? null,
+      });
+      applyLyricsUpdate(track.id, updated);
+      setRescrapeConfirmOpen(false);
+    } catch {
+      setRescrapeConfirmOpen(false);
+    } finally {
+      setLyricBusy(false);
+    }
+  }, [applyLyricsUpdate, lyricBusy, track]);
+
+  const moreMenuItems = useMemo(
+    () =>
+      buildPlayerStageMenuItems(track, {
+        lyricBusy,
+        onRefreshLyrics: () => {
+          void handleRefreshLyrics();
+        },
+        onOpenRescrape: () => {
+          setRescrapeConfirmOpen(true);
+        },
+      }),
+    [
+      track,
+      isFav,
+      playlists,
+      showTranslation,
+      lyricsWindowVisible,
+      quality,
+      replayGainEnabled,
+      lyricBusy,
+      handleRefreshLyrics,
+    ]
+  );
 
   const maxDuration = durationSec > 0 ? durationSec : track?.duration ?? 0;
   const coverUrl = resolveMediaUrl(track?.coverUrl);
   const displayTitle = track ? track.displayTitle || track.title : '未在播放';
+  const artistText = track?.artist || '未知歌手';
 
-  const isShuffle = playMode === 'shuffle';
-  const isSingleLoop = playMode === 'loop';
   const effectsActive = crossfadeMs > 0 || replayGainEnabled;
-
-  const handleToggleShuffle = () => {
-    usePlayerStore.setState({ playMode: isShuffle ? 'sequence' : 'shuffle' });
-  };
-
-  const handleToggleLoop = () => {
-    usePlayerStore.setState({ playMode: isSingleLoop ? 'sequence' : 'loop' });
-  };
+  const playModeTitle =
+    playMode === 'loop'
+      ? '单曲循环'
+      : playMode === 'shuffle'
+        ? '随机播放'
+        : '列表循环';
 
   const handleFooterClick = (e: React.MouseEvent<HTMLElement>) => {
     if (!track) return;
@@ -242,8 +600,12 @@ export const PlayerBar = React.memo(function PlayerBar() {
       />
 
       <div className="grid h-[76px] w-full grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-4 px-5">
-      {/* Left: Cover + Title/Artist + Favorite Star + Lightweight Time */}
-      <div className="flex min-w-0 items-center gap-3">
+      {/* Left: Cover + Dual-line synced lyric preview (title/artist fallback & on hover) */}
+      <div
+        onMouseEnter={() => setHoveringLeft(true)}
+        onMouseLeave={() => setHoveringLeft(false)}
+        className="flex min-w-0 items-center gap-3"
+      >
         <button
           type="button"
           onClick={(e) => {
@@ -271,87 +633,17 @@ export const PlayerBar = React.memo(function PlayerBar() {
           )}
         </button>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <button
-              key={track?.id ?? 'idle-title'}
-              type="button"
-              disabled={!track}
-              onClick={(e) => {
-                e.stopPropagation();
-                setStageOpen(true);
-              }}
-              className="ft-text-enter truncate text-left text-ft-body font-medium text-ft-primary hover:underline disabled:no-underline"
-            >
-              {displayTitle}
-            </button>
-            {track && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (!isFav) setStarPopNonce((n) => n + 1);
-                  void toggleFavorite(track.id);
-                }}
-                title={isFav ? '取消收藏' : '加入我的收藏'}
-                aria-label={isFav ? '取消收藏' : '加入我的收藏'}
-                className="shrink-0 rounded p-0.5 transition-colors hover:bg-ft-hover"
-              >
-                <Star
-                  key={starPopNonce > 0 && isFav ? `pop-${starPopNonce}` : 'static'}
-                  className={`h-3.5 w-3.5 transition-colors duration-150 ${
-                    isFav
-                      ? `fill-rose-500 text-rose-500 ${starPopNonce > 0 ? 'ft-star-pop' : ''}`
-                      : 'text-ft-secondary hover:text-ft-primary'
-                  }`}
-                />
-              </button>
-            )}
-          </div>
-
-          <div
-            key={`${track?.id ?? 'idle-artist'}:${syncedSourceLabel ?? ''}`}
-            className="ft-text-enter mt-0.5 flex items-center gap-2 text-ft-nav text-ft-secondary"
-          >
-            <div className="min-w-0 truncate">
-              {track ? (
-                syncedSourceLabel ? (
-                  <span
-                    className="truncate text-ft-secondary"
-                    title={`${track.artist || '未知歌手'} · 来自你的 ${syncedSourceLabel} 队列`}
-                  >
-                    来自你的 {syncedSourceLabel} 队列
-                  </span>
-                ) : track.artistId ? (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      openArtist(track.artistId!, track.source);
-                    }}
-                    className="max-w-full truncate hover:text-ft-primary hover:underline"
-                  >
-                    {track.artist || '未知歌手'}
-                  </button>
-                ) : (
-                  <span className="truncate">{track.artist || '未知歌手'}</span>
-                )
-              ) : (
-                <span>从曲库选择一首开始播放</span>
-              )}
-            </div>
-
-            {track && maxDuration > 0 && (
-              <PlayerBarTimeText
-                maxDuration={maxDuration}
-                syncedSourceLabel={syncedSourceLabel}
-              />
-            )}
-          </div>
-        </div>
+        <PlayerBarLyricPreview
+          displayTitle={displayTitle}
+          artistText={artistText}
+          syncedSourceLabel={syncedSourceLabel}
+          hasTrack={Boolean(track)}
+          trackId={track?.id ?? null}
+          hoveringMeta={hoveringLeft}
+        />
       </div>
 
-      {/* Center: Symmetric pure-icon playback controls */}
+      {/* Center: Symmetric 5-control group [PlayMode | Prev | Play/Pause | Next | More] */}
       <div
         data-no-stage-open
         onClick={(e) => e.stopPropagation()}
@@ -359,18 +651,23 @@ export const PlayerBar = React.memo(function PlayerBar() {
       >
         <button
           type="button"
-          onClick={handleToggleShuffle}
-          title={isShuffle ? '关闭随机播放' : '随机播放'}
-          aria-label={isShuffle ? '关闭随机播放' : '随机播放'}
-          aria-pressed={isShuffle}
+          onClick={cyclePlayMode}
+          title={playModeTitle}
+          aria-label={playModeTitle}
           className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 ${
-            isShuffle
+            playMode !== 'sequence'
               ? 'text-ft-primary'
               : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
           }`}
         >
-          <Shuffle className="h-4 w-4" />
-          {isShuffle && (
+          {playMode === 'loop' ? (
+            <Repeat1 className="h-4 w-4" />
+          ) : playMode === 'shuffle' ? (
+            <Shuffle className="h-4 w-4" />
+          ) : (
+            <Repeat className="h-4 w-4" />
+          )}
+          {playMode !== 'sequence' && (
             <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-ft-primary" />
           )}
         </button>
@@ -414,31 +711,42 @@ export const PlayerBar = React.memo(function PlayerBar() {
           <SkipForward className="h-[18px] w-[18px] fill-current" />
         </button>
 
-        <button
-          type="button"
-          onClick={handleToggleLoop}
-          title={isSingleLoop ? '单曲循环（点击切回列表循环）' : '列表循环（点击切换单曲循环）'}
-          aria-label={isSingleLoop ? '单曲循环' : '列表循环'}
-          aria-pressed={isSingleLoop}
-          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 ${
-            isSingleLoop
-              ? 'text-ft-primary'
-              : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
-          }`}
-        >
-          {isSingleLoop ? <Repeat1 className="h-4 w-4" /> : <Repeat className="h-4 w-4" />}
-          {isSingleLoop && (
-            <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-ft-primary" />
-          )}
-        </button>
+        {track ? (
+          <CascadeMenu
+            items={moreMenuItems}
+            ariaLabel="更多歌曲操作"
+            align="right"
+            trigger={<MoreVertical className="h-4 w-4" />}
+            triggerClassName="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
+          />
+        ) : (
+          <button
+            type="button"
+            disabled
+            aria-label="更多歌曲操作"
+            title="更多歌曲操作"
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary opacity-35"
+          >
+            <MoreVertical className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
-      {/* Right: 4 minimalist icons only (VolumePopover, Desktop Lyrics, Quality+Effects, Queue) */}
-      <div
-        data-no-stage-open
-        onClick={(e) => e.stopPropagation()}
-        className="relative flex min-w-0 cursor-default items-center justify-end gap-1.5"
-      >
+      {/* Right: Playback time + 4 minimalist icons (VolumePopover, Desktop Lyrics, Quality+Effects, Queue) */}
+      <div className="flex min-w-0 items-center justify-end">
+        {track && maxDuration > 0 && (
+          <div className="mr-3 flex items-center">
+            <PlayerBarTimeText
+              maxDuration={maxDuration}
+              syncedSourceLabel={syncedSourceLabel}
+            />
+          </div>
+        )}
+        <div
+          data-no-stage-open
+          onClick={(e) => e.stopPropagation()}
+          className="relative inline-flex cursor-default items-center gap-1.5"
+        >
         {/* 1. Volume Popover */}
         <VolumePopover
           volume={volume}
@@ -499,19 +807,80 @@ export const PlayerBar = React.memo(function PlayerBar() {
           }`}
         >
           <ListMusic className="h-[18px] w-[18px]" />
-          {queueLength > 0 && (
-            <span className="pointer-events-none absolute -right-0.5 -top-0.5 min-w-[16px] rounded-full bg-ft-elevated px-1 text-center text-[10px] font-medium leading-[16px] tabular-nums text-ft-secondary ring-1 ring-ft-border">
-              {queueLength > 99 ? '99+' : queueLength}
-            </span>
-          )}
         </button>
 
         <AudioSettingsPopover
           open={audioSettingsOpen}
           onClose={() => setAudioSettingsOpen(false)}
         />
+        </div>
       </div>
       </div>
+
+      {confirmMounted &&
+        createPortal(
+          <div
+            data-no-stage-open
+            className={`fixed inset-0 z-[110] flex items-center justify-center bg-black/60 backdrop-blur-sm ${
+              confirmExiting ? 'ft-backdrop-exit pointer-events-none' : 'ft-backdrop-enter'
+            }`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!lyricBusy) setRescrapeConfirmOpen(false);
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="playerbar-rescrape-confirm-title"
+              onClick={(e) => e.stopPropagation()}
+              className={`w-full max-w-sm rounded-[20px] border border-ft-border-strong bg-ft-popover p-5 shadow-ft-popover backdrop-blur-xl ${
+                confirmExiting ? 'ft-dialog-exit' : 'ft-dialog-enter'
+              }`}
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <h3
+                  id="playerbar-rescrape-confirm-title"
+                  className="text-ft-body font-semibold text-ft-primary"
+                >
+                  重新刮削歌词
+                </h3>
+                <button
+                  type="button"
+                  disabled={lyricBusy}
+                  onClick={() => setRescrapeConfirmOpen(false)}
+                  aria-label="关闭"
+                  className="rounded-lg p-1 text-ft-secondary hover:bg-ft-hover hover:text-ft-primary disabled:opacity-40"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <p className="text-ft-nav leading-relaxed text-ft-secondary">
+                找到合适的歌词后，将替换本站共用的歌词。确定要重新刮削吗？
+              </p>
+              <div className="mt-5 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={lyricBusy}
+                  onClick={() => setRescrapeConfirmOpen(false)}
+                  className="rounded-xl px-3.5 py-1.5 text-ft-nav font-medium text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary disabled:opacity-40"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={lyricBusy}
+                  onClick={() => void handleConfirmRescrape()}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-ft-accent px-4 py-1.5 text-ft-nav font-medium text-ft-accent-fg transition-opacity hover:bg-ft-accent-hover disabled:opacity-50"
+                >
+                  {lyricBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>确认重新刮削</span>
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </footer>
   );
 });

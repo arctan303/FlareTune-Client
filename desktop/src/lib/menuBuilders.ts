@@ -33,6 +33,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import type { CascadeMenuItem } from '../components/common/CascadeMenu';
+import { apiResolveArtist } from './ipc';
 import {
   formatFileSize,
   formatTime,
@@ -42,6 +43,7 @@ import {
   isTrackPlayable,
 } from './media';
 import { useAuthStore } from '../stores/authStore';
+import { useLibraryStore } from '../stores/libraryStore';
 import { useNavStore, type MultiSelectContext } from '../stores/navStore';
 import { usePlayerStore, type PlayContextOrigin } from '../stores/playerStore';
 import { usePlaylistStore } from '../stores/playlistStore';
@@ -122,9 +124,44 @@ function buildAddToPlaylistSubmenu(track: UnifiedTrack): CascadeMenuItem {
   };
 }
 
+export async function resolveAndOpenArtist(target: {
+  id?: string | null;
+  name?: string | null;
+  source?: string | null;
+}): Promise<void> {
+  const nav = useNavStore.getState();
+  nav.setQueueDrawerOpen(false);
+  usePlayerStore.getState().setStageOpen(false);
+
+  if (target.id) {
+    nav.openArtist(target.id, target.id.startsWith('art_grp_') ? null : target.source ?? null);
+    return;
+  }
+
+  const trimmedName = (target.name ?? '').trim();
+  if (!trimmedName || trimmedName === '未知歌手' || trimmedName === '未知艺术家') {
+    return;
+  }
+
+  try {
+    const resolved = await apiResolveArtist(trimmedName);
+    if (resolved?.id) {
+      nav.openArtist(
+        resolved.id,
+        resolved.id.startsWith('art_grp_') ? null : resolved.source || target.source || null
+      );
+      return;
+    }
+  } catch {
+    // Fallback to search below
+  }
+
+  nav.setPrimaryTab('search');
+  void useLibraryStore.getState().runSearch(trimmedName);
+}
+
 function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
   const nav = useNavStore.getState();
-  const artistName = track.artist || '未知歌手';
   const albumName = track.album && track.album !== '未知专辑' ? track.album : '';
   const sourceName = getSourceFullName(track.source);
   const audioSpec = [
@@ -138,39 +175,58 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
 
   const children: CascadeMenuItem[] = [];
 
-  if (artistName) {
-    const artistRefs = track.artists && track.artists.length > 0 ? track.artists : null;
-    if (artistRefs && artistRefs.length > 1) {
-      artistRefs.forEach((ref, idx) => {
-        children.push({
-          id: `info-artist-${ref.id}`,
-          label: idx === 0 ? '歌手' : '合唱歌手',
-          valueLabel: ref.name,
-          icon: icon(UserRound),
-          onSelect: () => {
-            nav.setQueueDrawerOpen(false);
-            usePlayerStore.getState().setStageOpen(false);
-            nav.openArtist(ref.id, ref.id.startsWith('art_grp_') ? null : ref.source ?? null);
-          },
-        });
-      });
-    } else {
-      const isGroup = track.artistId?.startsWith('art_grp_');
-      children.push({
-        id: 'info-artist',
-        label: '歌手',
-        valueLabel: artistName,
-        icon: icon(UserRound),
-        infoOnly: !track.artistId,
-        onSelect: track.artistId
-          ? () => {
-              nav.setQueueDrawerOpen(false);
-              usePlayerStore.getState().setStageOpen(false);
-              nav.openArtist(track.artistId!, isGroup ? null : track.source);
-            }
-          : undefined,
-      });
+  const isUnknownArtistName = (name: string) =>
+    !name || name === '未知歌手' || name === '未知艺术家';
+
+  let normalizedArtists: Array<{ id: string | null; name: string; source: string | null }> = [];
+  if (Array.isArray(track.artists) && track.artists.length > 0) {
+    normalizedArtists = track.artists
+      .map((ref) => {
+        const resolvedId = ref.id || (track.artists!.length === 1 ? track.artistId : null) || null;
+        const name = String(ref.name || '').trim();
+        return {
+          id: resolvedId,
+          name,
+          source: resolvedId?.startsWith('art_grp_') ? null : ref.source || track.source || null,
+        };
+      })
+      .filter((entry) => !isUnknownArtistName(entry.name));
+  }
+
+  if (normalizedArtists.length === 0) {
+    const fallbackName = (track.artist ?? '').trim();
+    if (!isUnknownArtistName(fallbackName)) {
+      normalizedArtists = [
+        {
+          id: track.artistId || null,
+          name: fallbackName,
+          source: track.artistId?.startsWith('art_grp_') ? null : track.source || null,
+        },
+      ];
     }
+  }
+
+  if (normalizedArtists.length > 0) {
+    normalizedArtists.forEach((entry, idx) => {
+      children.push({
+        id: `info-artist-${entry.id ?? idx}`,
+        label: idx === 0 ? '歌手' : '合唱歌手',
+        valueLabel: entry.name,
+        icon: icon(UserRound),
+        trailingChevron: true,
+        onSelect: () => {
+          void resolveAndOpenArtist(entry);
+        },
+      });
+    });
+  } else {
+    children.push({
+      id: 'info-artist',
+      label: '歌手',
+      valueLabel: '未知歌手',
+      icon: icon(UserRound),
+      infoOnly: true,
+    });
   }
 
   if (track.albumId || albumName) {
@@ -180,6 +236,7 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
       valueLabel: albumName || '查看专辑',
       icon: icon(Disc3),
       infoOnly: !track.albumId,
+      trailingChevron: Boolean(track.albumId),
       onSelect: track.albumId
         ? () => {
             nav.setQueueDrawerOpen(false);

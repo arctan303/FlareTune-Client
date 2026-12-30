@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BarChart3,
   ChevronLeft,
   ChevronRight,
-  Clock,
   Disc,
   ListMusic,
   Music,
   Play,
   RefreshCw,
-  Star,
   User,
 } from 'lucide-react';
-import { isTrackPlayable, resolveMediaUrl } from '../../lib/media';
+import {
+  isTrackPlayable,
+  listHasMixedSources,
+  resolveMediaUrl,
+  resolvePlaylistCoverUrl,
+} from '../../lib/media';
 import {
   buildAlbumMenuItems,
   buildArtistMenuItems,
@@ -28,6 +30,7 @@ import type {
   HistoryTrackItem,
 } from '../../types/ipc';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { SectionHeading } from '../common/SectionHeading';
 import { SongColumnShelf } from '../common/SongColumnShelf';
 
@@ -90,19 +93,16 @@ export function HomeView() {
   const fetchHistory = useLibraryStore((s) => s.fetchHistory);
 
   const currentTrackId = usePlayerStore((s) => s.track?.id);
-  const queueLength = usePlayerStore((s) => s.queue.length);
   const handleTrackClick = usePlayerStore((s) => s.handleTrackClick);
   const playTrack = usePlayerStore((s) => s.playTrack);
 
-  const favoriteCount = usePlaylistStore((s) => s.favoriteIds.size);
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
-  usePlaylistStore((s) => s.playlists);
+  const playlists = usePlaylistStore((s) => s.playlists);
 
   const setPrimaryTab = useNavStore((s) => s.setPrimaryTab);
   const openArtist = useNavStore((s) => s.openArtist);
   const openAlbum = useNavStore((s) => s.openAlbum);
   const openPlaylist = useNavStore((s) => s.openPlaylist);
-  const setQueueDrawerOpen = useNavStore((s) => s.setQueueDrawerOpen);
 
   useEffect(() => {
     if (tracks.length === 0) void fetchTracks(true);
@@ -149,91 +149,24 @@ export function HomeView() {
     return entries.slice(0, 27);
   }, [history]);
 
-  const randomSlice = randomTracks.slice(0, 16);
-  const librarySlice = tracks.slice(0, 20);
-  const showSourceBadge = sourcesCount >= 2;
-  const statsSummary = useMemo(() => {
-    const trackCount = history?.tracks.length ?? 0;
-    const artistCount = history?.artists.length ?? 0;
-    if (trackCount === 0 && artistCount === 0) return '暂无收听统计';
-    return `${trackCount} 首 · ${artistCount} 位歌手`;
-  }, [history]);
+  const randomSlice = randomTracks.slice(0, 24);
+  const librarySlice = tracks.slice(0, 24);
+  const showRandomSourceBadge = sourcesCount >= 2 && listHasMixedSources(randomSlice);
+  const showLibrarySourceBadge = sourcesCount >= 2 && listHasMixedSources(librarySlice);
 
   const continueScroll = useHorizontalScroll(continueItems.length);
+  const continueEdgeMask =
+    continueScroll.state.canScrollLeft && continueScroll.state.canScrollRight
+      ? 'linear-gradient(to right, transparent 0, black 28px, black calc(100% - 44px), transparent 100%)'
+      : continueScroll.state.canScrollRight
+        ? 'linear-gradient(to right, black 0, black calc(100% - 44px), transparent 100%)'
+        : continueScroll.state.canScrollLeft
+          ? 'linear-gradient(to right, transparent 0, black 28px, black 100%)'
+          : undefined;
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-6">
-      <div className="mx-auto max-w-6xl space-y-9 pb-10">
-        {/* 4 Quick Access Cards (Favorites / Queue / History / Listening Stats) */}
-        <section className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-          <button
-            type="button"
-            onClick={() => {
-              if (favoritePlaylistId) openPlaylist(favoritePlaylistId);
-              else setPrimaryTab('library');
-            }}
-            className="flex items-center gap-3.5 rounded-xl border border-ft-border bg-ft-surface p-4 text-left transition-all duration-150 hover:bg-ft-elevated active:scale-[0.98]"
-          >
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-rose-500/15">
-              <Star className="h-5 w-5 fill-rose-500 text-rose-500" />
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-ft-body font-medium text-ft-primary">我的收藏</div>
-              <div className="truncate text-ft-meta tabular-nums text-ft-secondary">
-                {favoriteCount} 首曲目
-              </div>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setQueueDrawerOpen(true)}
-            className="flex items-center gap-3.5 rounded-xl border border-ft-border bg-ft-surface p-4 text-left transition-all duration-150 hover:bg-ft-elevated active:scale-[0.98]"
-          >
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-ft-elevated text-ft-primary">
-              <ListMusic className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-ft-body font-medium text-ft-primary">播放队列</div>
-              <div className="truncate text-ft-meta tabular-nums text-ft-secondary">
-                {queueLength} 首待播
-              </div>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPrimaryTab('history')}
-            className="flex items-center gap-3.5 rounded-xl border border-ft-border bg-ft-surface p-4 text-left transition-all duration-150 hover:bg-ft-elevated active:scale-[0.98]"
-          >
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-ft-elevated text-ft-primary">
-              <Clock className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-ft-body font-medium text-ft-primary">收听历史</div>
-              <div className="truncate text-ft-meta tabular-nums text-ft-secondary">
-                {history?.tracks.length ?? 0} 条记录
-              </div>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setPrimaryTab('history')}
-            className="flex items-center gap-3.5 rounded-xl border border-ft-border bg-ft-surface p-4 text-left transition-all duration-150 hover:bg-ft-elevated active:scale-[0.98]"
-          >
-            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-ft-elevated text-ft-primary">
-              <BarChart3 className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-ft-body font-medium text-ft-primary">收听统计</div>
-              <div className="truncate text-ft-meta tabular-nums text-ft-secondary">
-                {statsSummary}
-              </div>
-            </div>
-          </button>
-        </section>
-
+    <div className="flex-1 overflow-y-auto px-7 py-6">
+      <div className="w-full space-y-9 pb-10">
         {/* Continue Listening: 2-row square cover tile grid (cap 27, clean title only + 6px white dot) */}
         {continueItems.length > 0 && (
           <section className="space-y-3.5">
@@ -243,6 +176,11 @@ export function HomeView() {
                 ref={continueScroll.ref}
                 onScroll={continueScroll.update}
                 className="no-scrollbar overflow-x-auto scroll-smooth"
+                style={
+                  continueEdgeMask
+                    ? { maskImage: continueEdgeMask, WebkitMaskImage: continueEdgeMask }
+                    : undefined
+                }
               >
                 <div className="grid auto-cols-[minmax(148px,164px)] grid-flow-col grid-rows-2 gap-3">
                   {continueItems.map((entry) => {
@@ -336,12 +274,26 @@ export function HomeView() {
 
                     const isArtist = entry.kind === 'artist';
                     const isAlbum = entry.kind === 'album';
+                    const matchedPlaylist =
+                      !isArtist && !isAlbum
+                        ? playlists.find((p) => p.id === entry.collection.id)
+                        : undefined;
+                    const isFavPlaylist =
+                      !isArtist &&
+                      !isAlbum &&
+                      (entry.collection.id === favoritePlaylistId ||
+                        matchedPlaylist?.kind === 'favorite');
                     const title = isArtist
                       ? entry.artist.name
-                      : entry.collection.title || entry.collection.name || entry.collection.id;
-                    const cover = resolveMediaUrl(
-                      isArtist ? entry.artist.coverUrl : entry.collection.coverUrl
-                    );
+                      : isFavPlaylist
+                        ? '我的收藏'
+                        : entry.collection.title || entry.collection.name || entry.collection.id;
+                    const cover = isFavPlaylist
+                      ? null
+                      : isArtist
+                        ? resolveMediaUrl(entry.artist.coverUrl)
+                        : resolveMediaUrl(entry.collection.coverUrl) ||
+                          (matchedPlaylist ? resolvePlaylistCoverUrl(matchedPlaylist) : null);
 
                     const handleOpenDetail = () => {
                       if (isArtist) {
@@ -412,7 +364,9 @@ export function HomeView() {
                         }}
                         className="group/tile relative aspect-square w-full cursor-pointer overflow-hidden rounded-xl border border-ft-border bg-ft-surface text-left transition-transform duration-150 hover:scale-[1.015] active:scale-[0.98]"
                       >
-                        {cover ? (
+                        {isFavPlaylist ? (
+                          <FavoriteCoverArt iconClassName="h-12 w-12" />
+                        ) : cover ? (
                           <img
                             src={cover}
                             alt={title}
@@ -505,7 +459,7 @@ export function HomeView() {
             <SongColumnShelf
               tracks={randomSlice}
               contextQueue={randomTracks}
-              showSourceBadge={showSourceBadge}
+              showSourceBadge={showRandomSourceBadge}
               ariaLabel="随机推荐"
             />
           )}
@@ -536,7 +490,7 @@ export function HomeView() {
             <SongColumnShelf
               tracks={librarySlice}
               contextQueue={librarySlice}
-              showSourceBadge={showSourceBadge}
+              showSourceBadge={showLibrarySourceBadge}
               ariaLabel="来自你的曲库"
             />
           </section>

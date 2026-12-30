@@ -26,10 +26,26 @@ export function resolveMediaUrl(path?: string | null): string | null {
     return trimmed;
   }
   const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  if (normalized.startsWith('/media/')) {
+  if (normalized.startsWith('/media/') || normalized.startsWith('/api/account/images/')) {
     return `http://ftmedia.localhost${normalized}`;
   }
   return normalized;
+}
+
+/**
+ * Resolve a playlist's display cover URL, falling back to `previewCovers[0]` (or legacy `coverUrls[0]`).
+ * Returns `null` for the built-in Favorites playlist (which renders `<FavoriteCoverArt />`).
+ */
+export function resolvePlaylistCoverUrl(playlist: {
+  kind?: string;
+  coverUrl?: string | null;
+  previewCovers?: string[] | null;
+  coverUrls?: string[] | null;
+}): string | null {
+  if (playlist.kind === 'favorite') return null;
+  return resolveMediaUrl(
+    playlist.coverUrl || playlist.previewCovers?.[0] || playlist.coverUrls?.[0]
+  );
 }
 
 export function formatTime(seconds: number | null | undefined): string {
@@ -64,6 +80,46 @@ export function getSourceBadge(source: string | null | undefined): string | null
     default:
       return source.slice(0, 2).toUpperCase();
   }
+}
+
+/**
+ * Returns true iff the given list contains at least 2 distinct normalized sources.
+ */
+export function listHasMixedSources(
+  items: ReadonlyArray<{ source?: string | null }> | null | undefined
+): boolean {
+  if (!items || items.length < 2) return false;
+  const seen = new Set<string>();
+  for (const item of items) {
+    const src = item?.source?.trim().toLowerCase();
+    if (!src) continue;
+    seen.add(src);
+    if (seen.size >= 2) return true;
+  }
+  return false;
+}
+
+/**
+ * Returns true for aggregated/merged artist groups (which display only the artist name).
+ */
+export function isMergedArtist(
+  artist:
+    | {
+        id?: string | null;
+        isGroup?: boolean | null;
+        merged?: boolean | null;
+        sources?: string[] | null;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!artist) return false;
+  return Boolean(
+    artist.id?.startsWith('art_grp_') ||
+      artist.isGroup ||
+      artist.merged ||
+      (Array.isArray(artist.sources) && artist.sources.length > 1)
+  );
 }
 
 /**

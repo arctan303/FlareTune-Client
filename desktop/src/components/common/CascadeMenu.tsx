@@ -16,6 +16,8 @@ export interface CascadeMenuItem {
   disabled?: boolean;
   /** Non-interactive metadata row (rendered with full readability, no hover action) */
   infoOnly?: boolean;
+  /** Show a subtle trailing chevron on clickable navigation leaf items */
+  trailingChevron?: boolean;
   /** Keep menu open after selecting (e.g. toggling favorite) */
   keepOpen?: boolean;
   dividerBefore?: boolean;
@@ -432,6 +434,9 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
             </span>
           )}
           {isChecked && <Check className="w-3.5 h-3.5 shrink-0 text-ft-primary" />}
+          {item.trailingChevron && !isChecked && (
+            <ChevronRight className="w-3.5 h-3.5 shrink-0 text-ft-secondary" />
+          )}
         </button>
       </React.Fragment>
     );

@@ -3,6 +3,7 @@ import {
   apiClearHistory,
   apiFetchTracks,
   apiGetHistory,
+  apiGetPlayStats,
   apiListAlbums,
   apiListArtists,
   apiListSources,
@@ -14,6 +15,7 @@ import type {
   HistoryClearKind,
   HistoryResponse,
   IpcError,
+  PlayStatsResponse,
   SourceInfo,
   SourceWarning,
   UnifiedAlbum,
@@ -35,9 +37,12 @@ interface LibraryStoreState {
   randomLoading: boolean;
   history: HistoryResponse | null;
   historyLoading: boolean;
+  playStats: PlayStatsResponse | null;
+  playStatsLoading: boolean;
 
   // Library Tracks
   tracks: UnifiedTrack[];
+  tracksLoaded: boolean;
   nextCursor: string | null;
   loading: boolean;
   loadingMore: boolean;
@@ -48,10 +53,13 @@ interface LibraryStoreState {
 
   // Artists & Albums (Discover / Library)
   artists: UnifiedArtist[];
+  artistsLoaded: boolean;
+  artistsError: IpcError | null;
   artistsNextCursor: string | null;
   artistsLoading: boolean;
   artistsLoadingMore: boolean;
   albums: UnifiedAlbum[];
+  albumsLoaded: boolean;
   albumsNextCursor: string | null;
   albumsLoading: boolean;
   albumsLoadingMore: boolean;
@@ -76,6 +84,7 @@ interface LibraryStoreState {
   fetchSources: () => Promise<void>;
   fetchRandomTracks: (excludeCurrent?: boolean) => Promise<void>;
   fetchHistory: () => Promise<void>;
+  fetchPlayStats: (limit?: number) => Promise<void>;
   clearHistory: (kind: HistoryClearKind, ids?: string[]) => Promise<void>;
 
   setLanguage: (lang: LanguageFilter) => void;
@@ -109,8 +118,11 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   randomLoading: false,
   history: null,
   historyLoading: false,
+  playStats: null,
+  playStatsLoading: false,
 
   tracks: [],
+  tracksLoaded: false,
   nextCursor: null,
   loading: false,
   loadingMore: false,
@@ -120,10 +132,13 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   sort: 'recently_added',
 
   artists: [],
+  artistsLoaded: false,
+  artistsError: null,
   artistsNextCursor: null,
   artistsLoading: false,
   artistsLoadingMore: false,
   albums: [],
+  albumsLoaded: false,
   albumsNextCursor: null,
   albumsLoading: false,
   albumsLoadingMore: false,
@@ -161,7 +176,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
             .slice(0, 24)
             .join(',')
         : undefined;
-      const res = await apiRandomTracks({ limit: 12, exclude: exclude || undefined });
+      const res = await apiRandomTracks({ limit: 24, exclude: exclude || undefined });
       set({ randomTracks: res.tracks ?? [], randomLoading: false });
     } catch {
       set({ randomLoading: false });
@@ -175,6 +190,16 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       set({ history: res, historyLoading: false });
     } catch {
       set({ historyLoading: false });
+    }
+  },
+
+  fetchPlayStats: async (limit = 50) => {
+    set({ playStatsLoading: true });
+    try {
+      const res = await apiGetPlayStats({ limit });
+      set({ playStats: res, playStatsLoading: false });
+    } catch {
+      set({ playStatsLoading: false });
     }
   },
 
@@ -227,12 +252,14 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       });
       set({
         tracks: res.tracks ?? [],
+        tracksLoaded: true,
         nextCursor: res.nextCursor ?? null,
         loading: false,
         error: null,
       });
     } catch (err) {
       set({
+        tracksLoaded: true,
         loading: false,
         error: normalizeIpcError(err),
       });
@@ -269,7 +296,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   fetchArtists: async (opts) => {
     const lang = opts?.language !== undefined ? opts.language : get().language;
     const src = opts?.source !== undefined ? opts.source : get().source;
-    set({ artistsLoading: true });
+    set({ artistsLoading: true, artistsError: null });
     try {
       const res = await apiListArtists({
         limit: 40,
@@ -278,11 +305,17 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       });
       set({
         artists: res.artists ?? [],
+        artistsLoaded: true,
+        artistsError: null,
         artistsNextCursor: res.nextCursor ?? null,
         artistsLoading: false,
       });
-    } catch {
-      set({ artistsLoading: false });
+    } catch (err) {
+      set({
+        artistsLoaded: true,
+        artistsError: normalizeIpcError(err),
+        artistsLoading: false,
+      });
     }
   },
 
@@ -322,11 +355,12 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       });
       set({
         albums: res.albums ?? [],
+        albumsLoaded: true,
         albumsNextCursor: res.nextCursor ?? null,
         albumsLoading: false,
       });
     } catch {
-      set({ albumsLoading: false });
+      set({ albumsLoaded: true, albumsLoading: false });
     }
   },
 
@@ -518,14 +552,20 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       randomLoading: false,
       history: null,
       historyLoading: false,
+      playStats: null,
+      playStatsLoading: false,
       tracks: [],
+      tracksLoaded: false,
       nextCursor: null,
       loading: false,
       loadingMore: false,
       error: null,
       artists: [],
+      artistsLoaded: false,
+      artistsError: null,
       artistsNextCursor: null,
       albums: [],
+      albumsLoaded: false,
       albumsNextCursor: null,
       query: '',
       activeQuery: '',

@@ -45,7 +45,7 @@ import { Vinyl3DStage } from './Vinyl3DStage';
 
 interface ImmersiveStageProps {
   isActive: boolean;
-  visible?: boolean;
+  exiting?: boolean;
 }
 
 const VinylPlaybackTimeline = React.memo(function VinylPlaybackTimeline({
@@ -143,7 +143,7 @@ const VinylPlaybackTimeline = React.memo(function VinylPlaybackTimeline({
   );
 });
 
-export function ImmersiveStage({ isActive, visible = true }: ImmersiveStageProps) {
+export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProps) {
   const stageMode = usePlayerStore((s) => s.stageMode);
   const setStageMode = usePlayerStore((s) => s.setStageMode);
   const setStageOpen = usePlayerStore((s) => s.setStageOpen);
@@ -366,10 +366,8 @@ export function ImmersiveStage({ isActive, visible = true }: ImmersiveStageProps
     <div
       onMouseMove={revealControls}
       onMouseDown={revealControls}
-      className={`fixed inset-0 z-40 flex flex-col bg-zinc-950 text-white shadow-[0_-16px_48px_rgba(0,0,0,0.45)] transition-transform will-change-transform ${
-        visible
-          ? 'pointer-events-auto duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] translate-y-0'
-          : 'pointer-events-none duration-[340ms] ease-[cubic-bezier(0.32,0.72,0,1)] translate-y-full'
+      className={`fixed inset-0 z-40 flex flex-col bg-zinc-950 text-white shadow-[0_-16px_48px_rgba(0,0,0,0.45)] will-change-transform ${
+        exiting ? 'ft-stage-exit pointer-events-none' : 'ft-stage-enter pointer-events-auto'
       }`}
     >
       {/* Persistent Classic Layer + Crossfaded 3D Vinyl Layer (eliminates black flash on mode switch) */}
@@ -594,12 +592,12 @@ export function ImmersiveStage({ isActive, visible = true }: ImmersiveStageProps
             <div className="mx-1 h-4 w-px bg-white/15" aria-hidden="true" />
           </div>
 
-          <div className="flex h-full items-center">
+          <div className="flex items-center gap-0.5 pr-2">
             <button
               type="button"
               onClick={() => void windowMinimize()}
               aria-label="最小化"
-              className="flex h-full w-11 items-center justify-center text-white/80 transition-colors duration-160 hover:bg-white/[0.1] hover:text-white"
+              className="flex h-8 w-11 items-center justify-center rounded-lg text-white/80 transition-colors duration-160 hover:bg-white/[0.1] hover:text-white"
             >
               <Minus className="h-[17px] w-[17px]" strokeWidth={2.2} />
             </button>
@@ -607,7 +605,7 @@ export function ImmersiveStage({ isActive, visible = true }: ImmersiveStageProps
               type="button"
               onClick={() => void handleToggleMaximize()}
               aria-label={maximized ? '还原窗口' : '最大化'}
-              className="flex h-full w-11 items-center justify-center text-white/80 transition-colors duration-160 hover:bg-white/[0.1] hover:text-white"
+              className="flex h-8 w-11 items-center justify-center rounded-lg text-white/80 transition-colors duration-160 hover:bg-white/[0.1] hover:text-white"
             >
               {maximized ? (
                 <Minimize2 className="h-[15px] w-[15px]" strokeWidth={2.2} />
@@ -619,7 +617,7 @@ export function ImmersiveStage({ isActive, visible = true }: ImmersiveStageProps
               type="button"
               onClick={() => void windowClose()}
               aria-label="关闭窗口"
-              className="flex h-full w-11 items-center justify-center text-white/80 transition-colors duration-160 hover:bg-red-600/90 hover:text-white"
+              className="flex h-8 w-11 items-center justify-center rounded-lg text-white/80 transition-colors duration-160 hover:bg-red-600/90 hover:text-white"
             >
               <X className="h-[17px] w-[17px]" strokeWidth={2.2} />
             </button>

@@ -5,6 +5,7 @@ import {
   getSourceFullName,
   isTrackPlayable,
   resolveMediaUrl,
+  resolvePlaylistCoverUrl,
 } from '../../lib/media';
 import { buildPlaylistMenuItems } from '../../lib/menuBuilders';
 import { useNavStore } from '../../stores/navStore';
@@ -283,7 +284,10 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
 
   const playlistCoverUrl = useMemo(() => {
     if (isFavoritesPlaylist) return null;
-    if (detail?.coverUrl) return resolveMediaUrl(detail.coverUrl);
+    if (detail) {
+      const resolved = resolvePlaylistCoverUrl(detail);
+      if (resolved) return resolved;
+    }
     const firstCover = detail?.tracks?.find((t) => t.coverUrl)?.coverUrl;
     return resolveMediaUrl(firstCover);
   }, [isFavoritesPlaylist, detail]);
@@ -291,7 +295,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-ft-base text-ft-primary transition-colors duration-200">
       {loading && !detail ? (
-        <div className="mx-auto flex w-full max-w-6xl animate-pulse flex-col gap-8 p-8 lg:flex-row">
+        <div className="flex w-full animate-pulse flex-col gap-8 p-8 lg:flex-row">
           <div className="mx-auto h-60 w-60 shrink-0 rounded-2xl bg-ft-elevated lg:mx-0" />
           <div className="flex-1 space-y-3">
             {Array.from({ length: 7 }).map((_, idx) => (

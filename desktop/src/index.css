@@ -99,8 +99,8 @@
 
 /* Subtle custom scrollbars for quiet shell */
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 4px;
+  height: 4px;
 }
 
 ::-webkit-scrollbar-track {
@@ -113,6 +113,19 @@
 }
 
 ::-webkit-scrollbar-thumb:hover {
+  background: var(--ft-scrollbar-hover);
+}
+
+/* Sidebar scrollbar auto-hides when idle; appears during scroll or thumb hover */
+.ft-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.ft-sidebar-scroll.is-scrolling::-webkit-scrollbar-thumb {
+  background: var(--ft-scrollbar);
+}
+
+.ft-sidebar-scroll::-webkit-scrollbar-thumb:hover {
   background: var(--ft-scrollbar-hover);
 }
 
@@ -233,6 +246,94 @@ input[type='range'].ft-slider:hover::-webkit-slider-thumb {
     opacity: 0;
     transform: scale(0.97) translateY(3px);
   }
+}
+
+/* Full-screen player stage compositor-driven enter / exit */
+@keyframes ft-stage-enter {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ft-stage-exit {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 100%, 0);
+  }
+}
+
+.ft-stage-enter {
+  animation: ft-stage-enter 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ft-stage-exit {
+  animation: ft-stage-exit 300ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+@keyframes ft-scrim-enter {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ft-scrim-exit {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.ft-scrim-enter {
+  animation: ft-scrim-enter 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ft-scrim-exit {
+  animation: ft-scrim-exit 300ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+/* Right-side drawer compositor-driven enter / exit */
+@keyframes ft-drawer-enter {
+  from {
+    transform: translate3d(100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ft-drawer-exit {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.ft-drawer-enter {
+  animation: ft-drawer-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ft-drawer-exit {
+  animation: ft-drawer-exit 210ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+.ft-drawer-scrim-enter {
+  animation: ft-scrim-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ft-drawer-scrim-exit {
+  animation: ft-scrim-exit 210ms cubic-bezier(0.32, 0.72, 0, 1) both;
 }
 
 /* Popover / Menu bidirectional enter / exit */

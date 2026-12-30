@@ -133,13 +133,17 @@ impl ApiState {
     }
 
     fn update_session(&self, base_url: Option<String>, token: Option<String>, account_id: Option<String>) {
-        let updated = {
+        let (updated, clear_cache) = {
             let mut guard = self.session.write();
+            let changed = guard.account_id != account_id || guard.base_url != base_url;
             guard.base_url = base_url;
             guard.session_token = token;
             guard.account_id = account_id;
-            guard.clone()
+            (guard.clone(), changed)
         };
+        if clear_cache {
+            self.cover_cache.lock().clear();
+        }
         self.persist_session(&updated);
     }
 
@@ -300,10 +304,19 @@ impl ApiState {
             path_and_query.push_str(q);
         }
 
-        if !path_and_query.starts_with("/media/") {
+        let raw_path = parsed.path();
+        let raw_lower = raw_path.to_ascii_lowercase();
+        if raw_path.contains("..")
+            || raw_path.contains('\\')
+            || raw_lower.contains("%2e")
+            || raw_lower.contains("%2f")
+            || raw_lower.contains("%5c")
+            || (!raw_path.starts_with("/media/")
+                && !raw_path.starts_with("/api/account/images/"))
+        {
             return HttpResponse::builder()
                 .status(StatusCode::FORBIDDEN)
-                .body(b"Only /media/ paths are allowed".to_vec())
+                .body(b"Only /media/ and /api/account/images/ paths are allowed".to_vec())
                 .unwrap();
         }
 
@@ -328,6 +341,18 @@ impl ApiState {
         };
 
         let target_url = format!("{base_url}{path_and_query}");
+        let normalized_ok = reqwest::Url::parse(&target_url)
+            .map(|u| {
+                let p = u.path();
+                p.starts_with("/media/") || p.starts_with("/api/account/images/")
+            })
+            .unwrap_or(false);
+        if !normalized_ok {
+            return HttpResponse::builder()
+                .status(StatusCode::FORBIDDEN)
+                .body(b"Only /media/ and /api/account/images/ paths are allowed".to_vec())
+                .unwrap();
+        }
         let resp = match self.client.get(&target_url).headers(headers).send().await {
             Ok(r) => r,
             Err(_) => {

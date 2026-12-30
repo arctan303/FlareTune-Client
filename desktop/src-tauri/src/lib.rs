@@ -25,7 +25,15 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("ftmedia", |ctx, request, responder| {
-            let api_state = ctx.app_handle().state::<ApiState>().inner().clone();
+            let Some(api_state) = ctx.app_handle().try_state::<ApiState>() else {
+                let resp = tauri::http::Response::builder()
+                    .status(tauri::http::StatusCode::SERVICE_UNAVAILABLE)
+                    .body(b"Service initializing".to_vec())
+                    .unwrap();
+                responder.respond(resp);
+                return;
+            };
+            let api_state = api_state.inner().clone();
             let uri_str = request.uri().to_string();
             tauri::async_runtime::spawn(async move {
                 let response = api_state.handle_ftmedia_request(&uri_str).await;
@@ -46,19 +54,20 @@ pub fn run() {
 
             let api_state = ApiState::new(app_paths.root_dir.clone(), app_paths.cache_dir.clone());
             let native_state = Arc::new(NativeState::new(app_paths.root_dir.clone()));
+
+            // Manage core path/API/native states immediately before audio initialization
+            // so IPC commands and ftmedia protocol requests never hit unmanaged state
+            // if the already-hot WebView2 connects before AudioState::new finishes.
+            app.manage(app_paths.clone());
+            app.manage(api_state.clone());
+            app.manage(Arc::clone(&native_state));
+
             let audio_state = AudioState::new(
                 app.handle().clone(),
-                api_state.clone(),
+                api_state,
                 Arc::clone(&native_state),
-                app_paths.clone(),
+                app_paths,
             );
-
-            // Manage all core states immediately and unconditionally at the very start of setup
-            // so IPC commands and ftmedia protocol requests never hit unmanaged state even if
-            // optional desktop integrations (tray/taskbar/SMTC/shortcuts/icons) fail or degrade.
-            app.manage(app_paths);
-            app.manage(api_state);
-            app.manage(Arc::clone(&native_state));
             app.manage(audio_state);
 
             // Ensure the main window & Windows taskbar always display the real FlareTune brand icon
@@ -186,6 +195,7 @@ pub fn run() {
             // Phase 1: Artists / Artist Groups / Albums
             api_phase1::api_list_artists,
             api_phase1::api_get_artist,
+            api_phase1::api_resolve_artist,
             api_phase1::api_list_albums,
             api_phase1::api_get_album,
             api_phase1::api_list_artist_groups,
@@ -198,6 +208,7 @@ pub fn run() {
             // Phase 1: Admit / Listen / History / Checkpoint / Preferences
             api_phase1::api_admit_track,
             api_phase1::api_record_listen,
+            api_phase1::api_get_play_stats,
             api_phase1::api_get_history,
             api_phase1::api_clear_history,
             api_phase1::api_get_checkpoint,

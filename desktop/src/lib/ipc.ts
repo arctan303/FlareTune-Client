@@ -23,6 +23,7 @@ import type {
   ListeningPreferencesResponse,
   LyricsCandidatesResponse,
   LyricsPreviewResponse,
+  PlayStatsResponse,
   LyricsResponse,
   LyricsSyncEvent,
   LyricsUnlockHoverEvent,
@@ -44,6 +45,7 @@ import type {
   SourcesResponse,
   StorageInfo,
   TrackListResponse,
+  UnifiedArtist,
   UnifiedTrack,
 } from '../types/ipc';
 
@@ -346,6 +348,13 @@ export async function apiGetArtist(params: {
   return safeInvoke<ArtistDetailResponse>('api_get_artist', params);
 }
 
+export async function apiResolveArtist(name: string): Promise<UnifiedArtist | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  return safeInvoke<UnifiedArtist | null>('api_resolve_artist', { name });
+}
+
 export async function apiListAlbums(params?: {
   limit?: number;
   cursor?: string | null;
@@ -447,6 +456,15 @@ export async function apiRecordListen(params: {
     };
   }
   return safeInvoke<RecordListenResponse>('api_record_listen', params);
+}
+
+export async function apiGetPlayStats(params?: { limit?: number }): Promise<PlayStatsResponse> {
+  if (!isTauriRuntime()) {
+    return { tracks: [], totalUniqueSongs: 0, totalPlays: 0 };
+  }
+  return safeInvoke<PlayStatsResponse>('api_get_play_stats', {
+    limit: params?.limit ?? 50,
+  });
 }
 
 export async function apiGetHistory(): Promise<HistoryResponse> {

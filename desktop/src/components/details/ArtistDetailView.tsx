@@ -9,15 +9,17 @@ import {
   Users,
 } from 'lucide-react';
 import { apiGetArtist, normalizeIpcError } from '../../lib/ipc';
-import { isTrackPlayable, resolveMediaUrl } from '../../lib/media';
+import { getSourceBadge, isTrackPlayable, resolveMediaUrl } from '../../lib/media';
 import { buildAlbumMenuItems, buildArtistMenuItems } from '../../lib/menuBuilders';
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
+import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
 import type { ArtistDetailResponse, IpcError } from '../../types/ipc';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
+import { ResponsiveCardGrid } from '../common/ResponsiveCardGrid';
 import { SectionHeading } from '../common/SectionHeading';
 import { SongColumnShelf } from '../common/SongColumnShelf';
 import { SourceFilterButton } from '../common/SourceFilterButton';
@@ -26,7 +28,6 @@ import { TrackListRow } from '../views/TrackListRow';
 export interface ArtistDetailViewProps {
   artistId: string;
   initialSource?: string | null;
-  onBack?: () => void;
 }
 
 type ArtistTrackSort = 'default' | 'title' | 'duration';
@@ -42,6 +43,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   const [sourceFilter, setSourceFilter] = useState<string | null>(initialSource ?? null);
   const [sortBy, setSortBy] = useState<ArtistTrackSort>('default');
   const [songOverflow, setSongOverflow] = useState(false);
+  const [albumVisibleCount, setAlbumVisibleCount] = useState(0);
 
   const subView = useNavStore((s) =>
     s.route.kind === 'artist' ? s.route.subView ?? 'overview' : 'overview'
@@ -125,7 +127,9 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
     return Array.from(set);
   }, [detail]);
 
-  const showSourceBadge = isGroup && !sourceFilter && availableSources.length > 1;
+  const showSourceBadgesPref = useShowSourceBadges();
+  const showSourceBadge =
+    isGroup && !sourceFilter && availableSources.length > 1 && showSourceBadgesPref;
 
   const sortedTracks = useMemo(() => {
     const list = detail?.tracks ?? [];
@@ -243,12 +247,12 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   );
 
   const bannerUrl = resolveMediaUrl(detail?.photo?.url || detail?.coverUrl);
-  const overviewTracks = sortedTracks.slice(0, 20);
-  const overviewAlbums = (detail?.albums ?? []).slice(0, 10);
+  const overviewTracks = sortedTracks.slice(0, 24);
+  const allAlbums = detail?.albums ?? [];
   const canOpenAllSongs =
     sortedTracks.length > 0 &&
     (sortedTracks.length > 20 || Boolean(detail?.nextCursor) || songOverflow);
-  const canOpenAllAlbums = (detail?.albums?.length ?? 0) > 10;
+  const canOpenAllAlbums = allAlbums.length > albumVisibleCount;
 
   // =========================================================================
   // Secondary Subview 1: All Songs (single-column full list + infinite scroll)
@@ -325,8 +329,8 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   if (subView === 'albums' && detail) {
     return (
       <div className="flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary">
-        <div className="flex-1 overflow-y-auto px-6 py-5">
-          <div className="mx-auto max-w-6xl pb-16">
+        <div className="flex-1 overflow-y-auto px-7 py-5">
+          <div className="w-full pb-16">
             <div className="mb-5 flex items-end justify-between gap-3">
               <div className="min-w-0">
                 <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">{detail.name}</p>
@@ -345,9 +349,10 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
               {detail.albums.map((album) => {
                 const albumCover = resolveMediaUrl(album.coverUrl);
+                const sourceBadge = showSourceBadge ? getSourceBadge(album.source) : null;
                 return (
                   <div
                     key={album.id}
@@ -398,7 +403,9 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                       {album.title}
                     </p>
                     <p className="mt-0.5 truncate text-ft-meta text-ft-secondary">
-                      {album.year ? `${album.year}` : album.artist}
+                      {[sourceBadge, album.year ? String(album.year) : album.artist]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </p>
                   </div>
                 );
@@ -554,8 +561,8 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
             </section>
 
             {/* Body Content */}
-            <div className="mx-auto max-w-6xl space-y-10 px-6 pt-6">
-              {/* Songs Section: 4-row horizontal SongColumnShelf (max 20) + `歌曲 >` */}
+            <div className="w-full space-y-10 px-7 pt-6">
+              {/* Songs Section: 4-row horizontal SongColumnShelf (max 24) + `歌曲 >` */}
               <section className="space-y-3.5">
                 <SectionHeading
                   title="歌曲"
@@ -584,16 +591,22 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                 )}
               </section>
 
-              {/* Albums Section: max 2 rows (10 items) + `专辑 >` */}
-              {overviewAlbums.length > 0 && (
+              {/* Albums Section: max 2 adaptive rows + `专辑 >` */}
+              {allAlbums.length > 0 && (
                 <section className="space-y-3.5">
                   <SectionHeading
                     title="专辑"
                     onViewAll={canOpenAllAlbums ? () => setArtistSubView('albums') : null}
                   />
-                  <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
-                    {overviewAlbums.map((album) => {
+                  <ResponsiveCardGrid
+                    items={allAlbums}
+                    minCardWidth={180}
+                    gap={16}
+                    maxRows={2}
+                    onVisibleCountChange={setAlbumVisibleCount}
+                    renderItem={(album) => {
                       const albumCover = resolveMediaUrl(album.coverUrl);
+                      const sourceBadge = showSourceBadge ? getSourceBadge(album.source) : null;
                       return (
                         <div
                           key={album.id}
@@ -644,12 +657,14 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                             {album.title}
                           </p>
                           <p className="mt-0.5 truncate text-ft-meta text-ft-secondary">
-                            {album.year ? `${album.year}` : album.artist}
+                            {[sourceBadge, album.year ? String(album.year) : album.artist]
+                              .filter(Boolean)
+                              .join(' · ')}
                           </p>
                         </div>
                       );
-                    })}
-                  </div>
+                    }}
+                  />
                 </section>
               )}
             </div>

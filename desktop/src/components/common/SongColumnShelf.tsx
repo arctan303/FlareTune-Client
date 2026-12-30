@@ -10,6 +10,8 @@ export interface SongColumnShelfProps {
   contextQueue?: UnifiedTrack[];
   origin?: PlayContextOrigin;
   showSourceBadge?: boolean;
+  /** Bypass the global source-badge preference (used in full-source mixed search). */
+  alwaysShowSourceBadge?: boolean;
   multiSelectContext?: MultiSelectContext;
   onPlayOverride?: (track: UnifiedTrack) => void;
   onOverflowChange?: (hasOverflow: boolean) => void;
@@ -28,6 +30,7 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
   contextQueue,
   origin,
   showSourceBadge = false,
+  alwaysShowSourceBadge = false,
   multiSelectContext,
   onPlayOverride,
   onOverflowChange,
@@ -61,12 +64,22 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
     scrollRef.current?.scrollBy({ left: delta, behavior: 'smooth' });
   }, []);
 
+  const edgeMask =
+    canScrollLeft && canScrollRight
+      ? 'linear-gradient(to right, transparent 0, black 28px, black calc(100% - 44px), transparent 100%)'
+      : canScrollRight
+        ? 'linear-gradient(to right, black 0, black calc(100% - 44px), transparent 100%)'
+        : canScrollLeft
+          ? 'linear-gradient(to right, transparent 0, black 28px, black 100%)'
+          : undefined;
+
   return (
     <div className="group/shelf relative" role="region" aria-label={ariaLabel}>
       <div
         ref={scrollRef}
         onScroll={updateScroll}
         className="no-scrollbar overflow-x-auto scroll-smooth"
+        style={edgeMask ? { maskImage: edgeMask, WebkitMaskImage: edgeMask } : undefined}
       >
         <div
           role="list"
@@ -79,6 +92,7 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
               contextQueue={contextQueue ?? tracks}
               origin={origin}
               showSourceBadge={showSourceBadge}
+              alwaysShowSourceBadge={alwaysShowSourceBadge}
               multiSelectContext={multiSelectContext}
               onPlayOverride={onPlayOverride}
               showDivider

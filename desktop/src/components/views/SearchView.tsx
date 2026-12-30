@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
-  ChevronLeft,
   Clock,
   Disc,
   ListEnd,
   ListMusic,
+  Loader2,
   MoreVertical,
   Play,
   Search,
@@ -14,7 +14,13 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { isTrackPlayable, resolveMediaUrl } from '../../lib/media';
+import {
+  getSourceBadge,
+  isMergedArtist,
+  isTrackPlayable,
+  resolveMediaUrl,
+  resolvePlaylistCoverUrl,
+} from '../../lib/media';
 import {
   buildAlbumMenuItems,
   buildArtistMenuItems,
@@ -30,6 +36,7 @@ import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
 import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
+import { ResponsiveCardGrid } from '../common/ResponsiveCardGrid';
 import { SectionHeading } from '../common/SectionHeading';
 import { SongColumnShelf } from '../common/SongColumnShelf';
 import { SourceFilterButton } from '../common/SourceFilterButton';
@@ -64,13 +71,13 @@ function saveRecentSearches(accountId: string | null | undefined, list: string[]
 
 export function SearchView() {
   const [songOverflow, setSongOverflow] = useState(false);
+  const [artistVisibleCount, setArtistVisibleCount] = useState(0);
+  const [albumVisibleCount, setAlbumVisibleCount] = useState(0);
 
   const subView = useNavStore((s) =>
     s.route.kind === 'search' ? s.route.subView ?? 'overview' : 'overview'
   );
   const setSearchSubView = useNavStore((s) => s.setSearchSubView);
-  const canGoBack = useNavStore((s) => s.canGoBack);
-  const goBack = useNavStore((s) => s.goBack);
 
   const accountId = useAuthStore((s) => s.user?.accountId ?? s.user?.username ?? null);
   const [recentQueries, setRecentQueries] = useState<string[]>(() => loadRecentSearches(accountId));
@@ -240,8 +247,8 @@ export function SearchView() {
   // =========================================================================
   if (!activeQuery) {
     return (
-      <div className="flex-1 overflow-y-auto px-6 py-6">
-        <div className="mx-auto max-w-4xl space-y-6">
+      <div className="flex-1 overflow-y-auto px-7 py-6">
+        <div className="w-full space-y-6">
           {recentQueries.length > 0 ? (
             <section className="space-y-3.5">
               <SectionHeading
@@ -306,14 +313,9 @@ export function SearchView() {
         <div className="mx-auto max-w-[960px] space-y-5 pb-16">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <button
-                type="button"
-                onClick={() => (canGoBack ? goBack() : setSearchSubView('overview'))}
-                className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
-              >
-                <ChevronLeft className="h-4 w-4" />
-                <span>搜索「{activeQuery}」</span>
-              </button>
+              <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">
+                搜索「{activeQuery}」
+              </p>
               <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
                 单曲
               </h1>
@@ -346,6 +348,7 @@ export function SearchView() {
                 showIndex
                 contextQueue={searchTracks}
                 showSourceBadge={showSourceBadge}
+                alwaysShowSourceBadge={showSourceBadge}
                 multiSelectContext={{ source: 'search' }}
               />
             ))}
@@ -365,18 +368,13 @@ export function SearchView() {
 
   if (subView === 'artists') {
     return (
-      <div className="flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-6xl space-y-5 pb-16">
+      <div className="flex-1 overflow-y-auto px-7 py-5">
+        <div className="w-full space-y-5 pb-16">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <button
-                type="button"
-                onClick={() => (canGoBack ? goBack() : setSearchSubView('overview'))}
-                className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
-              >
-                <ChevronLeft className="h-4 w-4" />
-                <span>搜索「{activeQuery}」</span>
-              </button>
+              <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">
+                搜索「{activeQuery}」
+              </p>
               <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
                 歌手
               </h1>
@@ -392,10 +390,14 @@ export function SearchView() {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-4 md:grid-cols-6">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-4">
             {searchArtists.map((artist) => {
               const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
-              const isGroup = artist.id.startsWith('art_grp_') || artist.isGroup;
+              const isGroup = isMergedArtist(artist);
+              const sourceBadge =
+                !isGroup && showSourceBadge
+                  ? getSourceBadge(artist.source || artist.sources?.[0])
+                  : null;
               return (
                 <div
                   key={artist.id}
@@ -445,6 +447,9 @@ export function SearchView() {
                   <span className="w-full truncate text-ft-nav font-medium text-ft-primary">
                     {artist.name}
                   </span>
+                  {sourceBadge && (
+                    <span className="truncate text-ft-meta text-ft-muted">{sourceBadge}</span>
+                  )}
                 </div>
               );
             })}
@@ -464,18 +469,13 @@ export function SearchView() {
 
   if (subView === 'albums') {
     return (
-      <div className="flex-1 overflow-y-auto px-6 py-5">
-        <div className="mx-auto max-w-6xl space-y-5 pb-16">
+      <div className="flex-1 overflow-y-auto px-7 py-5">
+        <div className="w-full space-y-5 pb-16">
           <div className="flex items-center justify-between gap-3">
             <div>
-              <button
-                type="button"
-                onClick={() => (canGoBack ? goBack() : setSearchSubView('overview'))}
-                className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
-              >
-                <ChevronLeft className="h-4 w-4" />
-                <span>搜索「{activeQuery}」</span>
-              </button>
+              <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">
+                搜索「{activeQuery}」
+              </p>
               <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
                 专辑
               </h1>
@@ -491,9 +491,10 @@ export function SearchView() {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
             {searchAlbums.map((album) => {
               const cover = resolveMediaUrl(album.coverUrl);
+              const sourceBadge = showSourceBadge ? getSourceBadge(album.source) : null;
               return (
                 <div
                   key={album.id}
@@ -539,7 +540,9 @@ export function SearchView() {
                     <div className="truncate text-ft-nav font-medium text-ft-primary">
                       {album.title}
                     </div>
-                    <div className="truncate text-ft-meta text-ft-secondary">{album.artist}</div>
+                    <div className="truncate text-ft-meta text-ft-secondary">
+                      {[sourceBadge, album.artist || '未知歌手'].filter(Boolean).join(' · ')}
+                    </div>
                   </div>
                 </div>
               );
@@ -561,17 +564,21 @@ export function SearchView() {
   // =========================================================================
   // Search Overview
   // =========================================================================
-  const overviewSongs = searchTracks.slice(0, 20);
-  const overviewAlbums = searchAlbums.slice(0, 10);
+  const overviewSongs = searchTracks.slice(0, 24);
 
   return (
-    <div className="flex-1 overflow-y-auto px-6 py-6">
-      <div className="mx-auto max-w-6xl space-y-8 pb-14">
+    <div className="flex-1 overflow-y-auto px-7 py-6">
+      <div className="w-full space-y-8 pb-14">
         {/* Top Context Row: Query title + SourceFilterButton (amber dot for partial source warnings) */}
         <div className="flex items-center justify-between gap-3">
-          <h1 className="truncate font-display text-ft-page font-bold tracking-tight text-ft-primary">
-            搜索「{activeQuery}」
-          </h1>
+          <div className="flex min-w-0 items-center gap-2.5">
+            <h1 className="truncate font-display text-ft-page font-bold tracking-tight text-ft-primary">
+              搜索「{activeQuery}」
+            </h1>
+            {searchLoading && hasAnyResults && (
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ft-secondary" />
+            )}
+          </div>
           <SourceFilterButton
             sources={sourceIds}
             value={activeSource}
@@ -620,22 +627,35 @@ export function SearchView() {
             未找到与「{activeQuery}」相关的结果
           </div>
         ) : (
-          <div className="ft-content-fade space-y-9">
+          <div
+            className={`ft-content-fade space-y-9 transition-opacity duration-150 ${
+              searchLoading ? 'opacity-60' : 'opacity-100'
+            }`}
+          >
             {/* 1. Artists */}
             {searchArtists.length > 0 && (
               <section className="space-y-3.5">
                 <SectionHeading
                   title="歌手"
                   onViewAll={
-                    searchArtists.length > 6 || Boolean(searchArtistsCursor)
+                    searchArtists.length > artistVisibleCount || Boolean(searchArtistsCursor)
                       ? () => setSearchSubView('artists')
                       : null
                   }
                 />
-                <div className="no-scrollbar flex gap-3 overflow-x-auto pb-1">
-                  {searchArtists.slice(0, 10).map((artist) => {
+                <ResponsiveCardGrid
+                  items={searchArtists}
+                  minCardWidth={136}
+                  gap={16}
+                  maxRows={1}
+                  onVisibleCountChange={setArtistVisibleCount}
+                  renderItem={(artist) => {
                     const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
-                    const isGroup = artist.id.startsWith('art_grp_') || artist.isGroup;
+                    const isGroup = isMergedArtist(artist);
+                    const sourceBadge =
+                      !isGroup && showSourceBadge
+                        ? getSourceBadge(artist.source || artist.sources?.[0])
+                        : null;
                     return (
                       <div
                         key={artist.id}
@@ -657,7 +677,7 @@ export function SearchView() {
                             ariaLabel: `${artist.name} 歌手选项`,
                           });
                         }}
-                        className="group relative flex w-28 shrink-0 cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
+                        className="group relative flex w-full cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
                       >
                         <div
                           className="absolute right-1.5 top-1.5 z-10"
@@ -670,7 +690,7 @@ export function SearchView() {
                             triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                           />
                         </div>
-                        <div className="h-20 w-20 overflow-hidden rounded-full bg-ft-elevated">
+                        <div className="aspect-square w-full max-w-[120px] overflow-hidden rounded-full bg-ft-elevated">
                           {cover ? (
                             <img src={cover} alt={artist.name} className="h-full w-full object-cover" />
                           ) : (
@@ -682,10 +702,15 @@ export function SearchView() {
                         <span className="w-full truncate text-ft-nav font-medium text-ft-primary">
                           {artist.name}
                         </span>
+                        {sourceBadge && (
+                          <span className="truncate text-ft-meta text-ft-muted">
+                            {sourceBadge}
+                          </span>
+                        )}
                       </div>
                     );
-                  })}
-                </div>
+                  }}
+                />
               </section>
             )}
 
@@ -693,11 +718,15 @@ export function SearchView() {
             {matchedPlaylists.length > 0 && (
               <section className="space-y-3.5">
                 <SectionHeading title="歌单" />
-                <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-5">
-                  {matchedPlaylists.slice(0, 5).map((pl) => {
+                <ResponsiveCardGrid
+                  items={matchedPlaylists}
+                  minCardWidth={180}
+                  gap={16}
+                  maxRows={1}
+                  renderItem={(pl) => {
                     const isFav = pl.kind === 'favorite';
                     const name = isFav ? '我的收藏' : pl.name;
-                    const cover = !isFav ? resolveMediaUrl(pl.coverUrl) : null;
+                    const cover = resolvePlaylistCoverUrl(pl);
                     const menu = buildPlaylistCardMenuItems(pl);
                     return (
                       <div
@@ -756,8 +785,8 @@ export function SearchView() {
                         </div>
                       </div>
                     );
-                  })}
-                </div>
+                  }}
+                />
               </section>
             )}
 
@@ -811,6 +840,7 @@ export function SearchView() {
                   tracks={overviewSongs}
                   contextQueue={searchTracks}
                   showSourceBadge={showSourceBadge}
+                  alwaysShowSourceBadge={showSourceBadge}
                   multiSelectContext={{ source: 'search' }}
                   onOverflowChange={setSongOverflow}
                   ariaLabel="搜索单曲"
@@ -818,20 +848,26 @@ export function SearchView() {
               </section>
             )}
 
-            {/* 4. Albums (max 2 rows + `专辑 >`) */}
-            {overviewAlbums.length > 0 && (
+            {/* 4. Albums (max 2 adaptive rows + `专辑 >`) */}
+            {searchAlbums.length > 0 && (
               <section className="space-y-3.5">
                 <SectionHeading
                   title="专辑"
                   onViewAll={
-                    searchAlbums.length > 10 || Boolean(searchAlbumsCursor)
+                    searchAlbums.length > albumVisibleCount || Boolean(searchAlbumsCursor)
                       ? () => setSearchSubView('albums')
                       : null
                   }
                 />
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 md:grid-cols-5">
-                  {overviewAlbums.map((album) => {
+                <ResponsiveCardGrid
+                  items={searchAlbums}
+                  minCardWidth={180}
+                  gap={16}
+                  maxRows={2}
+                  onVisibleCountChange={setAlbumVisibleCount}
+                  renderItem={(album) => {
                     const cover = resolveMediaUrl(album.coverUrl);
+                    const sourceBadge = showSourceBadge ? getSourceBadge(album.source) : null;
                     return (
                       <div
                         key={album.id}
@@ -878,13 +914,13 @@ export function SearchView() {
                             {album.title}
                           </div>
                           <div className="truncate text-ft-meta text-ft-secondary">
-                            {album.artist}
+                            {[sourceBadge, album.artist || '未知歌手'].filter(Boolean).join(' · ')}
                           </div>
                         </div>
                       </div>
                     );
-                  })}
-                </div>
+                  }}
+                />
               </section>
             )}
           </div>
