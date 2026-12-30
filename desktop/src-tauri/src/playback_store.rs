@@ -145,6 +145,17 @@ fn normalize_account_queue(account: &mut PersistedAccountPlayback) {
         None
     };
     let original_track_id = account.track_id.clone();
+    let original_active_id = original_track_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            original_index
+                .and_then(|i| account.queue.get(i))
+                .and_then(|item| item.get("id"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| s.to_string())
+        });
 
     let mut kept = Vec::with_capacity(original_len);
     let mut anchor_new: Option<usize> = None;
@@ -193,23 +204,20 @@ fn normalize_account_queue(account: &mut PersistedAccountPlayback) {
         account.queue_index = anchor as i64;
     }
 
-    // If the stored track id no longer exists after dropping invalid entries, re-point it
-    // at the active queue item instead of keeping a dangling reference.
+    // `queue_index` (the surviving anchor / index fallback) is the single source of truth:
+    // always align `track_id` with the item at `queue_index` so they never disagree.
     let active_id = account
         .queue
         .get(account.queue_index as usize)
         .and_then(|item| item.get("id"))
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
-    if let (Some(active_id), Some(stored_track_id)) = (active_id, account.track_id.as_deref()) {
-        let still_present = account.queue.iter().any(|item| {
-            item.get("id").and_then(|v| v.as_str()) == Some(stored_track_id)
-        });
-        if !still_present {
-            account.track_id = Some(active_id);
-        }
-    }
-    if !account.position_sec.is_finite() || account.position_sec < 0.0 {
+    account.track_id = active_id.clone();
+    if !account.position_sec.is_finite()
+        || account.position_sec < 0.0
+        || (original_active_id.is_some() && original_active_id != active_id)
+    {
+        // Never carry an old track's progress onto a different active track.
         account.position_sec = 0.0;
     }
 }
@@ -337,7 +345,7 @@ impl PlaybackStoreState {
             if let Some(account) = guard.accounts.get_mut(&account_key) {
                 if account.track_id.as_deref() == Some(track.id.as_str())
                     && snap.position_sec.is_finite()
-                    && snap.position_sec > 0.0
+                    && snap.position_sec >= 0.0
                 {
                     account.position_sec = snap.position_sec;
                     account.updated_at = now_epoch_ms();
@@ -589,6 +597,86 @@ mod tests {
         let normalized = normalize_store(store);
         let acc = normalized.accounts.get("acc").unwrap();
         assert_eq!(acc.track_id.as_deref(), Some("t1"));
+        assert_eq!(acc.position_sec, 0.0);
+    }
+
+    #[test]
+    fn normalize_store_aligns_track_id_with_queue_index_on_mismatch() {
+        let store = PersistedPlaybackStore {
+            accounts: HashMap::from([(
+                "acc".to_string(),
+                PersistedAccountPlayback {
+                    queue: vec![
+                        serde_json::json!({ "id": "t1" }),
+                        serde_json::json!({ "id": "t2" }),
+                        serde_json::json!({ "id": "t3" }),
+                    ],
+                    queue_index: 1,
+                    track_id: Some("t3".to_string()),
+                    position_sec: 12.0,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        // Mismatch: track_id says t3, queue_index points at t2. Index anchor wins and
+        // track_id is unconditionally aligned to the item at queue_index.
+        let normalized = normalize_store(store);
+        let acc = normalized.accounts.get("acc").unwrap();
+        assert_eq!(acc.queue_index, 1);
+        assert_eq!(acc.track_id.as_deref(), Some("t2"));
+        assert_eq!(acc.position_sec, 0.0);
+    }
+
+    #[test]
+    fn normalize_store_resets_position_when_anchor_track_changes_or_position_invalid() {
+        // Original current item (index 0, "t1") is dropped; anchor falls back to "t2".
+        let store = PersistedPlaybackStore {
+            accounts: HashMap::from([(
+                "acc".to_string(),
+                PersistedAccountPlayback {
+                    queue: vec![
+                        serde_json::json!({ "id": "t1", "title": 123 }),
+                        serde_json::json!({ "id": "t2" }),
+                    ],
+                    queue_index: 0,
+                    track_id: Some("t1".to_string()),
+                    position_sec: 88.0,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        let normalized = normalize_store(store);
+        let acc = normalized.accounts.get("acc").unwrap();
+        assert_eq!(acc.queue_index, 0);
+        assert_eq!(acc.track_id.as_deref(), Some("t2"));
+        assert_eq!(acc.position_sec, 0.0);
+
+        // Same track survives: valid non-negative progress (including 0.0) is preserved,
+        // while negative or non-finite progress is clamped to 0.0.
+        for (pos, expected) in [(0.0, 0.0), (15.5, 15.5), (-4.0, 0.0), (f64::NAN, 0.0)] {
+            let store = PersistedPlaybackStore {
+                accounts: HashMap::from([(
+                    "acc".to_string(),
+                    PersistedAccountPlayback {
+                        queue: vec![
+                            serde_json::json!({ "id": "t1", "title": "ok" }),
+                            serde_json::json!({ "id": "t2" }),
+                        ],
+                        queue_index: 0,
+                        track_id: Some("t1".to_string()),
+                        position_sec: pos,
+                        ..Default::default()
+                    },
+                )]),
+                ..Default::default()
+            };
+            let normalized = normalize_store(store);
+            let acc = normalized.accounts.get("acc").unwrap();
+            assert_eq!(acc.track_id.as_deref(), Some("t1"));
+            assert_eq!(acc.position_sec, expected);
+        }
     }
 
     #[test]

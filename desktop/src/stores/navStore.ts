@@ -142,6 +142,7 @@ interface NavStoreState {
   canGoBack: boolean;
   canGoForward: boolean;
   refreshNonce: number;
+  globalRefreshing: boolean;
   librarySubTab: LibrarySubTab;
 
   // Queue right-side slide-out drawer
@@ -171,6 +172,7 @@ interface NavStoreState {
   goBack: () => void;
   goForward: () => void;
   triggerRefresh: () => void;
+  setGlobalRefreshing: (refreshing: boolean) => void;
   saveScrollPosition: (routeKey: string, top: number) => void;
   saveViewState: (key: string, patch: Partial<RouteViewState>) => void;
   setPrimaryTab: (tab: PrimaryNavTab) => void;
@@ -252,6 +254,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
   canGoBack: false,
   canGoForward: false,
   refreshNonce: 0,
+  globalRefreshing: false,
   librarySubTab: 'tracks',
   queueDrawerOpen: false,
 
@@ -379,6 +382,8 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
   triggerRefresh: () => {
     set((s) => ({ refreshNonce: s.refreshNonce + 1 }));
   },
+
+  setGlobalRefreshing: (globalRefreshing) => set({ globalRefreshing }),
 
   saveScrollPosition: (routeKey, top) => {
     if (get().scrollPositions[routeKey] === top) return;
@@ -545,6 +550,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
       canGoBack: false,
       canGoForward: false,
       refreshNonce: 0,
+      globalRefreshing: false,
       librarySubTab: 'tracks',
       queueDrawerOpen: false,
       trackInfoTrack: null,

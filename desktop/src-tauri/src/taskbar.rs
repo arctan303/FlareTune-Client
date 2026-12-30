@@ -1,8 +1,10 @@
 //! Windows `ITaskbarList3` taskbar thumbnail media toolbar (Previous / Play-Pause / Next).
 //!
 //! Uses official Microsoft COM `ITaskbarList3` + `SetWindowSubclass` to intercept
-//! `WM_COMMAND` (`THBN_CLICKED`) and re-register buttons on `TaskbarButtonCreated`
-//! (e.g. after Explorer restarts). Zero Shell injection, fully Win10 / Win11 24H2 safe.
+//! `WM_COMMAND` (`THBN_CLICKED`), re-register buttons on `TaskbarButtonCreated`
+//! (e.g. after Explorer restarts), adapt icon contrast to `SystemUsesLightTheme`
+//! (`WM_SETTINGCHANGE`), and scale icons crisply per monitor DPI (`WM_DPICHANGED`).
+//! Zero Shell injection, fully Win10 / Win11 24H2 safe.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -39,6 +41,21 @@ impl TaskbarController {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = (app, &self.is_playing);
+        }
+    }
+
+    /// Re-verify thumbnail toolbar attachment when the main window is shown or restored.
+    pub fn ensure_attached(&self, app: &AppHandle) {
+        #[cfg(target_os = "windows")]
+        {
+            if !self.initialized.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = app.run_on_main_thread(win_impl::resync_taskbar);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = app;
         }
     }
 
@@ -80,6 +97,128 @@ impl TaskbarController {
     }
 }
 
+/// Pure normalized glyph rasterizers shared across DPIs and light/dark themes.
+#[allow(dead_code)]
+fn set_px(buf: &mut [[u8; 4]], size: i32, x: i32, y: i32, rgb: [u8; 3], alpha: u8) {
+    if (0..size).contains(&x) && (0..size).contains(&y) {
+        let idx = (y * size + x) as usize;
+        let a = alpha.max(buf[idx][3]);
+        buf[idx] = [rgb[0], rgb[1], rgb[2], a];
+    }
+}
+
+#[allow(dead_code)]
+fn render_play_glyph(size: i32, rgb: [u8; 3]) -> Vec<[u8; 4]> {
+    let s = size.max(1) as f32;
+    let mut buf = vec![[0u8; 4]; (size * size) as usize];
+    // Centered right-pointing triangle using normalized coordinates
+    let x_min = (0.25 * s).floor() as i32;
+    let x_max = (0.82 * s).ceil() as i32;
+    let y_min = (0.14 * s).floor() as i32;
+    let y_max = (0.86 * s).ceil() as i32;
+    let cy = (s - 1.0) * 0.5;
+    for y in y_min..=y_max {
+        let ny = (y as f32 - cy).abs() / (0.36 * s);
+        let right_edge = (0.80 - ny * 0.55) * s;
+        for x in x_min..=x_max {
+            let left_cov = (x as f32 - 0.24 * s + 0.5).clamp(0.0, 1.0);
+            let right_cov = (right_edge - x as f32 + 0.5).clamp(0.0, 1.0);
+            let cov = left_cov.min(right_cov);
+            if cov > 0.0 {
+                set_px(&mut buf, size, x, y, rgb, (cov * 255.0).round() as u8);
+            }
+        }
+    }
+    buf
+}
+
+#[allow(dead_code)]
+fn render_pause_glyph(size: i32, rgb: [u8; 3]) -> Vec<[u8; 4]> {
+    let s = size.max(1) as f32;
+    let mut buf = vec![[0u8; 4]; (size * size) as usize];
+    let y_min = (0.18 * s).round() as i32;
+    let y_max = (0.82 * s).round() as i32;
+    let l1 = (0.24 * s).round() as i32;
+    let r1 = (0.42 * s).round() as i32;
+    let l2 = (0.58 * s).round() as i32;
+    let r2 = (0.76 * s).round() as i32;
+    for y in y_min..y_max {
+        for x in l1..r1.max(l1 + 1) {
+            set_px(&mut buf, size, x, y, rgb, 255);
+        }
+        for x in l2..r2.max(l2 + 1) {
+            set_px(&mut buf, size, x, y, rgb, 255);
+        }
+    }
+    buf
+}
+
+#[allow(dead_code)]
+fn render_prev_glyph(size: i32, rgb: [u8; 3]) -> Vec<[u8; 4]> {
+    let s = size.max(1) as f32;
+    let mut buf = vec![[0u8; 4]; (size * size) as usize];
+    let y_min = (0.18 * s).round() as i32;
+    let y_max = (0.82 * s).round() as i32;
+    // Left vertical bar
+    let bar_l = (0.18 * s).round() as i32;
+    let bar_r = (0.30 * s).round() as i32;
+    for y in y_min..y_max {
+        for x in bar_l..bar_r.max(bar_l + 1) {
+            set_px(&mut buf, size, x, y, rgb, 255);
+        }
+    }
+    // Left-pointing triangle
+    let cy = (s - 1.0) * 0.5;
+    let x_min = (0.36 * s).floor() as i32;
+    let x_max = (0.82 * s).ceil() as i32;
+    for y in y_min..y_max {
+        let ny = (y as f32 - cy).abs() / (0.32 * s);
+        let left_edge = (0.38 + ny * 0.44) * s;
+        for x in x_min..=x_max {
+            let left_cov = (x as f32 - left_edge + 0.6).clamp(0.0, 1.0);
+            let right_cov = (0.80 * s - x as f32 + 0.5).clamp(0.0, 1.0);
+            let cov = left_cov.min(right_cov);
+            if cov > 0.0 {
+                set_px(&mut buf, size, x, y, rgb, (cov * 255.0).round() as u8);
+            }
+        }
+    }
+    buf
+}
+
+#[allow(dead_code)]
+fn render_next_glyph(size: i32, rgb: [u8; 3]) -> Vec<[u8; 4]> {
+    let s = size.max(1) as f32;
+    let mut buf = vec![[0u8; 4]; (size * size) as usize];
+    let y_min = (0.18 * s).round() as i32;
+    let y_max = (0.82 * s).round() as i32;
+    // Right-pointing triangle
+    let cy = (s - 1.0) * 0.5;
+    let x_min = (0.18 * s).floor() as i32;
+    let x_max = (0.64 * s).ceil() as i32;
+    for y in y_min..y_max {
+        let ny = (y as f32 - cy).abs() / (0.32 * s);
+        let right_edge = (0.62 - ny * 0.44) * s;
+        for x in x_min..=x_max {
+            let left_cov = (x as f32 - 0.20 * s + 0.5).clamp(0.0, 1.0);
+            let right_cov = (right_edge - x as f32 + 0.6).clamp(0.0, 1.0);
+            let cov = left_cov.min(right_cov);
+            if cov > 0.0 {
+                set_px(&mut buf, size, x, y, rgb, (cov * 255.0).round() as u8);
+            }
+        }
+    }
+    // Right vertical bar
+    let bar_l = (0.70 * s).round() as i32;
+    let bar_r = (0.82 * s).round() as i32;
+    for y in y_min..y_max {
+        for x in bar_l..bar_r.max(bar_l + 1) {
+            set_px(&mut buf, size, x, y, rgb, 255);
+        }
+    }
+    buf
+}
+
 #[cfg(target_os = "windows")]
 mod win_impl {
     use std::ffi::c_void;
@@ -98,15 +237,23 @@ mod win_impl {
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
     };
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    use windows::Win32::UI::Controls::{
+        ImageList_Create, ImageList_Destroy, ImageList_ReplaceIcon, HIMAGELIST, ILC_COLOR32,
+        ILC_MASK,
+    };
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows::Win32::UI::Shell::{
         DefSubclassProc, ITaskbarList3, RemoveWindowSubclass, SetWindowSubclass, TaskbarList,
-        THBF_ENABLED, THBN_CLICKED, THB_FLAGS, THB_ICON, THB_TOOLTIP, THUMBBUTTON,
+        THBF_ENABLED, THBN_CLICKED, THB_BITMAP, THB_FLAGS, THB_TOOLTIP, THUMBBUTTON,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateIconIndirect, DestroyIcon, RegisterWindowMessageW, HICON, ICONINFO, WM_COMMAND,
-        WM_NCDESTROY,
+        ChangeWindowMessageFilterEx, CreateIconIndirect, DestroyIcon, RegisterWindowMessageW,
+        HICON, ICONINFO, MSGFLT_ALLOW, SM_CXSMICON, WM_COMMAND, WM_DPICHANGED, WM_NCDESTROY,
+        WM_SETTINGCHANGE,
     };
 
+    use super::{render_next_glyph, render_pause_glyph, render_play_glyph, render_prev_glyph};
     use crate::models::MediaKeyEvent;
 
     const SUBCLASS_ID: usize = 0x4654_5442; // "FTTB"
@@ -114,34 +261,22 @@ mod win_impl {
     const BTN_PLAY_PAUSE: u32 = 1002;
     const BTN_NEXT: u32 = 1003;
 
-    const ICON_SIZE: i32 = 16;
+    const IMG_PREV: u32 = 0;
+    const IMG_PLAY: u32 = 1;
+    const IMG_PAUSE: u32 = 2;
+    const IMG_NEXT: u32 = 3;
 
-    /// Copyable raw HICON handles derived from the owning `ToolbarIcons`.
-    #[derive(Clone, Copy)]
-    struct IconSet {
-        prev: HICON,
-        play: HICON,
-        pause: HICON,
-        next: HICON,
+    struct ToolbarImageList {
+        himl: HIMAGELIST,
+        size: i32,
+        light_theme: bool,
     }
 
-    /// Holds Win32 resources owned by the main window subclass on the UI thread.
-    struct ToolbarIcons {
-        set: IconSet,
-    }
-
-    impl Drop for ToolbarIcons {
+    impl Drop for ToolbarImageList {
         fn drop(&mut self) {
-            unsafe {
-                for icon in [
-                    self.set.prev,
-                    self.set.play,
-                    self.set.pause,
-                    self.set.next,
-                ] {
-                    if !icon.is_invalid() {
-                        let _ = DestroyIcon(icon);
-                    }
+            if !self.himl.is_invalid() {
+                unsafe {
+                    let _ = ImageList_Destroy(Some(self.himl));
                 }
             }
         }
@@ -151,12 +286,8 @@ mod win_impl {
         app: AppHandle,
         taskbar_created_msg: u32,
         is_playing: Arc<AtomicBool>,
-        icons: ToolbarIcons,
     }
 
-    // Store a thread-local handle to the active main-thread toolbar state so
-    // `update_play_pause_button` and the resync watchdog (always dispatched via
-    // `run_on_main_thread`) can update directly.
     std::thread_local! {
         static MAIN_TOOLBAR: std::cell::RefCell<Option<MainThreadToolbar>> = const { std::cell::RefCell::new(None) };
     }
@@ -165,15 +296,94 @@ mod win_impl {
         hwnd: HWND,
         taskbar: Option<ITaskbarList3>,
         is_playing: Arc<AtomicBool>,
-        icons: IconSet,
+        images: Option<ToolbarImageList>,
+        buttons_added: bool,
         strings: UiStrings,
     }
 
-    /// Set whenever the COM taskbar object could not be created or buttons could not be
-    /// (re-)registered (e.g. Explorer not ready yet, or restarted). A lightweight watchdog
-    /// retries on the UI thread until the toolbar is in sync again.
     static RESYNC_NEEDED: AtomicBool = AtomicBool::new(false);
     static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
+
+    fn is_system_light_theme() -> bool {
+        let mut value: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                w!("SystemUsesLightTheme"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut value as *mut u32 as *mut c_void),
+                Some(&mut size),
+            )
+        };
+        status.is_ok() && value == 1
+    }
+
+    fn query_icon_size(hwnd: HWND) -> i32 {
+        let dpi = unsafe { GetDpiForWindow(hwnd) };
+        let effective_dpi = if dpi == 0 { 96 } else { dpi };
+        let px = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, effective_dpi) };
+        px.clamp(16, 64)
+    }
+
+    fn build_image_list(size: i32, light_theme: bool) -> Option<ToolbarImageList> {
+        let rgb = if light_theme {
+            [24, 24, 24]
+        } else {
+            [255, 255, 255]
+        };
+        let himl = unsafe { ImageList_Create(size, size, ILC_COLOR32 | ILC_MASK, 4, 0) };
+        if himl.is_invalid() {
+            return None;
+        }
+        let glyphs = [
+            render_prev_glyph(size, rgb),
+            render_play_glyph(size, rgb),
+            render_pause_glyph(size, rgb),
+            render_next_glyph(size, rgb),
+        ];
+        for rgba in glyphs {
+            let Some(hicon) = create_rgba_icon(&rgba, size) else {
+                unsafe {
+                    let _ = ImageList_Destroy(Some(himl));
+                }
+                return None;
+            };
+            let idx = unsafe { ImageList_ReplaceIcon(himl, -1, hicon) };
+            unsafe {
+                let _ = DestroyIcon(hicon);
+            }
+            if idx < 0 {
+                unsafe {
+                    let _ = ImageList_Destroy(Some(himl));
+                }
+                return None;
+            }
+        }
+        Some(ToolbarImageList {
+            himl,
+            size,
+            light_theme,
+        })
+    }
+
+    fn is_immersive_color_set(lparam: LPARAM) -> bool {
+        if lparam.0 == 0 {
+            return true;
+        }
+        let ptr = lparam.0 as *const u16;
+        unsafe {
+            let mut len = 0usize;
+            while len < 64 && *ptr.add(len) != 0 {
+                len += 1;
+            }
+            let slice = std::slice::from_raw_parts(ptr, len);
+            let s = String::from_utf16_lossy(slice);
+            s.eq_ignore_ascii_case("ImmersiveColorSet")
+        }
+    }
 
     pub fn install_taskbar_toolbar(app: &AppHandle, is_playing: Arc<AtomicBool>) {
         let Some(main_win) = app.get_webview_window("main") else {
@@ -188,45 +398,46 @@ mod win_impl {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
 
-        let icons = match create_toolbar_icons() {
-            Some(ic) => ic,
-            None => {
-                eprintln!("[flaretune] Failed creating taskbar toolbar icons");
-                return;
-            }
-        };
-
         let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
+        if taskbar_created_msg != 0 {
+            unsafe {
+                let _ = ChangeWindowMessageFilterEx(hwnd, taskbar_created_msg, MSGFLT_ALLOW, None);
+            }
+        }
 
-        // Attempt immediate attachment (if taskbar button already exists). If COM is not
-        // available yet, keep thread-local state so the watchdog can synchronize later.
         let strings = crate::ui_strings::get();
+        let size = query_icon_size(hwnd);
+        let light = is_system_light_theme();
+        let images = build_image_list(size, light);
         let initial_playing = is_playing.load(Ordering::Acquire);
-        let taskbar = create_taskbar_list3().and_then(|taskbar| {
-            match add_buttons(&taskbar, hwnd, icons.set, &strings, initial_playing) {
-                Ok(()) => Some(taskbar),
-                Err(_) => {
-                    RESYNC_NEEDED.store(true, Ordering::Release);
-                    None
+
+        let (taskbar, buttons_added) = match (create_taskbar_list3(), images.as_ref()) {
+            (Some(taskbar), Some(img)) => {
+                match attach_buttons(&taskbar, hwnd, img.himl, &strings, initial_playing) {
+                    Ok(()) => (Some(taskbar), true),
+                    Err(_) => {
+                        RESYNC_NEEDED.store(true, Ordering::Release);
+                        (Some(taskbar), false)
+                    }
                 }
             }
-        });
-        if taskbar.is_none() {
-            RESYNC_NEEDED.store(true, Ordering::Release);
-        }
+            _ => {
+                RESYNC_NEEDED.store(true, Ordering::Release);
+                (None, false)
+            }
+        };
 
         MAIN_TOOLBAR.with(|slot| {
             *slot.borrow_mut() = Some(MainThreadToolbar {
                 hwnd,
                 taskbar,
                 is_playing: Arc::clone(&is_playing),
-                icons: icons.set,
+                images,
+                buttons_added,
                 strings,
             });
         });
 
-        // Watchdog thread: retries taskbar COM creation / button registration after failures
-        // or Explorer restarts without hammering the UI thread on the happy path.
         if !WATCHDOG_STARTED.swap(true, Ordering::AcqRel) {
             let app_watch = app.clone();
             let _ = std::thread::Builder::new()
@@ -243,51 +454,86 @@ mod win_impl {
             app: app.clone(),
             taskbar_created_msg,
             is_playing,
-            icons,
         });
         let ctx_ptr = Box::into_raw(ctx) as usize;
 
         let ok = unsafe { SetWindowSubclass(hwnd, Some(taskbar_subclass_proc), SUBCLASS_ID, ctx_ptr) };
         if !ok.as_bool() {
-            // Reclaim memory if subclassing failed
             unsafe {
                 let _ = Box::from_raw(ctx_ptr as *mut SubclassContext);
             }
             MAIN_TOOLBAR.with(|slot| {
                 *slot.borrow_mut() = None;
             });
+            RESYNC_NEEDED.store(false, Ordering::Release);
             eprintln!("[flaretune] SetWindowSubclass failed for taskbar toolbar");
         }
     }
 
-    /// Re-create (or update) the thumbnail toolbar from the current thread-local state.
-    /// Runs on the UI thread; safe to call repeatedly.
-    fn resync_taskbar() {
+    fn prepare_new_images_if_needed(tb: &MainThreadToolbar) -> Option<ToolbarImageList> {
+        let want_size = query_icon_size(tb.hwnd);
+        let want_light = is_system_light_theme();
+        let needs_rebuild = match tb.images.as_ref() {
+            Some(img) => img.size != want_size || img.light_theme != want_light,
+            None => true,
+        };
+        if !needs_rebuild {
+            return None;
+        }
+        build_image_list(want_size, want_light)
+    }
+
+    pub fn resync_taskbar() {
         MAIN_TOOLBAR.with(|slot| {
             let mut borrow = slot.borrow_mut();
             let Some(tb) = borrow.as_mut() else {
+                RESYNC_NEEDED.store(false, Ordering::Release);
                 return;
             };
+            let mut new_images = prepare_new_images_if_needed(tb);
             let playing = tb.is_playing.load(Ordering::Acquire);
-            let buttons = build_buttons(tb.icons, &tb.strings, playing);
-            if let Some(taskbar) = tb.taskbar.as_ref() {
-                if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &buttons) }.is_ok() {
+            if tb.taskbar.is_none() {
+                tb.taskbar = create_taskbar_list3();
+            }
+            let Some(taskbar) = tb.taskbar.as_ref() else {
+                RESYNC_NEEDED.store(true, Ordering::Release);
+                return;
+            };
+            if tb.buttons_added {
+                if let Some(new_img) = new_images.take() {
+                    if unsafe { taskbar.ThumbBarSetImageList(tb.hwnd, new_img.himl) }.is_err() {
+                        tb.buttons_added = false;
+                        tb.taskbar = None;
+                        RESYNC_NEEDED.store(true, Ordering::Release);
+                        return;
+                    }
+                    // Only drop the previous HIMAGELIST after ThumbBarSetImageList hands off the new one.
+                    tb.images = Some(new_img);
+                }
+                let btn = make_play_pause_button(&tb.strings, playing);
+                if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]) }.is_ok() {
                     RESYNC_NEEDED.store(false, Ordering::Release);
                     return;
                 }
-                // Existing taskbar object is stale (e.g. Explorer restarted): recreate below.
+                tb.buttons_added = false;
                 tb.taskbar = None;
             }
-            let Some(taskbar) = create_taskbar_list3() else {
+            if let Some(new_img) = new_images.take() {
+                tb.images = Some(new_img);
+            }
+            let Some(img) = tb.images.as_ref() else {
                 RESYNC_NEEDED.store(true, Ordering::Release);
                 return;
             };
-            if unsafe { taskbar.ThumbBarAddButtons(tb.hwnd, &buttons) }.is_ok() {
-                tb.taskbar = Some(taskbar);
-                RESYNC_NEEDED.store(false, Ordering::Release);
-            } else {
-                RESYNC_NEEDED.store(true, Ordering::Release);
+            if let Some(taskbar) = create_taskbar_list3() {
+                if attach_buttons(&taskbar, tb.hwnd, img.himl, &tb.strings, playing).is_ok() {
+                    tb.taskbar = Some(taskbar);
+                    tb.buttons_added = true;
+                    RESYNC_NEEDED.store(false, Ordering::Release);
+                    return;
+                }
             }
+            RESYNC_NEEDED.store(true, Ordering::Release);
         });
     }
 
@@ -295,20 +541,48 @@ mod win_impl {
         MAIN_TOOLBAR.with(|slot| {
             if let Some(tb) = slot.borrow_mut().as_mut() {
                 tb.is_playing.store(playing, Ordering::Release);
-                if let Some(taskbar) = tb.taskbar.as_ref() {
-                    let btn = make_play_pause_button(
-                        tb.icons.play,
-                        tb.icons.pause,
-                        &tb.strings,
-                        playing,
-                    );
-                    if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]) }.is_err() {
-                        // The taskbar may have been recreated by Explorer; force a full resync.
-                        RESYNC_NEEDED.store(true, Ordering::Release);
+                if tb.buttons_added {
+                    if let Some(taskbar) = tb.taskbar.as_ref() {
+                        let btn = make_play_pause_button(&tb.strings, playing);
+                        if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]) }.is_err() {
+                            RESYNC_NEEDED.store(true, Ordering::Release);
+                        }
+                        return;
                     }
-                } else {
-                    RESYNC_NEEDED.store(true, Ordering::Release);
                 }
+                RESYNC_NEEDED.store(true, Ordering::Release);
+            }
+        });
+    }
+
+    fn reload_toolbar_icons() {
+        MAIN_TOOLBAR.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            let Some(tb) = borrow.as_mut() else {
+                return;
+            };
+            let Some(new_img) = prepare_new_images_if_needed(tb) else {
+                return;
+            };
+            let Some(taskbar) = tb.taskbar.as_ref() else {
+                tb.images = Some(new_img);
+                RESYNC_NEEDED.store(true, Ordering::Release);
+                return;
+            };
+            if tb.buttons_added {
+                let playing = tb.is_playing.load(Ordering::Acquire);
+                let buttons = make_all_buttons(&tb.strings, playing);
+                if unsafe { taskbar.ThumbBarSetImageList(tb.hwnd, new_img.himl) }.is_err()
+                    || unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &buttons) }.is_err()
+                {
+                    tb.buttons_added = false;
+                    RESYNC_NEEDED.store(true, Ordering::Release);
+                    return;
+                }
+                // Drop previous HIMAGELIST only after ThumbBarSetImageList succeeded.
+                tb.images = Some(new_img);
+            } else {
+                tb.images = Some(new_img);
             }
         });
     }
@@ -317,14 +591,17 @@ mod win_impl {
         MAIN_TOOLBAR.with(|slot| {
             if let Some(tb) = slot.borrow_mut().as_mut() {
                 tb.strings = strings.clone();
-                let buttons = build_buttons(tb.icons, &tb.strings, tb.is_playing.load(Ordering::Acquire));
-                if let Some(taskbar) = tb.taskbar.as_ref() {
-                    if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &buttons) }.is_err() {
-                        RESYNC_NEEDED.store(true, Ordering::Release);
+                if tb.buttons_added {
+                    let buttons =
+                        make_all_buttons(&tb.strings, tb.is_playing.load(Ordering::Acquire));
+                    if let Some(taskbar) = tb.taskbar.as_ref() {
+                        if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &buttons) }.is_err() {
+                            RESYNC_NEEDED.store(true, Ordering::Release);
+                        }
+                        return;
                     }
-                } else {
-                    RESYNC_NEEDED.store(true, Ordering::Release);
                 }
+                RESYNC_NEEDED.store(true, Ordering::Release);
             }
         });
     }
@@ -361,29 +638,41 @@ mod win_impl {
                     }
                 }
             } else if ctx.taskbar_created_msg != 0 && msg == ctx.taskbar_created_msg {
-                // Explorer restarted or taskbar button was just created: (re-)register buttons
-                // with the latest playback state and retry later if creation failed.
                 let playing = ctx.is_playing.load(Ordering::Acquire);
                 let strings = crate::ui_strings::get();
-                let created = create_taskbar_list3().and_then(|taskbar| {
-                    match add_buttons(&taskbar, hwnd, ctx.icons.set, &strings, playing) {
-                        Ok(()) => Some(taskbar),
-                        Err(_) => None,
+                MAIN_TOOLBAR.with(|slot| {
+                    let mut borrow = slot.borrow_mut();
+                    let Some(tb) = borrow.as_mut() else {
+                        return;
+                    };
+                    tb.strings = strings.clone();
+                    if let Some(new_img) = prepare_new_images_if_needed(tb) {
+                        tb.images = Some(new_img);
+                    }
+                    let created = create_taskbar_list3().and_then(|taskbar| {
+                        let img = tb.images.as_ref()?;
+                        attach_buttons(&taskbar, hwnd, img.himl, &strings, playing).ok()?;
+                        Some(taskbar)
+                    });
+                    match created {
+                        Some(taskbar) => {
+                            tb.taskbar = Some(taskbar);
+                            tb.buttons_added = true;
+                            tb.is_playing.store(playing, Ordering::Release);
+                            RESYNC_NEEDED.store(false, Ordering::Release);
+                        }
+                        None => {
+                            tb.buttons_added = false;
+                            RESYNC_NEEDED.store(true, Ordering::Release);
+                        }
                     }
                 });
-                match created {
-                    Some(taskbar) => {
-                        MAIN_TOOLBAR.with(|slot| {
-                            if let Some(tb) = slot.borrow_mut().as_mut() {
-                                tb.taskbar = Some(taskbar);
-                                tb.strings = strings;
-                                tb.is_playing.store(playing, Ordering::Release);
-                            }
-                        });
-                        RESYNC_NEEDED.store(false, Ordering::Release);
-                    }
-                    None => RESYNC_NEEDED.store(true, Ordering::Release),
+            } else if msg == WM_SETTINGCHANGE {
+                if is_immersive_color_set(lparam) {
+                    reload_toolbar_icons();
                 }
+            } else if msg == WM_DPICHANGED {
+                reload_toolbar_icons();
             } else if msg == WM_NCDESTROY {
                 MAIN_TOOLBAR.with(|slot| {
                     *slot.borrow_mut() = None;
@@ -414,74 +703,56 @@ mod win_impl {
         }
     }
 
-    fn make_button(id: u32, icon: HICON, tooltip: &str) -> THUMBBUTTON {
+    fn make_button(id: u32, image_index: u32, tooltip: &str) -> THUMBBUTTON {
         let mut tip = [0u16; 260];
         fill_tooltip(&mut tip, tooltip);
         THUMBBUTTON {
-            dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
+            dwMask: THB_BITMAP | THB_TOOLTIP | THB_FLAGS,
             iId: id,
-            iBitmap: 0,
-            hIcon: icon,
+            iBitmap: image_index,
+            hIcon: HICON::default(),
             szTip: tip,
             dwFlags: THBF_ENABLED,
         }
     }
 
-    fn make_play_pause_button(
-        play_icon: HICON,
-        pause_icon: HICON,
-        strings: &UiStrings,
-        playing: bool,
-    ) -> THUMBBUTTON {
+    fn make_play_pause_button(strings: &UiStrings, playing: bool) -> THUMBBUTTON {
         if playing {
-            make_button(BTN_PLAY_PAUSE, pause_icon, &strings.pause)
+            make_button(BTN_PLAY_PAUSE, IMG_PAUSE, &strings.pause)
         } else {
-            make_button(BTN_PLAY_PAUSE, play_icon, &strings.play)
+            make_button(BTN_PLAY_PAUSE, IMG_PLAY, &strings.play)
         }
     }
 
-    fn build_buttons(icons: IconSet, strings: &UiStrings, playing: bool) -> [THUMBBUTTON; 3] {
+    fn make_all_buttons(strings: &UiStrings, playing: bool) -> [THUMBBUTTON; 3] {
         [
-            make_button(BTN_PREV, icons.prev, &strings.prev),
-            make_play_pause_button(icons.play, icons.pause, strings, playing),
-            make_button(BTN_NEXT, icons.next, &strings.next),
+            make_button(BTN_PREV, IMG_PREV, &strings.prev),
+            make_play_pause_button(strings, playing),
+            make_button(BTN_NEXT, IMG_NEXT, &strings.next),
         ]
     }
 
-    fn add_buttons(
+    fn attach_buttons(
         taskbar: &ITaskbarList3,
         hwnd: HWND,
-        icons: IconSet,
+        himl: HIMAGELIST,
         strings: &UiStrings,
         playing: bool,
     ) -> windows::core::Result<()> {
-        let buttons = build_buttons(icons, strings, playing);
-        unsafe { taskbar.ThumbBarAddButtons(hwnd, &buttons) }
+        unsafe {
+            taskbar.ThumbBarSetImageList(hwnd, himl)?;
+            taskbar.ThumbBarAddButtons(hwnd, &make_all_buttons(strings, playing))
+        }
     }
 
-    fn create_toolbar_icons() -> Option<ToolbarIcons> {
-        let prev = create_rgba_icon(&render_prev_glyph())?;
-        let play = create_rgba_icon(&render_play_glyph())?;
-        let pause = create_rgba_icon(&render_pause_glyph())?;
-        let next = create_rgba_icon(&render_next_glyph())?;
-        Some(ToolbarIcons {
-            set: IconSet {
-                prev,
-                play,
-                pause,
-                next,
-            },
-        })
-    }
-
-    /// Create a 16x16 32-bit BGRA Win32 HICON from an RGBA buffer.
-    fn create_rgba_icon(rgba: &[[u8; 4]; (ICON_SIZE * ICON_SIZE) as usize]) -> Option<HICON> {
+    /// Create a `size x size` 32-bit BGRA Win32 HICON from an RGBA buffer.
+    fn create_rgba_icon(rgba: &[[u8; 4]], size: i32) -> Option<HICON> {
         unsafe {
             let bmi = BITMAPINFO {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: ICON_SIZE,
-                    biHeight: -ICON_SIZE, // top-down DIB
+                    biWidth: size,
+                    biHeight: -size, // top-down DIB
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -504,10 +775,8 @@ mod win_impl {
                 return None;
             }
 
-            let dst = std::slice::from_raw_parts_mut(
-                bits as *mut u8,
-                (ICON_SIZE * ICON_SIZE * 4) as usize,
-            );
+            let dst =
+                std::slice::from_raw_parts_mut(bits as *mut u8, (size * size * 4) as usize);
             for (i, px) in rgba.iter().enumerate() {
                 let base = i * 4;
                 dst[base] = px[2]; // B
@@ -516,7 +785,7 @@ mod win_impl {
                 dst[base + 3] = px[3]; // A
             }
 
-            let hbm_mask: HBITMAP = CreateBitmap(ICON_SIZE, ICON_SIZE, 1, 1, None);
+            let hbm_mask: HBITMAP = CreateBitmap(size, size, 1, 1, None);
             if hbm_mask.is_invalid() {
                 let _ = DeleteObject(hbm_color.into());
                 return None;
@@ -536,81 +805,30 @@ mod win_impl {
             hicon.ok()
         }
     }
+}
 
-    fn set_px(buf: &mut [[u8; 4]; 256], x: i32, y: i32, alpha: u8) {
-        if (0..ICON_SIZE).contains(&x) && (0..ICON_SIZE).contains(&y) {
-            let idx = (y * ICON_SIZE + x) as usize;
-            let a = alpha.max(buf[idx][3]);
-            buf[idx] = [255, 255, 255, a];
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    fn render_play_glyph() -> [[u8; 4]; 256] {
-        let mut buf = [[0u8; 4]; 256];
-        // Right-pointing triangle centered in 16x16: x from 4..13, y from 2..13
-        for y in 2..=13 {
-            let dy = (y as f32 - 7.5).abs();
-            let max_x = 12.8 - dy * 1.45;
-            for x in 4..=13 {
-                let cov = (max_x - x as f32 + 0.5).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    set_px(&mut buf, x, y, (cov * 255.0) as u8);
+    #[test]
+    fn glyph_rasterizers_scale_and_respect_theme_rgb() {
+        for size in [16, 24, 32] {
+            for rgb in [[255, 255, 255], [24, 24, 24]] {
+                for buf in [
+                    render_prev_glyph(size, rgb),
+                    render_play_glyph(size, rgb),
+                    render_pause_glyph(size, rgb),
+                    render_next_glyph(size, rgb),
+                ] {
+                    assert_eq!(buf.len(), (size * size) as usize);
+                    let opaque: Vec<&[u8; 4]> = buf.iter().filter(|px| px[3] > 0).collect();
+                    assert!(!opaque.is_empty(), "glyph should have visible pixels at {size}px");
+                    for px in opaque {
+                        assert_eq!([px[0], px[1], px[2]], rgb);
+                    }
                 }
             }
         }
-        buf
-    }
-
-    fn render_pause_glyph() -> [[u8; 4]; 256] {
-        let mut buf = [[0u8; 4]; 256];
-        // Two crisp vertical bars
-        for y in 3..=12 {
-            for x in [4, 5, 6, 9, 10, 11] {
-                set_px(&mut buf, x, y, 255);
-            }
-        }
-        buf
-    }
-
-    fn render_prev_glyph() -> [[u8; 4]; 256] {
-        let mut buf = [[0u8; 4]; 256];
-        // Left bar: x in 3..=4, y in 3..=12
-        for y in 3..=12 {
-            set_px(&mut buf, 3, y, 255);
-            set_px(&mut buf, 4, y, 255);
-        }
-        // Left-pointing triangle: x from 6..=12, y in 3..=12
-        for y in 3..=12 {
-            let dy = (y as f32 - 7.5).abs();
-            let min_x = 6.0 + dy * 1.25;
-            for x in 6..=12 {
-                let cov = (x as f32 - min_x + 0.7).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    set_px(&mut buf, x, y, (cov * 255.0) as u8);
-                }
-            }
-        }
-        buf
-    }
-
-    fn render_next_glyph() -> [[u8; 4]; 256] {
-        let mut buf = [[0u8; 4]; 256];
-        // Right-pointing triangle: x from 3..=9, y in 3..=12
-        for y in 3..=12 {
-            let dy = (y as f32 - 7.5).abs();
-            let max_x = 9.2 - dy * 1.25;
-            for x in 3..=9 {
-                let cov = (max_x - x as f32 + 0.7).clamp(0.0, 1.0);
-                if cov > 0.0 {
-                    set_px(&mut buf, x, y, (cov * 255.0) as u8);
-                }
-            }
-        }
-        // Right bar: x in 11..=12, y in 3..=12
-        for y in 3..=12 {
-            set_px(&mut buf, 11, y, 255);
-            set_px(&mut buf, 12, y, 255);
-        }
-        buf
     }
 }

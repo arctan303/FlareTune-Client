@@ -567,6 +567,8 @@ export function buildLyricsSyncPayload(
     trackId: track?.id ?? null,
     title: track?.displayTitle || track?.title || 'FlareTune',
     artist: track?.artist || '',
+    coverUrl: track?.coverUrl ?? null,
+    durationSec: track?.duration ?? 0,
     isPlaying,
     syncMode: lyrics?.syncMode ?? 'none',
     lineIndex: frame.lineIndex,

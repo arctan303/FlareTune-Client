@@ -6,6 +6,7 @@ mod loopback_pages;
 mod models;
 mod native;
 mod playback_store;
+mod smtc;
 mod storage;
 mod taskbar;
 mod tray;
@@ -14,7 +15,7 @@ mod ui_strings;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 use crate::api::ApiState;
 use crate::audio::AudioState;
@@ -32,13 +33,26 @@ pub(crate) fn flush_playback_state(app: &tauri::AppHandle) {
     }
 }
 
+/// Guarantees the exit-time flush runs at most once across `quit_app`, `ExitRequested`
+/// and `Exit` (which all fire on a single normal quit). Not used by manual/IPC saves.
+static EXIT_FLUSH_DONE: AtomicBool = AtomicBool::new(false);
+
+fn flush_playback_state_once_on_exit(app: &tauri::AppHandle) {
+    if EXIT_FLUSH_DONE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        flush_playback_state(app);
+    }
+}
+
 /// Unified quit path for window close, tray quit, and SMTC Quit: mark quitting, flush
 /// playback state, then exit.
 pub(crate) fn quit_app(app: &tauri::AppHandle) {
     if let Some(native) = app.try_state::<Arc<NativeState>>() {
         native.set_quitting(true);
     }
-    flush_playback_state(app);
+    flush_playback_state_once_on_exit(app);
     app.exit(0);
 }
 
@@ -168,61 +182,8 @@ pub fn run() {
             native_state.init_taskbar(app.handle());
             native::register_global_shortcuts(app.handle(), Arc::clone(&native_state));
 
-            // Configure desktop lyrics window: WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            // multi-monitor safe bounds restore/persistence, and hide-on-close.
-            if let Some(lyrics_window) = app.get_webview_window("lyrics") {
-                native::configure_lyrics_window_styles(&lyrics_window);
-                native::restore_window_bounds(
-                    &lyrics_window,
-                    &native_state,
-                    ManagedWindowKind::Lyrics,
-                );
-                native::attach_bounds_persistence(
-                    &lyrics_window,
-                    Arc::clone(&native_state),
-                    ManagedWindowKind::Lyrics,
-                );
-
-                let app_handle = app.handle().clone();
-                let native_for_close = Arc::clone(&native_state);
-                lyrics_window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = native::toggle_lyrics_window_internal(
-                            &app_handle,
-                            &native_for_close,
-                            Some(false),
-                        );
-                    }
-                });
-            }
-
-            // Configure mini-player window: bounds restore/persistence and hide-on-close.
-            if let Some(mini_window) = app.get_webview_window("mini") {
-                if let Err(err) =
-                    mini_window.set_icon(tauri::include_image!("icons/128x128@2x.png"))
-                {
-                    eprintln!("[flaretune] Mini window set_icon failed: {err}");
-                }
-                native::restore_window_bounds(&mini_window, &native_state, ManagedWindowKind::Mini);
-                native::attach_bounds_persistence(
-                    &mini_window,
-                    Arc::clone(&native_state),
-                    ManagedWindowKind::Mini,
-                );
-
-                let app_handle = app.handle().clone();
-                let native_for_close = Arc::clone(&native_state);
-                let mini_win_clone = mini_window.clone();
-                mini_window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = mini_win_clone.hide();
-                        let next_state = native_for_close.set_mini_visible(false);
-                        let _ = app_handle.emit("mini://window-state", next_state);
-                    }
-                });
-            }
+            // Secondary windows ("lyrics", "mini") are created lazily on first toggle in native.rs
+            // so cold start only spins up a single WebView2 controller.
 
             // Start 40ms unlock-hotzone poller & 1.5s fullscreen/game auto-hide watcher
             native::start_native_watchers(app.handle().clone(), Arc::clone(&native_state));
@@ -232,6 +193,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             // API & Session commands (Phase 0)
             api::api_login,
+            api::api_get_cached_session,
             api::api_get_session,
             api::api_check_instance,
             api::api_change_password,
@@ -345,8 +307,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building FlareTune desktop application");
     app.run(|app_handle, event| {
+        // Neither ExitRequested nor CloseRequested prevent_exit on these paths (every
+        // prevent_close in this crate belongs to window close-to-tray/hide, never quit).
         if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
-            flush_playback_state(app_handle);
+            flush_playback_state_once_on_exit(app_handle);
         }
     });
 }

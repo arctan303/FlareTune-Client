@@ -25,38 +25,6 @@
         "resizable": true,
         "shadow": true,
         "browserAcceleratorKeys": false
-      },
-      {
-        "label": "lyrics",
-        "title": "FlareTune Lyrics",
-        "url": "/#/lyrics",
-        "width": 960,
-        "height": 160,
-        "minWidth": 420,
-        "minHeight": 88,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": true,
-        "shadow": false,
-        "visible": false,
-        "browserAcceleratorKeys": false
-      },
-      {
-        "label": "mini",
-        "title": "FlareTune Mini",
-        "url": "/#/mini",
-        "width": 360,
-        "height": 78,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
-        "shadow": false,
-        "visible": false,
-        "browserAcceleratorKeys": false
       }
     ],
     "security": {

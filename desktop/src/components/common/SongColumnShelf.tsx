@@ -10,6 +10,7 @@ export interface SongColumnShelfProps {
   tracks: UnifiedTrack[];
   contextQueue?: UnifiedTrack[];
   origin?: PlayContextOrigin;
+  playContext?: 'collection' | 'feed';
   showSourceBadge?: boolean;
   /** Bypass the global source-badge preference (used in full-source mixed search). */
   alwaysShowSourceBadge?: boolean;
@@ -22,7 +23,7 @@ export interface SongColumnShelfProps {
 /**
  * 1:1 Web SongColumnShelf alignment:
  * - 4-row horizontal column grid
- * - Column width 430px (clamped to viewport width), gap 28px (gap-x-7)
+ * - Column width 430px (clamped to viewport width), gap 40px (gap-x-10)
  * - Native scrollbar hidden via `.no-scrollbar`
  * - Hover-revealed circular left/right pagination arrows
  */
@@ -30,6 +31,7 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
   tracks,
   contextQueue,
   origin,
+  playContext,
   showSourceBadge = false,
   alwaysShowSourceBadge = false,
   multiSelectContext,
@@ -85,7 +87,7 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
       >
         <div
           role="list"
-          className="grid auto-cols-[min(430px,100%)] grid-flow-col grid-rows-4 gap-x-7 gap-y-0.5"
+          className="grid auto-cols-[min(430px,100%)] grid-flow-col grid-rows-4 gap-x-10 gap-y-1.5"
         >
           {tracks.map((track) => (
             <TrackListRow
@@ -93,11 +95,11 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
               track={track}
               contextQueue={contextQueue ?? tracks}
               origin={origin}
+              playContext={playContext}
               showSourceBadge={showSourceBadge}
               alwaysShowSourceBadge={alwaysShowSourceBadge}
               multiSelectContext={multiSelectContext}
               onPlayOverride={onPlayOverride}
-              showDivider
             />
           ))}
         </div>
@@ -106,7 +108,7 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
       {canScrollLeft && (
         <button
           type="button"
-          onClick={() => scrollByAmount(-458)}
+          onClick={() => scrollByAmount(-470)}
           aria-label={translate("向左滚动")}
           className="absolute left-1 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-ft-border-strong bg-ft-popover text-ft-primary opacity-0 shadow-ft-popover backdrop-blur-md transition-all duration-150 hover:scale-105 group-hover/shelf:opacity-100 focus:opacity-100"
         >
@@ -117,7 +119,7 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
       {canScrollRight && (
         <button
           type="button"
-          onClick={() => scrollByAmount(458)}
+          onClick={() => scrollByAmount(470)}
           aria-label={translate("向右滚动")}
           className="absolute right-1 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-ft-border-strong bg-ft-popover text-ft-primary opacity-0 shadow-ft-popover backdrop-blur-md transition-all duration-150 hover:scale-105 group-hover/shelf:opacity-100 focus:opacity-100"
         >

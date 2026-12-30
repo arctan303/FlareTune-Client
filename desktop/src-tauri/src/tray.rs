@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::models::MediaKeyEvent;
@@ -32,6 +32,7 @@ const MENU_MEDIA_NEXT: &str = "tray_media_next";
 const MENU_QUIT: &str = "tray_quit";
 
 pub struct TrayMenuHandles {
+    pub tray: TrayIcon<Wry>,
     toggle_main: MenuItem<Wry>,
     toggle_mini: MenuItem<Wry>,
     toggle_lyrics: MenuItem<Wry>,
@@ -47,6 +48,10 @@ pub struct TrayMenuHandles {
 }
 
 impl TrayMenuHandles {
+    pub fn sync_tooltip(&self, text: &str) {
+        let _ = self.tray.set_tooltip(Some(text));
+    }
+
     /// Refresh every menu label from `strings`, preserving state-dependent variants.
     pub fn apply_strings(&self, strings: &UiStrings) {
         let _ = self.toggle_main.set_text(&strings.toggle_main);
@@ -140,6 +145,9 @@ pub fn toggle_main_window(app: &AppHandle) {
         let _ = main_win.unminimize();
         let _ = main_win.show();
         let _ = main_win.set_focus();
+        if let Some(native) = app.try_state::<Arc<NativeState>>() {
+            native.ensure_taskbar_attached(app);
+        }
     }
 }
 
@@ -188,24 +196,9 @@ pub fn init_system_tray(
         ],
     )?;
 
-    let handles = TrayMenuHandles {
-        toggle_main: item_main,
-        toggle_mini: item_mini,
-        toggle_lyrics: item_lyrics,
-        toggle_lyrics_lock: item_lyrics_lock,
-        media_play_pause: item_play_pause,
-        media_prev: item_prev,
-        media_next: item_next,
-        quit: item_quit,
-        last_playing: AtomicBool::new(false),
-        has_synced_playing: AtomicBool::new(false),
-        lyrics_visible: AtomicBool::new(false),
-        lyrics_click_through: AtomicBool::new(false),
-    };
-
     let native_for_menu = Arc::clone(&native_state);
 
-    let _tray = TrayIconBuilder::with_id(TRAY_ID)
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tauri::include_image!("icons/32x32.png"))
         .tooltip("FlareTune")
         .menu(&menu)
@@ -217,10 +210,18 @@ pub fn init_system_tray(
                     toggle_main_window(app_handle);
                 }
                 MENU_TOGGLE_MINI => {
-                    let _ = toggle_mini_window_internal(app_handle, &native_for_menu, None, None);
+                    let app_bg = app_handle.clone();
+                    let native_bg = Arc::clone(&native_for_menu);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = toggle_mini_window_internal(&app_bg, &native_bg, None, None);
+                    });
                 }
                 MENU_TOGGLE_LYRICS => {
-                    let _ = toggle_lyrics_window_internal(app_handle, &native_for_menu, None);
+                    let app_bg = app_handle.clone();
+                    let native_bg = Arc::clone(&native_for_menu);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = toggle_lyrics_window_internal(&app_bg, &native_bg, None);
+                    });
                 }
                 MENU_TOGGLE_LYRICS_LOCK => {
                     let next_locked = !native_for_menu.lyrics_state().click_through;
@@ -275,7 +276,21 @@ pub fn init_system_tray(
         })
         .build(app)?;
 
-    Ok(handles)
+    Ok(TrayMenuHandles {
+        tray,
+        toggle_main: item_main,
+        toggle_mini: item_mini,
+        toggle_lyrics: item_lyrics,
+        toggle_lyrics_lock: item_lyrics_lock,
+        media_play_pause: item_play_pause,
+        media_prev: item_prev,
+        media_next: item_next,
+        quit: item_quit,
+        last_playing: AtomicBool::new(false),
+        has_synced_playing: AtomicBool::new(false),
+        lyrics_visible: AtomicBool::new(false),
+        lyrics_click_through: AtomicBool::new(false),
+    })
 }
 
 /// Returns true when this left-click should trigger the single-click action.

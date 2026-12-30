@@ -400,6 +400,132 @@ class ClientDataStateTest {
         } finally { fixture.close() }
     }
 
+    private fun presentDataHistory(fixture: DataFixture, songs: List<Song>) {
+        val history = AccountHistory(
+            revision = 1L,
+            tracks = songs.mapIndexed { index, song ->
+                ListeningRecord(song, playedAt = 10_000L - index, playCount = 1L, manualCount = 1L,
+                    lastManualAt = 10_000L - index, lastEventId = "evt-$index")
+            },
+        )
+        ClientViewModel::class.java.getDeclaredMethod("presentHistory", AccountHistory::class.java)
+            .apply { isAccessible = true }
+            .invoke(fixture.model, history)
+    }
+
+    @Test fun historyPlayOnCurrentTrackWithNullRecordingVersionRestartsWithoutDuplicating() = runTest {
+        val fixture = DataFixture(this)
+        try {
+            advanceUntilIdle()
+            presentDataHistory(fixture, listOf(dataSong("s1"), dataSong("s2")))
+            val playingVersion = dataSong("s1").copy(recordingVersion = "v2")
+            val second = dataSong("s2")
+            fixture.player.state.value = PlaybackSnapshot(
+                current = playingVersion, queue = listOf(playingVersion, second),
+                currentIndex = 0, playing = true, positionMs = 35_000L,
+            )
+
+            fixture.model.playHistorySong(dataSong("s1"))
+            advanceUntilIdle()
+
+            assertEquals(listOf("s1"), fixture.player.restartCurrentCalls)
+            assertEquals(listOf(0L), fixture.player.seeks)
+            assertEquals(0, fixture.player.togglePlayCalls)
+            assertTrue(fixture.player.state.value.playing)
+            assertEquals(listOf("s1", "s2"), fixture.player.state.value.queue.map { it.id })
+            assertTrue(fixture.player.singleAsNextCalls.isEmpty())
+            assertEquals(0, fixture.api.singleSongRequests)
+
+            // A null recordingVersion on a regular single-play request is also treated as the same recording.
+            fixture.model.playSingleAsNext(dataSong("s1"), fromSearch = false)
+            advanceUntilIdle()
+            assertEquals(listOf("s1", "s1"), fixture.player.restartCurrentCalls)
+            assertTrue(fixture.player.singleAsNextCalls.isEmpty())
+            assertEquals(listOf("s1", "s2"), fixture.player.state.value.queue.map { it.id })
+        } finally { fixture.close() }
+    }
+
+    @Test fun restartWhileBufferingSeeksAndPlaysWithoutPausing() = runTest {
+        val fixture = DataFixture(this)
+        try {
+            advanceUntilIdle()
+            val current = dataSong("s1").copy(recordingVersion = "v2")
+            fixture.player.state.value = PlaybackSnapshot(
+                current = current, queue = listOf(current, dataSong("s2")), currentIndex = 0,
+                playing = false, buffering = true, positionMs = 42_000L,
+            )
+
+            fixture.model.playSingleAsNext(current, fromSearch = false)
+            advanceUntilIdle()
+
+            assertEquals(listOf("s1"), fixture.player.restartCurrentCalls)
+            assertEquals(listOf(0L), fixture.player.seeks)
+            assertEquals(0, fixture.player.togglePlayCalls)
+            assertTrue(fixture.player.state.value.playing)
+            assertFalse(fixture.player.state.value.buffering)
+            assertEquals(listOf("s1", "s2"), fixture.player.state.value.queue.map { it.id })
+            assertTrue(fixture.player.singleAsNextCalls.isEmpty())
+        } finally { fixture.close() }
+    }
+
+    @Test fun differentNonNullRecordingVersionDoesNotRestart() = runTest {
+        val fixture = DataFixture(this)
+        try {
+            advanceUntilIdle()
+            val current = dataSong("s1").copy(recordingVersion = "v1")
+            fixture.player.state.value = PlaybackSnapshot(
+                current = current, queue = listOf(current), currentIndex = 0, playing = true,
+            )
+
+            fixture.model.playSingleAsNext(dataSong("s1").copy(recordingVersion = "v2"), fromSearch = false)
+            advanceUntilIdle()
+
+            assertTrue(fixture.player.restartCurrentCalls.isEmpty())
+            assertEquals(listOf("s1"), fixture.player.singleAsNextCalls)
+        } finally { fixture.close() }
+    }
+
+    @Test fun restartCurrentUnavailableFallsBackToNormalPlayPaths() = runTest {
+        val singleFixture = DataFixture(this)
+        try {
+            advanceUntilIdle()
+            val current = dataSong("s1").copy(recordingVersion = "v2")
+            singleFixture.player.state.value = PlaybackSnapshot(
+                current = current, queue = listOf(current, dataSong("s2")), currentIndex = 0, playing = true,
+            )
+            singleFixture.player.restartCurrentResult = false
+
+            singleFixture.model.playSingleAsNext(dataSong("s1"), fromSearch = false)
+            advanceUntilIdle()
+
+            assertEquals(1, singleFixture.player.restartAttempts)
+            assertTrue(singleFixture.player.restartCurrentCalls.isEmpty())
+            assertEquals(listOf("s1"), singleFixture.player.singleAsNextCalls)
+            assertEquals(0, singleFixture.player.togglePlayCalls)
+        } finally { singleFixture.close() }
+
+        val historyFixture = DataFixture(this)
+        try {
+            advanceUntilIdle()
+            presentDataHistory(historyFixture, listOf(dataSong("s1")))
+            val current = dataSong("s1").copy(recordingVersion = "v2")
+            historyFixture.player.state.value = PlaybackSnapshot(
+                current = current, queue = listOf(current), currentIndex = 0, playing = false,
+            )
+            historyFixture.player.restartCurrentResult = false
+
+            historyFixture.model.playHistorySong(dataSong("s1"))
+            advanceUntilIdle()
+
+            assertEquals(1, historyFixture.player.restartAttempts)
+            assertTrue(historyFixture.player.restartCurrentCalls.isEmpty())
+            assertTrue(historyFixture.api.singleSongRequests >= 1)
+            assertEquals(listOf("s1"), historyFixture.player.singleAsNextCalls)
+            assertTrue(historyFixture.player.state.value.playing)
+            assertEquals(0, historyFixture.player.togglePlayCalls)
+        } finally { historyFixture.close() }
+    }
+
     @Test fun playSingleAsNextOnTheActiveTrackRestartsInsteadOfDuplicatingIt() = runTest {
         val fixture = DataFixture(this)
         try {
@@ -750,9 +876,23 @@ private class DataConnections(override var current: ActiveConnection?) : Connect
 private class DataPlayer : PlaybackGateway {
     override val state = MutableStateFlow(PlaybackSnapshot())
     override val imageLoader: ImageLoader? = null
-    override suspend fun connect(connection: ActiveConnection) = Unit
+    var connectCalls = 0
+    override suspend fun connect(connection: ActiveConnection) { connectCalls++ }
     val singleAsNextCalls = mutableListOf<String>()
     val seeks = mutableListOf<Long>()
+    var togglePlayCalls = 0
+    var restartCurrentResult = true
+    var restartAttempts = 0
+    val restartCurrentCalls = mutableListOf<String>()
+    override fun restartCurrent(): Boolean {
+        restartAttempts++
+        if (!restartCurrentResult) return false
+        val id = state.value.current?.id ?: return false
+        restartCurrentCalls += id
+        seekTo(0)
+        state.value = state.value.copy(playing = true, buffering = false, positionMs = 0L)
+        return true
+    }
     override fun play(songs: List<Song>, index: Int) {
         state.value = PlaybackSnapshot(current = songs[index], queue = songs, currentIndex = index, playing = true)
     }
@@ -792,7 +932,7 @@ private class DataPlayer : PlaybackGateway {
         state.value = old.copy(queue = list, currentIndex = list.indexOfFirst { it.id == old.current?.id })
     }
     override fun stopAndClear() { state.value = PlaybackSnapshot() }
-    override fun togglePlay() = Unit
+    override fun togglePlay() { togglePlayCalls++ }
     override fun next() = Unit
     override fun previous() = Unit
     override fun seekTo(positionMs: Long) { seeks += positionMs }

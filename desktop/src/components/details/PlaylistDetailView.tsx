@@ -60,8 +60,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
 
   const [searchOpen, setSearchOpen] = useState(() => Boolean(savedViewState?.searchOpen));
   const [searchQuery, setSearchQuery] = useState(() => savedViewState?.searchQuery ?? '');
-  const [sourceFilter, setSourceFilter] = useState<string | null>(
-    () => (savedViewState?.sourceFilter !== undefined ? savedViewState.sourceFilter : null)
+  const [sourceFilter, setSourceFilter] = useState<string | null>(() =>
+    savedViewState?.sourceFilter !== undefined ? savedViewState.sourceFilter : null
   );
   const [sortBy, setSortBy] = useState<PlaylistSort>(initialSort);
 
@@ -85,8 +85,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
 
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
   const favoritePlaylist = usePlaylistStore((s) => s.favoritePlaylist);
-  const playlistStoreError = usePlaylistStore((s) => s.error);
   const refreshPlaylists = usePlaylistStore((s) => s.refreshPlaylists);
+  const refreshFavorites = usePlaylistStore((s) => s.refreshFavorites);
   const toggleFavorite = usePlaylistStore((s) => s.toggleFavorite);
   const updatePlaylist = usePlaylistStore((s) => s.updatePlaylist);
   const deletePlaylist = usePlaylistStore((s) => s.deletePlaylist);
@@ -95,7 +95,11 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
   const prevRefreshNonceRef = useRef(refreshNonce);
 
   const isFavoritesPlaylist =
-    detail?.kind === 'favorite' || (Boolean(favoritePlaylistId) && playlistId === favoritePlaylistId);
+    detail?.kind === 'favorite' ||
+    (Boolean(favoritePlaylistId) && playlistId === favoritePlaylistId);
+  const playlistStoreError = usePlaylistStore((s) =>
+    isFavoritesPlaylist ? s.favoritesError : s.playlistsError
+  );
 
   useEffect(() => {
     saveViewState(mountKey, { sortBy, sourceFilter, searchQuery, searchOpen });
@@ -458,7 +462,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
               inline
               title={translate("歌单同步失败")}
               description={describeError(playlistStoreError, "请稍后重试")}
-              onRetry={() => void refreshPlaylists()}
+              onRetry={() => void (isFavoritesPlaylist ? refreshFavorites() : refreshPlaylists())}
               className="mb-4"
             />
           )}
@@ -479,9 +483,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                   sortBy === 'title' ? 'title' : sortBy === 'duration' ? 'duration' : null
                 }
                 onSortTitle={() => setSortBy((s) => (s === 'title' ? 'default' : 'title'))}
-                onSortDuration={() =>
-                  setSortBy((s) => (s === 'duration' ? 'default' : 'duration'))
-                }
+                onSortDuration={() => setSortBy((s) => (s === 'duration' ? 'default' : 'duration'))}
               />
               <div className="space-y-0.5" role="list">
                 {visibleTracks.map((track, idx) => (

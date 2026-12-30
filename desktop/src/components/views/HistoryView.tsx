@@ -24,6 +24,10 @@ import {
   resolvePlaylistCoverUrl,
 } from '../../lib/media';
 import { buildAlbumMenuItems, buildArtistMenuItems } from '../../lib/menuBuilders';
+import {
+  resolveQueueSnapshotRestore,
+  type LocalQueueSnapshot,
+} from '../../lib/queueSnapshot';
 import { useAuthStore } from '../../stores/authStore';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useSelectableTracks } from '../../hooks/useSelectableTracks';
@@ -31,7 +35,7 @@ import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
-import type { HistoryCollectionItem, UnifiedTrack } from '../../types/ipc';
+import type { HistoryCollectionItem } from '../../types/ipc';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
 import { CoverImage } from '../common/CoverImage';
@@ -44,13 +48,6 @@ import { TrackListHeader, TrackListRow } from './TrackListRow';
 
 type HistoryTab = 'songs' | 'artists' | 'collections' | 'queues';
 type HistorySortMode = 'recent' | 'frequent';
-
-interface LocalQueueSnapshot {
-  id: string;
-  savedAt: number;
-  tracks: UnifiedTrack[];
-  currentTrackId?: string | null;
-}
 
 interface FrequentArtistItem {
   key: string;
@@ -121,6 +118,7 @@ export function HistoryView() {
   const clearHistory = useLibraryStore((s) => s.clearHistory);
 
   const currentQueue = usePlayerStore((s) => s.queue);
+  const currentQueueIndex = usePlayerStore((s) => s.queueIndex);
   const currentTrack = usePlayerStore((s) => s.track);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
@@ -163,13 +161,14 @@ export function HistoryView() {
           savedAt: Date.now(),
           tracks: currentQueue.slice(0, 100),
           currentTrackId: currentTrack?.id ?? null,
+          currentQueueIndex,
         },
         ...prev,
       ].slice(0, 12);
       savePastQueues(accountId, next);
       return next;
     });
-  }, [currentQueue, currentTrack?.id, accountId]);
+  }, [currentQueue, currentQueueIndex, currentTrack?.id, accountId]);
 
   const tracks = history?.tracks ?? [];
   const artists = history?.artists ?? [];
@@ -327,10 +326,9 @@ export function HistoryView() {
   };
 
   const handleRestoreQueue = (snap: LocalQueueSnapshot) => {
-    const playable = snap.tracks.filter(isTrackPlayable);
-    if (playable.length === 0) return;
-    const target = playable.find((t) => t.id === snap.currentTrackId) ?? playable[0];
-    void playTrack(target, playable);
+    const plan = resolveQueueSnapshotRestore(snap);
+    if (!plan) return;
+    void playTrack(plan.target, plan.playable, { startIndex: plan.startIndex });
   };
 
   const topbarMenuItems = useMemo<CascadeMenuItem[]>(() => {

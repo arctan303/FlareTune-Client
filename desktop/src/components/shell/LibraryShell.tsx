@@ -126,14 +126,13 @@ export function LibraryShell() {
   const syncLibraryTrack = useLibraryStore((s) => s.syncTrackMetadata);
   const syncPlayerTrack = usePlayerStore((s) => s.syncTrackMetadata);
 
-  // Respond to TitleBar refresh trigger for Zustand-backed views & sidebar metadata
+  // Respond to TitleBar page-refresh trigger strictly for the active route.
+  // Sidebar playlists/pins are refreshed by Global Refresh in the account menu.
   useEffect(() => {
     if (refreshNonce === 0) return;
     const lib = useLibraryStore.getState();
     const pl = usePlaylistStore.getState();
     const nav = useNavStore.getState();
-
-    void Promise.allSettled([pl.refreshPlaylists(), pl.refreshLibraryPins()]);
 
     switch (nav.route.kind) {
       case 'home':

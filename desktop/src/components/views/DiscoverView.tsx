@@ -2,15 +2,7 @@ import { t as translate, useLocale, type MessageKey } from '../../i18n';
 import { describeError } from '../../i18n/errorMessages';
 import { displayArtistName } from '../../core/unknownValues';
 import { useEffect, useMemo, useState } from 'react';
-import {
-  CheckSquare,
-  Disc,
-  Loader2,
-  MoreVertical,
-  Play,
-  User,
-  X,
-} from 'lucide-react';
+import { CheckSquare, Disc, Loader2, MoreVertical, Play, User, X } from 'lucide-react';
 import {
   getSourceBadge,
   isMergedArtist,
@@ -83,7 +75,7 @@ export function DiscoverView() {
   }, [artistFilter, saveViewState]);
 
   const subView = useNavStore((s) =>
-    s.route.kind === 'discover' ? s.route.subView ?? 'overview' : 'overview'
+    s.route.kind === 'discover' ? (s.route.subView ?? 'overview') : 'overview'
   );
   const setDiscoverSubView = useNavStore((s) => s.setDiscoverSubView);
 
@@ -296,6 +288,15 @@ export function DiscoverView() {
             )
           ) : (
             <>
+              {tracksError && !tracksLoading && (
+                <ErrorState
+                  inline
+                  title={translate("歌曲加载失败")}
+                  description={describeError(tracksError, "请稍后重试")}
+                  onRetry={() => void fetchTracks(true)}
+                  className="mb-3"
+                />
+              )}
               <div>
                 <TrackListHeader showIndex />
                 <div className="space-y-0.5" role="list">
@@ -376,7 +377,7 @@ export function DiscoverView() {
                 </div>
               ))}
             </div>
-          ) : artistsError && filteredArtists.length === 0 ? (
+          ) : artistsError && !artistsLoading && filteredArtists.length === 0 ? (
             <ErrorState
               title={translate("歌手加载失败")}
               description={artistsError.message || translate("请稍后重试")}
@@ -386,6 +387,15 @@ export function DiscoverView() {
             <div className="py-16 text-center text-ft-body text-ft-muted">{translate("暂无匹配歌手")}</div>
           ) : (
             <>
+              {artistsError && !artistsLoading && (
+                <ErrorState
+                  inline
+                  title={translate("歌手加载失败")}
+                  description={describeError(artistsError, "请稍后重试")}
+                  onRetry={() => void fetchArtists({ language: discoverLanguage, source })}
+                  className="mb-3"
+                />
+              )}
               <div className="grid grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-4">
                 {filteredArtists.map((artist) => {
                   const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
@@ -464,7 +474,7 @@ export function DiscoverView() {
                 </div>
               ))}
             </div>
-          ) : albumsError && albums.length === 0 ? (
+          ) : albumsError && !albumsLoading && albums.length === 0 ? (
             <ErrorState
               title={translate("专辑加载失败")}
               description={albumsError.message || translate("请稍后重试")}
@@ -474,6 +484,15 @@ export function DiscoverView() {
             <div className="py-16 text-center text-ft-body text-ft-muted">{translate("暂无匹配专辑")}</div>
           ) : (
             <>
+              {albumsError && !albumsLoading && (
+                <ErrorState
+                  inline
+                  title={translate("专辑加载失败")}
+                  description={describeError(albumsError, "请稍后重试")}
+                  onRetry={() => void fetchAlbums({ language: discoverLanguage, source })}
+                  className="mb-3"
+                />
+              )}
               <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
                 {albums.map((album) => {
                   const cover = resolveMediaUrl(album.coverUrl);
@@ -482,7 +501,11 @@ export function DiscoverView() {
                     <EntityCard
                       key={album.id}
                       title={album.title}
-                      subtitle={[sourceBadge, displayArtistName(album.artist, translate("未知歌手")), album.year ? String(album.year) : null]
+                      subtitle={[
+                        sourceBadge,
+                        displayArtistName(album.artist, translate("未知歌手")),
+                        album.year ? String(album.year) : null,
+                      ]
                         .filter(Boolean)
                         .join(' · ')}
                       coverSrc={cover}
@@ -530,8 +553,8 @@ export function DiscoverView() {
   const overviewTracks = tracks.slice(0, 24);
 
   return (
-    <div className="flex-1 overflow-y-auto px-7 py-6">
-      <div className="ft-content-fade w-full space-y-9 pb-12">
+    <div className="flex-1 overflow-y-auto px-10 pt-7 pb-6">
+      <div className="ft-content-fade w-full space-y-12 pb-14">
         <div className="space-y-4">
           <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
             
@@ -541,7 +564,7 @@ export function DiscoverView() {
         </div>
 
         {/* 1. Artists Stream (single adaptive row + `歌手 >`) */}
-        <section className="space-y-3.5">
+        <section className="space-y-4">
           <SectionHeading
             title={translate("歌手")}
             onViewAll={
@@ -565,81 +588,91 @@ export function DiscoverView() {
           ) : artists.length === 0 && !artistsLoading ? (
             <p className="text-ft-nav text-ft-muted">{translate("暂无匹配歌手")}</p>
           ) : (
-            <ResponsiveCardGrid
-              items={artists}
-              minCardWidth={136}
-              gap={16}
-              maxRows={1}
-              onVisibleCountChange={setArtistVisibleCount}
-              renderItem={(artist) => {
-                const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
-                const isGroup = isMergedArtist(artist);
-                const sourceBadge =
-                  !isGroup && showSourceBadge
-                    ? getSourceBadge(artist.source || artist.sources?.[0])
-                    : null;
-                return (
-                  <div
-                    key={artist.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => openArtist(artist.id, isGroup ? null : artist.source)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        openArtist(artist.id, isGroup ? null : artist.source);
-                      }
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      openContextMenu(e.clientX, e.clientY, buildArtistMenuItems(artist), {
-                        ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (artist.name) },
-                      });
-                    }}
-                    className="group relative flex w-full cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
-                  >
+            <>
+              {artistsError && !artistsLoading && (
+                <ErrorState
+                  inline
+                  title={translate("歌手加载失败")}
+                  description={describeError(artistsError, "请稍后重试")}
+                  onRetry={() => void fetchArtists({ language: discoverLanguage, source })}
+                />
+              )}
+              <ResponsiveCardGrid
+                items={artists}
+                minCardWidth={136}
+                gap={16}
+                maxRows={1}
+                onVisibleCountChange={setArtistVisibleCount}
+                renderItem={(artist) => {
+                  const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
+                  const isGroup = isMergedArtist(artist);
+                  const sourceBadge =
+                    !isGroup && showSourceBadge
+                      ? getSourceBadge(artist.source || artist.sources?.[0])
+                      : null;
+                  return (
                     <div
-                      className="absolute right-1.5 top-1.5 z-10"
-                      onClick={(e) => e.stopPropagation()}
+                      key={artist.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openArtist(artist.id, isGroup ? null : artist.source)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openArtist(artist.id, isGroup ? null : artist.source);
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openContextMenu(e.clientX, e.clientY, buildArtistMenuItems(artist), {
+                          ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (artist.name) },
+                        });
+                      }}
+                      className="group relative flex w-full cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
                     >
-                      <CascadeMenu
-                        items={buildArtistMenuItems(artist)}
-                        ariaLabel={translate("{p0} 更多操作", { p0: (artist.name) })}
-                        trigger={<MoreVertical className="h-3.5 w-3.5" />}
-                        triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
-                      />
-                    </div>
-                    <div className="aspect-square w-full max-w-[128px] overflow-hidden rounded-full bg-ft-elevated">
-                      {cover ? (
-                        <CoverImage
-                          src={cover}
-                          alt={artist.name}
-                          loading="lazy"
-                          iconClassName="h-8 w-8"
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                      <div
+                        className="absolute right-1.5 top-1.5 z-10"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <CascadeMenu
+                          items={buildArtistMenuItems(artist)}
+                          ariaLabel={translate("{p0} 更多操作", { p0: (artist.name) })}
+                          trigger={<MoreVertical className="h-3.5 w-3.5" />}
+                          triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                         />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                          <User className="h-8 w-8" />
-                        </div>
+                      </div>
+                      <div className="aspect-square w-full max-w-[128px] overflow-hidden rounded-full bg-ft-elevated">
+                        {cover ? (
+                          <CoverImage
+                            src={cover}
+                            alt={artist.name}
+                            loading="lazy"
+                            iconClassName="h-8 w-8"
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-ft-muted">
+                            <User className="h-8 w-8" />
+                          </div>
+                        )}
+                      </div>
+                      <span className="w-full truncate text-ft-nav font-medium text-ft-primary">
+                        {artist.name}
+                      </span>
+                      {sourceBadge && (
+                        <span className="truncate text-ft-meta text-ft-muted">{sourceBadge}</span>
                       )}
                     </div>
-                    <span className="w-full truncate text-ft-nav font-medium text-ft-primary">
-                      {artist.name}
-                    </span>
-                    {sourceBadge && (
-                      <span className="truncate text-ft-meta text-ft-muted">{sourceBadge}</span>
-                    )}
-                  </div>
-                );
-              }}
-            />
+                  );
+                }}
+              />
+            </>
           )}
         </section>
 
         {/* 2. Albums Stream (max 2 adaptive rows + `专辑 >`) */}
-        <section className="space-y-3.5">
+        <section className="space-y-4">
           <SectionHeading
             title={translate("专辑")}
             onViewAll={
@@ -648,9 +681,7 @@ export function DiscoverView() {
                 : null
             }
             right={
-              albumsLoading ? (
-                <Loader2 className="h-4 w-4 animate-spin text-ft-muted" />
-              ) : undefined
+              albumsLoading ? <Loader2 className="h-4 w-4 animate-spin text-ft-muted" /> : undefined
             }
           />
           {albumsError && albums.length === 0 && !albumsLoading ? (
@@ -663,81 +694,95 @@ export function DiscoverView() {
           ) : albums.length === 0 && !albumsLoading ? (
             <p className="text-ft-nav text-ft-muted">{translate("暂无匹配专辑")}</p>
           ) : (
-            <ResponsiveCardGrid
-              items={albums}
-              minCardWidth={180}
-              gap={16}
-              maxRows={2}
-              onVisibleCountChange={setAlbumVisibleCount}
-              renderItem={(album) => {
-                const cover = resolveMediaUrl(album.coverUrl);
-                const sourceBadge = showSourceBadge ? getSourceBadge(album.source) : null;
-                return (
-                  <div
-                    key={album.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => openAlbum(album.id)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
+            <>
+              {albumsError && !albumsLoading && (
+                <ErrorState
+                  inline
+                  title={translate("专辑加载失败")}
+                  description={describeError(albumsError, "请稍后重试")}
+                  onRetry={() => void fetchAlbums({ language: discoverLanguage, source })}
+                />
+              )}
+              <ResponsiveCardGrid
+                items={albums}
+                minCardWidth={180}
+                gap={16}
+                maxRows={2}
+                onVisibleCountChange={setAlbumVisibleCount}
+                renderItem={(album) => {
+                  const cover = resolveMediaUrl(album.coverUrl);
+                  const sourceBadge = showSourceBadge ? getSourceBadge(album.source) : null;
+                  return (
+                    <div
+                      key={album.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openAlbum(album.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openAlbum(album.id);
+                        }
+                      }}
+                      onContextMenu={(e) => {
                         e.preventDefault();
-                        openAlbum(album.id);
-                      }
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      openContextMenu(e.clientX, e.clientY, buildAlbumMenuItems(album), {
-                        ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (album.title) },
-                      });
-                    }}
-                    className="group relative flex cursor-pointer flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
-                  >
-                    <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-ft-elevated">
-                      {cover ? (
-                        <CoverImage
-                          src={cover}
-                          alt={album.title}
-                          loading="lazy"
-                          iconClassName="h-10 w-10"
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                          <Disc className="h-10 w-10" />
+                        e.stopPropagation();
+                        openContextMenu(e.clientX, e.clientY, buildAlbumMenuItems(album), {
+                          ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (album.title) },
+                        });
+                      }}
+                      className="group relative flex cursor-pointer flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
+                    >
+                      <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-ft-elevated">
+                        {cover ? (
+                          <CoverImage
+                            src={cover}
+                            alt={album.title}
+                            loading="lazy"
+                            iconClassName="h-10 w-10"
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-ft-muted">
+                            <Disc className="h-10 w-10" />
+                          </div>
+                        )}
+                        <div
+                          className="absolute right-2 top-2 z-10"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <CascadeMenu
+                            items={buildAlbumMenuItems(album)}
+                            ariaLabel={translate("{p0} 更多操作", { p0: (album.title) })}
+                            trigger={<MoreVertical className="h-4 w-4" />}
+                            triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                          />
                         </div>
-                      )}
-                      <div
-                        className="absolute right-2 top-2 z-10"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <CascadeMenu
-                          items={buildAlbumMenuItems(album)}
-                          ariaLabel={translate("{p0} 更多操作", { p0: (album.title) })}
-                          trigger={<MoreVertical className="h-4 w-4" />}
-                          triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
-                        />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-ft-nav font-medium text-ft-primary">
+                          {album.title}
+                        </div>
+                        <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">
+                          {[
+                            sourceBadge,
+                            displayArtistName(album.artist, translate("未知歌手")),
+                            album.year ? String(album.year) : null,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                        </div>
                       </div>
                     </div>
-                    <div className="min-w-0">
-                      <div className="truncate text-ft-nav font-medium text-ft-primary">
-                        {album.title}
-                      </div>
-                      <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">
-                        {[sourceBadge, displayArtistName(album.artist, translate("未知歌手")), album.year ? String(album.year) : null]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </div>
-                    </div>
-                  </div>
-                );
-              }}
-            />
+                  );
+                }}
+              />
+            </>
           )}
         </section>
 
         {/* 3. Library Songs Stream: 4-row SongColumnShelf + `曲库歌曲 >` + pure-icon Play */}
-        <section className="space-y-3.5">
+        <section className="space-y-4">
           <SectionHeading
             title={translate("曲库歌曲")}
             onViewAll={
@@ -746,22 +791,6 @@ export function DiscoverView() {
                 : tracks.length > 0
                   ? () => setDiscoverSubView('songs')
                   : null
-            }
-            right={
-              overviewTracks.length > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const playable = overviewTracks.filter(isTrackPlayable);
-                    if (playable.length > 0) void playTrack(playable[0], playable);
-                  }}
-                  title={translate("播放全部")}
-                  aria-label={translate("播放全部")}
-                  className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-primary transition-colors hover:bg-ft-hover"
-                >
-                  <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
-                </button>
-              ) : undefined
             }
           />
           {overviewTracks.length === 0 ? (
@@ -778,14 +807,24 @@ export function DiscoverView() {
               </p>
             )
           ) : (
-            <SongColumnShelf
-              tracks={overviewTracks}
-              contextQueue={tracks}
-              showSourceBadge={showSourceBadge}
-              multiSelectContext={{ source: 'library' }}
-              onOverflowChange={setSongShelfOverflow}
-              ariaLabel={translate("曲库歌曲")}
-            />
+            <>
+              {tracksError && !tracksLoading && (
+                <ErrorState
+                  inline
+                  title={translate("曲库歌曲加载失败")}
+                  description={describeError(tracksError, "请稍后重试")}
+                  onRetry={() => void fetchTracks(true)}
+                />
+              )}
+              <SongColumnShelf
+                tracks={overviewTracks}
+                contextQueue={tracks}
+                showSourceBadge={showSourceBadge}
+                multiSelectContext={{ source: 'library' }}
+                onOverflowChange={setSongShelfOverflow}
+                ariaLabel={translate("曲库歌曲")}
+              />
+            </>
           )}
         </section>
       </div>

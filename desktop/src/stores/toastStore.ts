@@ -103,7 +103,11 @@ export const useToastStore = create<ToastState>((set, get) => ({
     }
     const key = dedupeKey(kind, messageKey, code, params, paramKeys, paramLists);
     const recent = recentToasts.get(key);
-    if (recent && now - recent.at < DEDUPE_WINDOW_MS) {
+    if (
+      recent &&
+      now - recent.at < DEDUPE_WINDOW_MS &&
+      get().toasts.some((t) => t.id === recent.id)
+    ) {
       return recent.id;
     }
     toastSeq += 1;

@@ -271,6 +271,7 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
       <div className="absolute inset-0 flex flex-col">
         <FluidLyricsStage
           isActive={isActive}
+          exiting={exiting}
           moreMenuItems={moreMenuItems}
           moreMenuOpen={moreMenuOpen}
           onMoreMenuOpenChange={setMoreMenuOpen}

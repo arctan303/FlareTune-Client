@@ -174,15 +174,29 @@ class ListeningFeaturesUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("song_actions_sheet").assertIsDisplayed()
         rule.onNodeWithTag("song_action_favorite").assertIsSelected()
-        // The active track cannot be queued again as "Play next"; Play restarts it instead.
-        rule.onNodeWithTag("song_action_next").assertIsNotEnabled()
+        // The active track can be queued again as "Play next" (A3): pure insert without interrupting it.
+        rule.onNodeWithTag("song_action_next").assertIsDisplayed().assertIsEnabled().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("song_actions_sheet").assertDoesNotExist()
+        rule.runOnIdle {
+            assertEquals("first", controller.playNextSong?.id)
+            assertEquals(listOf("first", "first", "last"), controller.state.value.playback.queue.map { it.id })
+            assertEquals(0, controller.state.value.playback.currentIndex)
+            assertEquals("first", controller.state.value.playback.current?.id)
+            assertNull(controller.playedList)
+            assertNull(controller.insertedNext)
+        }
 
+        rule.onNodeWithTag("song_more_first").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("song_actions_sheet").assertIsDisplayed()
+        rule.onNodeWithTag("song_action_favorite").assertIsSelected()
         rule.onNodeWithTag("song_action_favorite").performClick()
         rule.waitForIdle()
         rule.runOnIdle {
             assertEquals("first", controller.favoriteId)
             assertFalse(controller.state.value.favoriteSongIds.contains("first"))
-            assertEquals(listOf("first", "last"), controller.state.value.playback.queue.map { it.id })
+            assertEquals(listOf("first", "first", "last"), controller.state.value.playback.queue.map { it.id })
         }
         // #13: Toggling favorite refreshes state in-place without closing SongActionsSheet.
         rule.onNodeWithTag("song_actions_sheet").assertExists()
@@ -374,6 +388,34 @@ class ListeningFeaturesUiTest {
             assertEquals(0, controller.playedList?.second)
             assertNull(controller.insertedNext)
         }
+    }
+
+    @Test fun allSongsRowClickAndMenuPlayUseTheSameFeedListAndIndex() {
+        render(
+            fixture(MainDestination.HOME).copy(
+                songs = songs,
+                albumSongs = listOf(songs.first()),
+                playlistSongs = listOf(songs.last()),
+            ),
+        )
+        rule.onNodeWithTag("home_all_songs").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertNull(controller.playedList) }
+
+        rule.onNodeWithTag("song_last").performScrollTo().performClick()
+        rule.waitForIdle()
+        val rowCall = controller.playedList
+        rule.runOnIdle {
+            assertEquals(songs.map { it.id }, rowCall?.first?.map { it.id })
+            assertEquals(2, rowCall?.second)
+        }
+
+        controller.playedList = null
+        rule.onNodeWithTag("song_more_last").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("song_action_play").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(rowCall, controller.playedList) }
     }
 
     @Test fun fullscreenLyricToolsUseOneSheetForRefreshReplacementAndExistingTiming() {
@@ -1211,6 +1253,58 @@ class ListeningFeaturesUiTest {
         }
     }
 
+    @Test fun homeRandomDiscoveryShelfRowClickAndMenuPlayBothInsertAsNext() {
+        render(
+            fixture(MainDestination.HOME).copy(
+                discoverySongs = listOf(songs[2]),
+                discoveryLoading = false,
+                discoveryNotice = null,
+                homeLibrarySongs = listOf(songs.first()),
+                recentSearches = emptyList(),
+            ),
+        )
+        rule.onNodeWithTag("discovery_song_last").performScrollTo().performClick()
+        rule.runOnIdle {
+            assertEquals("last", controller.insertedNext?.id)
+            assertNull(controller.playedList)
+        }
+        controller.insertedNext = null
+        rule.onNodeWithTag("song_more_last").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("song_action_play").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals("last", controller.insertedNext?.id)
+            assertNull(controller.playedList)
+        }
+    }
+
+    @Test fun discoverSongsShelfRowClickAndMenuPlayBothInsertAsNext() {
+        render(
+            fixture(MainDestination.DISCOVER).copy(
+                songs = listOf(songs.first(), songs[2]),
+            ),
+        )
+        rule.onNodeWithTag("discover_song_last").performScrollTo()
+        rule.onNodeWithTag("discover_song_last").assertIsDisplayed()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { action -> action.invoke() }
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals("last", controller.insertedNext?.id)
+            assertNull(controller.playedList)
+        }
+        controller.insertedNext = null
+        rule.onNodeWithTag("song_more_first").assertExists()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick) { action -> action.invoke() }
+        rule.waitForIdle()
+        rule.onNodeWithTag("song_action_play").assertIsDisplayed().performClick()
+        rule.waitForIdle()
+        rule.runOnIdle {
+            assertEquals("first", controller.insertedNext?.id)
+            assertNull(controller.playedList)
+        }
+    }
+
     @Test fun playHistoryFourTabsRenderSwitchRestoreQueueAndSupportBackStack() {
         val artist = VisitedArtist(id = "art-1", name = "The Slow Hours", source = "local", visitedAtMs = 500L)
         val collection = PlayedCollection(
@@ -1519,6 +1613,7 @@ private class FeatureActions(
     var removedHistoryBatch: List<String>? = null
     var historyPlayed: String? = null
     var insertedNext: Song? = null
+    var playNextSong: Song? = null
     var playedList: Pair<List<Song>, Int>? = null
     var openedRecentSearch: SearchEntity? = null
     var removedArtistKey: String? = null
@@ -1633,6 +1728,13 @@ private class FeatureActions(
         state.value=state.value.copy(pickerQuery=query,pickerSongs=if(state.value.selectedPlaylist!=null) songs.filter { it.canPlay } else emptyList()) }
     override fun playHistorySong(song:Song) { historyPlayed=song.id }
     override fun playSingleAsNext(song:Song, fromSearch: Boolean) { insertedNext = song }
+    override fun playNext(song: Song) {
+        playNextSong = song
+        val playback = state.value.playback
+        val insertAt = (playback.currentIndex + 1).coerceIn(0, playback.queue.size)
+        val updatedQueue = playback.queue.toMutableList().apply { add(insertAt, song) }
+        state.value = state.value.copy(playback = playback.copy(queue = updatedQueue))
+    }
     override fun playSongs(songs:List<Song>, startIndex:Int, shuffle:Boolean) { playedList = songs to startIndex }
     override fun openRecentSearch(entry:SearchEntity) { openedRecentSearch = entry }
     override fun removeVisitedArtist(artistKey:String) { removedArtistKey = artistKey }

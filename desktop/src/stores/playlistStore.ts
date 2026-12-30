@@ -14,12 +14,8 @@ import {
   apiUpdatePlaylist,
   normalizeIpcError,
 } from '../lib/ipc';
-import type {
-  IpcError,
-  LibraryPinItem,
-  PlaylistDetail,
-  PlaylistSummary,
-} from '../types/ipc';
+import type { BrowsingSnapshot } from '../lib/browsingSnapshot';
+import type { IpcError, LibraryPinItem, PlaylistDetail, PlaylistSummary } from '../types/ipc';
 import { toastError } from './toastStore';
 import { useEntityCacheStore } from './entityCacheStore';
 
@@ -31,7 +27,9 @@ interface PlaylistStoreState {
   pinnedItems: LibraryPinItem[];
   libraryRevision: number;
   loading: boolean;
-  error: IpcError | null;
+  playlistsError: IpcError | null;
+  favoritesError: IpcError | null;
+  pinsError: IpcError | null;
 
   loadAll: () => Promise<void>;
   refreshPlaylists: () => Promise<void>;
@@ -40,12 +38,34 @@ interface PlaylistStoreState {
   isFavorite: (trackId: string | null | undefined) => boolean;
   toggleFavorite: (trackId: string) => Promise<boolean>;
   isPinned: (kind: 'artist' | 'album', id: string, source?: string | null) => boolean;
-  togglePin: (item: { kind: 'artist' | 'album'; id: string; source?: string | null }) => Promise<boolean>;
-  createPlaylist: (name: string, description?: string, trackIds?: string[]) => Promise<PlaylistDetail | null>;
-  updatePlaylist: (id: string, expectedRevision: number, name?: string, description?: string) => Promise<PlaylistDetail | null>;
+  togglePin: (item: {
+    kind: 'artist' | 'album';
+    id: string;
+    source?: string | null;
+  }) => Promise<boolean>;
+  createPlaylist: (
+    name: string,
+    description?: string,
+    trackIds?: string[]
+  ) => Promise<PlaylistDetail | null>;
+  updatePlaylist: (
+    id: string,
+    expectedRevision: number,
+    name?: string,
+    description?: string
+  ) => Promise<PlaylistDetail | null>;
   deletePlaylist: (id: string, expectedRevision: number) => Promise<boolean>;
-  addTracksToPlaylist: (playlistId: string, trackIds: string[], expectedRevision?: number) => Promise<PlaylistDetail | null>;
-  removeTracksFromPlaylist: (playlistId: string, trackIds: string[], expectedRevision?: number) => Promise<PlaylistDetail | null>;
+  addTracksToPlaylist: (
+    playlistId: string,
+    trackIds: string[],
+    expectedRevision?: number
+  ) => Promise<PlaylistDetail | null>;
+  removeTracksFromPlaylist: (
+    playlistId: string,
+    trackIds: string[],
+    expectedRevision?: number
+  ) => Promise<PlaylistDetail | null>;
+  hydrateFromSnapshot: (snapshot: BrowsingSnapshot) => void;
   reset: () => void;
 }
 
@@ -63,7 +83,9 @@ function normalizePlaylistDetail(playlist: PlaylistDetail): PlaylistDetail {
   return playlist;
 }
 
-type StoreSet = (partial: Partial<PlaylistStoreState> | ((s: PlaylistStoreState) => Partial<PlaylistStoreState>)) => void;
+type StoreSet = (
+  partial: Partial<PlaylistStoreState> | ((s: PlaylistStoreState) => Partial<PlaylistStoreState>)
+) => void;
 type StoreGet = () => PlaylistStoreState;
 
 async function refreshPlaylistsImpl(
@@ -73,23 +95,21 @@ async function refreshPlaylistsImpl(
 ): Promise<IpcError | null> {
   try {
     const res = await apiListPlaylists();
-    const sorted = [...(res.playlists ?? [])]
-      .map(normalizePlaylistSummary)
-      .sort((a, b) => {
-        if (a.kind === 'favorite' && b.kind !== 'favorite') return -1;
-        if (b.kind === 'favorite' && a.kind !== 'favorite') return 1;
-        return 0;
-      });
+    const sorted = [...(res.playlists ?? [])].map(normalizePlaylistSummary).sort((a, b) => {
+      if (a.kind === 'favorite' && b.kind !== 'favorite') return -1;
+      if (b.kind === 'favorite' && a.kind !== 'favorite') return 1;
+      return 0;
+    });
     const fav = sorted.find((p) => p.kind === 'favorite');
     set({
       playlists: sorted,
       favoritePlaylistId: fav?.id ?? get().favoritePlaylistId,
-      error: null,
+      playlistsError: null,
     });
     return null;
   } catch (err) {
     const error = normalizeIpcError(err);
-    set({ error });
+    set({ playlistsError: error });
     if (notify) toastError(error, '加载歌单失败，请重试');
     return error;
   }
@@ -108,14 +128,14 @@ async function refreshFavoritesImpl(
       favoritePlaylistId: playlist.id,
       favoritePlaylist: playlist,
       favoriteIds: ids,
-      error: null,
+      favoritesError: null,
     });
     return null;
   } catch (err) {
     // Distinguish a real failure from an empty favorites list: keep any previously
     // loaded data, record the error and let the view offer a retry.
     const error = normalizeIpcError(err);
-    set({ error });
+    set({ favoritesError: error });
     if (notify) toastError(error, '加载收藏失败，请重试');
     return error;
   }
@@ -132,12 +152,12 @@ async function refreshLibraryPinsImpl(
     set({
       pinnedItems: pins,
       libraryRevision: res.revision ?? 0,
-      error: null,
+      pinsError: null,
     });
     return null;
   } catch (err) {
     const error = normalizeIpcError(err);
-    set({ error });
+    set({ pinsError: error });
     if (notify) toastError(error, '加载曲库固定项失败，请重试');
     return error;
   }
@@ -151,11 +171,19 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
   pinnedItems: [],
   libraryRevision: 0,
   loading: false,
-  error: null,
+  playlistsError: null,
+  favoritesError: null,
+  pinsError: null,
 
   loadAll: async () => {
-    set({ loading: true, error: null });
+    set({
+      loading: true,
+      playlistsError: null,
+      favoritesError: null,
+      pinsError: null,
+    });
     // Child refreshes run quietly; loadAll aggregates and reports a single toast.
+    // Each source keeps its own error field so retries can target the failed request.
     const results = await Promise.all([
       refreshPlaylistsImpl(set, get, false),
       refreshFavoritesImpl(set, get, false),
@@ -163,7 +191,6 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
     ]);
     const firstError = results.find((err): err is IpcError => err !== null) ?? null;
     if (firstError) {
-      set({ error: firstError });
       toastError(firstError, '加载歌单数据失败，请重试');
     }
     set({ loading: false });
@@ -210,7 +237,12 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
         favoritePlaylistId: normalized?.id ?? s.favoritePlaylistId,
         playlists: s.playlists.map((p) =>
           p.id === normalized?.id
-            ? { ...p, name: FAVORITE_PLAYLIST_NAME, songCount: normalized.songCount, revision: normalized.revision }
+            ? {
+                ...p,
+                name: FAVORITE_PLAYLIST_NAME,
+                songCount: normalized.songCount,
+                revision: normalized.revision,
+              }
             : p
         ),
       }));
@@ -264,7 +296,6 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       await get().refreshPlaylists();
       return res.playlist;
     } catch (err) {
-      set({ error: normalizeIpcError(err) });
       toastError(err, '创建歌单失败');
       return null;
     }
@@ -277,7 +308,6 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       await get().refreshPlaylists();
       return res.playlist;
     } catch (err) {
-      set({ error: normalizeIpcError(err) });
       toastError(err, '保存歌单失败');
       return null;
     }
@@ -292,7 +322,6 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       }));
       return true;
     } catch (err) {
-      set({ error: normalizeIpcError(err) });
       toastError(err, '删除歌单失败');
       return false;
     }
@@ -319,7 +348,6 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       }
       return res.playlist;
     } catch (err) {
-      set({ error: normalizeIpcError(err) });
       toastError(err, '加入歌单失败');
       return null;
     }
@@ -337,7 +365,11 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
         const detail = await apiGetPlaylist({ id: playlistId });
         rev = detail.playlist.revision;
       }
-      const res = await apiRemovePlaylistTracks({ id: playlistId, expectedRevision: rev, trackIds });
+      const res = await apiRemovePlaylistTracks({
+        id: playlistId,
+        expectedRevision: rev,
+        trackIds,
+      });
       useEntityCacheStore.getState().setPlaylist(playlistId, res.playlist);
       await get().refreshPlaylists();
       if (playlistId === get().favoritePlaylistId) {
@@ -346,10 +378,27 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       }
       return res.playlist;
     } catch (err) {
-      set({ error: normalizeIpcError(err) });
       toastError(err, '移除歌曲失败');
       return null;
     }
+  },
+
+  hydrateFromSnapshot: (snapshot) => {
+    set((s) => ({
+      playlists:
+        s.playlists.length === 0 && snapshot.playlists.length > 0
+          ? snapshot.playlists
+          : s.playlists,
+      pinnedItems:
+        s.pinnedItems.length === 0 && snapshot.pinnedItems.length > 0
+          ? snapshot.pinnedItems
+          : s.pinnedItems,
+      favoritePlaylistId: s.favoritePlaylistId ?? snapshot.favoritePlaylistId ?? null,
+      favoriteIds:
+        s.favoriteIds.size === 0 && snapshot.favoriteIds.length > 0
+          ? new Set(snapshot.favoriteIds)
+          : s.favoriteIds,
+    }));
   },
 
   reset: () => {
@@ -362,7 +411,9 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       pinnedItems: [],
       libraryRevision: 0,
       loading: false,
-      error: null,
+      playlistsError: null,
+      favoritesError: null,
+      pinsError: null,
     });
   },
 }));

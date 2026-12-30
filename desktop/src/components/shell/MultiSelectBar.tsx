@@ -21,6 +21,7 @@ export function MultiSelectBar() {
   const openAddToPlaylist = useNavStore((s) => s.openAddToPlaylist);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
+  const playNextInQueue = usePlayerStore((s) => s.playNextInQueue);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const removeTracksFromPlaylist = usePlaylistStore((s) => s.removeTracksFromPlaylist);
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
@@ -41,6 +42,12 @@ export function MultiSelectBar() {
   const handlePlaySelected = () => {
     if (playableTracks.length === 0) return;
     void playTrack(playableTracks[0], playableTracks);
+    exitMultiSelect();
+  };
+
+  const handlePlayNext = () => {
+    if (playableTracks.length === 0) return;
+    playNextInQueue(playableTracks);
     exitMultiSelect();
   };
 
@@ -87,6 +94,16 @@ export function MultiSelectBar() {
       >
         <Play className="h-3.5 w-3.5 fill-current" />
         <span>{translate("播放")}</span>
+      </button>
+
+      <button
+        type="button"
+        disabled={playableTracks.length === 0}
+        onClick={handlePlayNext}
+        className="flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-40"
+      >
+        <ListPlus className="h-3.5 w-3.5" />
+        <span>{translate("下一首播放")}</span>
       </button>
 
       <button

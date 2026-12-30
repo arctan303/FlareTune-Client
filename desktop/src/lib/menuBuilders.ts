@@ -402,6 +402,7 @@ export function buildSourceFilterSubmenu(
 export interface TrackMenuOptions {
   contextQueue?: UnifiedTrack[];
   origin?: PlayContextOrigin;
+  playContext?: 'collection' | 'feed';
   includePlayNow?: boolean;
   onPlayNow?: (track: UnifiedTrack) => void;
   multiSelectContext?: MultiSelectContext;
@@ -430,6 +431,8 @@ export function buildTrackMenuItems(
       onSelect: () => {
         if (opts?.onPlayNow) {
           opts.onPlayNow(track);
+        } else if (opts?.playContext === 'collection') {
+          void player.handleTrackClick(track, opts?.contextQueue, opts?.origin, { collection: true });
         } else {
           void player.handleTrackClick(track, opts?.contextQueue, opts?.origin);
         }
@@ -968,7 +971,10 @@ export function buildQueueItemMenuItems(
         label: t('立即播放'),
         icon: icon(Play),
         onSelect: () => {
-          void player.playTrack(track, opts?.queue ?? player.queue);
+          void player.playTrack(track, opts?.queue ?? player.queue, {
+            mode: 'manual',
+            startIndex: index,
+          });
         },
       },
       {

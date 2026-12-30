@@ -305,13 +305,12 @@ impl AudioCacheManager {
 
         let bin_path = self.bin_path(&key);
         let mut guard = self.index.lock();
-        if bin_path.exists() && !remove_file_if_exists(&bin_path) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "failed to replace existing cached audio file",
-            ));
+        // `fs::rename` replaces an existing destination atomically on Windows and Unix
+        // (MoveFileExW + MOVEFILE_REPLACE_EXISTING), so never delete the old `.bin` first.
+        if let Err(err) = fs::rename(part_path, &bin_path) {
+            let _ = fs::remove_file(part_path);
+            return Err(err);
         }
-        fs::rename(part_path, &bin_path)?;
 
         guard.entries.insert(
             key.clone(),
@@ -437,17 +436,20 @@ impl AudioCacheManager {
             file.sync_all()?;
             Ok(())
         })();
-        if write_result.is_ok() {
-            // `fs::rename` replaces existing files atomically on Unix and Windows
-            // (MoveFileExW + MOVEFILE_REPLACE_EXISTING), so index.json is never truncated
-            // in place and a crash leaves either the old or the new complete index.
-            if fs::rename(&tmp, &self.index_path).is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
+        if write_result.is_err() {
+            let _ = fs::remove_file(&tmp);
+            return;
+        }
+        // `fs::rename` replaces existing files atomically on Unix and Windows
+        // (MoveFileExW + MOVEFILE_REPLACE_EXISTING), so index.json is never truncated
+        // in place and a crash leaves either the old or the new complete index.
+        // Only record `last_persist_ms` on success so a failed write is retried on the
+        // next throttled lookup instead of being skipped for 15 seconds.
+        if fs::rename(&tmp, &self.index_path).is_ok() {
+            self.last_persist_ms.store(now_epoch_ms(), Ordering::Relaxed);
         } else {
             let _ = fs::remove_file(&tmp);
         }
-        self.last_persist_ms.store(now_epoch_ms(), Ordering::Relaxed);
     }
 }
 
@@ -575,6 +577,112 @@ mod tests {
         let persisted = fs::read_to_string(&index_path).unwrap();
         assert_ne!(persisted, after);
         assert!(!dir.join("index.json.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_part_atomically_replaces_existing_bin() {
+        let dir = make_cache_test_dir("overwrite");
+        let mgr = AudioCacheManager::new(dir.clone(), DEFAULT_AUDIO_CACHE_LIMIT_BYTES);
+        let key = build_audio_cache_key("acc", "trk_1", "rv", AudioQuality::High);
+
+        let p1 = mgr.part_path(&key, 1);
+        fs::write(&p1, vec![1u8; 10]).unwrap();
+        mgr.commit_part(key.clone(), &p1, "trk_1".into(), AudioQuality::High, None, 10)
+            .unwrap();
+
+        let p2 = mgr.part_path(&key, 2);
+        fs::write(&p2, vec![2u8; 20]).unwrap();
+        mgr.commit_part(
+            key.clone(),
+            &p2,
+            "trk_1".into(),
+            AudioQuality::High,
+            Some("audio/flac".into()),
+            20,
+        )
+        .unwrap();
+
+        let bin_path = mgr.bin_path(&key);
+        assert_eq!(fs::read(&bin_path).unwrap(), vec![2u8; 20]);
+        assert!(!p1.exists() && !p2.exists(), ".part files should be renamed away");
+        let leftover_parts = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("part"))
+            .count();
+        assert_eq!(leftover_parts, 0);
+        let hit = mgr.lookup(&key).expect("overwritten key should hit");
+        assert_eq!(hit.byte_len, 20);
+        assert_eq!(hit.content_type.as_deref(), Some("audio/flac"));
+        assert_eq!(fs::read(hit.path).unwrap(), vec![2u8; 20]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commit_part_failure_cleans_part_and_preserves_existing_entry() {
+        let dir = make_cache_test_dir("commit_fail");
+        let mgr = AudioCacheManager::new(dir.clone(), DEFAULT_AUDIO_CACHE_LIMIT_BYTES);
+        let key = build_audio_cache_key("acc", "trk_1", "rv", AudioQuality::High);
+        let bin_path = mgr.bin_path(&key);
+
+        // A non-empty directory at `<key>.bin` makes `fs::rename` fail on all platforms.
+        fs::create_dir(&bin_path).unwrap();
+        fs::write(bin_path.join("keep"), b"x").unwrap();
+        mgr.index.lock().entries.insert(
+            key.clone(),
+            AudioCacheEntry {
+                key: key.clone(),
+                track_id: "trk_old".into(),
+                quality: AudioQuality::High,
+                content_type: None,
+                byte_len: 10,
+                last_access_ms: 1,
+            },
+        );
+
+        let part = mgr.part_path(&key, 9);
+        fs::write(&part, vec![3u8; 16]).unwrap();
+        let res = mgr.commit_part(key.clone(), &part, "trk_new".into(), AudioQuality::Lossless, None, 16);
+        assert!(res.is_err());
+        assert!(!part.exists(), "failed rename must clean up .part file");
+        assert!(bin_path.join("keep").exists(), "original destination must be untouched");
+        let guard = mgr.index.lock();
+        let entry = guard.entries.get(&key).unwrap();
+        assert_eq!(entry.track_id, "trk_old");
+        assert_eq!(entry.byte_len, 10);
+        assert_eq!(entry.quality, AudioQuality::High);
+        drop(guard);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_persist_does_not_advance_last_persist_ms_and_retries_next_lookup() {
+        let dir = make_cache_test_dir("persist_retry");
+        let mgr = AudioCacheManager::new(dir.clone(), DEFAULT_AUDIO_CACHE_LIMIT_BYTES);
+        let key = build_audio_cache_key("acc", "trk_1", "rv", AudioQuality::High);
+        let p1 = mgr.part_path(&key, 1);
+        fs::write(&p1, vec![1u8; 16]).unwrap();
+        mgr.commit_part(key.clone(), &p1, "trk_1".into(), AudioQuality::High, None, 16)
+            .unwrap();
+        assert!(mgr.last_persist_ms.load(Ordering::Relaxed) > 0);
+
+        // Force throttle window open and make `File::create(index.json.tmp)` fail by
+        // occupying the tmp path with a directory.
+        mgr.last_persist_ms.store(0, Ordering::Relaxed);
+        let tmp_path = dir.join("index.json.tmp");
+        fs::create_dir(&tmp_path).unwrap();
+        assert!(mgr.lookup(&key).is_some());
+        assert_eq!(
+            mgr.last_persist_ms.load(Ordering::Relaxed),
+            0,
+            "failed persist must leave last_persist_ms unchanged"
+        );
+
+        // Once the obstruction is removed, the next lookup immediately retries and succeeds.
+        fs::remove_dir(&tmp_path).unwrap();
+        assert!(mgr.lookup(&key).is_some());
+        assert!(mgr.last_persist_ms.load(Ordering::Relaxed) > 0);
         let _ = fs::remove_dir_all(&dir);
     }
 

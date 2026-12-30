@@ -13,7 +13,10 @@ import type { LyricsResponse, LyricsSyncEvent } from '../types/ipc';
  * so we only emit IPC events when a meaningful transition happens instead of
  * polling at 33ms.
  */
-function computeNextBoundaryDelayMs(lyrics: LyricsResponse | null, effectiveTimeSec: number): number {
+function computeNextBoundaryDelayMs(
+  lyrics: LyricsResponse | null,
+  effectiveTimeSec: number
+): number {
   let nextSec = Number.POSITIVE_INFINITY;
 
   if (lyrics && lyrics.status === 'ready') {
@@ -78,6 +81,8 @@ export function useLyricsSyncBroadcaster(): void {
     lineIndex: number;
     isInterlude: boolean;
     lyricsRef: LyricsResponse | null;
+    lyricsLoading: boolean;
+    lyricsError: boolean;
     posSec: number;
     pushedAtPerfMs: number;
     lyricsVis: boolean;
@@ -128,6 +133,8 @@ export function useLyricsSyncBroadcaster(): void {
         prev.lineIndex !== payload.lineIndex ||
         prev.isInterlude !== payload.isInterlude ||
         prev.lyricsRef !== state.lyrics ||
+        prev.lyricsLoading !== Boolean(state.lyricsLoading) ||
+        prev.lyricsError !== Boolean(state.lyricsError) ||
         (state.lyricsWindowVisible && !prev.lyricsVis) ||
         (state.miniWindowVisible && !prev.miniVis) ||
         driftedOrSeeked ||
@@ -144,6 +151,8 @@ export function useLyricsSyncBroadcaster(): void {
         lineIndex: payload.lineIndex,
         isInterlude: payload.isInterlude,
         lyricsRef: state.lyrics,
+        lyricsLoading: Boolean(state.lyricsLoading),
+        lyricsError: Boolean(state.lyricsError),
         posSec: currentPosSec,
         pushedAtPerfMs: nowPerf,
         lyricsVis: state.lyricsWindowVisible,
@@ -161,8 +170,20 @@ export function useLyricsSyncBroadcaster(): void {
   useEffect(() => {
     let active = true;
     let unlisten: (() => void) | null = null;
-    void listenLyricsSyncRequest(() => {
-      if (active) pushIfNeeded(false, true);
+    void listenLyricsSyncRequest((req) => {
+      if (!active) return;
+      if (req?.forceReload) {
+        // Read fresh state from the store so this long-lived listener never
+        // captures a stale trackId closure.
+        const state = usePlayerStore.getState();
+        if (state.track) {
+          void state.loadLyricsForTrack(state.track.id, true).finally(() => {
+            if (active) pushIfNeeded(false, true);
+          });
+          return;
+        }
+      }
+      pushIfNeeded(false, true);
     }).then((fn) => {
       if (active) unlisten = fn;
       else fn();
@@ -177,7 +198,18 @@ export function useLyricsSyncBroadcaster(): void {
   useEffect(() => {
     if (!anyVisible) return;
     pushIfNeeded(false);
-  }, [anyVisible, lyricsWindowVisible, miniWindowVisible, status, trackId, lyrics, lyricsLoading, lyricsError, showLyricInterludes, pushIfNeeded]);
+  }, [
+    anyVisible,
+    lyricsWindowVisible,
+    miniWindowVisible,
+    status,
+    trackId,
+    lyrics,
+    lyricsLoading,
+    lyricsError,
+    showLyricInterludes,
+    pushIfNeeded,
+  ]);
 
   // Imperatively observe the external playback clock ONLY when a companion window is visible
   useEffect(() => {

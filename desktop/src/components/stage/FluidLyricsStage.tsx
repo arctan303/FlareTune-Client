@@ -27,10 +27,12 @@ import { selectStageLyrics, subscribePlaybackClock, usePlayerStore } from '../..
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { CrossfadeCover } from '../common/CrossfadeCover';
 import { ScrubBar } from '../common/ScrubBar';
+import { AppleFluidCanvas } from './AppleFluidCanvas';
 import { InterludeDots } from './InterludeDots';
 
 interface FluidLyricsStageProps {
   isActive: boolean;
+  exiting?: boolean;
   moreMenuItems: CascadeMenuItem[];
   moreMenuOpen: boolean;
   onMoreMenuOpenChange: (open: boolean) => void;
@@ -210,13 +212,25 @@ const StageInterludeHost = React.memo(function StageInterludeHost({
   const [retainedWindow, setRetainedWindow] = useState<InterludeWindow | null>(
     active ? interludeWindow : null
   );
-  const [naturalExit, setNaturalExit] = useState(false);
   const clearTimerRef = useRef<number | null>(null);
   const prevActiveRef = useRef(active);
   const lastWindowRef = useRef<InterludeWindow | null>(interludeWindow);
+  const exitModeRef = useRef<'none' | 'natural' | 'interrupted'>('none');
 
   if (active && interludeWindow) {
     lastWindowRef.current = interludeWindow;
+    exitModeRef.current = 'none';
+  } else if (!active && prevActiveRef.current && lastWindowRef.current) {
+    const state = usePlayerStore.getState();
+    const stageLyrics = selectStageLyrics(state);
+    const effectivePos = state.getInterpolatedPositionSec() + (stageLyrics?.offsetMs ?? 0) / 1000;
+    const win = lastWindowRef.current;
+    const isNatural =
+      !isUserScrolling &&
+      playing &&
+      effectivePos >= win.endSec - 0.15 &&
+      effectivePos <= win.endSec + 1.5;
+    exitModeRef.current = isNatural ? 'natural' : 'interrupted';
   }
 
   useEffect(() => {
@@ -227,33 +241,21 @@ const StageInterludeHost = React.memo(function StageInterludeHost({
 
     if (active && interludeWindow) {
       setRetainedWindow(interludeWindow);
-      setNaturalExit(false);
       prevActiveRef.current = true;
       return;
     }
 
-    if (prevActiveRef.current && lastWindowRef.current) {
-      const state = usePlayerStore.getState();
-      const stageLyrics = selectStageLyrics(state);
-      const effectivePos = state.getInterpolatedPositionSec() + (stageLyrics?.offsetMs ?? 0) / 1000;
-      const win = lastWindowRef.current;
-      const isNatural =
-        !isUserScrolling &&
-        playing &&
-        effectivePos >= win.endSec - 0.08 &&
-        effectivePos <= win.endSec + 1.2;
-      setNaturalExit(isNatural);
-      const durationMs = isNatural ? 500 : 180;
+    if (!active && prevActiveRef.current && lastWindowRef.current) {
+      prevActiveRef.current = false;
+      setRetainedWindow(lastWindowRef.current);
+      const durationMs = exitModeRef.current === 'natural' ? 1050 : 220;
       clearTimerRef.current = window.setTimeout(() => {
         setRetainedWindow(null);
-        setNaturalExit(false);
+        lastWindowRef.current = null;
+        exitModeRef.current = 'none';
         clearTimerRef.current = null;
       }, durationMs);
-    } else if (!active) {
-      setRetainedWindow(null);
-      setNaturalExit(false);
     }
-    prevActiveRef.current = active;
 
     return () => {
       if (clearTimerRef.current !== null) {
@@ -261,7 +263,7 @@ const StageInterludeHost = React.memo(function StageInterludeHost({
         clearTimerRef.current = null;
       }
     };
-  }, [active, interludeWindow, isUserScrolling, playing]);
+  }, [active, interludeWindow]);
 
   const getCurrentTimeSec = useCallback(() => {
     const state = usePlayerStore.getState();
@@ -269,9 +271,11 @@ const StageInterludeHost = React.memo(function StageInterludeHost({
     return state.getInterpolatedPositionSec() + (stageLyrics?.offsetMs ?? 0) / 1000;
   }, []);
 
-  const displayWindow = active ? interludeWindow : retainedWindow;
-  const showOverlay = Boolean(displayWindow);
-  const animMs = active ? 460 : naturalExit ? 480 : 160;
+  const displayWindow = active
+    ? interludeWindow
+    : retainedWindow ?? (prevActiveRef.current ? lastWindowRef.current : null);
+  const isNaturalExit = !active && !isUserScrolling && exitModeRef.current === 'natural';
+  const animMs = active ? 500 : isNaturalExit ? 1000 : 200;
   const transition = `opacity ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1), filter ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
 
   return (
@@ -289,31 +293,31 @@ const StageInterludeHost = React.memo(function StageInterludeHost({
         {children}
       </div>
 
-      {showOverlay && displayWindow && (
-        <div
-          aria-hidden={!active}
-          className={`absolute inset-0 z-10 flex items-center justify-start origin-left ${
-            active ? 'pointer-events-auto' : 'pointer-events-none'
-          }`}
-          style={{
-            transition,
-            opacity: active ? 1 : 0,
-            transform: active ? 'scale(1)' : 'scale(0.96)',
-            filter: active ? 'blur(0px)' : 'blur(5px)',
-          }}
-        >
+      <div
+        aria-hidden={!active}
+        className={`absolute inset-0 z-10 flex items-center justify-start origin-left ${
+          active ? 'pointer-events-auto' : 'pointer-events-none'
+        }`}
+        style={{
+          transition,
+          opacity: active ? 1 : 0,
+          transform: active ? 'scale(1)' : 'scale(0.97)',
+          filter: active ? 'blur(0px)' : 'blur(6px)',
+        }}
+      >
+        {displayWindow && (
           <InterludeDots
             interludeWindow={displayWindow}
             getCurrentTimeSec={getCurrentTimeSec}
-            holdComplete={!active && naturalExit}
+            holdComplete={isNaturalExit}
             active={stageActive && active}
             playing={playing}
             size="lg"
             align="left"
             onSeekDot={active ? onSeekDot : undefined}
           />
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 });
@@ -366,6 +370,7 @@ function getOrCreateBlurredBackdrop(src: string): Promise<string | null> {
 
 export const FluidLyricsStage = React.memo(function FluidLyricsStage({
   isActive,
+  exiting = false,
   moreMenuItems,
   moreMenuOpen,
   onMoreMenuOpenChange,
@@ -399,7 +404,9 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
   const toggleQueueDrawer = useNavStore((s) => s.toggleQueueDrawer);
   const openArtist = useNavStore((s) => s.openArtist);
 
-  // Dual-layer pre-blurred cover background crossfade (zero live blur-[64px] GPU cost)
+  const [webglFallback, setWebglFallback] = useState(false);
+
+  // Dual-layer pre-blurred cover background fallback (only active if WebGL is unavailable)
   const coverUrl = resolveMediaUrl(track?.coverUrl) ?? null;
   const [bgActive, setBgActive] = useState<{ url: string; preBlurred: boolean } | null>(() => {
     if (!coverUrl) return null;
@@ -414,6 +421,7 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
   const bgLastCoverRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!webglFallback) return;
     if (coverUrl === bgLastCoverRef.current) return;
     bgLastCoverRef.current = coverUrl;
 
@@ -456,8 +464,7 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
         bgClearTimerRef.current = null;
       }
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [coverUrl]);
+  }, [coverUrl, webglFallback]);
 
   const handleBgLoad = useCallback(() => {
     setBgIncomingReady(true);
@@ -721,37 +728,48 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
       className="relative flex h-full w-full overflow-hidden text-white transition-colors duration-[600ms]"
       style={{ backgroundColor: ambientBaseColor.deep }}
     >
-      {/* Pre-blurred dual-layer cover crossfade background (zero live blur-[64px] overhead) */}
-      <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-        {bgPrev && (
-          <img
-            src={bgPrev.url}
-            alt=""
-            className={`absolute inset-0 h-full w-full scale-115 object-cover ${
-              bgPrev.preBlurred ? '' : 'blur-[36px] saturate-[1.35] brightness-[0.5]'
-            }`}
-          />
-        )}
-        {bgActive && (
-          <img
-            key={bgActive.url}
-            src={bgActive.url}
-            alt=""
-            onLoad={handleBgLoad}
-            onError={handleBgLoad}
-            className={`absolute inset-0 h-full w-full scale-115 object-cover transition-opacity duration-[600ms] ease-out ${
-              bgActive.preBlurred ? '' : 'blur-[36px] saturate-[1.35] brightness-[0.5]'
-            } ${bgIncomingReady ? 'opacity-100' : 'opacity-0'}`}
-          />
-        )}
-        {/* Subtle luma-clamped ambient wash + legibility vignette */}
-        <div
-          className="absolute inset-0 transition-opacity duration-[600ms]"
-          style={{
-            background: `radial-gradient(circle at 26% 36%, ${ambientBaseColor.glow}, transparent 60%), linear-gradient(to bottom, rgba(0,0,0,0.34), rgba(0,0,0,0.22) 45%, rgba(0,0,0,0.52))`,
-          }}
+      {/* WebGL Apple Music fluid background (with static pre-blurred fallback) */}
+      {!webglFallback ? (
+        <AppleFluidCanvas
+          coverUrl={coverUrl}
+          palette={palette}
+          isPlaying={status === 'playing'}
+          isBuffering={status === 'loading'}
+          suspended={!isActive || exiting}
+          onWebGLUnavailable={() => setWebglFallback(true)}
         />
-      </div>
+      ) : (
+        <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+          {bgPrev && (
+            <img
+              src={bgPrev.url}
+              alt=""
+              className={`absolute inset-0 h-full w-full scale-115 object-cover ${
+                bgPrev.preBlurred ? '' : 'blur-[36px] saturate-[1.35] brightness-[0.5]'
+              }`}
+            />
+          )}
+          {bgActive && (
+            <img
+              key={bgActive.url}
+              src={bgActive.url}
+              alt=""
+              onLoad={handleBgLoad}
+              onError={handleBgLoad}
+              className={`absolute inset-0 h-full w-full scale-115 object-cover transition-opacity duration-[600ms] ease-out ${
+                bgActive.preBlurred ? '' : 'blur-[36px] saturate-[1.35] brightness-[0.5]'
+              } ${bgIncomingReady ? 'opacity-100' : 'opacity-0'}`}
+            />
+          )}
+          {/* Subtle luma-clamped ambient wash + legibility vignette */}
+          <div
+            className="absolute inset-0 transition-opacity duration-[600ms]"
+            style={{
+              background: `radial-gradient(circle at 26% 36%, ${ambientBaseColor.glow}, transparent 60%), linear-gradient(to bottom, rgba(0,0,0,0.34), rgba(0,0,0,0.22) 45%, rgba(0,0,0,0.52))`,
+            }}
+          />
+        </div>
+      )}
 
       {/* Web 40/60 Classic Integrated Two-Column Stage (Fluid & 2K/4K Proportional Scaling) */}
       <div className="ft-classic-stage relative z-10 grid h-full grid-cols-1 items-center">

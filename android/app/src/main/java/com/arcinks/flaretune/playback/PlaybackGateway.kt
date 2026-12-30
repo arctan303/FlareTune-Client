@@ -46,6 +46,8 @@ interface PlaybackGateway {
     fun enqueue(songs: List<Song>, next: Boolean = false) {}
     fun clearQueue() {}
     fun togglePlay()
+    /** Seeks the current item to 0 and explicitly plays; returns false if no connected item can be restarted. */
+    fun restartCurrent(): Boolean = false
     fun next()
     fun previous()
     fun seekTo(positionMs: Long)

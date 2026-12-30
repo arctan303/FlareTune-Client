@@ -18,12 +18,10 @@ export function useSelectableTracks(tracks: UnifiedTrack[]): void {
   // Compare by id sequence so the effect only re-registers when the selection set
   // actually changes instead of resetting navStore on every render.
   const signature = getTrackIdSignature(tracks);
-  const signatureRef = useRef(signature);
   const tracksRef = useRef(tracks);
-  if (signatureRef.current !== signature) {
-    signatureRef.current = signature;
-    tracksRef.current = tracks;
-  }
+  // Always point the ref at the latest render's objects (fresh metadata) without
+  // changing the effect deps, so same-id renders never trigger re-registration.
+  tracksRef.current = tracks;
 
   useEffect(() => {
     if (!active) return;

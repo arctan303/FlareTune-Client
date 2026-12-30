@@ -21,11 +21,7 @@ import { usePresence } from './hooks/usePresence';
 import { useWindowMaximized } from './hooks/useWindowMaximized';
 import { updateFftBuffer } from './lib/fftBuffer';
 import { pushNativeUiStrings } from './lib/nativeStrings';
-import {
-  routeGlobalShortcut,
-  SEEK_STEP_SECONDS,
-  VOLUME_STEP,
-} from './core/shortcuts';
+import { routeGlobalShortcut, SEEK_STEP_SECONDS, VOLUME_STEP } from './core/shortcuts';
 import {
   audioGetState,
   isTauriRuntime,
@@ -47,6 +43,8 @@ import {
   windowShowMain,
   windowStartResizeDragging,
 } from './lib/ipc';
+import { loadBrowsingSnapshot } from './lib/browsingSnapshot';
+import { persistCurrentBrowsingSnapshot } from './lib/refreshCoordinator';
 import { useAuthStore } from './stores/authStore';
 import { useLanguageStore } from './stores/languageStore';
 import { useLibraryStore } from './stores/libraryStore';
@@ -110,9 +108,33 @@ function WindowResizeGrip() {
       className="fixed bottom-0 right-0 z-30 flex h-4 w-4 cursor-nwse-resize select-none items-end justify-end p-[3px] text-ft-muted/55 transition-colors hover:text-ft-secondary"
     >
       <svg viewBox="0 0 10 10" className="h-2.5 w-2.5" aria-hidden="true">
-        <line x1="9" y1="1" x2="1" y2="9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-        <line x1="9" y1="4.5" x2="4.5" y2="9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-        <line x1="9" y1="8" x2="8" y2="9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+        <line
+          x1="9"
+          y1="1"
+          x2="1"
+          y2="9"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+        />
+        <line
+          x1="9"
+          y1="4.5"
+          x2="4.5"
+          y2="9"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+        />
+        <line
+          x1="9"
+          y1="8"
+          x2="8"
+          y2="9"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+        />
       </svg>
     </div>
   );
@@ -171,8 +193,7 @@ function MainWindowApp() {
   useEffect(() => {
     const onContextMenu = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
-      const editable =
-        target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+      const editable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
       if (editable) {
         e.preventDefault();
         const input = target as HTMLInputElement | HTMLTextAreaElement;
@@ -396,15 +417,50 @@ function MainWindowApp() {
     };
   }, [authenticated]);
 
-  // Hydrate account data once authenticated
+  const authBaseUrl = useAuthStore((s) => s.baseUrl);
+  const authAccountId = useAuthStore((s) => s.user?.accountId ?? null);
+
+  // Synchronously hydrate local browsing snapshot before fetching live data,
+  // and persist updated snapshot on a debounced schedule while signed in.
   useEffect(() => {
     if (!sessionReady) return;
-    void Promise.allSettled([
-      fetchSources(),
-      loadAllPlaylists(),
-      hydrateSessionPlayback(),
-    ]);
-  }, [sessionReady, fetchSources, loadAllPlaylists, hydrateSessionPlayback]);
+    if (authBaseUrl && authAccountId) {
+      const snapshot = loadBrowsingSnapshot(authBaseUrl, authAccountId);
+      if (snapshot) {
+        useLibraryStore.getState().hydrateFromSnapshot(snapshot);
+        usePlaylistStore.getState().hydrateFromSnapshot(snapshot);
+      }
+    }
+    void Promise.allSettled([fetchSources(), loadAllPlaylists(), hydrateSessionPlayback()]);
+
+    let timer: number | null = null;
+    const schedulePersist = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        persistCurrentBrowsingSnapshot();
+      }, 500);
+    };
+    const unsubLib = useLibraryStore.subscribe(schedulePersist);
+    const unsubPl = usePlaylistStore.subscribe(schedulePersist);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      unsubLib();
+      unsubPl();
+    };
+  }, [sessionReady, authBaseUrl, authAccountId, fetchSources, loadAllPlaylists, hydrateSessionPlayback]);
+
+  // Reset dependent stores if an optimistically-started session expires in background.
+  const prevSessionReadyRef = useRef(false);
+  useEffect(() => {
+    if (prevSessionReadyRef.current && !sessionReady) {
+      usePlayerStore.getState().resetSessionState();
+      useLibraryStore.getState().reset();
+      useNavStore.getState().reset();
+      usePlaylistStore.getState().reset();
+    }
+    prevSessionReadyRef.current = sessionReady;
+  }, [sessionReady]);
 
   // Periodic 1s ticker for 10s auto-admit & 30s valid-listen tracking while playing
   useEffect(() => {
@@ -624,10 +680,7 @@ function MainWindowApp() {
 
       <ContextMenuHost />
 
-      <ShortcutsHelpDialog
-        open={shortcutsHelpOpen}
-        onClose={() => setShortcutsHelpOpen(false)}
-      />
+      <ShortcutsHelpDialog open={shortcutsHelpOpen} onClose={() => setShortcutsHelpOpen(false)} />
     </div>
   );
 }
@@ -643,9 +696,15 @@ export default function App() {
   return (
     <ErrorBoundary>
       {kind === 'lyrics' ? (
-        <DesktopLyricsView />
+        <>
+          <DesktopLyricsView />
+          <ToastViewport />
+        </>
       ) : kind === 'mini' ? (
-        <MiniPlayerView />
+        <>
+          <MiniPlayerView />
+          <ToastViewport />
+        </>
       ) : (
         <MainWindowApp />
       )}
