@@ -108,46 +108,48 @@ export const SplitCollectionLayout: React.FC<SplitCollectionLayoutProps> = ({
   return (
     <div className="ft-content-fade flex h-full min-h-0 w-full flex-1 flex-col overflow-y-auto bg-ft-base text-ft-primary transition-colors duration-200 lg:overflow-hidden">
       <div className="mx-auto flex w-full max-w-6xl flex-col lg:h-full lg:min-h-0 lg:flex-row">
-        {/* Left Column: Centered & Physically Fixed on lg+ */}
-        <aside className="flex shrink-0 flex-col items-center px-6 pb-6 pt-8 text-center lg:h-full lg:w-[296px] lg:overflow-y-auto lg:px-6 lg:py-8">
-          <div className="h-52 w-52 shrink-0 overflow-hidden rounded-2xl border border-ft-border bg-ft-elevated shadow-[0_20px_50px_rgba(0,0,0,0.24)] lg:h-60 lg:w-60">
-            {cover}
+        {/* Left Column: Centered (horizontally & safely vertically on lg+) & Physically Fixed */}
+        <aside className="no-scrollbar flex shrink-0 flex-col items-center px-6 pb-6 pt-8 text-center lg:h-full lg:w-[296px] lg:overflow-y-auto lg:px-6 lg:py-8">
+          <div className="flex w-full flex-col items-center lg:my-auto">
+            <div className="h-52 w-52 shrink-0 overflow-hidden rounded-2xl border border-ft-border bg-ft-elevated shadow-[0_20px_50px_rgba(0,0,0,0.24)] lg:h-60 lg:w-60">
+              {cover}
+            </div>
+
+            <h1 className="mt-5 w-full break-words font-display text-ft-page font-bold leading-snug tracking-tight text-ft-primary">
+              {title}
+            </h1>
+
+            {subtitle ? <div className="mt-1.5 w-full">{subtitle}</div> : null}
+
+            {description ? (
+              <div className="mt-1.5 w-full text-ft-nav leading-relaxed text-ft-secondary">
+                {description}
+              </div>
+            ) : null}
+
+            {meta ? (
+              <div className="mt-1.5 w-full text-ft-meta tabular-nums text-ft-muted">{meta}</div>
+            ) : null}
+
+            {extraMeta ? <div className="mt-2 flex justify-center">{extraMeta}</div> : null}
+
+            {hasAnyAction && (
+              <div className="mt-5 flex w-full items-center justify-center gap-3.5">
+                {onShuffle ? (
+                  <>
+                    {moreButton}
+                    {playButton}
+                    {shuffleButton}
+                  </>
+                ) : (
+                  <>
+                    {playButton}
+                    {moreButton}
+                  </>
+                )}
+              </div>
+            )}
           </div>
-
-          <h1 className="mt-5 w-full break-words font-display text-ft-page font-bold leading-snug tracking-tight text-ft-primary">
-            {title}
-          </h1>
-
-          {subtitle ? <div className="mt-1.5 w-full">{subtitle}</div> : null}
-
-          {description ? (
-            <div className="mt-1.5 w-full text-ft-nav leading-relaxed text-ft-secondary">
-              {description}
-            </div>
-          ) : null}
-
-          {meta ? (
-            <div className="mt-1.5 w-full text-ft-meta tabular-nums text-ft-muted">{meta}</div>
-          ) : null}
-
-          {extraMeta ? <div className="mt-2 flex justify-center">{extraMeta}</div> : null}
-
-          {hasAnyAction && (
-            <div className="mt-5 flex w-full items-center justify-center gap-3.5">
-              {onShuffle ? (
-                <>
-                  {moreButton}
-                  {playButton}
-                  {shuffleButton}
-                </>
-              ) : (
-                <>
-                  {playButton}
-                  {moreButton}
-                </>
-              )}
-            </div>
-          )}
         </aside>
 
         {/* Right Column: Clean Top-Aligned Independent Scroll Stream */}
