@@ -18,11 +18,7 @@ import { useLyricsSyncBroadcaster } from './hooks/useLyricsSyncBroadcaster';
 import { usePresence } from './hooks/usePresence';
 import { useWindowMaximized } from './hooks/useWindowMaximized';
 import { updateFftBuffer } from './lib/fftBuffer';
-import {
-  routeGlobalShortcut,
-  SEEK_STEP_SECONDS,
-  VOLUME_STEP,
-} from './core/shortcuts';
+import { routeGlobalShortcut, SEEK_STEP_SECONDS, VOLUME_STEP } from './core/shortcuts';
 import {
   audioGetState,
   isTauriRuntime,
@@ -99,9 +95,33 @@ function WindowResizeGrip() {
       className="fixed bottom-0 right-0 z-30 flex h-4 w-4 cursor-nwse-resize select-none items-end justify-end p-[3px] text-ft-muted/55 transition-colors hover:text-ft-secondary"
     >
       <svg viewBox="0 0 10 10" className="h-2.5 w-2.5" aria-hidden="true">
-        <line x1="9" y1="1" x2="1" y2="9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-        <line x1="9" y1="4.5" x2="4.5" y2="9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-        <line x1="9" y1="8" x2="8" y2="9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+        <line
+          x1="9"
+          y1="1"
+          x2="1"
+          y2="9"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+        />
+        <line
+          x1="9"
+          y1="4.5"
+          x2="4.5"
+          y2="9"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+        />
+        <line
+          x1="9"
+          y1="8"
+          x2="8"
+          y2="9"
+          stroke="currentColor"
+          strokeWidth="1.2"
+          strokeLinecap="round"
+        />
       </svg>
     </div>
   );
@@ -160,8 +180,7 @@ function MainWindowApp() {
   useEffect(() => {
     const onContextMenu = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
-      const editable =
-        target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+      const editable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
       if (editable) {
         e.preventDefault();
         const input = target as HTMLInputElement | HTMLTextAreaElement;
@@ -382,11 +401,7 @@ function MainWindowApp() {
   // Hydrate account data once authenticated
   useEffect(() => {
     if (!sessionReady) return;
-    void Promise.allSettled([
-      fetchSources(),
-      loadAllPlaylists(),
-      hydrateSessionPlayback(),
-    ]);
+    void Promise.allSettled([fetchSources(), loadAllPlaylists(), hydrateSessionPlayback()]);
   }, [sessionReady, fetchSources, loadAllPlaylists, hydrateSessionPlayback]);
 
   // Periodic 1s ticker for 10s auto-admit & 30s valid-listen tracking while playing
@@ -601,10 +616,7 @@ function MainWindowApp() {
 
       <ContextMenuHost />
 
-      <ShortcutsHelpDialog
-        open={shortcutsHelpOpen}
-        onClose={() => setShortcutsHelpOpen(false)}
-      />
+      <ShortcutsHelpDialog open={shortcutsHelpOpen} onClose={() => setShortcutsHelpOpen(false)} />
     </div>
   );
 }
@@ -614,9 +626,15 @@ export default function App() {
   return (
     <ErrorBoundary>
       {kind === 'lyrics' ? (
-        <DesktopLyricsView />
+        <>
+          <DesktopLyricsView />
+          <ToastViewport />
+        </>
       ) : kind === 'mini' ? (
-        <MiniPlayerView />
+        <>
+          <MiniPlayerView />
+          <ToastViewport />
+        </>
       ) : (
         <MainWindowApp />
       )}

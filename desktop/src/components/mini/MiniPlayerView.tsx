@@ -41,6 +41,7 @@ import { formatTime, resolveMediaUrl } from '../../lib/media';
 import { SEEK_STEP_SECONDS } from '../../core/shortcuts';
 import { CoverImage } from '../common/CoverImage';
 import { applyThemeToDom, resolveTheme, type ThemeMode } from '../../stores/themeStore';
+import { toastError } from '../../stores/toastStore';
 import type { AudioStateEvent, LyricsSyncEvent } from '../../types/ipc';
 
 const THEME_STORAGE_KEY = 'flaretune.desktop.themeMode';
@@ -197,9 +198,7 @@ export function MiniPlayerView() {
   const status = audioState?.status ?? 'idle';
   const isPlaying = status === 'playing';
   const durationSec =
-    audioState && audioState.durationSec > 0
-      ? audioState.durationSec
-      : track?.duration ?? 0;
+    audioState && audioState.durationSec > 0 ? audioState.durationSec : (track?.duration ?? 0);
 
   const coverUrl = resolveMediaUrl(track?.coverUrl);
 
@@ -295,11 +294,19 @@ export function MiniPlayerView() {
     }
   };
 
+  const applyVolumeChange = (next: number) => {
+    const prev = volume;
+    setVolume(next);
+    void audioSetVolume({ volume: next }).catch((err: unknown) => {
+      setVolume(prev);
+      toastError(err, '设置音量失败');
+    });
+  };
+
   const handleToggleMute = () => {
     const next = isMuted ? lastNonZeroVolRef.current || 1 : 0;
     if (!isMuted) lastNonZeroVolRef.current = volume;
-    setVolume(next);
-    void audioSetVolume({ volume: next });
+    applyVolumeChange(next);
   };
 
   const handleVolumeWheel = (e: ReactWheelEvent<HTMLButtonElement>) => {
@@ -308,8 +315,7 @@ export function MiniPlayerView() {
     const delta = e.deltaY < 0 ? 0.05 : -0.05;
     const next = Math.max(0, Math.min(1, Math.round((volume + delta) * 100) / 100));
     if (next > 0) lastNonZeroVolRef.current = next;
-    setVolume(next);
-    void audioSetVolume({ volume: next });
+    applyVolumeChange(next);
   };
 
   const computeSeekRatio = (el: HTMLDivElement, clientX: number): number => {
@@ -329,10 +335,15 @@ export function MiniPlayerView() {
 
   const seekToPosition = (targetSec: number) => {
     if (durationSec <= 0) return;
+    const prevPosSec = getLivePositionSec();
     const clamped = Math.max(0, Math.min(durationSec, targetSec));
     anchorRef.current = { posSec: clamped, perfMs: performance.now() };
     applyProgressDom(clamped);
-    void audioSeek({ positionSec: clamped });
+    void audioSeek({ positionSec: clamped }).catch((err: unknown) => {
+      anchorRef.current = { posSec: prevPosSec, perfMs: performance.now() };
+      applyProgressDom(prevPosSec);
+      toastError(err, '跳转播放进度失败');
+    });
   };
 
   const handleProgressKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -393,9 +404,7 @@ export function MiniPlayerView() {
   };
 
   const subtitleText =
-    lyricLine && lyricLine !== `${title} — ${artist}` && lyricLine !== title
-      ? lyricLine
-      : artist;
+    lyricLine && lyricLine !== `${title} — ${artist}` && lyricLine !== title ? lyricLine : artist;
 
   return (
     <main

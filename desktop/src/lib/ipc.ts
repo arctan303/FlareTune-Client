@@ -507,7 +507,10 @@ export async function apiSearchArtistGroupCandidates(params?: {
   if (!isTauriRuntime()) {
     return { candidates: [] };
   }
-  return safeInvoke<ArtistGroupCandidatesResponse>('api_search_artist_group_candidates', params ?? {});
+  return safeInvoke<ArtistGroupCandidatesResponse>(
+    'api_search_artist_group_candidates',
+    params ?? {}
+  );
 }
 
 export async function apiCreateArtistGroup(params: {
@@ -739,7 +742,9 @@ export async function apiGetCatalogTrack(trackId: string): Promise<CatalogTrackD
   return safeInvoke<CatalogTrackDetail>('api_get_catalog_track', { trackId });
 }
 
-export async function apiSearchLocalCatalogArtists(query?: string): Promise<CatalogEntityCandidate[]> {
+export async function apiSearchLocalCatalogArtists(
+  query?: string
+): Promise<CatalogEntityCandidate[]> {
   const res = await safeInvoke<{ artists?: Array<Record<string, unknown>> }>(
     'api_search_local_catalog_artists',
     { query: query?.trim() || undefined }
@@ -753,7 +758,9 @@ export async function apiSearchLocalCatalogArtists(query?: string): Promise<Cata
     }));
 }
 
-export async function apiSearchLocalCatalogAlbums(query?: string): Promise<CatalogEntityCandidate[]> {
+export async function apiSearchLocalCatalogAlbums(
+  query?: string
+): Promise<CatalogEntityCandidate[]> {
   const res = await safeInvoke<{ albums?: Array<Record<string, unknown>> }>(
     'api_search_local_catalog_albums',
     { query: query?.trim() || undefined }
@@ -800,8 +807,7 @@ export async function apiUploadCatalogCover(bytes: Uint8Array, mimeType: string)
     bytes: Array.from(bytes),
     mimeType,
   });
-  const raw =
-    res.path || (res.url ? res.url.replace(/^\/media\/covers?\//, 'cover/') : '');
+  const raw = res.path || (res.url ? res.url.replace(/^\/media\/covers?\//, 'cover/') : '');
   if (!raw.startsWith('cover/')) {
     throw { code: 'INVALID_RESPONSE', message: '封面上传返回路径无效' } satisfies IpcError;
   }
@@ -1019,9 +1025,7 @@ export async function windowGetNativePrefs(): Promise<NativePrefs> {
   return safeInvoke<NativePrefs>('window_get_native_prefs', {});
 }
 
-export async function windowSetCloseToTray(params: {
-  enabled: boolean;
-}): Promise<NativePrefs> {
+export async function windowSetCloseToTray(params: { enabled: boolean }): Promise<NativePrefs> {
   if (!isTauriRuntime()) {
     return { closeToTray: params.enabled, autoHideFullscreen: true };
   }
@@ -1173,14 +1177,7 @@ export async function windowStartDragging(): Promise<void> {
 }
 
 export type WindowResizeDirection =
-  | 'East'
-  | 'North'
-  | 'NorthEast'
-  | 'NorthWest'
-  | 'South'
-  | 'SouthEast'
-  | 'SouthWest'
-  | 'West';
+  'East' | 'North' | 'NorthEast' | 'NorthWest' | 'South' | 'SouthEast' | 'SouthWest' | 'West';
 
 export async function windowStartResizeDragging(direction: WindowResizeDirection): Promise<void> {
   if (!isTauriRuntime()) return;
@@ -1200,9 +1197,7 @@ export async function listenAudioState(
   return listen<AudioStateEvent>('audio://state', (ev) => handler(ev.payload));
 }
 
-export async function listenAudioFft(
-  handler: (event: AudioFftEvent) => void
-): Promise<UnlistenFn> {
+export async function listenAudioFft(handler: (event: AudioFftEvent) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen<AudioFftEvent>('audio://fft', (ev) => handler(ev.payload));
 }
@@ -1230,9 +1225,28 @@ export async function requestLyricsSync(): Promise<void> {
   }
 }
 
-export async function listenLyricsSyncRequest(handler: () => void): Promise<UnlistenFn> {
+/**
+ * Ask the main window to force-reload lyrics for its current track and push fresh state.
+ * Unlike `requestLyricsSync`, IPC errors propagate so the caller can roll back retry UI.
+ * Resolves to `false` outside Tauri where no cross-window reload is performed.
+ */
+export async function retryLyricsSync(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  await emitTo('main', 'lyrics://request-sync', { forceReload: true });
+  return true;
+}
+
+export interface LyricsSyncRequestPayload {
+  forceReload?: boolean;
+}
+
+export async function listenLyricsSyncRequest(
+  handler: (payload: LyricsSyncRequestPayload) => void
+): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
-  return listen('lyrics://request-sync', () => handler());
+  return listen<LyricsSyncRequestPayload>('lyrics://request-sync', (ev) =>
+    handler(ev.payload ?? {})
+  );
 }
 
 export async function listenLyricsWindowState(
@@ -1362,8 +1376,7 @@ export async function playbackStateLoad(): Promise<PersistedPlaybackStore> {
             activeAccountKey:
               typeof parsed.activeAccountKey === 'string' ? parsed.activeAccountKey : null,
             prefs: parsed.prefs && typeof parsed.prefs === 'object' ? parsed.prefs : {},
-            accounts:
-              parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {},
+            accounts: parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {},
           };
         }
       }

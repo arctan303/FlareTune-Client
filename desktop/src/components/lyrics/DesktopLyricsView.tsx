@@ -32,6 +32,7 @@ import {
   lyricsWindowToggle,
   openMainLyricsSettings,
   requestLyricsSync,
+  retryLyricsSync,
   windowStartDragging,
   windowStartResizeDragging,
   type WindowResizeDirection,
@@ -130,10 +131,7 @@ function buildActiveFillStyle(
   return { color: activeColor };
 }
 
-function resolveDotAccentBackground(
-  colorPreset: LyricsColorPresetId,
-  activeColor: string
-): string {
+function resolveDotAccentBackground(colorPreset: LyricsColorPresetId, activeColor: string): string {
   if (colorPreset !== 'custom') {
     const preset = LYRICS_COLOR_PRESETS[colorPreset];
     if (preset?.swatch) return preset.swatch;
@@ -248,9 +246,7 @@ function DesktopLyricRow({
     rowKey,
   ]);
 
-  const scrollOffsetPx = isActive
-    ? computeSinglePassScrollOffsetPx(scrollProgress, overflowPx)
-    : 0;
+  const scrollOffsetPx = isActive ? computeSinglePassScrollOffsetPx(scrollProgress, overflowPx) : 0;
 
   const activeFillStyle = useMemo(
     () => buildActiveFillStyle(colorPreset, activeColor),
@@ -277,11 +273,7 @@ function DesktopLyricRow({
       className={`relative flex w-full overflow-hidden px-1 py-0.5 ${justifyClass}`}
       style={buildEdgeFadeMaskStyle(scrollOffsetPx, overflowPx)}
     >
-      <div
-        key={rowKey}
-        className="ft-lyric-line-enter shrink-0 px-3"
-        onMouseEnter={onTextHover}
-      >
+      <div key={rowKey} className="ft-lyric-line-enter shrink-0 px-3" onMouseEnter={onTextHover}>
         <div
           ref={contentRef}
           className={`inline-flex shrink-0 whitespace-nowrap leading-[1.24] tracking-normal will-change-transform transition-opacity duration-200 ${
@@ -383,11 +375,7 @@ function DesktopInterludeCountdown({
   );
 
   const posClass =
-    align === 'left'
-      ? 'left-10'
-      : align === 'right'
-        ? 'right-10'
-        : 'left-1/2 -translate-x-1/2';
+    align === 'left' ? 'left-10' : align === 'right' ? 'right-10' : 'left-1/2 -translate-x-1/2';
 
   return (
     <div
@@ -480,11 +468,7 @@ function ProgressSyncedLine({
       className={`relative flex w-full overflow-hidden px-0.5 py-0.5 ${justifyClass}`}
       style={buildEdgeFadeMaskStyle(scrollOffsetPx, overflowPx)}
     >
-      <div
-        key={lineKey}
-        className="ft-lyric-line-enter shrink-0 px-3"
-        onMouseEnter={onTextHover}
-      >
+      <div key={lineKey} className="ft-lyric-line-enter shrink-0 px-3" onMouseEnter={onTextHover}>
         <span
           ref={contentRef}
           className="inline-block shrink-0 whitespace-nowrap font-semibold leading-snug tracking-normal will-change-transform"
@@ -527,10 +511,22 @@ export function DesktopLyricsView() {
   const resizeIdleTimerRef = useRef<number | null>(null);
   const hoverLeaveTimerRef = useRef<number | null>(null);
   const retryResetTimerRef = useRef<number | null>(null);
+  const retryingRef = useRef(false);
+  const retryReadyForResultRef = useRef(false);
   const syncAnchorRef = useRef<{ basePosSec: number; receivedPerfMs: number }>({
     basePosSec: 0,
     receivedPerfMs: typeof performance !== 'undefined' ? performance.now() : 0,
   });
+
+  const finishLyricsRetry = useCallback(() => {
+    retryingRef.current = false;
+    retryReadyForResultRef.current = false;
+    if (retryResetTimerRef.current !== null) {
+      window.clearTimeout(retryResetTimerRef.current);
+      retryResetTimerRef.current = null;
+    }
+    setRetryingLyrics(false);
+  }, []);
 
   const fontSize = useLyricsSettingsStore((s) => s.fontSize);
   const align = useLyricsSettingsStore((s) => s.align);
@@ -589,6 +585,14 @@ export function DesktopLyricsView() {
         syncAnchorRef.current = { basePosSec, receivedPerfMs: nowPerf };
         setCurrentTimeSec(basePosSec);
         setSync(payload);
+        if (
+          retryingRef.current &&
+          retryReadyForResultRef.current &&
+          payload.lyricsStatus &&
+          payload.lyricsStatus !== 'loading'
+        ) {
+          finishLyricsRetry();
+        }
       });
       if (!active) {
         u1();
@@ -636,7 +640,7 @@ export function DesktopLyricsView() {
       active = false;
       for (const u of unlisteners) u();
     };
-  }, []);
+  }, [finishLyricsRetry]);
 
   // Request fresh sync whenever the lyrics window transitions to visible
   useEffect(() => {
@@ -698,31 +702,38 @@ export function DesktopLyricsView() {
     }, 600);
   }, [cancelHoverLeave]);
 
-  // Ask the main window to re-push lyric state; used by the load-failure retry button.
+  // Ask the main window to force-reload lyrics; stay busy until a terminal sync
+  // state arrives or the fallback timeout elapses.
   const handleRetryLyrics = async () => {
-    if (retryingLyrics) return;
+    if (retryingLyrics || retryingRef.current) return;
+    retryingRef.current = true;
+    retryReadyForResultRef.current = false;
     setRetryingLyrics(true);
     if (retryResetTimerRef.current !== null) {
       window.clearTimeout(retryResetTimerRef.current);
     }
     retryResetTimerRef.current = window.setTimeout(() => {
       retryResetTimerRef.current = null;
+      retryingRef.current = false;
+      retryReadyForResultRef.current = false;
       setRetryingLyrics(false);
-    }, 1200);
+    }, 9000);
     try {
-      await requestLyricsSync();
+      const sent = await retryLyricsSync();
+      if (!sent) {
+        finishLyricsRetry();
+        return;
+      }
+      retryReadyForResultRef.current = true;
     } catch (err) {
       toastError(err, '重试加载歌词失败');
-      if (retryResetTimerRef.current !== null) {
-        window.clearTimeout(retryResetTimerRef.current);
-        retryResetTimerRef.current = null;
-      }
-      setRetryingLyrics(false);
+      finishLyricsRetry();
     }
   };
 
   useEffect(
     () => () => {
+      retryingRef.current = false;
       if (retryResetTimerRef.current !== null) {
         window.clearTimeout(retryResetTimerRef.current);
         retryResetTimerRef.current = null;
@@ -807,9 +818,7 @@ export function DesktopLyricsView() {
     return clamp01(sync.lineProgress);
   }, [sync.lineStartSec, sync.lineEndSec, sync.lineProgress, currentTimeSec]);
 
-  const isTrueWordSynced = Boolean(
-    sync.syncMode === 'word' && sync.words && sync.words.length > 0
-  );
+  const isTrueWordSynced = Boolean(sync.syncMode === 'word' && sync.words && sync.words.length > 0);
 
   // Shared vocal progress (0..1) driving synchronized horizontal scroll for long lines & translations
   const overallProgress = useMemo(() => {
@@ -1037,9 +1046,7 @@ export function DesktopLyricsView() {
       {locked && (
         <div
           className={`absolute left-1/2 top-1 z-40 -translate-x-1/2 transition-all duration-150 ${
-            unlockHovered
-              ? 'scale-100 opacity-100'
-              : 'pointer-events-none scale-95 opacity-0'
+            unlockHovered ? 'scale-100 opacity-100' : 'pointer-events-none scale-95 opacity-0'
           }`}
         >
           <button
@@ -1158,10 +1165,7 @@ export function DesktopLyricsView() {
       />
 
       {/* Main Lyric Content */}
-      <div
-        className="flex w-full flex-col justify-center gap-1"
-        style={{ opacity }}
-      >
+      <div className="flex w-full flex-col justify-center gap-1" style={{ opacity }}>
         {isAlternatingDouble ? (
           <>
             <DesktopLyricRow

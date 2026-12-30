@@ -236,6 +236,9 @@ mod win_impl {
             MAIN_TOOLBAR.with(|slot| {
                 *slot.borrow_mut() = None;
             });
+            // Without the subclass there is no window proc to receive TaskbarCreated or
+            // resync MAIN_TOOLBAR, so stop the watchdog from waking every 2s forever.
+            RESYNC_NEEDED.store(false, Ordering::Release);
             eprintln!("[flaretune] SetWindowSubclass failed for taskbar toolbar");
         }
     }
@@ -246,6 +249,7 @@ mod win_impl {
         MAIN_TOOLBAR.with(|slot| {
             let mut borrow = slot.borrow_mut();
             let Some(tb) = borrow.as_mut() else {
+                RESYNC_NEEDED.store(false, Ordering::Release);
                 return;
             };
             let playing = tb.is_playing.load(Ordering::Acquire);

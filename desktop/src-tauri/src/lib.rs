@@ -30,13 +30,26 @@ pub(crate) fn flush_playback_state(app: &tauri::AppHandle) {
     }
 }
 
+/// Guarantees the exit-time flush runs at most once across `quit_app`, `ExitRequested`
+/// and `Exit` (which all fire on a single normal quit). Not used by manual/IPC saves.
+static EXIT_FLUSH_DONE: AtomicBool = AtomicBool::new(false);
+
+fn flush_playback_state_once_on_exit(app: &tauri::AppHandle) {
+    if EXIT_FLUSH_DONE
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        flush_playback_state(app);
+    }
+}
+
 /// Unified quit path for window close, tray quit, and SMTC Quit: mark quitting, flush
 /// playback state, then exit.
 pub(crate) fn quit_app(app: &tauri::AppHandle) {
     if let Some(native) = app.try_state::<Arc<NativeState>>() {
         native.set_quitting(true);
     }
-    flush_playback_state(app);
+    flush_playback_state_once_on_exit(app);
     app.exit(0);
 }
 
@@ -342,8 +355,10 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building FlareTune desktop application");
     app.run(|app_handle, event| {
+        // Neither ExitRequested nor CloseRequested prevent_exit on these paths (every
+        // prevent_close in this crate belongs to window close-to-tray/hide, never quit).
         if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
-            flush_playback_state(app_handle);
+            flush_playback_state_once_on_exit(app_handle);
         }
     });
 }

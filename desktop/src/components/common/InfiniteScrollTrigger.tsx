@@ -25,26 +25,34 @@ export const InfiniteScrollTrigger: React.FC<InfiniteScrollTriggerProps> = ({
 }) => {
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const inFlightRef = useRef(false);
+  const requestIdRef = useRef(0);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
+    requestIdRef.current += 1;
     setFailed(false);
     inFlightRef.current = false;
   }, [resetKey]);
 
   const triggerLoad = useCallback(async () => {
     if (!enabled || !hasMore || loadingMore || inFlightRef.current) return;
+    const requestId = ++requestIdRef.current;
     inFlightRef.current = true;
     setFailed(false);
     try {
       const res = await onLoadMore();
-      if (res === false) {
+      if (res === false && requestIdRef.current === requestId) {
         setFailed(true);
       }
     } catch {
-      setFailed(true);
+      if (requestIdRef.current === requestId) {
+        setFailed(true);
+      }
     } finally {
-      inFlightRef.current = false;
+      // Only the latest request may release the lock or clear failure state.
+      if (requestIdRef.current === requestId) {
+        inFlightRef.current = false;
+      }
     }
   }, [enabled, hasMore, loadingMore, onLoadMore]);
 

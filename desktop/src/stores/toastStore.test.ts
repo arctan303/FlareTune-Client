@@ -74,4 +74,23 @@ describe('toastStore dedupe and eviction', () => {
     // Only the 4 visible toasts still own a timer; the evicted one was cleared.
     expect(vi.getTimerCount()).toBe(4);
   });
+
+  it('re-pushes a toast within the dedupe window if the original toast is no longer visible', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-30T00:00:00Z'));
+    const store = useToastStore.getState();
+
+    const first = store.push('error', '网络错误', { code: 'E_NET', durationMs: 1000 });
+    store.dismiss(first);
+    expect(useToastStore.getState().toasts).toHaveLength(0);
+
+    const second = store.push('error', '网络错误', { code: 'E_NET', durationMs: 1000 });
+    expect(second).not.toBe(first);
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+
+    // While the second toast IS still visible, an immediate repeat still dedupes to it.
+    const third = store.push('error', '网络错误', { code: 'E_NET', durationMs: 1000 });
+    expect(third).toBe(second);
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+  });
 });

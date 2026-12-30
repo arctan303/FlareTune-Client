@@ -47,8 +47,10 @@ beforeEach(() => {
 describe('libraryStore search pagination', () => {
   it('queries tracks/artists/albums independently and stores their own cursors', async () => {
     ipc.apiSearch.mockImplementation(async (params: { type: string }) => {
-      if (params.type === 'tracks') return searchResponse({ tracks: [{ id: 't1' }], nextCursor: 't-cur' });
-      if (params.type === 'artists') return searchResponse({ artists: [{ id: 'ar1' }], nextCursor: 'a-cur' });
+      if (params.type === 'tracks')
+        return searchResponse({ tracks: [{ id: 't1' }], nextCursor: 't-cur' });
+      if (params.type === 'artists')
+        return searchResponse({ artists: [{ id: 'ar1' }], nextCursor: 'a-cur' });
       return searchResponse({ albums: [{ id: 'al1' }], nextCursor: 'b-cur' });
     });
 
@@ -246,7 +248,8 @@ describe('libraryStore request sequencing', () => {
     const staleLoading = useLibraryStore.getState().loadMoreTracks();
     useLibraryStore.setState({ sort: 'asc' });
     stalePage.resolve({ tracks: [{ id: 't3' }], nextCursor: 'cur-3' });
-    await expect(staleLoading).resolves.toBe(false);
+    // Superseded pages resolve true (non-failure) so InfiniteScrollTrigger never shows failure UI.
+    await expect(staleLoading).resolves.toBe(true);
     const s = useLibraryStore.getState();
     expect(s.tracks.map((t) => t.id)).toEqual(['t1', 't-local', 't2']);
     expect(s.nextCursor).toBe('cur-2');
@@ -263,7 +266,7 @@ describe('libraryStore request sequencing', () => {
     ipc.apiListArtists.mockResolvedValueOnce({ artists: [{ id: 'a-new' }], nextCursor: null });
     await useLibraryStore.getState().fetchArtists();
     staleArtists.resolve({ artists: [{ id: 'a-stale' }], nextCursor: 'a-cur-2' });
-    await expect(moreArtists).resolves.toBe(false);
+    await expect(moreArtists).resolves.toBe(true);
     expect(useLibraryStore.getState().artists.map((a) => a.id)).toEqual(['a-new']);
     expect(useLibraryStore.getState().artistsNextCursor).toBeNull();
 
@@ -275,9 +278,99 @@ describe('libraryStore request sequencing', () => {
     ipc.apiListAlbums.mockResolvedValueOnce({ albums: [{ id: 'b-new' }], nextCursor: null });
     await useLibraryStore.getState().fetchAlbums();
     staleAlbums.resolve({ albums: [{ id: 'b-stale' }], nextCursor: 'b-cur-2' });
-    await expect(moreAlbums).resolves.toBe(false);
+    await expect(moreAlbums).resolves.toBe(true);
     expect(useLibraryStore.getState().albums.map((b) => b.id)).toEqual(['b-new']);
     expect(useLibraryStore.getState().albumsNextCursor).toBeNull();
+  });
+
+  it('stale page A neither clears loadingMore of newer page B nor reports failure', async () => {
+    // Tracks: A in flight -> first-page refresh -> page B in flight -> A settles.
+    ipc.apiFetchTracks.mockResolvedValueOnce({ tracks: [{ id: 't1' }], nextCursor: 'cur-1' });
+    await useLibraryStore.getState().fetchTracks(true);
+
+    const staleA = deferred<{ tracks: Array<{ id: string }>; nextCursor: string | null }>();
+    ipc.apiFetchTracks.mockImplementationOnce(() => staleA.promise);
+    const pageA = useLibraryStore.getState().loadMoreTracks();
+    expect(useLibraryStore.getState().loadingMore).toBe(true);
+
+    ipc.apiFetchTracks.mockResolvedValueOnce({ tracks: [{ id: 't-new' }], nextCursor: 'cur-new' });
+    await useLibraryStore.getState().fetchTracks(true);
+    expect(useLibraryStore.getState().loadingMore).toBe(false);
+
+    const freshB = deferred<{ tracks: Array<{ id: string }>; nextCursor: string | null }>();
+    ipc.apiFetchTracks.mockImplementationOnce(() => freshB.promise);
+    const pageB = useLibraryStore.getState().loadMoreTracks();
+    expect(useLibraryStore.getState().loadingMore).toBe(true);
+
+    staleA.resolve({ tracks: [{ id: 't-stale' }], nextCursor: 'cur-stale' });
+    await expect(pageA).resolves.toBe(true);
+    expect(useLibraryStore.getState().loadingMore).toBe(true);
+    expect(useLibraryStore.getState().tracks.map((t) => t.id)).toEqual(['t-new']);
+
+    freshB.resolve({ tracks: [{ id: 't2' }], nextCursor: null });
+    await expect(pageB).resolves.toBe(true);
+    expect(useLibraryStore.getState().loadingMore).toBe(false);
+    expect(useLibraryStore.getState().tracks.map((t) => t.id)).toEqual(['t-new', 't2']);
+
+    // Tracks: stale rejection from A must also leave B's loadingMore and error untouched.
+    ipc.apiFetchTracks.mockResolvedValueOnce({ tracks: [{ id: 'x1' }], nextCursor: 'x-cur' });
+    await useLibraryStore.getState().fetchTracks(true);
+    const rejectA = deferred<{ tracks: Array<{ id: string }> }>();
+    ipc.apiFetchTracks.mockImplementationOnce(() => rejectA.promise);
+    const pageA2 = useLibraryStore.getState().loadMoreTracks();
+    ipc.apiFetchTracks.mockResolvedValueOnce({
+      tracks: [{ id: 'x-fresh' }],
+      nextCursor: 'x-cur-2',
+    });
+    await useLibraryStore.getState().fetchTracks(true);
+    const freshB2 = deferred<{ tracks: Array<{ id: string }>; nextCursor: string | null }>();
+    ipc.apiFetchTracks.mockImplementationOnce(() => freshB2.promise);
+    const pageB2 = useLibraryStore.getState().loadMoreTracks();
+    rejectA.reject({ code: 'E_STALE_PAGE', message: 'stale page failed' });
+    await expect(pageA2).resolves.toBe(true);
+    expect(useLibraryStore.getState().loadingMore).toBe(true);
+    expect(useLibraryStore.getState().error).toBeNull();
+    freshB2.resolve({ tracks: [{ id: 'x2' }], nextCursor: null });
+    await expect(pageB2).resolves.toBe(true);
+
+    // Artists & albums: same A -> first-page -> B isolation.
+    ipc.apiListArtists.mockResolvedValueOnce({ artists: [{ id: 'a1' }], nextCursor: 'a-cur' });
+    await useLibraryStore.getState().fetchArtists();
+    const artA = deferred<{ artists: Array<{ id: string }>; nextCursor: string | null }>();
+    ipc.apiListArtists.mockImplementationOnce(() => artA.promise);
+    const moreArtA = useLibraryStore.getState().loadMoreArtists();
+    ipc.apiListArtists.mockResolvedValueOnce({
+      artists: [{ id: 'a-new' }],
+      nextCursor: 'a-new-cur',
+    });
+    await useLibraryStore.getState().fetchArtists();
+    const artB = deferred<{ artists: Array<{ id: string }>; nextCursor: string | null }>();
+    ipc.apiListArtists.mockImplementationOnce(() => artB.promise);
+    const moreArtB = useLibraryStore.getState().loadMoreArtists();
+    artA.resolve({ artists: [{ id: 'a-stale' }], nextCursor: null });
+    await expect(moreArtA).resolves.toBe(true);
+    expect(useLibraryStore.getState().artistsLoadingMore).toBe(true);
+    artB.resolve({ artists: [{ id: 'a2' }], nextCursor: null });
+    await expect(moreArtB).resolves.toBe(true);
+    expect(useLibraryStore.getState().artists.map((a) => a.id)).toEqual(['a-new', 'a2']);
+
+    ipc.apiListAlbums.mockResolvedValueOnce({ albums: [{ id: 'b1' }], nextCursor: 'b-cur' });
+    await useLibraryStore.getState().fetchAlbums();
+    const albA = deferred<{ albums: Array<{ id: string }>; nextCursor: string | null }>();
+    ipc.apiListAlbums.mockImplementationOnce(() => albA.promise);
+    const moreAlbA = useLibraryStore.getState().loadMoreAlbums();
+    ipc.apiListAlbums.mockResolvedValueOnce({ albums: [{ id: 'b-new' }], nextCursor: 'b-new-cur' });
+    await useLibraryStore.getState().fetchAlbums();
+    const albB = deferred<{ albums: Array<{ id: string }>; nextCursor: string | null }>();
+    ipc.apiListAlbums.mockImplementationOnce(() => albB.promise);
+    const moreAlbB = useLibraryStore.getState().loadMoreAlbums();
+    albA.reject({ code: 'E_STALE_ALB', message: 'stale album page failed' });
+    await expect(moreAlbA).resolves.toBe(true);
+    expect(useLibraryStore.getState().albumsLoadingMore).toBe(true);
+    expect(useLibraryStore.getState().albumsError).toBeNull();
+    albB.resolve({ albums: [{ id: 'b2' }], nextCursor: null });
+    await expect(moreAlbB).resolves.toBe(true);
+    expect(useLibraryStore.getState().albums.map((b) => b.id)).toEqual(['b-new', 'b2']);
   });
 
   it('reset clears filters/loading/errors and invalidates in-flight requests', async () => {

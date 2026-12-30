@@ -7,6 +7,7 @@ import { useToastStore } from '../../stores/toastStore';
 
 let syncListener: ((payload: LyricsSyncEvent) => void) | null = null;
 const requestLyricsSync = vi.fn(async () => undefined);
+const retryLyricsSync = vi.fn(async (): Promise<boolean> => true);
 const lyricsWindowSetClickThrough = vi.fn(async (_params: { enabled: boolean }) => ({
   visible: true,
   clickThrough: false,
@@ -29,6 +30,7 @@ vi.mock('../../lib/ipc', () => ({
   lyricsWindowToggle: async () => undefined,
   openMainLyricsSettings: async () => undefined,
   requestLyricsSync: () => requestLyricsSync(),
+  retryLyricsSync: () => retryLyricsSync(),
   windowStartDragging: async () => undefined,
   windowStartResizeDragging: async () => undefined,
 }));
@@ -76,6 +78,8 @@ describe('DesktopLyricsView failure feedback', () => {
   beforeEach(() => {
     syncListener = null;
     requestLyricsSync.mockClear();
+    retryLyricsSync.mockReset();
+    retryLyricsSync.mockResolvedValue(true);
     lyricsWindowSetClickThrough.mockReset();
     lyricsWindowSetClickThrough.mockResolvedValue({ visible: true, clickThrough: false });
     useLyricsSettingsStore.getState().resetDefaults();
@@ -88,7 +92,7 @@ describe('DesktopLyricsView failure feedback', () => {
     vi.clearAllMocks();
   });
 
-  it('shows a retry button when lyrics fail to load and asks main to re-sync on click', async () => {
+  it('asks main to force-reload lyrics and stays busy until a terminal sync arrives', async () => {
     render(<DesktopLyricsView />);
     await flushPromises();
 
@@ -105,7 +109,91 @@ describe('DesktopLyricsView failure feedback', () => {
       await Promise.resolve();
     });
 
-    expect(requestLyricsSync).toHaveBeenCalledTimes(1);
+    expect(retryLyricsSync).toHaveBeenCalledTimes(1);
+    expect(requestLyricsSync).not.toHaveBeenCalled();
+
+    // Still waiting for the reload outcome.
+    expect(screen.getByRole('button', { name: '正在重试…' })).toBeDisabled();
+
+    // A loading push shows the loading label (hiding the retry button) and must
+    // not finish the retry cycle early.
+    act(() => {
+      syncListener?.(makeSyncEvent({ lyricsStatus: 'loading' }));
+    });
+    expect(screen.getAllByText('正在加载歌词…').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: '重试加载歌词' })).toBeNull();
+
+    // A new terminal failure ends retrying and re-shows an enabled retry button.
+    act(() => {
+      syncListener?.(makeSyncEvent({ lyricsStatus: 'error' }));
+    });
+    expect(screen.getByRole('button', { name: '重试加载歌词' })).toBeEnabled();
+    expect(screen.getAllByText('歌词加载失败').length).toBeGreaterThan(0);
+  });
+
+  it('stops retrying when fresh lyrics arrive successfully', async () => {
+    render(<DesktopLyricsView />);
+    await flushPromises();
+
+    act(() => {
+      syncListener?.(makeSyncEvent({ lyricsStatus: 'error' }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '重试加载歌词' }));
+      await Promise.resolve();
+    });
+
+    act(() => {
+      syncListener?.(
+        makeSyncEvent({
+          lyricsStatus: 'ready',
+          syncMode: 'line',
+          lineIndex: 0,
+          text: '素胚勾勒出青花笔锋浓转淡',
+        })
+      );
+    });
+    expect(screen.queryByRole('button', { name: /重试|正在重试/ })).toBeNull();
+    expect(screen.getAllByText('素胚勾勒出青花笔锋浓转淡').length).toBeGreaterThan(0);
+  });
+
+  it('rolls back the retry spinner and toasts when force-reload emit rejects', async () => {
+    retryLyricsSync.mockRejectedValueOnce(new Error('主窗口通信失败'));
+    render(<DesktopLyricsView />);
+    await flushPromises();
+
+    act(() => {
+      syncListener?.(makeSyncEvent({ lyricsStatus: 'error' }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '重试加载歌词' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole('button', { name: '重试加载歌词' })).toBeEnabled();
+    const toasts = useToastStore.getState().toasts;
+    expect(toasts).toHaveLength(1);
+    expect(toasts[0].kind).toBe('error');
+    expect(toasts[0].message).toContain('主窗口通信失败');
+  });
+
+  it('ends the retry spinner immediately outside Tauri when no reload is sent', async () => {
+    retryLyricsSync.mockResolvedValueOnce(false);
+    render(<DesktopLyricsView />);
+    await flushPromises();
+
+    act(() => {
+      syncListener?.(makeSyncEvent({ lyricsStatus: 'error' }));
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '重试加载歌词' }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getByRole('button', { name: '重试加载歌词' })).toBeEnabled();
+    expect(useToastStore.getState().toasts).toHaveLength(0);
   });
 
   it('does not show the retry button when lyrics are ready', async () => {

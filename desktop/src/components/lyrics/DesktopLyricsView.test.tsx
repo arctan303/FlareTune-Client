@@ -22,6 +22,7 @@ vi.mock('../../lib/ipc', () => ({
   lyricsWindowToggle: async () => undefined,
   openMainLyricsSettings: async () => undefined,
   requestLyricsSync: async () => undefined,
+  retryLyricsSync: async () => false,
   windowStartDragging: async () => undefined,
   windowStartResizeDragging: async () => undefined,
 }));

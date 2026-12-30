@@ -65,7 +65,7 @@ export function LibraryView() {
   const playlists = usePlaylistStore((s) => s.playlists);
   const pinnedItems = usePlaylistStore((s) => s.pinnedItems);
   const loading = usePlaylistStore((s) => s.loading);
-  const libraryError = usePlaylistStore((s) => s.error);
+  const libraryError = usePlaylistStore((s) => s.playlistsError ?? s.pinsError);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
   const deletePlaylist = usePlaylistStore((s) => s.deletePlaylist);
   const loadAll = usePlaylistStore((s) => s.loadAll);
@@ -271,39 +271,186 @@ export function LibraryView() {
             <p>资料库中暂无内容</p>
           </div>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
-            {entries.map((entry) => {
-              if (entry.kind === 'playlist') {
-                const pl = entry.playlist;
-                const isFav = pl.kind === 'favorite';
-                const cover = resolvePlaylistCoverUrl(pl);
-                const menu = buildPlaylistCardMenu(pl);
+          <div className="space-y-4">
+            {libraryError && !loading && (
+              <ErrorState
+                inline
+                title="资料库同步失败"
+                description={libraryError.message || '请稍后重试'}
+                onRetry={() => void loadAll()}
+              />
+            )}
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
+              {entries.map((entry) => {
+                if (entry.kind === 'playlist') {
+                  const pl = entry.playlist;
+                  const isFav = pl.kind === 'favorite';
+                  const cover = resolvePlaylistCoverUrl(pl);
+                  const menu = buildPlaylistCardMenu(pl);
+
+                  return (
+                    <div
+                      key={entry.key}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openPlaylist(pl.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openPlaylist(pl.id);
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openContextMenu(e.clientX, e.clientY, menu, {
+                          ariaLabel: `${entry.name} 歌单选项`,
+                        });
+                      }}
+                      className="group relative flex cursor-pointer flex-col gap-2 rounded-2xl p-2 text-left transition-colors hover:bg-ft-hover"
+                    >
+                      <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-ft-border bg-ft-elevated">
+                        {isFav ? (
+                          <FavoriteCoverArt iconClassName="h-14 w-14" />
+                        ) : cover ? (
+                          <CoverImage
+                            src={cover}
+                            alt={entry.name}
+                            loading="lazy"
+                            iconClassName="h-10 w-10"
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-ft-muted">
+                            <ListMusic className="h-10 w-10" />
+                          </div>
+                        )}
+                        <div
+                          className="absolute right-2 top-2 z-10"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <CascadeMenu
+                            items={menu}
+                            ariaLabel={`${entry.name} 更多操作`}
+                            trigger={<MoreVertical className="h-4 w-4" />}
+                            triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                          />
+                        </div>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="truncate text-ft-body font-medium text-ft-primary">
+                          {entry.name}
+                        </div>
+                        <div className="mt-0.5 truncate text-ft-meta tabular-nums text-ft-secondary">
+                          歌单 · {pl.songCount} 首
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (entry.kind === 'artist') {
+                  const pin = entry.pin;
+                  const isGroup = pin.id.startsWith('art_grp_');
+                  const cover = resolveMediaUrl(pin.coverUrl);
+                  const menu = buildArtistMenuItems({
+                    id: pin.id,
+                    name: entry.name,
+                    source: pin.source,
+                    coverUrl: pin.coverUrl,
+                    isGroup,
+                  });
+
+                  return (
+                    <div
+                      key={entry.key}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => openArtist(pin.id, isGroup ? null : (pin.source ?? null))}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          openArtist(pin.id, isGroup ? null : (pin.source ?? null));
+                        }
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        openContextMenu(e.clientX, e.clientY, menu, {
+                          ariaLabel: `${entry.name} 歌手选项`,
+                        });
+                      }}
+                      className="group relative flex cursor-pointer flex-col items-center gap-2 rounded-2xl p-2 text-center transition-colors hover:bg-ft-hover"
+                    >
+                      <div className="relative aspect-square w-full overflow-hidden rounded-full border border-ft-border bg-ft-elevated">
+                        {cover ? (
+                          <CoverImage
+                            src={cover}
+                            alt={entry.name}
+                            loading="lazy"
+                            iconClassName="h-10 w-10"
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-ft-muted">
+                            <User className="h-10 w-10" />
+                          </div>
+                        )}
+                        <div
+                          className="absolute right-2 top-2 z-10"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <CascadeMenu
+                            items={menu}
+                            ariaLabel={`${entry.name} 更多操作`}
+                            trigger={<MoreVertical className="h-4 w-4" />}
+                            triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                          />
+                        </div>
+                      </div>
+                      <div className="w-full min-w-0">
+                        <div className="truncate text-ft-body font-medium text-ft-primary">
+                          {entry.name}
+                        </div>
+                        <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">歌手</div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                // Pinned Album
+                const pin = entry.pin;
+                const cover = resolveMediaUrl(pin.coverUrl);
+                const menu = buildAlbumMenuItems({
+                  id: pin.id,
+                  title: entry.name,
+                  artist: pin.artist,
+                  source: pin.source,
+                });
 
                 return (
                   <div
                     key={entry.key}
                     role="button"
                     tabIndex={0}
-                    onClick={() => openPlaylist(pl.id)}
+                    onClick={() => openAlbum(pin.id)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        openPlaylist(pl.id);
+                        openAlbum(pin.id);
                       }
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
                       openContextMenu(e.clientX, e.clientY, menu, {
-                        ariaLabel: `${entry.name} 歌单选项`,
+                        ariaLabel: `${entry.name} 专辑选项`,
                       });
                     }}
                     className="group relative flex cursor-pointer flex-col gap-2 rounded-2xl p-2 text-left transition-colors hover:bg-ft-hover"
                   >
                     <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-ft-border bg-ft-elevated">
-                      {isFav ? (
-                        <FavoriteCoverArt iconClassName="h-14 w-14" />
-                      ) : cover ? (
+                      {cover ? (
                         <CoverImage
                           src={cover}
                           alt={entry.name}
@@ -313,7 +460,7 @@ export function LibraryView() {
                         />
                       ) : (
                         <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                          <ListMusic className="h-10 w-10" />
+                          <Disc3 className="h-10 w-10" />
                         </div>
                       )}
                       <div
@@ -332,151 +479,14 @@ export function LibraryView() {
                       <div className="truncate text-ft-body font-medium text-ft-primary">
                         {entry.name}
                       </div>
-                      <div className="mt-0.5 truncate text-ft-meta tabular-nums text-ft-secondary">
-                        歌单 · {pl.songCount} 首
+                      <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">
+                        专辑{pin.artist ? ` · ${pin.artist}` : ''}
                       </div>
                     </div>
                   </div>
                 );
-              }
-
-              if (entry.kind === 'artist') {
-                const pin = entry.pin;
-                const isGroup = pin.id.startsWith('art_grp_');
-                const cover = resolveMediaUrl(pin.coverUrl);
-                const menu = buildArtistMenuItems({
-                  id: pin.id,
-                  name: entry.name,
-                  source: pin.source,
-                  coverUrl: pin.coverUrl,
-                  isGroup,
-                });
-
-                return (
-                  <div
-                    key={entry.key}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => openArtist(pin.id, isGroup ? null : pin.source ?? null)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        openArtist(pin.id, isGroup ? null : pin.source ?? null);
-                      }
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      openContextMenu(e.clientX, e.clientY, menu, {
-                        ariaLabel: `${entry.name} 歌手选项`,
-                      });
-                    }}
-                    className="group relative flex cursor-pointer flex-col items-center gap-2 rounded-2xl p-2 text-center transition-colors hover:bg-ft-hover"
-                  >
-                    <div className="relative aspect-square w-full overflow-hidden rounded-full border border-ft-border bg-ft-elevated">
-                      {cover ? (
-                        <CoverImage
-                          src={cover}
-                          alt={entry.name}
-                          loading="lazy"
-                          iconClassName="h-10 w-10"
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                          <User className="h-10 w-10" />
-                        </div>
-                      )}
-                      <div
-                        className="absolute right-2 top-2 z-10"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <CascadeMenu
-                          items={menu}
-                          ariaLabel={`${entry.name} 更多操作`}
-                          trigger={<MoreVertical className="h-4 w-4" />}
-                          triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
-                        />
-                      </div>
-                    </div>
-                    <div className="w-full min-w-0">
-                      <div className="truncate text-ft-body font-medium text-ft-primary">
-                        {entry.name}
-                      </div>
-                      <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">歌手</div>
-                    </div>
-                  </div>
-                );
-              }
-
-              // Pinned Album
-              const pin = entry.pin;
-              const cover = resolveMediaUrl(pin.coverUrl);
-              const menu = buildAlbumMenuItems({
-                id: pin.id,
-                title: entry.name,
-                artist: pin.artist,
-                source: pin.source,
-              });
-
-              return (
-                <div
-                  key={entry.key}
-                  role="button"
-                  tabIndex={0}
-                  onClick={() => openAlbum(pin.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      openAlbum(pin.id);
-                    }
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    openContextMenu(e.clientX, e.clientY, menu, {
-                      ariaLabel: `${entry.name} 专辑选项`,
-                    });
-                  }}
-                  className="group relative flex cursor-pointer flex-col gap-2 rounded-2xl p-2 text-left transition-colors hover:bg-ft-hover"
-                >
-                  <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-ft-border bg-ft-elevated">
-                    {cover ? (
-                      <CoverImage
-                        src={cover}
-                        alt={entry.name}
-                        loading="lazy"
-                        iconClassName="h-10 w-10"
-                        className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                        <Disc3 className="h-10 w-10" />
-                      </div>
-                    )}
-                    <div
-                      className="absolute right-2 top-2 z-10"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <CascadeMenu
-                        items={menu}
-                        ariaLabel={`${entry.name} 更多操作`}
-                        trigger={<MoreVertical className="h-4 w-4" />}
-                        triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
-                      />
-                    </div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-ft-body font-medium text-ft-primary">
-                      {entry.name}
-                    </div>
-                    <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">
-                      专辑{pin.artist ? ` · ${pin.artist}` : ''}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
+              })}
+            </div>
           </div>
         )}
       </div>

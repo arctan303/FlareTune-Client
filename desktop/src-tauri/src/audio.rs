@@ -599,6 +599,8 @@ impl MixerInner {
     }
 }
 
+type SeekReply = tokio::sync::oneshot::Sender<Result<(), IpcError>>;
+
 enum EngineCommand {
     Play {
         track: UnifiedTrack,
@@ -607,7 +609,10 @@ enum EngineCommand {
     },
     Pause,
     Resume,
-    Seek(f64),
+    Seek {
+        position_sec: f64,
+        reply: SeekReply,
+    },
     SetVolume(f32),
     SetCrossfade(u32),
     SetReplayGain {
@@ -695,6 +700,7 @@ struct SeekOutcome {
     generation: u64,
     target_sec: f64,
     applied: bool,
+    reason: Option<String>,
 }
 
 struct ActivePlaybackHandle {
@@ -702,9 +708,59 @@ struct ActivePlaybackHandle {
     cancel: Arc<AtomicBool>,
     seek_tx: std::sync::mpsc::Sender<f64>,
     seek_result_rx: std::sync::mpsc::Receiver<SeekOutcome>,
+    seek_ack_tx: std::sync::mpsc::Sender<()>,
     stream_buf: Option<Arc<StreamBuffer>>,
     played_frames: Arc<AtomicU64>,
     base_position_sec: Arc<Mutex<f64>>,
+}
+
+const SEEK_REPLY_TIMEOUT: Duration = Duration::from_secs(15);
+const SEEK_ACK_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn validate_seek_position(position_sec: f64) -> Result<f64, IpcError> {
+    if !position_sec.is_finite() || position_sec < 0.0 {
+        return Err(IpcError::new(
+            "INVALID_REQUEST",
+            "positionSec must be a non-negative finite number",
+        ));
+    }
+    Ok(position_sec)
+}
+
+fn compute_position_sec(base_sec: f64, played_frames: u64) -> f64 {
+    (base_sec + (played_frames as f64) / (OUTPUT_SAMPLE_RATE as f64)).max(0.0)
+}
+
+fn seek_error_from_outcome(outcome: &SeekOutcome) -> IpcError {
+    IpcError::new(
+        "SEEK_FAILED",
+        outcome
+            .reason
+            .clone()
+            .filter(|msg| !msg.trim().is_empty())
+            .unwrap_or_else(|| "Audio seek was rejected by the demuxer".to_string()),
+    )
+}
+
+fn settle_pending_seeks(pending: &mut Vec<(Instant, SeekReply)>, result: Result<(), IpcError>) {
+    for (_, tx) in std::mem::take(pending) {
+        let _ = tx.send(result.clone());
+    }
+}
+
+fn expire_pending_seeks(pending: &mut Vec<(Instant, SeekReply)>, now: Instant) {
+    let mut remaining = Vec::with_capacity(pending.len());
+    for (deadline, tx) in std::mem::take(pending) {
+        if now >= deadline {
+            let _ = tx.send(Err(IpcError::new(
+                "SEEK_TIMEOUT",
+                "Timed out waiting for audio seek to complete",
+            )));
+        } else {
+            remaining.push((deadline, tx));
+        }
+    }
+    *pending = remaining;
 }
 
 pub struct AudioState {
@@ -1196,6 +1252,7 @@ fn run_audio_engine(
     let mut current_handle: Option<ActivePlaybackHandle> = None;
     let mut preamp_db: f32 = 0.0;
     let mut last_state_emit = Instant::now();
+    let mut pending_seeks: Vec<(Instant, SeekReply)> = Vec::new();
     let active_gen = Arc::new(AtomicU64::new(0));
     let detected_duration: Arc<Mutex<DetectedDuration>> =
         Arc::new(Mutex::new(DetectedDuration::default()));
@@ -1349,6 +1406,13 @@ fn run_audio_engine(
                     quality,
                     start_position_sec,
                 } => {
+                    settle_pending_seeks(
+                        &mut pending_seeks,
+                        Err(IpcError::new(
+                            "SEEK_CANCELLED",
+                            "Track changed before seek completed",
+                        )),
+                    );
                     generation += 1;
                     let this_gen = generation;
                     active_gen.store(this_gen, Ordering::Release);
@@ -1448,6 +1512,7 @@ fn run_audio_engine(
                     let (seek_tx, seek_rx) = std::sync::mpsc::channel::<f64>();
                     let (seek_result_tx, seek_result_rx) =
                         std::sync::mpsc::channel::<SeekOutcome>();
+                    let (seek_ack_tx, seek_ack_rx) = std::sync::mpsc::channel::<()>();
 
                     {
                         let mut m = mixer.lock();
@@ -1493,6 +1558,7 @@ fn run_audio_engine(
                             cancel: Arc::clone(&cancel),
                             seek_tx,
                             seek_result_rx,
+                            seek_ack_tx,
                             stream_buf: None,
                             played_frames: Arc::clone(&played_frames),
                             base_position_sec: Arc::clone(&base_position_sec),
@@ -1529,6 +1595,7 @@ fn run_audio_engine(
                                     prod,
                                     seek_rx,
                                     seek_result_tx.clone(),
+                                    seek_ack_rx,
                                     dec_cancel,
                                     dec_eof,
                                     dec_err,
@@ -1573,6 +1640,7 @@ fn run_audio_engine(
                             cancel: Arc::clone(&cancel),
                             seek_tx,
                             seek_result_rx,
+                            seek_ack_tx: seek_ack_tx.clone(),
                             stream_buf: Some(Arc::clone(&mem_cached.stream_buf)),
                             played_frames: Arc::clone(&played_frames),
                             base_position_sec: Arc::clone(&base_position_sec),
@@ -1610,6 +1678,7 @@ fn run_audio_engine(
                                     prod,
                                     seek_rx,
                                     seek_result_tx.clone(),
+                                    seek_ack_rx,
                                     dec_cancel,
                                     dec_eof,
                                     dec_err,
@@ -1643,6 +1712,7 @@ fn run_audio_engine(
                         cancel: Arc::clone(&cancel),
                         seek_tx,
                         seek_result_rx,
+                        seek_ack_tx,
                         stream_buf: Some(Arc::clone(&stream_buf)),
                         played_frames: Arc::clone(&played_frames),
                         base_position_sec: Arc::clone(&base_position_sec),
@@ -1768,6 +1838,7 @@ fn run_audio_engine(
                                             prod,
                                             seek_rx,
                                             dec_seek_result_tx,
+                                            seek_ack_rx,
                                             dec_cancel,
                                             dec_eof,
                                             dec_err,
@@ -1954,21 +2025,42 @@ fn run_audio_engine(
                         emit_state(&snapshot, &app, &native);
                     }
                 }
-                EngineCommand::Seek(pos_sec) => {
-                    let clamped = pos_sec.max(0.0);
+                EngineCommand::Seek {
+                    position_sec,
+                    reply,
+                } => {
+                    let target = match validate_seek_position(position_sec) {
+                        Ok(target) => target,
+                        Err(err) => {
+                            let _ = reply.send(Err(err));
+                            continue;
+                        }
+                    };
+                    // Do NOT touch the ringbuffer here: the decoder thread performs
+                    // `format.seek` first and only on success does the engine flush stale
+                    // pre-seek samples (see the SeekOutcome handling below).
+                    let mut reply_slot = Some(reply);
                     if let Some(ref handle) = current_handle {
-                        // The decoder thread applies base_position_sec / played_frames only after
-                        // `format.seek` succeeds and reports a SeekOutcome. Pre-writing progress
-                        // here would leave the UI permanently ahead of the audio on seek failure.
-                        if handle.seek_tx.send(clamped).is_ok() {
-                            // Flush active ringbuffer so seek is instantaneous
-                            if let Some(slot) = mixer.lock().active.as_mut() {
-                                let avail = slot.cons.occupied_len();
-                                if avail > 0 {
-                                    slot.cons.skip(avail);
+                        if handle.generation == generation {
+                            let has_active_slot = {
+                                let m = mixer.lock();
+                                m.active
+                                    .as_ref()
+                                    .map(|s| s.generation == generation)
+                                    .unwrap_or(false)
+                            };
+                            if has_active_slot && handle.seek_tx.send(target).is_ok() {
+                                if let Some(tx) = reply_slot.take() {
+                                    pending_seeks.push((Instant::now() + SEEK_REPLY_TIMEOUT, tx));
                                 }
                             }
                         }
+                    }
+                    if let Some(reply) = reply_slot {
+                        let _ = reply.send(Err(IpcError::new(
+                            "SEEK_UNAVAILABLE",
+                            "No active audio track available to seek",
+                        )));
                     }
                 }
                 EngineCommand::SetVolume(vol) => {
@@ -2038,31 +2130,74 @@ fn run_audio_engine(
             }
         }
 
-        // Apply seek confirmations from the decoder thread; rejected seeks roll the
-        // snapshot back to the real (still playing) position.
-        let mut seek_position_update: Option<(f64, bool)> = None;
+        // Apply seek confirmations from the decoder thread; rejected seeks keep the
+        // untouched ringbuffer and counters and report an error to the IPC caller.
+        let mut seek_position_update: Option<f64> = None;
         if let Some(ref handle) = current_handle {
             if handle.generation == generation {
-                while let Ok(outcome) = handle.seek_result_rx.try_recv() {
-                    if outcome.generation != generation {
-                        continue;
-                    }
-                    if outcome.applied {
-                        seek_position_update = Some((outcome.target_sec.max(0.0), true));
-                    } else {
-                        let frames = handle.played_frames.load(Ordering::Relaxed);
-                        let base = *handle.base_position_sec.lock();
-                        let pos = (base + (frames as f64) / (OUTPUT_SAMPLE_RATE as f64)).max(0.0);
-                        eprintln!(
-                            "[flaretune-audio] seek to {:.2}s rejected; keeping {:.2}s",
-                            outcome.target_sec, pos
-                        );
-                        seek_position_update = Some((pos, false));
+                loop {
+                    match handle.seek_result_rx.try_recv() {
+                        Ok(outcome) => {
+                            if outcome.generation != generation {
+                                continue;
+                            }
+                            if outcome.applied {
+                                let target = outcome.target_sec.max(0.0);
+                                // The decoder thread is parked on `seek_ack_rx` after sending
+                                // this outcome, so it cannot push post-seek samples yet.
+                                // Holding `mixer` blocks the CPAL callback from popping or
+                                // incrementing `played_frames` while we drop all pre-seek
+                                // samples and reset position counters atomically together.
+                                {
+                                    let mut m = mixer.lock();
+                                    if let Some(slot) = m.active.as_mut() {
+                                        if slot.generation == generation {
+                                            let avail = slot.cons.occupied_len();
+                                            if avail > 0 {
+                                                slot.cons.skip(avail);
+                                            }
+                                        }
+                                    }
+                                    handle.played_frames.store(0, Ordering::Relaxed);
+                                    *handle.base_position_sec.lock() = target;
+                                }
+                                seek_position_update = Some(target);
+                                let _ = handle.seek_ack_tx.send(());
+                                settle_pending_seeks(&mut pending_seeks, Ok(()));
+                            } else {
+                                let frames = handle.played_frames.load(Ordering::Relaxed);
+                                let base = *handle.base_position_sec.lock();
+                                let pos = compute_position_sec(base, frames);
+                                eprintln!(
+                                    "[flaretune-audio] seek to {:.2}s rejected; keeping {:.2}s",
+                                    outcome.target_sec, pos
+                                );
+                                seek_position_update = Some(pos);
+                                settle_pending_seeks(
+                                    &mut pending_seeks,
+                                    Err(seek_error_from_outcome(&outcome)),
+                                );
+                            }
+                        }
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            settle_pending_seeks(
+                                &mut pending_seeks,
+                                Err(IpcError::new(
+                                    "SEEK_FAILED",
+                                    "Audio decoder stopped before seek completed",
+                                )),
+                            );
+                            break;
+                        }
                     }
                 }
             }
         }
-        if let Some((pos, _applied)) = seek_position_update {
+        if !pending_seeks.is_empty() {
+            expire_pending_seeks(&mut pending_seeks, Instant::now());
+        }
+        if let Some(pos) = seek_position_update {
             snapshot.write().position_sec = pos;
             emit_state(&snapshot, &app, &native);
         }
@@ -2113,7 +2248,7 @@ fn run_audio_engine(
                     if handle.generation == generation {
                         let frames = handle.played_frames.load(Ordering::Relaxed);
                         let base = *handle.base_position_sec.lock();
-                        let pos = base + (frames as f64) / (OUTPUT_SAMPLE_RATE as f64);
+                        let pos = compute_position_sec(base, frames);
                         let dur = duration_for_generation(&detected_duration, generation);
                         let buffered = match &handle.stream_buf {
                             Some(sb) => {
@@ -2432,6 +2567,7 @@ fn run_decoder_thread(
     mut prod: HeapProd<f32>,
     seek_rx: std::sync::mpsc::Receiver<f64>,
     seek_result_tx: std::sync::mpsc::Sender<SeekOutcome>,
+    seek_ack_rx: std::sync::mpsc::Receiver<()>,
     cancel: Arc<AtomicBool>,
     eof_reached: Arc<AtomicBool>,
     decoder_error: Arc<Mutex<Option<(u64, IpcError)>>>,
@@ -2522,16 +2658,13 @@ fn run_decoder_thread(
     if start_position_sec > 0.1 {
         let secs = start_position_sec.floor() as u64;
         let frac = start_position_sec - secs as f64;
-        if format
-            .seek(
-                SeekMode::Accurate,
-                SeekTo::Time {
-                    time: Time::new(secs, frac),
-                    track_id: Some(track_id),
-                },
-            )
-            .is_err()
-        {
+        if let Err(seek_err) = format.seek(
+            SeekMode::Accurate,
+            SeekTo::Time {
+                time: Time::new(secs, frac),
+                track_id: Some(track_id),
+            },
+        ) {
             // The stream cannot start at the requested offset; roll the reported position
             // back to 0 and let the engine surface the rejected seek.
             *base_position_sec.lock() = 0.0;
@@ -2540,6 +2673,7 @@ fn run_decoder_thread(
                 generation: this_gen,
                 target_sec: start_position_sec,
                 applied: false,
+                reason: Some(format!("{seek_err}")),
             });
         }
     }
@@ -2564,28 +2698,71 @@ fn run_decoder_thread(
             let clamped_target = target_sec.max(0.0);
             let secs = clamped_target.floor() as u64;
             let frac = (clamped_target - secs as f64).clamp(0.0, 0.999999);
-            let applied = format
-                .seek(
-                    SeekMode::Accurate,
-                    SeekTo::Time {
-                        time: Time::new(secs, frac),
-                        track_id: Some(track_id),
-                    },
-                )
-                .is_ok();
-            if applied {
-                decoder.reset();
-                resampler.reset();
-                *base_position_sec.lock() = clamped_target;
-                played_frames.store(0, Ordering::Release);
+            match format.seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::new(secs, frac),
+                    track_id: Some(track_id),
+                },
+            ) {
+                Ok(_) => {
+                    decoder.reset();
+                    resampler.reset();
+                    // Drain any stale acks from a previous timed-out handshake so ack counts
+                    // stay strictly 1:1 with applied seek outcomes.
+                    while seek_ack_rx.try_recv().is_ok() {}
+                    if seek_result_tx
+                        .send(SeekOutcome {
+                            generation: this_gen,
+                            target_sec: clamped_target,
+                            applied: true,
+                            reason: None,
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    // Park until the engine has flushed pre-seek ringbuffer samples and reset
+                    // base_position_sec / played_frames. Only afterwards push post-seek samples,
+                    // so new audio can never be mixed with (or dropped by) the stale flush.
+                    let deadline = Instant::now() + SEEK_ACK_TIMEOUT;
+                    let mut stop_decoder = false;
+                    loop {
+                        if cancel.load(Ordering::Relaxed)
+                            || active_gen.load(Ordering::Acquire) != this_gen
+                        {
+                            stop_decoder = true;
+                            break;
+                        }
+                        match seek_ack_rx.recv_timeout(Duration::from_millis(20)) {
+                            Ok(()) => break,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                if Instant::now() >= deadline {
+                                    break;
+                                }
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                                stop_decoder = true;
+                                break;
+                            }
+                        }
+                    }
+                    if stop_decoder {
+                        break;
+                    }
+                }
+                Err(seek_err) => {
+                    // Never touch base_position_sec/played_frames or the ringbuffer on failure:
+                    // the engine keeps continuous playback and restores snapshot position from
+                    // the untouched counters, then reports the real error to `audio_seek`.
+                    let _ = seek_result_tx.send(SeekOutcome {
+                        generation: this_gen,
+                        target_sec: clamped_target,
+                        applied: false,
+                        reason: Some(format!("{seek_err}")),
+                    });
+                }
             }
-            // Never advance base_position_sec/played_frames on failure: the engine restores
-            // the snapshot position from the untouched playback counters.
-            let _ = seek_result_tx.send(SeekOutcome {
-                generation: this_gen,
-                target_sec: clamped_target,
-                applied,
-            });
         }
 
         let packet = match format.next_packet() {
@@ -2727,14 +2904,30 @@ pub fn audio_resume(state: State<'_, AudioState>) -> Result<(), IpcError> {
 }
 
 #[tauri::command]
-pub fn audio_seek(state: State<'_, AudioState>, position_sec: f64) -> Result<(), IpcError> {
-    if !position_sec.is_finite() || position_sec < 0.0 {
-        return Err(IpcError::new(
-            "INVALID_REQUEST",
-            "positionSec must be a non-negative finite number",
-        ));
+pub async fn audio_seek(
+    state: State<'_, AudioState>,
+    position_sec: f64,
+) -> Result<(), IpcError> {
+    let target = validate_seek_position(position_sec)?;
+    let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+    // `cmd_tx` is an unbounded std mpsc sender, so `send` never blocks the async runtime.
+    state.send_cmd(EngineCommand::Seek {
+        position_sec: target,
+        reply: reply_tx,
+    })?;
+    // Await the engine's real seek receipt without blocking any runtime thread. The engine
+    // only replies Ok after `format.seek` succeeded and stale ringbuffer data was flushed.
+    match tokio::time::timeout(SEEK_REPLY_TIMEOUT + Duration::from_secs(5), reply_rx).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(IpcError::new(
+            "AUDIO_ENGINE_STOPPED",
+            "Audio engine dropped the seek request",
+        )),
+        Err(_) => Err(IpcError::new(
+            "SEEK_TIMEOUT",
+            "Timed out waiting for audio seek confirmation",
+        )),
     }
-    state.send_cmd(EngineCommand::Seek(position_sec))
 }
 
 #[tauri::command]
@@ -3132,5 +3325,89 @@ mod tests {
             writer.join().expect("writer thread joined");
             assert_eq!(decoded_frames, 2048);
         }
+    }
+
+    #[test]
+    fn validate_seek_position_rejects_invalid_values_and_accepts_zero() {
+        assert_eq!(validate_seek_position(0.0).unwrap(), 0.0);
+        assert_eq!(validate_seek_position(123.25).unwrap(), 123.25);
+        for bad in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = validate_seek_position(bad).expect_err("invalid seek position");
+            assert_eq!(err.code, "INVALID_REQUEST");
+        }
+    }
+
+    #[test]
+    fn ringbuffer_flush_after_successful_seek_preserves_late_pushes() {
+        let rb = HeapRb::<f32>::new(32);
+        let (mut prod, mut cons) = rb.split();
+        prod.push_slice(&[10.0, 11.0, 12.0, 13.0]);
+        // Simulate reading occupied_len and skipping exactly that prefix (all under the
+        // mixer lock so CPAL cannot pop in between), with late pushes appended behind it.
+        let avail = cons.occupied_len();
+        prod.push_slice(&[20.0, 21.0]);
+        cons.skip(avail);
+        assert_eq!(cons.try_pop(), Some(20.0));
+        assert_eq!(cons.try_pop(), Some(21.0));
+        assert_eq!(cons.try_pop(), None);
+        assert_eq!(compute_position_sec(42.0, 0), 42.0);
+    }
+
+    #[tokio::test]
+    async fn seek_replies_settle_success_batch_and_failure_with_reason() {
+        let (tx_a, rx_a) = tokio::sync::oneshot::channel();
+        let (tx_b, rx_b) = tokio::sync::oneshot::channel();
+        let mut pending = vec![
+            (Instant::now() + Duration::from_secs(5), tx_a),
+            (Instant::now() + Duration::from_secs(5), tx_b),
+        ];
+        settle_pending_seeks(&mut pending, Ok(()));
+        assert!(pending.is_empty());
+        assert!(rx_a.await.unwrap().is_ok());
+        assert!(rx_b.await.unwrap().is_ok());
+
+        // Failed seek: demuxer reason is forwarded as Err and position stays on old anchor.
+        let failure = SeekOutcome {
+            generation: 7,
+            target_sec: 300.0,
+            applied: false,
+            reason: Some("seek target beyond stream".to_string()),
+        };
+        let before_pos = compute_position_sec(40.0, OUTPUT_SAMPLE_RATE as u64);
+        assert!((before_pos - 41.0).abs() < 1e-9);
+        let err = seek_error_from_outcome(&failure);
+        assert_eq!(err.code, "SEEK_FAILED");
+        assert_eq!(err.message, "seek target beyond stream");
+
+        let (tx_fail, rx_fail) = tokio::sync::oneshot::channel();
+        pending.push((Instant::now() + Duration::from_secs(5), tx_fail));
+        settle_pending_seeks(&mut pending, Err(err.clone()));
+        let received = rx_fail.await.unwrap().expect_err("seek must reject on failure");
+        assert_eq!(received.code, "SEEK_FAILED");
+        assert_eq!(received.message, "seek target beyond stream");
+        assert_eq!(compute_position_sec(40.0, OUTPUT_SAMPLE_RATE as u64), before_pos);
+
+        // Fallback message when demuxer error string is empty.
+        let empty_reason = SeekOutcome {
+            generation: 7,
+            target_sec: 10.0,
+            applied: false,
+            reason: Some("  ".to_string()),
+        };
+        assert!(!seek_error_from_outcome(&empty_reason).message.trim().is_empty());
+    }
+
+    #[tokio::test]
+    async fn expire_pending_seeks_only_times_out_expired_entries() {
+        let now = Instant::now();
+        let (tx_old, rx_old) = tokio::sync::oneshot::channel();
+        let (tx_new, mut rx_new) = tokio::sync::oneshot::channel();
+        let mut pending = vec![(now, tx_old), (now + Duration::from_secs(10), tx_new)];
+        expire_pending_seeks(&mut pending, now + Duration::from_millis(1));
+        assert_eq!(pending.len(), 1);
+        let err = rx_old.await.unwrap().expect_err("expired seek errors");
+        assert_eq!(err.code, "SEEK_TIMEOUT");
+        // The non-expired oneshot sender is still alive inside `pending`.
+        assert!(rx_new.try_recv().is_err());
     }
 }

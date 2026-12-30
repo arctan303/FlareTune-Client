@@ -1472,24 +1472,37 @@ fn parse_loopback_callback_outcome(target: &str) -> Option<LoopbackCallbackOutco
     if url.path().trim_end_matches('/') != "/auth/google/callback" {
         return None;
     }
-    let mut has_code = false;
-    let mut has_error = false;
+    let mut code_count = 0usize;
+    let mut error_count = 0usize;
+    let mut has_empty_param = false;
     for (key, value) in url.query_pairs() {
-        if value.trim().is_empty() {
-            continue;
-        }
+        let is_empty = value.trim().is_empty();
         match key.as_ref() {
-            "code" => has_code = true,
-            "error" => has_error = true,
+            "code" => {
+                if is_empty {
+                    has_empty_param = true;
+                } else {
+                    code_count += 1;
+                }
+            }
+            "error" => {
+                if is_empty {
+                    has_empty_param = true;
+                } else {
+                    error_count += 1;
+                }
+            }
             _ => {}
         }
     }
-    match (has_code, has_error) {
-        // Malformed callback carrying both success and failure parameters: keep waiting.
-        (true, true) => None,
-        (true, false) => Some(LoopbackCallbackOutcome::Code),
-        (false, true) => Some(LoopbackCallbackOutcome::Error),
-        (false, false) => None,
+    if has_empty_param {
+        return None;
+    }
+    match (code_count, error_count) {
+        (1, 0) => Some(LoopbackCallbackOutcome::Code),
+        (0, 1) => Some(LoopbackCallbackOutcome::Error),
+        // Repeated code/error, missing params, or mixed code+error: keep waiting.
+        _ => None,
     }
 }
 
@@ -1945,6 +1958,30 @@ mod tests {
         );
         assert_eq!(
             parse_loopback_callback_outcome("/auth/google/callback?code=abc&error=denied"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback?code=a&code=b"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback?error=a&error=b"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback?code=&code=abc"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback?code=abc&code="),
+            None
+        );
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback?code=%20&error=cancelled"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback?error=%09%20"),
             None
         );
     }
