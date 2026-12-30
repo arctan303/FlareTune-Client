@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ListMusic, Loader2, Play, RefreshCw, Search, Shuffle, Star, X } from 'lucide-react';
+import { ListMusic, Loader2, Play, RefreshCw, Shuffle, Star, X } from 'lucide-react';
 import { usePresence } from '../../hooks/usePresence';
 import { apiGetPlaylist, normalizeIpcError } from '../../lib/ipc';
 import {
@@ -12,7 +12,8 @@ import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import type { IpcError, PlaylistDetail, UnifiedTrack } from '../../types/ipc';
-import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
+import type { CascadeMenuItem } from '../common/CascadeMenu';
+import { SplitCollectionLayout } from '../common/SplitCollectionLayout';
 import { TrackListRow } from '../views/TrackListRow';
 
 export interface PlaylistDetailViewProps {
@@ -289,199 +290,160 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
   }, [isFavoritesPlaylist, detail]);
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary transition-colors duration-200">
-      <div className="flex-1 overflow-y-auto">
-        {loading && !detail ? (
-          <div className="flex animate-pulse flex-col gap-8 p-6 lg:flex-row">
-            <div className="h-60 w-60 shrink-0 rounded-2xl bg-ft-elevated" />
-            <div className="flex-1 space-y-3">
-              {Array.from({ length: 7 }).map((_, idx) => (
-                <div key={idx} className="h-14 rounded-xl bg-ft-elevated" />
-              ))}
-            </div>
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-ft-base text-ft-primary transition-colors duration-200">
+      {loading && !detail ? (
+        <div className="mx-auto flex w-full max-w-6xl animate-pulse flex-col gap-8 p-8 lg:flex-row">
+          <div className="mx-auto h-60 w-60 shrink-0 rounded-2xl bg-ft-elevated lg:mx-0" />
+          <div className="flex-1 space-y-3">
+            {Array.from({ length: 7 }).map((_, idx) => (
+              <div key={idx} className="h-14 rounded-xl bg-ft-elevated" />
+            ))}
           </div>
-        ) : error && !detail ? (
-          <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-            <p className="text-ft-body text-ft-secondary">{error.message || '加载歌单失败'}</p>
-            <button
-              type="button"
-              onClick={() => void fetchPlaylist()}
-              className="flex h-9 items-center gap-2 rounded-full bg-ft-elevated px-4 text-ft-body text-ft-primary transition-colors hover:bg-ft-active"
-            >
-              <RefreshCw className="h-4 w-4" />
-              <span>重试</span>
-            </button>
-          </div>
-        ) : detail ? (
-          <div className="ft-content-fade mx-auto max-w-6xl px-6 pb-16 pt-4">
-            {/* Borderless transparent top-right action bar (max 2 icons: Search + ⋮) */}
-            <div className="mb-4 flex items-center justify-end gap-1.5">
+        </div>
+      ) : error && !detail ? (
+        <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
+          <p className="text-ft-body text-ft-secondary">{error.message || '加载歌单失败'}</p>
+          <button
+            type="button"
+            onClick={() => void fetchPlaylist()}
+            className="flex h-9 items-center gap-2 rounded-full bg-ft-elevated px-4 text-ft-body text-ft-primary transition-colors hover:bg-ft-active"
+          >
+            <RefreshCw className="h-4 w-4" />
+            <span>重试</span>
+          </button>
+        </div>
+      ) : detail ? (
+        <SplitCollectionLayout
+          cover={
+            isFavoritesPlaylist ? (
+              <div className="flex h-full w-full items-center justify-center bg-zinc-50">
+                <Star className="h-24 w-24 fill-[#F43F5E] text-[#F43F5E]" />
+              </div>
+            ) : playlistCoverUrl ? (
+              <img
+                src={playlistCoverUrl}
+                alt={detail.name}
+                className="h-full w-full object-cover"
+              />
+            ) : (
+              <div className="flex h-full w-full items-center justify-center bg-ft-elevated text-ft-muted">
+                <ListMusic className="h-16 w-16" />
+              </div>
+            )
+          }
+          title={isFavoritesPlaylist ? '我的收藏' : detail.name}
+          description={
+            detail.description && !isFavoritesPlaylist ? (
+              <p className="line-clamp-3">{detail.description}</p>
+            ) : undefined
+          }
+          meta={
+            <>
+              {detail.tracks.length} 首歌曲
+              {(sourceFilter || searchQuery) && ` · 当前显示 ${visibleTracks.length} 首`}
+            </>
+          }
+          extraMeta={
+            sourceFilter ? (
               <button
                 type="button"
-                onClick={() => {
-                  setSearchOpen((prev) => {
-                    if (prev) setSearchQuery('');
-                    return !prev;
-                  });
-                }}
-                title="歌单内搜索"
-                aria-label="歌单内搜索"
-                aria-pressed={searchOpen}
-                className={`flex h-[34px] w-[34px] items-center justify-center rounded-full border transition-colors ${
-                  searchOpen || searchQuery
-                    ? 'border-ft-accent bg-ft-accent text-ft-accent-fg'
-                    : 'border-ft-border bg-ft-surface text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
-                }`}
+                onClick={() => setSourceFilter(null)}
+                className="inline-flex items-center gap-1 rounded-full border border-ft-border bg-ft-surface px-2.5 py-0.5 text-ft-meta text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
               >
-                <Search className="h-4 w-4" />
+                <span>音源：{getSourceFullName(sourceFilter)}</span>
+                <X className="h-3 w-3" />
               </button>
-              <CascadeMenu
-                items={topbarMenuItems}
-                ariaLabel="歌单更多操作"
-                align="right"
-                triggerClassName="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
-              />
-            </div>
-
-            <div className="flex flex-col gap-8 lg:flex-row lg:items-start">
-              {/* Left Column: Sticky Centered Cover + Meta + Pure-Icon Play / Shuffle */}
-              <aside className="flex shrink-0 flex-col items-center text-center lg:sticky lg:top-6 lg:w-64 lg:self-start">
-                <div className="h-52 w-52 overflow-hidden rounded-2xl border border-ft-border shadow-[0_20px_50px_rgba(0,0,0,0.28)] lg:h-64 lg:w-64">
-                  {isFavoritesPlaylist ? (
-                    <div className="flex h-full w-full items-center justify-center bg-zinc-50">
-                      <Star className="h-24 w-24 fill-[#F43F5E] text-[#F43F5E]" />
-                    </div>
-                  ) : playlistCoverUrl ? (
-                    <img
-                      src={playlistCoverUrl}
-                      alt={detail.name}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-ft-elevated text-ft-muted">
-                      <ListMusic className="h-16 w-16" />
-                    </div>
-                  )}
-                </div>
-
-                <h1 className="mt-5 font-display text-ft-page font-bold leading-snug tracking-tight text-ft-primary">
-                  {isFavoritesPlaylist ? '我的收藏' : detail.name}
-                </h1>
-
-                {detail.description && !isFavoritesPlaylist && (
-                  <p className="mt-1.5 line-clamp-3 text-ft-nav leading-relaxed text-ft-secondary">
-                    {detail.description}
-                  </p>
-                )}
-
-                <p className="mt-1.5 text-ft-meta tabular-nums text-ft-muted">
-                  {detail.tracks.length} 首歌曲
-                  {(sourceFilter || searchQuery) && ` · 当前显示 ${visibleTracks.length} 首`}
-                </p>
-
-                {sourceFilter && (
+            ) : undefined
+          }
+          actions={
+            <>
+              <button
+                type="button"
+                disabled={playableTracks.length === 0}
+                onClick={handlePlayAll}
+                title="播放全部"
+                aria-label="播放全部"
+                className="flex h-[52px] w-[52px] items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-md transition-transform duration-150 hover:scale-105 hover:bg-ft-accent-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Play className="ml-0.5 h-5 w-5 fill-current" />
+              </button>
+              <button
+                type="button"
+                disabled={playableTracks.length === 0}
+                onClick={handleShufflePlay}
+                title="随机播放"
+                aria-label="随机播放"
+                className="flex h-[42px] w-[42px] items-center justify-center rounded-full border border-ft-border bg-ft-elevated text-ft-primary transition-transform duration-150 hover:scale-105 hover:bg-ft-active active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Shuffle className="h-[18px] w-[18px]" />
+              </button>
+            </>
+          }
+          moreMenuItems={topbarMenuItems}
+          moreMenuAriaLabel="歌单更多操作"
+        >
+          <div
+            className={`grid transition-[grid-template-rows,opacity] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              searchOpen ? 'mb-4 grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+            }`}
+          >
+            <div className="overflow-hidden">
+              <div className="flex h-10 items-center gap-2 rounded-xl border border-ft-border-strong bg-ft-surface px-3">
+                <input
+                  type="text"
+                  tabIndex={searchOpen ? 0 : -1}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="搜索歌名、歌手或专辑…"
+                  className="flex-1 bg-transparent text-ft-body text-ft-primary placeholder-ft-muted focus:outline-none"
+                />
+                {searchQuery && (
                   <button
                     type="button"
-                    onClick={() => setSourceFilter(null)}
-                    className="mt-2 inline-flex items-center gap-1 rounded-full border border-ft-border bg-ft-surface px-2.5 py-0.5 text-ft-meta text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
+                    tabIndex={searchOpen ? 0 : -1}
+                    onClick={() => setSearchQuery('')}
+                    aria-label="清除搜索"
+                    className="p-1 text-ft-secondary hover:text-ft-primary"
                   >
-                    <span>音源：{getSourceFullName(sourceFilter)}</span>
-                    <X className="h-3 w-3" />
+                    <X className="h-4 w-4" />
                   </button>
                 )}
-
-                {/* Cover CTA: ONLY Pure-Icon Big Play + Small Shuffle */}
-                <div className="mt-5 flex w-full items-center justify-center gap-3">
-                  <button
-                    type="button"
-                    disabled={playableTracks.length === 0}
-                    onClick={handlePlayAll}
-                    title="播放全部"
-                    aria-label="播放全部"
-                    className="flex h-[52px] w-[52px] items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-md transition-transform duration-150 hover:scale-105 hover:bg-ft-accent-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Play className="ml-0.5 h-5 w-5 fill-current" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={playableTracks.length === 0}
-                    onClick={handleShufflePlay}
-                    title="随机播放"
-                    aria-label="随机播放"
-                    className="flex h-[42px] w-[42px] items-center justify-center rounded-full border border-ft-border bg-ft-elevated text-ft-primary transition-transform duration-150 hover:scale-105 hover:bg-ft-active active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Shuffle className="h-[18px] w-[18px]" />
-                  </button>
-                </div>
-              </aside>
-
-              {/* Right Column: Inline Search (when toggled) + Unified TrackListRow (NO scattered source pills) */}
-              <section className="min-w-0 flex-1">
-                <div
-                  className={`grid transition-[grid-template-rows,opacity] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    searchOpen ? 'mb-4 grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
-                  }`}
-                >
-                  <div className="overflow-hidden">
-                    <div className="flex h-10 items-center gap-2 rounded-xl border border-ft-border-strong bg-ft-surface px-3">
-                      <input
-                        type="text"
-                        tabIndex={searchOpen ? 0 : -1}
-                        value={searchQuery}
-                        onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder="搜索歌名、歌手或专辑…"
-                        className="flex-1 bg-transparent text-ft-body text-ft-primary placeholder-ft-muted focus:outline-none"
-                      />
-                      {searchQuery && (
-                        <button
-                          type="button"
-                          tabIndex={searchOpen ? 0 : -1}
-                          onClick={() => setSearchQuery('')}
-                          aria-label="清除搜索"
-                          className="p-1 text-ft-secondary hover:text-ft-primary"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {visibleTracks.length === 0 ? (
-                  <div className="py-16 text-center text-ft-body text-ft-muted">
-                    {detail.tracks.length === 0
-                      ? isFavoritesPlaylist
-                        ? '还没有收藏任何歌曲'
-                        : '歌单里还没有歌曲'
-                      : '没有匹配的歌曲'}
-                  </div>
-                ) : (
-                  <div className="divide-y divide-ft-border" role="list">
-                    {visibleTracks.map((track, idx) => (
-                      <TrackListRow
-                        key={track.id}
-                        track={track}
-                        index={idx}
-                        showIndex
-                        showFavoriteStar
-                        contextQueue={playableTracks}
-                        origin={{ kind: 'playlist', id: detail.id }}
-                        showSourceBadge={showSourceBadge}
-                        multiSelectContext={{
-                          source: isFavoritesPlaylist ? 'favorites' : 'playlist',
-                          playlistId: detail.id,
-                        }}
-                        onRemove={(t) => void handleRemoveSingle(t)}
-                        removeLabel={isFavoritesPlaylist ? '从收藏中移出' : '移出歌单'}
-                      />
-                    ))}
-                  </div>
-                )}
-              </section>
+              </div>
             </div>
           </div>
-        ) : null}
-      </div>
+
+          {visibleTracks.length === 0 ? (
+            <div className="py-16 text-center text-ft-body text-ft-muted">
+              {detail.tracks.length === 0
+                ? isFavoritesPlaylist
+                  ? '还没有收藏任何歌曲'
+                  : '歌单里还没有歌曲'
+                : '没有匹配的歌曲'}
+            </div>
+          ) : (
+            <div className="divide-y divide-ft-border" role="list">
+              {visibleTracks.map((track, idx) => (
+                <TrackListRow
+                  key={track.id}
+                  track={track}
+                  index={idx}
+                  showIndex
+                  showFavoriteStar
+                  contextQueue={playableTracks}
+                  origin={{ kind: 'playlist', id: detail.id }}
+                  showSourceBadge={showSourceBadge}
+                  multiSelectContext={{
+                    source: isFavoritesPlaylist ? 'favorites' : 'playlist',
+                    playlistId: detail.id,
+                  }}
+                  onRemove={(t) => void handleRemoveSingle(t)}
+                  removeLabel={isFavoritesPlaylist ? '从收藏中移出' : '移出歌单'}
+                />
+              ))}
+            </div>
+          )}
+        </SplitCollectionLayout>
+      ) : null}
 
       {/* Rename / Edit Playlist Modal */}
       {editPresence.mounted && (

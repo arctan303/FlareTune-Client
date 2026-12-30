@@ -23,6 +23,7 @@ import type { UnifiedTrack } from '../../types/ipc';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
 import { SlidingTabs } from '../common/SlidingTabs';
+import { SplitCollectionLayout } from '../common/SplitCollectionLayout';
 import { TrackListRow } from './TrackListRow';
 
 type HistoryTab = 'songs' | 'artists' | 'collections' | 'queues';
@@ -239,86 +240,48 @@ export function HistoryView() {
   ]);
 
   return (
-    <div className="flex flex-1 flex-col overflow-hidden bg-ft-base text-ft-primary">
-      <div className="flex-1 overflow-y-auto">
-        <div className="ft-content-fade mx-auto max-w-6xl px-6 pb-16 pt-4">
-          {/* Top-right action bar: max 2 pure-icon buttons ([Multi-select] + [⋮]) */}
-          <div className="mb-4 flex items-center justify-end gap-1.5">
-            {activeTab === 'songs' && tracks.length > 0 && (
-              <button
-                type="button"
-                onClick={() =>
-                  multiSelectActive ? exitMultiSelect() : enterMultiSelect({ source: 'history' })
-                }
-                title={multiSelectActive ? '退出多选' : '多选'}
-                aria-label={multiSelectActive ? '退出多选' : '多选'}
-                aria-pressed={multiSelectActive}
-                className={`flex h-[34px] w-[34px] items-center justify-center rounded-full border transition-colors ${
-                  multiSelectActive
-                    ? 'border-ft-accent bg-ft-accent text-ft-accent-fg'
-                    : 'border-ft-border bg-ft-surface text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
-                }`}
-              >
-                <CheckSquare className="h-4 w-4" />
-              </button>
-            )}
-            <CascadeMenu
-              items={topbarMenuItems}
-              ariaLabel="收听历史更多操作"
-              align="right"
-              triggerClassName="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
-            />
-          </div>
-
-          {/* Wide-screen 2-column layout (Left sticky centered cover + CTA, Right 4-tab content) */}
-          <div className="flex flex-col gap-8 lg:flex-row lg:items-start">
-            <aside className="flex shrink-0 flex-col items-center text-center lg:sticky lg:top-6 lg:w-64 lg:self-start">
-              <div className="h-52 w-52 overflow-hidden rounded-2xl border border-ft-border bg-ft-elevated shadow-[0_20px_50px_rgba(0,0,0,0.22)] lg:h-64 lg:w-64">
-                {leadCover ? (
-                  <img src={leadCover} alt="最近播放" className="h-full w-full object-cover" />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                    <Clock className="h-16 w-16" />
-                  </div>
-                )}
-              </div>
-
-              <h1 className="mt-5 font-display text-ft-page font-bold tracking-tight text-ft-primary">
-                最近播放
-              </h1>
-
-              <p className="mt-1 text-ft-meta tabular-nums text-ft-muted">
-                共 {currentTabCount} 项
-              </p>
-
-              {activeTab === 'songs' && playableTracks.length > 0 && (
-                <div className="mt-5 flex w-full items-center justify-center gap-3">
-                  <button
-                    type="button"
-                    onClick={() => void playTrack(playableTracks[0], playableTracks)}
-                    title="播放全部"
-                    aria-label="播放全部"
-                    className="flex h-[52px] w-[52px] items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-md transition-transform duration-150 hover:scale-105 hover:bg-ft-accent-hover active:scale-95"
-                  >
-                    <Play className="ml-0.5 h-5 w-5 fill-current" />
-                  </button>
-                </div>
-              )}
-            </aside>
-
-            <section className="min-w-0 flex-1 space-y-5">
-              {/* 4-Tab Bar */}
-              <SlidingTabs<HistoryTab>
-                items={HISTORY_TABS}
-                value={activeTab}
-                onChange={setActiveTab}
-                ariaLabel="播放历史分类"
-                className="inline-flex flex-wrap items-center gap-1.5"
-                indicatorClassName="rounded-full bg-ft-accent"
-                tabClassName="rounded-full px-3.5 py-1 text-ft-meta font-medium"
-                activeTabClassName="text-ft-accent-fg"
-                inactiveTabClassName="bg-ft-input text-ft-secondary hover:bg-ft-hover hover:text-ft-primary"
-              />
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-ft-base text-ft-primary">
+      <SplitCollectionLayout
+        cover={
+          leadCover ? (
+            <img src={leadCover} alt="最近播放" className="h-full w-full object-cover" />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center text-ft-muted">
+              <Clock className="h-16 w-16" />
+            </div>
+          )
+        }
+        title="最近播放"
+        meta={`共 ${currentTabCount} 项`}
+        actions={
+          activeTab === 'songs' && playableTracks.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => void playTrack(playableTracks[0], playableTracks)}
+              title="播放全部"
+              aria-label="播放全部"
+              className="flex h-[52px] w-[52px] items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-md transition-transform duration-150 hover:scale-105 hover:bg-ft-accent-hover active:scale-95"
+            >
+              <Play className="ml-0.5 h-5 w-5 fill-current" />
+            </button>
+          ) : undefined
+        }
+        moreMenuItems={topbarMenuItems}
+        moreMenuAriaLabel="收听历史更多操作"
+      >
+        <div className="space-y-5">
+          {/* 4-Tab Bar */}
+          <SlidingTabs<HistoryTab>
+            items={HISTORY_TABS}
+            value={activeTab}
+            onChange={setActiveTab}
+            ariaLabel="播放历史分类"
+            className="inline-flex flex-wrap items-center gap-1.5"
+            indicatorClassName="rounded-full bg-ft-accent"
+            tabClassName="rounded-full px-3.5 py-1 text-ft-meta font-medium"
+            activeTabClassName="text-ft-accent-fg"
+            inactiveTabClassName="bg-ft-input text-ft-secondary hover:bg-ft-hover hover:text-ft-primary"
+          />
 
               {historyLoading && !history && activeTab !== 'queues' ? (
                 <div className="flex h-56 items-center justify-center">
@@ -575,10 +538,8 @@ export function HistoryView() {
                   })}
                 </div>
               )}
-            </section>
-          </div>
         </div>
-      </div>
+      </SplitCollectionLayout>
 
       {/* Clear History Confirmation Modal (Cancel left, Danger Confirm right) */}
       {clearModalPresence.mounted && (
