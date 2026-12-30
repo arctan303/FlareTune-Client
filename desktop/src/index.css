@@ -512,9 +512,58 @@ input[type='range'].ft-slider:hover::-webkit-slider-thumb {
   animation: ft-submenu-exit-left 100ms var(--ft-ease-in) both;
 }
 
-/* Classic full-screen player responsive tokens (Web 40/60 classic ratio) */
+/* ==========================================================================
+   Classic Full-Screen Player - Fluid & Large-Display Proportional Scaling
+   Ported from Web `classic-desktop.css` (scales smoothly from compact 960x640
+   up to 1080p / 2K / 4K without cramped side margins or left-skew)
+   ========================================================================== */
 .ft-classic-stage {
-  --classic-cover-size: clamp(280px, min(34vw, calc(100vh - 230px)), 440px);
+  --classic-gap: clamp(36px, 5.5vw, 96px);
+  --classic-pad-left: clamp(32px, 6.5vw, 116px);
+  --classic-pad-right: clamp(24px, 4.8vw, 84px);
+  --classic-pad-top: clamp(56px, 6vh, 80px);
+  --classic-pad-bottom: clamp(22px, 3.8vh, 44px);
+
+  --classic-cover-size: clamp(220px, min(35vw, calc(100vh - 250px)), 560px);
+  --classic-scale: clamp(0.84, calc(var(--classic-cover-size) / 390px), 1.38);
+  --classic-unit: calc(var(--classic-scale) * 1px);
+  --classic-ctrl-scale: clamp(0.9, calc(1 + (var(--classic-cover-size) - 390px) / 1050px), 1.24);
+  --classic-ctrl-unit: calc(var(--classic-ctrl-scale) * 1px);
+
+  width: 100%;
+  max-width: min(100%, 1760px);
+  margin-inline: auto;
+  padding-left: var(--classic-pad-left);
+  padding-right: var(--classic-pad-right);
+  padding-top: var(--classic-pad-top);
+  padding-bottom: var(--classic-pad-bottom);
+  gap: var(--classic-gap);
+}
+
+@media (min-width: 768px) {
+  .ft-classic-stage {
+    grid-template-columns: var(--classic-cover-size) minmax(0, 1fr);
+  }
+}
+
+/* 1080p Maximized / 2K Display scaling */
+@media (min-width: 1800px) {
+  .ft-classic-stage {
+    --classic-cover-size: clamp(440px, min(35vw, calc(100vh - 250px)), 700px);
+    --classic-scale: clamp(1.14, calc(var(--classic-cover-size) / 390px), 1.62);
+    --classic-ctrl-scale: clamp(1.06, calc(1 + (var(--classic-cover-size) - 390px) / 1050px), 1.34);
+    max-width: min(100%, 2240px);
+  }
+}
+
+/* 4K / Ultrawide Giant Display scaling */
+@media (min-width: 2800px) {
+  .ft-classic-stage {
+    --classic-cover-size: clamp(580px, min(33vw, calc(100vh - 290px)), 920px);
+    --classic-scale: clamp(1.38, calc(var(--classic-cover-size) / 390px), 2.15);
+    --classic-ctrl-scale: clamp(1.16, calc(1 + (var(--classic-cover-size) - 390px) / 1050px), 1.56);
+    max-width: min(100%, 3200px);
+  }
 }
 
 .ft-backdrop-enter {

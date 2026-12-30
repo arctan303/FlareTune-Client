@@ -108,10 +108,20 @@ const ClassicPlaybackTimeline = React.memo(function ClassicPlaybackTimeline({
   const maxDuration = durationSec > 0 ? durationSec : track?.duration ?? 0;
 
   return (
-    <div className="mt-4 flex w-full items-center gap-2.5">
+    <div
+      className="flex w-full items-center"
+      style={{
+        marginTop: 'calc(14 * var(--classic-ctrl-unit))',
+        gap: 'clamp(8px, calc(10 * var(--classic-ctrl-unit)), 14px)',
+      }}
+    >
       <span
-        className="w-10 shrink-0 tabular-nums text-xs"
-        style={{ color: 'rgba(255, 255, 255, 0.65)' }}
+        className="shrink-0 tabular-nums font-medium"
+        style={{
+          color: 'rgba(255, 255, 255, 0.68)',
+          fontSize: 'clamp(11.5px, calc(12.5 * var(--classic-ctrl-unit)), 15px)',
+          minWidth: '2.6em',
+        }}
       >
         {formatTime(effectivePos)}
       </span>
@@ -131,8 +141,12 @@ const ClassicPlaybackTimeline = React.memo(function ClassicPlaybackTimeline({
         fillClassName="bg-white/90"
       />
       <span
-        className="w-10 shrink-0 text-right tabular-nums text-xs"
-        style={{ color: 'rgba(255, 255, 255, 0.65)' }}
+        className="shrink-0 text-right tabular-nums font-medium"
+        style={{
+          color: 'rgba(255, 255, 255, 0.68)',
+          fontSize: 'clamp(11.5px, calc(12.5 * var(--classic-ctrl-unit)), 15px)',
+          minWidth: '2.6em',
+        }}
       >
         {formatTime(maxDuration)}
       </span>
@@ -524,6 +538,22 @@ export function FluidLyricsStage({
     };
   }, [snap.lineIndex, lyrics, showTranslation, isUserScrolling]);
 
+  // Keep active lyric centered on window resize / maximize / restore without jitter
+  useEffect(() => {
+    const onResize = () => {
+      if (isUserScrolling || snap.lineIndex < 0) return;
+      const container = scrollContainerRef.current;
+      const activeEl = lineRefs.current[snap.lineIndex];
+      if (!container || !activeEl) return;
+      container.scrollTop = Math.max(
+        0,
+        activeEl.offsetTop - container.clientHeight * 0.4 + activeEl.offsetHeight * 0.5
+      );
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, [isUserScrolling, snap.lineIndex]);
+
   const handleUserScroll = useCallback(() => {
     if (scrollAnimRef.current !== null) {
       cancelAnimationFrame(scrollAnimRef.current);
@@ -596,10 +626,10 @@ export function FluidLyricsStage({
         />
       </div>
 
-      {/* Web 40/60 Classic Integrated Two-Column Stage */}
+      {/* Web 40/60 Classic Integrated Two-Column Stage (Fluid & 2K/4K Proportional Scaling) */}
       <div
         ref={stageGridRef}
-        className="ft-classic-stage relative z-10 mx-auto grid h-full w-full max-w-[1440px] grid-cols-1 items-center gap-10 px-8 pb-10 pt-16 md:grid-cols-[var(--classic-cover-size)_minmax(0,1fr)] md:gap-12 md:px-12 lg:gap-16 lg:px-16 xl:gap-20"
+        className="ft-classic-stage relative z-10 grid h-full grid-cols-1 items-center"
       >
         {/* Left Column: Integrated Cover + Metadata + Progress + Transport (aligned strictly to cover width) */}
         <div
@@ -625,10 +655,17 @@ export function FluidLyricsStage({
           </div>
 
           {/* Metadata Row (Title + Quality Badge + Favorite + ⋮ Single-Outlet Menu) */}
-          <div key={track?.id ?? 'classic-idle'} className="ft-text-enter mt-5 w-full min-w-0">
+          <div
+            key={track?.id ?? 'classic-idle'}
+            className="ft-text-enter w-full min-w-0"
+            style={{ marginTop: 'clamp(14px, calc(18 * var(--classic-ctrl-unit)), 26px)' }}
+          >
             <div className="flex items-center gap-2">
               <div className="flex min-w-0 flex-1 items-center gap-2">
-                <h2 className="font-display truncate text-[21px] font-semibold leading-snug tracking-tight text-white/95">
+                <h2
+                  className="font-display truncate font-semibold leading-snug tracking-tight text-white/95"
+                  style={{ fontSize: 'calc(22 * var(--classic-ctrl-unit))' }}
+                >
                   {displayTitle}
                 </h2>
                 {track && (
@@ -677,8 +714,11 @@ export function FluidLyricsStage({
             </div>
 
             <p
-              className="mt-0.5 truncate text-sm"
-              style={{ color: 'rgba(255, 255, 255, 0.65)' }}
+              className="mt-0.5 truncate"
+              style={{
+                color: 'rgba(255, 255, 255, 0.65)',
+                fontSize: 'calc(14 * var(--classic-ctrl-unit))',
+              }}
             >
               {track?.artistId ? (
                 <button
@@ -701,8 +741,14 @@ export function FluidLyricsStage({
           {/* Isolated Slim Progress ScrubBar + Timecodes */}
           <ClassicPlaybackTimeline isActive={isActive} />
 
-          {/* Transport Controls (h-12 = 48px, aligned horizontally with right-column bottom tools bar) */}
-          <div className="mt-3 flex h-12 w-full items-center justify-between">
+          {/* Transport Controls (scaled proportionally, aligned horizontally with right-column bottom tools bar) */}
+          <div
+            className="flex w-full items-center justify-between"
+            style={{
+              marginTop: 'calc(10 * var(--classic-ctrl-unit))',
+              height: 'calc(48 * var(--classic-ctrl-unit))',
+            }}
+          >
             <button
               type="button"
               onClick={cyclePlayMode}
@@ -714,29 +760,61 @@ export function FluidLyricsStage({
                     : '顺序播放'
               }
               aria-label="切换播放模式"
-              className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors duration-150 hover:bg-white/[0.1] hover:text-white ${
+              className={`flex items-center justify-center rounded-full transition-colors duration-150 hover:bg-white/[0.1] hover:text-white ${
                 playMode !== 'sequence' ? 'text-white' : 'text-white/65'
               }`}
+              style={{
+                width: 'calc(38 * var(--classic-ctrl-unit))',
+                height: 'calc(38 * var(--classic-ctrl-unit))',
+              }}
             >
               {playMode === 'loop' ? (
-                <Repeat1 className="h-[18px] w-[18px]" />
+                <Repeat1
+                  style={{
+                    width: 'calc(20 * var(--classic-ctrl-unit))',
+                    height: 'calc(20 * var(--classic-ctrl-unit))',
+                  }}
+                />
               ) : playMode === 'shuffle' ? (
-                <Shuffle className="h-[18px] w-[18px]" />
+                <Shuffle
+                  style={{
+                    width: 'calc(20 * var(--classic-ctrl-unit))',
+                    height: 'calc(20 * var(--classic-ctrl-unit))',
+                  }}
+                />
               ) : (
-                <Repeat className="h-[18px] w-[18px]" />
+                <Repeat
+                  style={{
+                    width: 'calc(20 * var(--classic-ctrl-unit))',
+                    height: 'calc(20 * var(--classic-ctrl-unit))',
+                  }}
+                />
               )}
             </button>
 
-            <div className="flex items-center gap-6">
+            <div
+              className="flex items-center"
+              style={{ gap: 'clamp(18px, calc(26 * var(--classic-ctrl-unit)), 40px)' }}
+            >
               <button
                 type="button"
                 onClick={() => void playPrev()}
                 disabled={!track}
                 aria-label="上一首"
                 title="上一首"
-                className="flex h-10 w-10 items-center justify-center rounded-full text-white/80 transition-all duration-150 hover:bg-white/[0.08] hover:text-white active:scale-95 disabled:opacity-35"
+                className="flex items-center justify-center rounded-full text-white/80 transition-all duration-150 hover:bg-white/[0.08] hover:text-white active:scale-95 disabled:opacity-35"
+                style={{
+                  width: 'calc(42 * var(--classic-ctrl-unit))',
+                  height: 'calc(42 * var(--classic-ctrl-unit))',
+                }}
               >
-                <SkipBack className="h-6 w-6 fill-current" />
+                <SkipBack
+                  className="fill-current"
+                  style={{
+                    width: 'calc(26 * var(--classic-ctrl-unit))',
+                    height: 'calc(26 * var(--classic-ctrl-unit))',
+                  }}
+                />
               </button>
 
               <button
@@ -747,14 +825,36 @@ export function FluidLyricsStage({
                   status === 'loading' ? '加载中' : status === 'playing' ? '暂停' : '播放'
                 }
                 title={status === 'playing' ? '暂停' : '播放'}
-                className="flex h-12 w-12 items-center justify-center rounded-full text-white/95 transition-all duration-150 hover:scale-105 hover:bg-white/[0.1] hover:text-white active:scale-95 disabled:opacity-35 disabled:hover:scale-100"
+                className="flex items-center justify-center rounded-full text-white/95 transition-all duration-150 hover:scale-105 hover:bg-white/[0.1] hover:text-white active:scale-95 disabled:opacity-35 disabled:hover:scale-100"
+                style={{
+                  width: 'calc(50 * var(--classic-ctrl-unit))',
+                  height: 'calc(50 * var(--classic-ctrl-unit))',
+                }}
               >
                 {status === 'loading' ? (
-                  <Loader2 className="h-7 w-7 animate-spin" />
+                  <Loader2
+                    className="animate-spin"
+                    style={{
+                      width: 'calc(32 * var(--classic-ctrl-unit))',
+                      height: 'calc(32 * var(--classic-ctrl-unit))',
+                    }}
+                  />
                 ) : status === 'playing' ? (
-                  <Pause className="h-7 w-7 fill-current" />
+                  <Pause
+                    className="fill-current"
+                    style={{
+                      width: 'calc(32 * var(--classic-ctrl-unit))',
+                      height: 'calc(32 * var(--classic-ctrl-unit))',
+                    }}
+                  />
                 ) : (
-                  <Play className="h-7 w-7 translate-x-[1.5px] fill-current" />
+                  <Play
+                    className="translate-x-[1.5px] fill-current"
+                    style={{
+                      width: 'calc(32 * var(--classic-ctrl-unit))',
+                      height: 'calc(32 * var(--classic-ctrl-unit))',
+                    }}
+                  />
                 )}
               </button>
 
@@ -764,9 +864,19 @@ export function FluidLyricsStage({
                 disabled={!track}
                 aria-label="下一首"
                 title="下一首"
-                className="flex h-10 w-10 items-center justify-center rounded-full text-white/80 transition-all duration-150 hover:bg-white/[0.08] hover:text-white active:scale-95 disabled:opacity-35"
+                className="flex items-center justify-center rounded-full text-white/80 transition-all duration-150 hover:bg-white/[0.08] hover:text-white active:scale-95 disabled:opacity-35"
+                style={{
+                  width: 'calc(42 * var(--classic-ctrl-unit))',
+                  height: 'calc(42 * var(--classic-ctrl-unit))',
+                }}
               >
-                <SkipForward className="h-6 w-6 fill-current" />
+                <SkipForward
+                  className="fill-current"
+                  style={{
+                    width: 'calc(26 * var(--classic-ctrl-unit))',
+                    height: 'calc(26 * var(--classic-ctrl-unit))',
+                  }}
+                />
               </button>
             </div>
 
@@ -776,13 +886,22 @@ export function FluidLyricsStage({
               title={`播放队列 (${queueLength})`}
               aria-label="打开播放队列"
               aria-expanded={queueDrawerOpen}
-              className={`flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 active:scale-95 ${
+              className={`flex items-center justify-center rounded-full transition-all duration-150 active:scale-95 ${
                 queueDrawerOpen
                   ? 'bg-white/[0.16] text-white'
                   : 'text-white/65 hover:bg-white/[0.1] hover:text-white'
               }`}
+              style={{
+                width: 'calc(38 * var(--classic-ctrl-unit))',
+                height: 'calc(38 * var(--classic-ctrl-unit))',
+              }}
             >
-              <ListMusic className="h-[18px] w-[18px]" />
+              <ListMusic
+                style={{
+                  width: 'calc(20 * var(--classic-ctrl-unit))',
+                  height: 'calc(20 * var(--classic-ctrl-unit))',
+                }}
+              />
             </button>
           </div>
         </div>
@@ -824,7 +943,10 @@ export function FluidLyricsStage({
                 暂无歌词
               </div>
             ) : (
-              <div className="space-y-5 py-[38vh]">
+              <div
+                className="flex flex-col py-[38vh]"
+                style={{ rowGap: 'calc(22 * var(--classic-unit))' }}
+              >
                 {/* Interlude indicator before first line */}
                 {showLyricInterludes &&
                   snap.isInterlude &&
@@ -909,15 +1031,14 @@ export function FluidLyricsStage({
                         }}
                       >
                         <div
-                          className="font-display text-[26px] font-semibold leading-[1.34] tracking-tight text-white lg:text-[29px]"
-                          style={
-                            isLineActive
-                              ? {
-                                  textShadow:
-                                    '0 0 24px rgba(255,255,255,0.28), 0 4px 16px rgba(0,0,0,0.5)',
-                                }
-                              : undefined
-                          }
+                          className="font-display font-semibold tracking-tight text-white"
+                          style={{
+                            fontSize: 'calc(29 * var(--classic-unit))',
+                            lineHeight: 1.32,
+                            textShadow: isLineActive
+                              ? '0 0 24px rgba(255,255,255,0.28), 0 4px 16px rgba(0,0,0,0.5)'
+                              : undefined,
+                          }}
                         >
                           {isLineActive && line.words && line.words.length > 0 ? (
                             <span className="inline">
@@ -954,8 +1075,10 @@ export function FluidLyricsStage({
 
                         {translation && (
                           <p
-                            className="mt-1.5 text-[16px] font-medium leading-relaxed lg:text-[17px]"
+                            className="font-medium leading-relaxed"
                             style={{
+                              marginTop: 'calc(5 * var(--classic-unit))',
+                              fontSize: 'calc(17.5 * var(--classic-unit))',
                               color: isLineActive
                                 ? 'rgba(255, 255, 255, 0.78)'
                                 : 'rgba(255, 255, 255, 0.40)',
@@ -992,10 +1115,13 @@ export function FluidLyricsStage({
             )}
           </div>
 
-          {/* Right-Column Bottom Minimalist Tools Bar: h-12 aligned pixel-exact with Left Column Transport Row */}
+          {/* Right-Column Bottom Minimalist Tools Bar: matches Left Transport Row height & bottom offset */}
           <div
-            className="flex h-12 shrink-0 items-center justify-start gap-3"
-            style={{ marginBottom: toolsBottomOffset > 0 ? `${toolsBottomOffset}px` : undefined }}
+            className="flex shrink-0 items-center justify-start gap-3"
+            style={{
+              height: 'calc(48 * var(--classic-ctrl-unit))',
+              marginBottom: toolsBottomOffset > 0 ? `${toolsBottomOffset}px` : undefined,
+            }}
           >
             {hasTranslation && (
               <button
