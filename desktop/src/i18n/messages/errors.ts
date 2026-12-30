@@ -21,7 +21,6 @@ export const errorsMessages = {
   "加载歌单失败，请重试": "Failed to load playlists. Please try again.",
   "加载歌单数据失败，请重试": "Failed to load playlist data. Please try again.",
   "加载音源列表失败，请重试": "Failed to load sources. Please try again.",
-  "发生未知错误": "An unknown error occurred",
   "合唱歌手": "Featured artists",
   "复制专辑名称": "Copy album name",
   "复制失败，请重试": "Copy failed. Please try again.",

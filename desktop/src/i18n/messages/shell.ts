@@ -112,7 +112,6 @@ export const shellMessages = {
   "播放失败": "Playback failed",
   "播放进度": "Playback progress",
   "播放队列": "Play queue",
-  "收藏歌曲": "Favorite song",
   "收起": "close",
   "收起迷你播放器": "Collapse mini player",
   "数据目录": "Data directory",

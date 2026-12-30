@@ -31,7 +31,6 @@ export const dialogsMessages = {
   "已复制": "Copied",
   "已添加": "Added",
   "已自动匹配并更新歌手写真": "Automatically matched and updated artist photo",
-  "已被其他设备修改": "Modified on another device",
   "已解散合并总歌手": "Merged artist dissolved",
   "当前已是最佳写真，未作更改": "Already the best matching photo; no changes made",
   "总歌手名称": "Combined artist name",
