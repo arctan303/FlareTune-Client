@@ -28,6 +28,7 @@ import type {
   HistoryArtistItem,
   HistoryCollectionItem,
   HistoryTrackItem,
+  UnifiedTrack,
 } from '../../types/ipc';
 import { openContextMenu } from '../common/ContextMenuHost';
 import { CoverImage } from '../common/CoverImage';
@@ -100,7 +101,6 @@ export function HomeView() {
 
   const currentTrackId = usePlayerStore((s) => s.track?.id);
   const playTrack = usePlayerStore((s) => s.playTrack);
-  const handleTrackClick = usePlayerStore((s) => s.handleTrackClick);
 
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
   const playlists = usePlaylistStore((s) => s.playlists);
@@ -167,6 +167,23 @@ export function HomeView() {
     [continueItems]
   );
 
+  // "Continue listening" single-track tiles restore their recent context (A1) with the
+  // exact occurrence in the playable list. Shared by tile click and menu "播放".
+  const handleContinueTrackPlay = useCallback(
+    (target: UnifiedTrack) => {
+      if (!isTrackPlayable(target)) return;
+      const playableQueue = continueTracks.filter(isTrackPlayable);
+      const refIdx = playableQueue.indexOf(target);
+      const startIndex = refIdx >= 0 ? refIdx : playableQueue.findIndex((t) => t.id === target.id);
+      if (startIndex < 0) return;
+      void playTrack(playableQueue[startIndex], playableQueue, {
+        mode: 'manual',
+        startIndex,
+      });
+    },
+    [continueTracks, playTrack]
+  );
+
   const randomSlice = randomTracks.slice(0, 24);
   const librarySlice = tracks.slice(0, 24);
   const showRandomSourceBadge = sourcesCount >= 2 && listHasMixedSources(randomSlice);
@@ -224,13 +241,13 @@ export function HomeView() {
                           aria-disabled={!playable || undefined}
                           onClick={() => {
                             if (!playable) return;
-                            void handleTrackClick(t, continueTracks);
+                            handleContinueTrackPlay(t);
                           }}
                           onKeyDown={(e) => {
                             if (!playable) return;
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              void handleTrackClick(t, continueTracks);
+                              handleContinueTrackPlay(t);
                             }
                           }}
                           onContextMenu={(e) => {
@@ -242,6 +259,7 @@ export function HomeView() {
                               buildTrackMenuItems(t, {
                                 contextQueue: continueTracks,
                                 includePlayNow: true,
+                                onPlayNow: (track) => handleContinueTrackPlay(track),
                               }),
                               { ariaLabel: `${title} 歌曲选项` }
                             );

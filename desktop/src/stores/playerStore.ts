@@ -542,6 +542,7 @@ let remoteCheckInFlight = false;
 let lastRemoteSummaryCheckMs = 0;
 let lastLocalTickPersistMs = 0;
 let lifecycleListenersBound = false;
+let playRequestSeq = 0;
 
 function cancelCheckpointTimer() {
   if (checkpointSaveTimer !== null) {
@@ -980,19 +981,20 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const state = get();
       const rawQueue =
         queue && queue.length > 0 ? queue : state.queue.length > 0 ? state.queue : [track];
+      const requestSeq = ++playRequestSeq;
       const requestedIdx = opts?.startIndex;
       let resolvedQueue: UnifiedTrack[];
       let resolvedIdx: number;
-      if (
-        requestedIdx !== undefined &&
-        Number.isInteger(requestedIdx) &&
-        requestedIdx >= 0 &&
-        requestedIdx < rawQueue.length
-      ) {
-        resolvedQueue = rawQueue.filter((t, i) => i === requestedIdx || isTrackPlayable(t));
-        resolvedIdx = rawQueue
-          .slice(0, requestedIdx)
-          .filter((t) => isTrackPlayable(t)).length;
+      if (requestedIdx !== undefined && Number.isInteger(requestedIdx) && rawQueue.length > 0) {
+        const clampedIdx = Math.max(0, Math.min(rawQueue.length - 1, requestedIdx));
+        resolvedQueue = rawQueue.filter((t, i) => i === clampedIdx || isTrackPlayable(t));
+        resolvedIdx = Math.max(
+          0,
+          Math.min(
+            resolvedQueue.length - 1,
+            rawQueue.slice(0, clampedIdx).filter((t) => isTrackPlayable(t)).length
+          )
+        );
       } else {
         const playableQueue = rawQueue.filter((t) => isTrackPlayable(t) || t.id === track.id);
         const idx = playableQueue.findIndex((t) => t.id === track.id);
@@ -1038,6 +1040,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           ...(opts?.startPositionSec ? { startPositionSec: opts.startPositionSec } : {}),
         });
       } catch (err) {
+        // Ignore late rejections from superseded playback requests.
+        if (requestSeq !== playRequestSeq) return;
         set({
           status: 'error',
           error: normalizeIpcError(err),
@@ -1052,22 +1056,24 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         origin?.kind === 'album' || origin?.kind === 'playlist' || origin?.kind === 'artist';
 
       if (isCollection && contextQueue && contextQueue.length > 0) {
-        const collectionIdx = contextQueue.indexOf(track);
+        const refIdx = contextQueue.indexOf(track);
+        const collectionIdx = refIdx >= 0 ? refIdx : contextQueue.findIndex((t) => t.id === track.id);
         await get().playTrack(track, contextQueue, {
           mode: 'manual',
           origin,
-          ...(collectionIdx >= 0 ? { startIndex: collectionIdx } : {}),
+          startIndex: collectionIdx >= 0 ? collectionIdx : 0,
         });
         return;
       }
 
       if (queue.length === 0) {
         const seedQueue = contextQueue && contextQueue.length > 0 ? contextQueue : [track];
-        const seedIdx = seedQueue.indexOf(track);
+        const refIdx = seedQueue.indexOf(track);
+        const seedIdx = refIdx >= 0 ? refIdx : seedQueue.findIndex((t) => t.id === track.id);
         await get().playTrack(track, seedQueue, {
           mode: 'manual',
           origin,
-          ...(seedIdx >= 0 ? { startIndex: seedIdx } : {}),
+          startIndex: seedIdx >= 0 ? seedIdx : 0,
         });
         return;
       }
@@ -1968,6 +1974,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     resetSessionState: () => {
+      playRequestSeq += 1;
       cancelCheckpointTimer();
       useSleepTimerStore.getState().cancel();
       applyingRemote = false;

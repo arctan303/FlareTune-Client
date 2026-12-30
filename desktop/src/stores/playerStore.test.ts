@@ -332,6 +332,110 @@ describe('playerStore unified queue semantics (A1 / A2 / A3, duplicates allowed)
     expect(usePlayerStore.getState().queue[usePlayerStore.getState().queueIndex]).toBe(a2);
   });
 
+  it('A1 handleTrackClick falls back by id when track reference is not in contextQueue (clone object)', async () => {
+    const a = makeTrack('a');
+    const b = makeTrack('b');
+    const bClone = { ...b } as UnifiedTrack;
+    const c = makeTrack('c');
+    usePlayerStore.setState({ queue: [a], queueIndex: 0, track: a, status: 'playing' });
+
+    await usePlayerStore
+      .getState()
+      .handleTrackClick(bClone, [a, b, c], { kind: 'album', id: 'al1' });
+
+    const s = usePlayerStore.getState();
+    expect(s.queue).toEqual([a, b, c]);
+    expect(s.queueIndex).toBe(1);
+    expect(s.track).toBe(bClone);
+    expect(s.queue[1]).toBe(b);
+    expect(ipc.audioPlay).toHaveBeenCalledTimes(1);
+  });
+
+  it('empty-queue seed handleTrackClick resolves a valid startIndex for cloned track objects', async () => {
+    const a = makeTrack('a');
+    const b = makeTrack('b');
+    const c = makeTrack('c');
+    const cClone = { ...c } as UnifiedTrack;
+    usePlayerStore.setState({ queue: [], queueIndex: -1, track: null, status: 'idle' });
+
+    await usePlayerStore.getState().handleTrackClick(cClone, [a, b, c]);
+
+    const s = usePlayerStore.getState();
+    expect(s.queue.map((t) => t.id)).toEqual(['a', 'b', 'c']);
+    expect(s.queueIndex).toBe(2);
+    expect(s.track).toBe(cClone);
+  });
+
+  it('A1 handleTrackClick maps contextQueue startIndex through unplayable rows with duplicate ids', async () => {
+    const a0 = makeTrack('dup', 'first');
+    const disabled = { ...makeTrack('disabled'), availability: { status: 'source_disabled' } } as UnifiedTrack;
+    const a2 = makeTrack('dup', 'second');
+    const contextQueue = [a0, disabled, a2];
+    usePlayerStore.setState({ queue: [makeTrack('old')], queueIndex: 0, status: 'playing' });
+
+    await usePlayerStore
+      .getState()
+      .handleTrackClick(a2, contextQueue, { kind: 'playlist', id: 'pl2' });
+
+    const s = usePlayerStore.getState();
+    expect(s.queue).toEqual([a0, a2]);
+    expect(s.queueIndex).toBe(1);
+    expect(s.queue[1]).toBe(a2);
+    expect(s.track).toBe(a2);
+  });
+
+  it('playTrack clamps an explicit integer startIndex instead of re-searching by track id', async () => {
+    const a0 = makeTrack('a', 'first');
+    const b = makeTrack('b');
+    const a2 = makeTrack('a', 'last');
+    await usePlayerStore.getState().playTrack(a2, [a0, b, a2], { startIndex: 99 });
+    let s = usePlayerStore.getState();
+    expect(s.queueIndex).toBe(2);
+    expect(s.track).toBe(a2);
+
+    await usePlayerStore.getState().playTrack(a2, [a0, b, a2], { startIndex: -5 });
+    s = usePlayerStore.getState();
+    expect(s.queueIndex).toBe(0);
+    expect(s.queue[0]).toBe(a0);
+  });
+
+  it('ignores a stale audioPlay rejection after a newer playTrack request succeeds', async () => {
+    const a = makeTrack('a');
+    const b = makeTrack('b');
+    let rejectFirst: ((err: unknown) => void) | undefined;
+    ipc.audioPlay
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectFirst = reject;
+          })
+      )
+      .mockImplementationOnce(() => Promise.resolve(undefined));
+
+    const firstPromise = usePlayerStore.getState().playTrack(a, [a, b], { startIndex: 0 });
+    await usePlayerStore.getState().playTrack(b, [a, b], { startIndex: 1 });
+    usePlayerStore.setState({ status: 'playing' });
+
+    rejectFirst?.(new Error('stale failure'));
+    await firstPromise;
+
+    const s = usePlayerStore.getState();
+    expect(s.status).toBe('playing');
+    expect(s.error).toBeNull();
+    expect(s.track).toBe(b);
+  });
+
+  it('still writes error status when the latest audioPlay request rejects', async () => {
+    const a = makeTrack('a');
+    ipc.audioPlay.mockRejectedValueOnce({ code: 'E_PLAY', message: '播放失败' });
+
+    await usePlayerStore.getState().playTrack(a, [a], { startIndex: 0 });
+
+    const s = usePlayerStore.getState();
+    expect(s.status).toBe('error');
+    expect(s.error?.code).toBe('E_PLAY');
+  });
+
   it('moveQueueItem updates queueIndex to the destination when moving the current duplicate row', () => {
     const a0 = makeTrack('a', 'a0');
     const b = makeTrack('b');
