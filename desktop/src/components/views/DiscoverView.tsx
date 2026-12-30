@@ -380,7 +380,7 @@ export function DiscoverView() {
           ) : artistsError && !artistsLoading && filteredArtists.length === 0 ? (
             <ErrorState
               title={translate("歌手加载失败")}
-              description={artistsError.message || translate("请稍后重试")}
+              description={describeError(artistsError, "请稍后重试")}
               onRetry={() => void fetchArtists({ language: discoverLanguage, source })}
             />
           ) : filteredArtists.length === 0 ? (
@@ -477,7 +477,7 @@ export function DiscoverView() {
           ) : albumsError && !albumsLoading && albums.length === 0 ? (
             <ErrorState
               title={translate("专辑加载失败")}
-              description={albumsError.message || translate("请稍后重试")}
+              description={describeError(albumsError, "请稍后重试")}
               onRetry={() => void fetchAlbums({ language: discoverLanguage, source })}
             />
           ) : albums.length === 0 ? (
@@ -582,7 +582,7 @@ export function DiscoverView() {
             <ErrorState
               inline
               title={translate("歌手加载失败")}
-              description={artistsError.message || translate("请稍后重试")}
+              description={describeError(artistsError, "请稍后重试")}
               onRetry={() => void fetchArtists({ language: discoverLanguage, source })}
             />
           ) : artists.length === 0 && !artistsLoading ? (
@@ -688,7 +688,7 @@ export function DiscoverView() {
             <ErrorState
               inline
               title={translate("专辑加载失败")}
-              description={albumsError.message || translate("请稍后重试")}
+              description={describeError(albumsError, "请稍后重试")}
               onRetry={() => void fetchAlbums({ language: discoverLanguage, source })}
             />
           ) : albums.length === 0 && !albumsLoading ? (

@@ -234,7 +234,7 @@ export function MiniPlayerView() {
       active = false;
       for (const u of unlisteners) u();
     };
-  }, [ translate ]);
+  }, []);
 
   // Request fresh lyrics sync whenever the mini window becomes visible
   useEffect(() => {
