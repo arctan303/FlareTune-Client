@@ -45,6 +45,14 @@ export interface ArtistManageInitialMember {
   coverUrl?: string | null;
 }
 
+export interface RouteViewState {
+  sortBy?: string;
+  sourceFilter?: string | null;
+  searchQuery?: string;
+  searchOpen?: boolean;
+  artistFilter?: string;
+}
+
 const MAX_HISTORY_ENTRIES = 50;
 
 function normalizeLibrarySubTab(subTab?: LibrarySubTab): 'tracks' | 'artists' | 'albums' {
@@ -128,6 +136,7 @@ interface NavStoreState {
   navDirection: NavDirection;
   returningToCached: boolean;
   scrollPositions: Record<string, number>;
+  viewStates: Record<string, RouteViewState>;
   historyStack: NavRoute[];
   historyIndex: number;
   canGoBack: boolean;
@@ -140,6 +149,7 @@ interface NavStoreState {
 
   // Global dialogs
   trackInfoTrack: UnifiedTrack | null;
+  trackInfoInitialEdit: boolean;
   lyricsWorkbenchTrack: UnifiedTrack | null;
   artistManageOpen: boolean;
   artistManageGroupId: string | null;
@@ -153,6 +163,8 @@ interface NavStoreState {
   selectedTrackIds: string[];
   selectedTracksMap: Record<string, UnifiedTrack>;
   multiSelectContext: MultiSelectContext | null;
+  /** Current view's selectable list, registered by the active view for "select all". */
+  selectableTracks: UnifiedTrack[];
 
   // Navigation actions
   navigate: (next: NavRoute) => void;
@@ -160,6 +172,7 @@ interface NavStoreState {
   goForward: () => void;
   triggerRefresh: () => void;
   saveScrollPosition: (routeKey: string, top: number) => void;
+  saveViewState: (key: string, patch: Partial<RouteViewState>) => void;
   setPrimaryTab: (tab: PrimaryNavTab) => void;
   setLibrarySubTab: (subTab: LibrarySubTab) => void;
   setDiscoverSubView: (subView: DiscoverSubView) => void;
@@ -174,7 +187,7 @@ interface NavStoreState {
   setQueueDrawerOpen: (open: boolean) => void;
 
   // Dialog actions
-  openTrackInfo: (track: UnifiedTrack) => void;
+  openTrackInfo: (track: UnifiedTrack, initialEdit?: boolean) => void;
   closeTrackInfo: () => void;
   openLyricsWorkbench: (track: UnifiedTrack) => void;
   closeLyricsWorkbench: () => void;
@@ -190,6 +203,7 @@ interface NavStoreState {
   enterMultiSelect: (ctx: MultiSelectContext, initialTrack?: UnifiedTrack) => void;
   toggleSelectTrack: (track: UnifiedTrack) => void;
   selectAllTracks: (tracks: UnifiedTrack[]) => void;
+  setSelectableTracks: (tracks: UnifiedTrack[]) => void;
   exitMultiSelect: () => void;
 
   reset: () => void;
@@ -210,6 +224,21 @@ export function getRouteKey(route: NavRoute): string {
   return route.kind;
 }
 
+/**
+ * Stable React mount key that omits `subView` so switching `overview <-> songs <-> albums`
+ * within the same entity does not unmount and refetch the parent view.
+ */
+export function getMountKey(route: NavRoute): string {
+  if (route.kind === 'artist') {
+    return `artist:${route.artistId}:${route.source ?? ''}`;
+  }
+  if (route.kind === 'discover') return 'discover';
+  if (route.kind === 'search') return 'search';
+  if (route.kind === 'album') return `album:${route.albumId}`;
+  if (route.kind === 'playlist') return `playlist:${route.playlistId}`;
+  return route.kind;
+}
+
 const INITIAL_ROUTE: NavRoute = { kind: 'home' };
 
 export const useNavStore = create<NavStoreState>((set, get) => ({
@@ -217,6 +246,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
   navDirection: 'tab',
   returningToCached: false,
   scrollPositions: {},
+  viewStates: {},
   historyStack: [INITIAL_ROUTE],
   historyIndex: 0,
   canGoBack: false,
@@ -226,6 +256,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
   queueDrawerOpen: false,
 
   trackInfoTrack: null,
+  trackInfoInitialEdit: false,
   lyricsWorkbenchTrack: null,
   artistManageOpen: false,
   artistManageGroupId: null,
@@ -236,6 +267,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
   selectedTrackIds: [],
   selectedTracksMap: {},
   multiSelectContext: null,
+  selectableTracks: [],
 
   navigate: (rawNext) => {
     const next = normalizeRoute(rawNext);
@@ -247,6 +279,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
         selectedTrackIds: [],
         selectedTracksMap: {},
         multiSelectContext: null,
+        selectableTracks: [],
       });
       return;
     }
@@ -284,6 +317,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
       selectedTrackIds: [],
       selectedTracksMap: {},
       multiSelectContext: null,
+      selectableTracks: [],
     }));
   },
 
@@ -299,7 +333,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
     set((s) => ({
       route: target,
       navDirection: nextDirection,
-      returningToCached: hasSavedScroll && !isDetailRoute(target),
+      returningToCached: hasSavedScroll,
       historyIndex: nextIndex,
       canGoBack: nextIndex > 0,
       canGoForward: nextIndex < historyStack.length - 1,
@@ -311,6 +345,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
       selectedTrackIds: [],
       selectedTracksMap: {},
       multiSelectContext: null,
+      selectableTracks: [],
     }));
   },
 
@@ -337,6 +372,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
       selectedTrackIds: [],
       selectedTracksMap: {},
       multiSelectContext: null,
+      selectableTracks: [],
     }));
   },
 
@@ -345,12 +381,26 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
   },
 
   saveScrollPosition: (routeKey, top) => {
-    set((s) => {
-      if (s.scrollPositions[routeKey] === top) return s;
-      return {
-        scrollPositions: { ...s.scrollPositions, [routeKey]: top },
-      };
-    });
+    if (get().scrollPositions[routeKey] === top) return;
+    set((s) => ({
+      scrollPositions: { ...s.scrollPositions, [routeKey]: top },
+    }));
+  },
+
+  saveViewState: (key, patch) => {
+    const prev = get().viewStates[key] ?? {};
+    let changed = false;
+    const next: RouteViewState = { ...prev };
+    for (const field of Object.keys(patch) as Array<keyof RouteViewState>) {
+      if (prev[field] !== patch[field]) {
+        (next as Record<string, unknown>)[field] = patch[field];
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    set((s) => ({
+      viewStates: { ...s.viewStates, [key]: next },
+    }));
   },
 
   setPrimaryTab: (tab) => {
@@ -403,8 +453,9 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
   toggleQueueDrawer: () => set((s) => ({ queueDrawerOpen: !s.queueDrawerOpen })),
   setQueueDrawerOpen: (open) => set({ queueDrawerOpen: open }),
 
-  openTrackInfo: (track) => set({ trackInfoTrack: track }),
-  closeTrackInfo: () => set({ trackInfoTrack: null }),
+  openTrackInfo: (track, initialEdit = false) =>
+    set({ trackInfoTrack: track, trackInfoInitialEdit: Boolean(initialEdit) }),
+  closeTrackInfo: () => set({ trackInfoTrack: null, trackInfoInitialEdit: false }),
 
   openLyricsWorkbench: (track) => set({ lyricsWorkbenchTrack: track }),
   closeLyricsWorkbench: () => set({ lyricsWorkbenchTrack: null }),
@@ -471,18 +522,24 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
     set({ selectedTrackIds: ids, selectedTracksMap: map });
   },
 
+  setSelectableTracks: (tracks) => set({ selectableTracks: tracks }),
+
   exitMultiSelect: () =>
     set({
       multiSelectActive: false,
       selectedTrackIds: [],
       selectedTracksMap: {},
       multiSelectContext: null,
+      selectableTracks: [],
     }),
 
   reset: () =>
     set({
       route: INITIAL_ROUTE,
       navDirection: 'tab',
+      returningToCached: false,
+      scrollPositions: {},
+      viewStates: {},
       historyStack: [INITIAL_ROUTE],
       historyIndex: 0,
       canGoBack: false,
@@ -491,6 +548,7 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
       librarySubTab: 'tracks',
       queueDrawerOpen: false,
       trackInfoTrack: null,
+      trackInfoInitialEdit: false,
       lyricsWorkbenchTrack: null,
       artistManageOpen: false,
       artistManageGroupId: null,
@@ -500,5 +558,6 @@ export const useNavStore = create<NavStoreState>((set, get) => ({
       selectedTrackIds: [],
       selectedTracksMap: {},
       multiSelectContext: null,
+      selectableTracks: [],
     }),
 }));

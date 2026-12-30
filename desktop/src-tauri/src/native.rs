@@ -33,6 +33,7 @@ const UNLOCK_HOTZONE_HYSTERESIS_LOGICAL: f64 = 8.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManagedWindowKind {
+    Main,
     Lyrics,
     Mini,
 }
@@ -44,6 +45,21 @@ pub struct WorkAreaRect {
     pub width: u32,
     pub height: u32,
     pub scale_factor: f64,
+}
+
+static PENDING_GOOGLE_CALLBACK: std::sync::OnceLock<Mutex<Option<String>>> =
+    std::sync::OnceLock::new();
+
+/// Remember a Google OAuth deep-link callback globally so it is never lost
+/// even if `tauri-plugin-single-instance` fires before `setup()` calls `app.manage`.
+pub fn set_pending_google_callback(url: String) {
+    let slot = PENDING_GOOGLE_CALLBACK.get_or_init(|| Mutex::new(None));
+    *slot.lock() = Some(url);
+}
+
+pub fn take_pending_google_callback() -> Option<String> {
+    let slot = PENDING_GOOGLE_CALLBACK.get_or_init(|| Mutex::new(None));
+    slot.lock().take()
 }
 
 pub struct NativeState {
@@ -65,6 +81,7 @@ pub struct NativeState {
     taskbar: TaskbarController,
     tray_handles: Mutex<Option<TrayMenuHandles>>,
     hover_wake: Arc<(StdMutex<()>, Condvar)>,
+    failed_shortcuts: Mutex<Vec<String>>,
     #[cfg(target_os = "windows")]
     smtc: Mutex<Option<souvlaki::MediaControls>>,
 }
@@ -96,9 +113,18 @@ impl NativeState {
             taskbar: TaskbarController::new(),
             tray_handles: Mutex::new(None),
             hover_wake: Arc::new((StdMutex::new(()), Condvar::new())),
+            failed_shortcuts: Mutex::new(Vec::new()),
             #[cfg(target_os = "windows")]
             smtc: Mutex::new(None),
         }
+    }
+
+    pub fn set_failed_shortcuts(&self, failed: Vec<String>) {
+        *self.failed_shortcuts.lock() = failed;
+    }
+
+    pub fn take_failed_shortcuts(&self) -> Vec<String> {
+        std::mem::take(&mut *self.failed_shortcuts.lock())
     }
 
     pub fn set_tray_handles(&self, handles: TrayMenuHandles) {
@@ -234,13 +260,53 @@ impl NativeState {
                 Ok(mut controls) => {
                     let app_clone = app.clone();
                     if let Err(err) = controls.attach(move |event: MediaControlEvent| {
-                        let action = match event {
+                        use souvlaki::{MediaPosition, SeekDirection};
+
+                        let action = match &event {
                             MediaControlEvent::Play => Some("play"),
                             MediaControlEvent::Pause => Some("pause"),
                             MediaControlEvent::Toggle => Some("play_pause"),
                             MediaControlEvent::Next => Some("next"),
                             MediaControlEvent::Previous => Some("prev"),
                             MediaControlEvent::Stop => Some("stop"),
+                            MediaControlEvent::Raise => {
+                                if let Some(win) = app_clone.get_webview_window("main") {
+                                    let _ = win.unminimize();
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                }
+                                None
+                            }
+                            MediaControlEvent::Quit => {
+                                app_clone.exit(0);
+                                None
+                            }
+                            MediaControlEvent::SetPosition(MediaPosition(pos)) => {
+                                let secs = pos.as_secs_f64().max(0.0);
+                                let _ = app_clone.emit("native://media-seek", secs);
+                                None
+                            }
+                            MediaControlEvent::Seek(direction) => {
+                                let delta = match direction {
+                                    SeekDirection::Forward => 10.0,
+                                    SeekDirection::Backward => -10.0,
+                                };
+                                let _ = app_clone.emit("native://media-seek-by", delta);
+                                None
+                            }
+                            MediaControlEvent::SeekBy(direction, duration) => {
+                                let amount = duration.as_secs_f64();
+                                let delta = match direction {
+                                    SeekDirection::Forward => amount,
+                                    SeekDirection::Backward => -amount,
+                                };
+                                let _ = app_clone.emit("native://media-seek-by", delta);
+                                None
+                            }
+                            MediaControlEvent::SetVolume(volume) => {
+                                let _ = app_clone.emit("native://media-volume", volume.clamp(0.0, 1.0));
+                                None
+                            }
                             _ => None,
                         };
                         if let Some(act) = action {
@@ -403,6 +469,7 @@ impl NativeState {
         {
             let mut store = self.bounds.lock();
             match kind {
+                ManagedWindowKind::Main => store.main = Some(bounds),
                 ManagedWindowKind::Lyrics => store.lyrics = Some(bounds),
                 ManagedWindowKind::Mini => store.mini = Some(bounds),
             }
@@ -420,10 +487,11 @@ impl NativeState {
 
     pub fn saved_bounds(&self, kind: ManagedWindowKind) -> Option<WindowBounds> {
         let store = self.bounds.lock();
-        match kind {
-            ManagedWindowKind::Lyrics => store.lyrics,
-            ManagedWindowKind::Mini => store.mini,
-        }
+            match kind {
+                ManagedWindowKind::Main => store.main,
+                ManagedWindowKind::Lyrics => store.lyrics,
+                ManagedWindowKind::Mini => store.mini,
+            }
     }
 }
 
@@ -505,6 +573,57 @@ pub fn show_window_no_activate(window: &WebviewWindow) -> Result<(), IpcError> {
         .map_err(|e| IpcError::new("WINDOW_ERROR", format!("Failed to show window: {e}")))?;
     let _ = window.set_always_on_top(true);
     Ok(())
+}
+
+/// Toggle only `WS_EX_TRANSPARENT` for the desktop lyrics window on Windows without
+/// mutating `WS_EX_LAYERED` (which tao's `set_ignore_cursor_events` modifies and can blank
+/// DirectComposition transparent WebView2 surfaces).
+pub fn apply_lyrics_click_through_style(
+    window: &WebviewWindow,
+    enabled: bool,
+    keep_visible: bool,
+) -> Result<(), IpcError> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
+            SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_EX_TRANSPARENT,
+        };
+
+        let raw_hwnd = window.hwnd().map_err(|e| {
+            IpcError::new("WINDOW_ERROR", format!("Failed getting lyrics hwnd: {e}"))
+        })?;
+        let hwnd = HWND(raw_hwnd.0);
+        unsafe {
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let mut target = ex_style | (WS_EX_NOACTIVATE.0 as i32) | (WS_EX_TOOLWINDOW.0 as i32);
+            if enabled {
+                target |= WS_EX_TRANSPARENT.0 as i32;
+            } else {
+                target &= !(WS_EX_TRANSPARENT.0 as i32);
+            }
+            if target != ex_style {
+                let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, target);
+            }
+            let mut flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+            if keep_visible {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                flags |= SET_WINDOW_POS_FLAGS(SWP_SHOWWINDOW.0);
+            }
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, flags);
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = keep_visible;
+        window.set_ignore_cursor_events(enabled).map_err(|e| {
+            IpcError::new("WINDOW_ERROR", format!("Failed setting click-through: {e}"))
+        })
+    }
 }
 
 /// Unconditionally hide a managed topmost window immediately.
@@ -676,7 +795,11 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                                 native_hover
                                     .lyrics_unlock_hovered
                                     .store(true, Ordering::Release);
-                                let _ = window.set_ignore_cursor_events(false);
+                                let _ = apply_lyrics_click_through_style(
+                                    &window,
+                                    false,
+                                    native_hover.lyrics_visible.load(Ordering::Acquire),
+                                );
                                 let _ = app_hover.emit_to(
                                     "lyrics",
                                     "lyrics://unlock-hover",
@@ -687,7 +810,11 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                                     .lyrics_unlock_hovered
                                     .store(false, Ordering::Release);
                                 if native_hover.lyrics_click_through.load(Ordering::Acquire) {
-                                    let _ = window.set_ignore_cursor_events(true);
+                                    let _ = apply_lyrics_click_through_style(
+                                        &window,
+                                        true,
+                                        native_hover.lyrics_visible.load(Ordering::Acquire),
+                                    );
                                 }
                                 let _ = app_hover.emit_to(
                                     "lyrics",
@@ -735,7 +862,7 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                                     let _ = show_window_no_activate(&win);
                                     let locked =
                                         native.lyrics_click_through.load(Ordering::Acquire);
-                                    let _ = win.set_ignore_cursor_events(locked);
+                                    let _ = apply_lyrics_click_through_style(&win, locked, true);
                                 }
                                 wake_hover = true;
                             }
@@ -755,7 +882,7 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                         if let Some(win) = app.get_webview_window("lyrics") {
                             let _ = show_window_no_activate(&win);
                             let locked = native.lyrics_click_through.load(Ordering::Acquire);
-                            let _ = win.set_ignore_cursor_events(locked);
+                            let _ = apply_lyrics_click_through_style(&win, locked, true);
                         }
                         wake_hover = true;
                     }
@@ -899,20 +1026,23 @@ pub fn restore_window_bounds(
 
     let target = match saved {
         Some(b) if is_bounds_visible_on_monitors(&b, &monitors) => Some(b),
-        _ => primary.map(|p| match kind {
-            ManagedWindowKind::Lyrics => {
-                default_lyrics_bounds(&p, LYRICS_DEFAULT_WIDTH, LYRICS_DEFAULT_HEIGHT)
-            }
-            ManagedWindowKind::Mini => default_mini_bounds(
+        _ => primary.and_then(|p| match kind {
+            ManagedWindowKind::Main => None,
+            ManagedWindowKind::Lyrics => Some(default_lyrics_bounds(
+                &p,
+                LYRICS_DEFAULT_WIDTH,
+                LYRICS_DEFAULT_HEIGHT,
+            )),
+            ManagedWindowKind::Mini => Some(default_mini_bounds(
                 &p,
                 MINI_WIDTH_LOGICAL as u32,
                 MINI_COMPACT_HEIGHT_LOGICAL as u32,
-            ),
+            )),
         }),
     };
 
     if let Some(bounds) = target {
-        if matches!(kind, ManagedWindowKind::Lyrics) {
+        if matches!(kind, ManagedWindowKind::Lyrics | ManagedWindowKind::Main) {
             let _ = window.set_size(PhysicalSize::new(bounds.width, bounds.height));
         }
         let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
@@ -932,6 +1062,11 @@ pub fn attach_bounds_persistence(
             tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_)
         ) {
             if !win_clone.is_visible().unwrap_or(false) {
+                return;
+            }
+            // Maximized bounds cover the full screen including the taskbar; persisting them
+            // as normal bounds would restore a window larger than the work area on next launch.
+            if win_clone.is_maximized().unwrap_or(false) {
                 return;
             }
             if let (Ok(pos), Ok(size)) = (win_clone.outer_position(), win_clone.outer_size()) {
@@ -979,7 +1114,7 @@ pub fn toggle_lyrics_window_internal(
                 return Err(err);
             }
             let locked = state.lyrics_click_through.load(Ordering::Acquire);
-            let _ = window.set_ignore_cursor_events(locked);
+            let _ = apply_lyrics_click_through_style(&window, locked, true);
         } else {
             hide_window_force(&window)?;
         }
@@ -1000,9 +1135,8 @@ pub fn set_lyrics_click_through_internal(
         .get_webview_window("lyrics")
         .ok_or_else(|| IpcError::new("WINDOW_NOT_FOUND", "Lyrics window not found"))?;
 
-    window
-        .set_ignore_cursor_events(enabled)
-        .map_err(|e| IpcError::new("WINDOW_ERROR", format!("Failed setting click-through: {e}")))?;
+    let is_visible = state.lyrics_visible.load(Ordering::Acquire);
+    apply_lyrics_click_through_style(&window, enabled, is_visible)?;
 
     let next_state = state.set_lyrics_click_through(enabled);
     if !enabled {
@@ -1078,6 +1212,7 @@ pub fn register_global_shortcuts(app: &AppHandle, native: Arc<NativeState>) {
         ("Ctrl+Alt+Right", "next"),
         ("Ctrl+Alt+Left", "prev"),
     ];
+    let mut failed: Vec<&str> = Vec::new();
 
     for (combo, action) in media_bindings {
         let app_handle = app.clone();
@@ -1093,6 +1228,7 @@ pub fn register_global_shortcuts(app: &AppHandle, native: Arc<NativeState>) {
             }
         }) {
             eprintln!("[flaretune] Global shortcut '{combo}' already in use or unavailable: {err}");
+            failed.push(combo);
         }
     }
 
@@ -1111,6 +1247,7 @@ pub fn register_global_shortcuts(app: &AppHandle, native: Arc<NativeState>) {
             eprintln!(
                 "[flaretune] Global shortcut 'Ctrl+Alt+D' already in use or unavailable: {err}"
             );
+            failed.push("Ctrl+Alt+D");
         }
     }
 
@@ -1134,7 +1271,14 @@ pub fn register_global_shortcuts(app: &AppHandle, native: Arc<NativeState>) {
             eprintln!(
                 "[flaretune] Global shortcut 'Ctrl+Alt+L' already in use or unavailable: {err}"
             );
+            failed.push("Ctrl+Alt+L");
         }
+    }
+
+    if !failed.is_empty() {
+        let failed_owned: Vec<String> = failed.into_iter().map(str::to_string).collect();
+        native.set_failed_shortcuts(failed_owned.clone());
+        let _ = app.emit("native://shortcut-status", failed_owned);
     }
 }
 
@@ -1157,6 +1301,240 @@ fn persist_json<T: serde::Serialize>(path: &PathBuf, value: &T) {
 }
 
 // --- Tauri IPC Commands ---
+
+/// Return a deep-link callback that arrived before the frontend registered its listener.
+#[tauri::command]
+pub fn take_google_callback() -> Option<String> {
+    take_pending_google_callback()
+}
+
+/// Return and clear any global shortcuts that failed to register during startup.
+#[tauri::command]
+pub fn take_failed_shortcuts(state: State<'_, Arc<NativeState>>) -> Vec<String> {
+    state.take_failed_shortcuts()
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
+}
+
+pub fn validate_external_url(raw: &str) -> Result<String, IpcError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 4096
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(IpcError::new("INVALID_URL", "Invalid external URL"));
+    }
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| IpcError::new("INVALID_URL", "Invalid external URL"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| IpcError::new("INVALID_URL", "Invalid external URL"))?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" if is_loopback_host(host) => {}
+        _ => {
+            return Err(IpcError::new(
+                "INVALID_URL",
+                "External URL must use https:// (http:// is only allowed for loopback hosts)",
+            ));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Open an http(s) URL in the user's default browser.
+#[tauri::command]
+pub fn open_external_url(url: String) -> Result<(), IpcError> {
+    let validated = validate_external_url(&url)?;
+    let trimmed = validated.as_str();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let to_wide = |text: &str| -> Vec<u16> {
+            OsStr::new(text)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect()
+        };
+        let verb = to_wide("open");
+        let target = to_wide(trimmed);
+        let result = unsafe {
+            ShellExecuteW(
+                None,
+                PCWSTR(verb.as_ptr()),
+                PCWSTR(target.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        // ShellExecuteW returns a value > 32 on success.
+        if result.0 as isize <= 32 {
+            return Err(IpcError::new(
+                "OPEN_FAILED",
+                "Failed to open the default browser",
+            ));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = trimmed;
+        Err(IpcError::new(
+            "UNSUPPORTED",
+            "External browser is only implemented on Windows",
+        ))
+    }
+}
+
+static ACTIVE_LOOPBACK_CANCEL: std::sync::OnceLock<Mutex<Option<Arc<AtomicBool>>>> =
+    std::sync::OnceLock::new();
+
+fn loopback_cancel_slot() -> &'static Mutex<Option<Arc<AtomicBool>>> {
+    ACTIVE_LOOPBACK_CANCEL.get_or_init(|| Mutex::new(None))
+}
+
+fn cancel_active_loopback_listener() {
+    if let Some(prev) = loopback_cancel_slot().lock().take() {
+        prev.store(true, Ordering::Release);
+    }
+}
+
+/// Extract the request target from an HTTP/1.x GET request line.
+fn parse_loopback_request_target(request_bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(request_bytes).ok()?;
+    let line = text.lines().next()?.trim_end_matches('\r');
+    let mut parts = line.split_whitespace();
+    let method = parts.next()?;
+    let target = parts.next()?;
+    let version = parts.next()?;
+    if method != "GET" || !version.starts_with("HTTP/1.") || !target.starts_with('/') {
+        return None;
+    }
+    Some(target.to_string())
+}
+
+fn write_http_response(stream: &mut std::net::TcpStream, status: &str, content_type: &str, body: &str) {
+    use std::io::Write;
+    let resp = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
+fn loopback_result_html(success: bool) -> &'static str {
+    if success {
+        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FlareTune</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;background:#f5f5f7;color:#18181b}@media(prefers-color-scheme:dark){body{background:#131316;color:#f4f4f5}.card{background:#1b1b20;border-color:rgba(255,255,255,.08)}.sub{color:#a1a1aa}}.card{padding:32px 36px;border-radius:20px;background:#fff;border:1px solid rgba(0,0,0,.08);text-align:center;max-width:360px;box-shadow:0 16px 40px rgba(0,0,0,.08)}h1{margin:0 0 8px;font-size:20px;font-weight:600}.sub{margin:0;font-size:14px;color:#52525b;line-height:1.5}</style></head><body><div class="card"><h1>登录已完成</h1><p class="sub">你可以关闭此标签页，返回 FlareTune 继续使用。</p></div></body></html>"#
+    } else {
+        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FlareTune</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;background:#f5f5f7;color:#18181b}@media(prefers-color-scheme:dark){body{background:#131316;color:#f4f4f5}.card{background:#1b1b20;border-color:rgba(255,255,255,.08)}.sub{color:#a1a1aa}}.card{padding:32px 36px;border-radius:20px;background:#fff;border:1px solid rgba(0,0,0,.08);text-align:center;max-width:360px;box-shadow:0 16px 40px rgba(0,0,0,.08)}h1{margin:0 0 8px;font-size:20px;font-weight:600}.sub{margin:0;font-size:14px;color:#52525b;line-height:1.5}</style></head><body><div class="card"><h1>授权未完成</h1><p class="sub">请返回 FlareTune 查看详情或重试。</p></div></body></html>"#
+    }
+}
+
+/// Start a one-shot RFC 8252 loopback HTTP listener on `127.0.0.1:0` to receive
+/// the Google OAuth callback from the system browser without URL scheme registration.
+#[tauri::command]
+pub fn start_google_loopback_listener(app: AppHandle) -> Result<u16, IpcError> {
+    cancel_active_loopback_listener();
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| IpcError::new("LOOPBACK_ERROR", format!("Failed to bind local callback port: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| IpcError::new("LOOPBACK_ERROR", format!("Failed to read callback port: {e}")))?
+        .port();
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| IpcError::new("LOOPBACK_ERROR", format!("Failed to configure callback listener: {e}")))?;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    *loopback_cancel_slot().lock() = Some(Arc::clone(&cancel));
+
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10 * 60);
+        while !cancel.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            match listener.accept() {
+                Ok((mut stream, _addr)) => {
+                    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(3)));
+                    let _ = stream.set_write_timeout(Some(std::time::Duration::from_secs(3)));
+                    let mut buf = [0u8; 8192];
+                    let n = match stream.read(&mut buf) {
+                        Ok(n) if n > 0 => n,
+                        _ => continue,
+                    };
+                    let Some(target) = parse_loopback_request_target(&buf[..n]) else {
+                        write_http_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", "Bad Request");
+                        continue;
+                    };
+                    let path_only = target.split('?').next().unwrap_or(target.as_str()).trim_end_matches('/');
+                    if path_only == "/favicon.ico" {
+                        write_http_response(&mut stream, "204 No Content", "text/plain", "");
+                        continue;
+                    }
+                    if path_only != "/auth/google/callback" {
+                        write_http_response(&mut stream, "404 Not Found", "text/plain; charset=utf-8", "Not Found");
+                        continue;
+                    }
+                    let success = target.contains("code=") && !target.contains("error=");
+                    write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "text/html; charset=utf-8",
+                        loopback_result_html(success),
+                    );
+                    let callback_url = format!("http://127.0.0.1:{port}{target}");
+                    set_pending_google_callback(callback_url);
+                    if let Some(window) = app.get_webview_window("main") {
+                        let _ = window.unminimize();
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
+                    let _ = app.emit("native://google-callback", ());
+                    break;
+                }
+                Err(ref err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                Err(_) => break,
+            }
+        }
+        let mut slot = loopback_cancel_slot().lock();
+        if let Some(current) = slot.as_ref() {
+            if Arc::ptr_eq(current, &cancel) {
+                slot.take();
+            }
+        }
+    });
+
+    Ok(port)
+}
+
+#[tauri::command]
+pub fn cancel_google_loopback_listener() {
+    cancel_active_loopback_listener();
+}
+
+#[tauri::command]
+pub fn window_show_main(app: AppHandle) -> Result<(), IpcError> {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+    Ok(())
+}
 
 #[tauri::command]
 pub fn window_apply_mica(
@@ -1298,7 +1676,7 @@ pub fn lyrics_set_auto_hide_fullscreen(
                 if let Some(win) = app.get_webview_window("lyrics") {
                     let _ = show_window_no_activate(&win);
                     let locked = state.lyrics_click_through.load(Ordering::Acquire);
-                    let _ = win.set_ignore_cursor_events(locked);
+                    let _ = apply_lyrics_click_through_style(&win, locked, true);
                 }
                 wake_hover = true;
             }
@@ -1463,5 +1841,49 @@ mod tests {
         assert_eq!(b.y, 1040 - 78 - 24);
         assert_eq!(b.width, 360);
         assert_eq!(b.height, 78);
+    }
+
+    #[test]
+    fn parse_loopback_request_target_accepts_get_and_rejects_other_requests() {
+        assert_eq!(
+            parse_loopback_request_target(
+                b"GET /auth/google/callback?code=abc HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            ),
+            Some("/auth/google/callback?code=abc".into())
+        );
+        assert_eq!(
+            parse_loopback_request_target(b"POST /auth/google/callback HTTP/1.1\r\n\r\n"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_request_target(b"GET http://evil.example/callback HTTP/1.1\r\n\r\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn validate_external_url_enforces_https_or_loopback_and_length() {
+        assert_eq!(
+            validate_external_url("https://accounts.google.com/o/oauth2/v2/auth?x=1").unwrap(),
+            "https://accounts.google.com/o/oauth2/v2/auth?x=1"
+        );
+        assert_eq!(
+            validate_external_url("http://localhost:3000/auth").unwrap(),
+            "http://localhost:3000/auth"
+        );
+        assert_eq!(
+            validate_external_url("http://127.0.0.1:8080/auth").unwrap(),
+            "http://127.0.0.1:8080/auth"
+        );
+        assert_eq!(
+            validate_external_url("http://[::1]:8080/auth").unwrap(),
+            "http://[::1]:8080/auth"
+        );
+        assert!(validate_external_url("http://example.com/auth").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("https://example.com/has space").is_err());
+        assert!(validate_external_url("https://example.com/\nfoo").is_err());
+        let too_long = format!("https://example.com/{}", "a".repeat(4100));
+        assert!(validate_external_url(&too_long).is_err());
     }
 }

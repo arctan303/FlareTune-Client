@@ -27,20 +27,24 @@ import {
   buildPlaylistCardMenuItems,
   buildSourceFilterSubmenu,
 } from '../../lib/menuBuilders';
+import { shuffleTracks } from '../../core/playbackModes';
+import { useSelectableTracks } from '../../hooks/useSelectableTracks';
 import { useAuthStore } from '../../stores/authStore';
 import { useLibraryStore, type SourceFilter } from '../../stores/libraryStore';
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
+import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { EntityCard } from '../common/EntityCard';
 import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
 import { ResponsiveCardGrid } from '../common/ResponsiveCardGrid';
 import { SectionHeading } from '../common/SectionHeading';
 import { SongColumnShelf } from '../common/SongColumnShelf';
 import { SourceFilterButton } from '../common/SourceFilterButton';
-import { TrackListRow } from './TrackListRow';
+import { TrackListHeader, TrackListRow } from './TrackListRow';
 
 const MAX_RECENT_SEARCHES = 16;
 
@@ -86,6 +90,7 @@ export function SearchView() {
   const activeQuery = useLibraryStore((s) => s.activeQuery);
   const searchSource = useLibraryStore((s) => s.searchSource);
   const searchTracks = useLibraryStore((s) => s.searchTracks);
+  useSelectableTracks(searchTracks);
   const searchTracksCursor = useLibraryStore((s) => s.searchTracksCursor);
   const searchArtists = useLibraryStore((s) => s.searchArtists);
   const searchArtistsCursor = useLibraryStore((s) => s.searchArtistsCursor);
@@ -94,6 +99,7 @@ export function SearchView() {
   const searchLoading = useLibraryStore((s) => s.searchLoading);
   const searchLoadingMore = useLibraryStore((s) => s.searchLoadingMore);
   const searchError = useLibraryStore((s) => s.searchError);
+  const searchMoreError = useLibraryStore((s) => s.searchMoreError);
   const sourceWarnings = useLibraryStore((s) => s.sourceWarnings);
 
   const setQuery = useLibraryStore((s) => s.setQuery);
@@ -139,7 +145,8 @@ export function SearchView() {
 
   const sourceIds = useMemo(() => sources.map((s) => s.id), [sources]);
   const activeSource = searchSource === 'all' ? null : searchSource;
-  const showSourceBadge = sources.length >= 2 && !activeSource;
+  const showSourceBadgesPref = useShowSourceBadges();
+  const showSourceBadge = showSourceBadgesPref && sources.length >= 2 && !activeSource;
 
   const matchedPlaylists = useMemo(() => {
     const q = activeQuery.trim().toLowerCase();
@@ -198,9 +205,8 @@ export function SearchView() {
         disabled: playableSearchTracks.length === 0,
         onSelect: () => {
           if (playableSearchTracks.length === 0) return;
-          const idx = Math.floor(Math.random() * playableSearchTracks.length);
-          usePlayerStore.setState({ playMode: 'shuffle' });
-          void playTrack(playableSearchTracks[idx], playableSearchTracks);
+          const shuffled = shuffleTracks(playableSearchTracks);
+          void playTrack(shuffled[0], shuffled);
         },
       },
       {
@@ -241,6 +247,30 @@ export function SearchView() {
     searchArtists.length > 0 ||
     searchAlbums.length > 0 ||
     matchedPlaylists.length > 0;
+
+  // One search resource can fail while the other two succeed; surface that per type
+  // instead of silently rendering it as an empty result group.
+  const renderSearchTypeError = (type: 'tracks' | 'artists' | 'albums', label: string) => {
+    const err = searchMoreError[type];
+    if (!err || searchLoading) return null;
+    return (
+      <div
+        role="alert"
+        className="flex items-center justify-between gap-3 rounded-xl border border-ft-border bg-ft-surface px-4 py-2.5 text-ft-nav"
+      >
+        <span className="min-w-0 truncate text-ft-secondary">
+          {label}结果加载失败：{err.message}
+        </span>
+        <button
+          type="button"
+          onClick={() => void runSearch(activeQuery)}
+          className="shrink-0 rounded-full border border-ft-border-strong px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
+        >
+          重试
+        </button>
+      </div>
+    );
+  };
 
   // =========================================================================
   // Pre-search State: Recent Search Terms
@@ -312,16 +342,13 @@ export function SearchView() {
       <div className="flex-1 overflow-y-auto px-6 py-5">
         <div className="mx-auto max-w-[960px] space-y-5 pb-16">
           <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">
-                搜索「{activeQuery}」
-              </p>
-              <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
-                单曲
-              </h1>
-            </div>
+            <h1 className="min-w-0 truncate font-display text-ft-page font-bold tracking-tight text-ft-primary">
+              搜索「{activeQuery}」
+              <span className="mx-1.5 font-normal text-ft-muted">·</span>
+              单曲
+            </h1>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <SourceFilterButton
                 sources={sourceIds}
                 value={activeSource}
@@ -339,19 +366,25 @@ export function SearchView() {
             </div>
           </div>
 
-          <div className="divide-y divide-ft-border" role="list">
-            {searchTracks.map((track, idx) => (
-              <TrackListRow
-                key={track.id}
-                track={track}
-                index={idx}
-                showIndex
-                contextQueue={searchTracks}
-                showSourceBadge={showSourceBadge}
-                alwaysShowSourceBadge={showSourceBadge}
-                multiSelectContext={{ source: 'search' }}
-              />
-            ))}
+          {renderSearchTypeError('tracks', '歌曲')}
+          <div>
+            <TrackListHeader showIndex showFavoriteStar />
+            <div className="space-y-0.5" role="list">
+              {searchTracks.map((track, idx) => (
+                <TrackListRow
+                  key={track.id}
+                  track={track}
+                  layout="table"
+                  index={idx}
+                  showIndex
+                  showFavoriteStar
+                  contextQueue={searchTracks}
+                  showSourceBadge={showSourceBadge}
+                  alwaysShowSourceBadge={showSourceBadge}
+                  multiSelectContext={{ source: 'search' }}
+                />
+              ))}
+            </div>
           </div>
 
           <InfiniteScrollTrigger
@@ -390,6 +423,7 @@ export function SearchView() {
             />
           </div>
 
+          {renderSearchTypeError('artists', '歌手')}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-4">
             {searchArtists.map((artist) => {
               const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
@@ -399,22 +433,18 @@ export function SearchView() {
                   ? getSourceBadge(artist.source || artist.sources?.[0])
                   : null;
               return (
-                <div
+                <EntityCard
                   key={artist.id}
-                  role="button"
-                  tabIndex={0}
+                  title={artist.name}
+                  subtitle={sourceBadge ?? undefined}
+                  coverSrc={cover}
+                  coverAlt={artist.name}
+                  coverShape="circle"
+                  centered
+                  coverFallback={<User className="h-7 w-7" />}
                   onClick={() =>
-                    openArtist(
-                      artist.id,
-                      isGroup ? (activeSource ?? null) : artist.source
-                    )
+                    openArtist(artist.id, isGroup ? (activeSource ?? null) : artist.source)
                   }
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      openArtist(artist.id, isGroup ? (activeSource ?? null) : artist.source);
-                    }
-                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -422,35 +452,15 @@ export function SearchView() {
                       ariaLabel: `${artist.name} 歌手选项`,
                     });
                   }}
-                  className="group relative flex cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
-                >
-                  <div
-                    className="absolute right-1.5 top-1.5 z-10"
-                    onClick={(e) => e.stopPropagation()}
-                  >
+                  menu={
                     <CascadeMenu
                       items={buildArtistMenuItems(artist)}
                       ariaLabel={`${artist.name} 更多操作`}
                       trigger={<MoreVertical className="h-3.5 w-3.5" />}
                       triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                     />
-                  </div>
-                  <div className="aspect-square w-full max-w-[120px] overflow-hidden rounded-full bg-ft-elevated">
-                    {cover ? (
-                      <img src={cover} alt={artist.name} className="h-full w-full object-cover" />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                        <User className="h-7 w-7" />
-                      </div>
-                    )}
-                  </div>
-                  <span className="w-full truncate text-ft-nav font-medium text-ft-primary">
-                    {artist.name}
-                  </span>
-                  {sourceBadge && (
-                    <span className="truncate text-ft-meta text-ft-muted">{sourceBadge}</span>
-                  )}
-                </div>
+                  }
+                />
               );
             })}
           </div>
@@ -491,22 +501,21 @@ export function SearchView() {
             />
           </div>
 
+          {renderSearchTypeError('albums', '专辑')}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
             {searchAlbums.map((album) => {
               const cover = resolveMediaUrl(album.coverUrl);
               const sourceBadge = showSourceBadge ? getSourceBadge(album.source) : null;
               return (
-                <div
+                <EntityCard
                   key={album.id}
-                  role="button"
-                  tabIndex={0}
+                  title={album.title}
+                  subtitle={[sourceBadge, album.artist || '未知歌手'].filter(Boolean).join(' · ')}
+                  coverSrc={cover}
+                  coverAlt={album.title}
+                  coverShape="square"
+                  coverFallback={<Disc className="h-8 w-8" />}
                   onClick={() => openAlbum(album.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      openAlbum(album.id);
-                    }
-                  }}
                   onContextMenu={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -514,37 +523,16 @@ export function SearchView() {
                       ariaLabel: `${album.title} 专辑选项`,
                     });
                   }}
-                  className="group relative flex cursor-pointer flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
-                >
-                  <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-ft-elevated">
-                    {cover ? (
-                      <img src={cover} alt={album.title} className="h-full w-full object-cover" />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                        <Disc className="h-8 w-8" />
-                      </div>
-                    )}
-                    <div
-                      className="absolute right-2 top-2 z-10"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <CascadeMenu
-                        items={buildAlbumMenuItems(album)}
-                        ariaLabel={`${album.title} 更多操作`}
-                        trigger={<MoreVertical className="h-4 w-4" />}
-                        triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
-                      />
-                    </div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-ft-nav font-medium text-ft-primary">
-                      {album.title}
-                    </div>
-                    <div className="truncate text-ft-meta text-ft-secondary">
-                      {[sourceBadge, album.artist || '未知歌手'].filter(Boolean).join(' · ')}
-                    </div>
-                  </div>
-                </div>
+                  menuClassName="right-2 top-2"
+                  menu={
+                    <CascadeMenu
+                      items={buildAlbumMenuItems(album)}
+                      ariaLabel={`${album.title} 更多操作`}
+                      trigger={<MoreVertical className="h-4 w-4" />}
+                      triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
+                    />
+                  }
+                />
               );
             })}
           </div>
@@ -588,6 +576,10 @@ export function SearchView() {
             ariaLabel="按音源筛选"
           />
         </div>
+
+        {renderSearchTypeError('tracks', '歌曲')}
+        {renderSearchTypeError('artists', '歌手')}
+        {renderSearchTypeError('albums', '专辑')}
 
         {searchLoading && !hasAnyResults ? (
           <div className="animate-pulse space-y-6">

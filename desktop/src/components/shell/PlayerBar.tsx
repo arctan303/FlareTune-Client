@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   ListMusic,
   Loader2,
@@ -8,17 +7,14 @@ import {
   Music,
   Pause,
   Play,
-  Repeat,
-  Repeat1,
-  Shuffle,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
   Subtitles,
-  X,
 } from 'lucide-react';
-import { usePresence } from '../../hooks/usePresence';
-import { apiGetLyricsWorkspace, apiRescrapeLyrics } from '../../lib/ipc';
+import { PLAY_MODE_LABELS } from '../../core/playbackModes';
+import { PlayModeIcon } from '../common/PlayModeIcon';
+import { rescrapeTrackLyrics } from '../../lib/lyricsActions';
 import { computeLyricsFrame, getLineTranslation } from '../../lib/lyricsEngine';
 import { formatTime, resolveMediaUrl } from '../../lib/media';
 import { buildPlayerStageMenuItems } from '../../lib/menuBuilders';
@@ -27,6 +23,7 @@ import { subscribePlaybackClock, usePlayerStore } from '../../stores/playerStore
 import { usePlaylistStore } from '../../stores/playlistStore';
 import { CascadeMenu } from '../common/CascadeMenu';
 import { CrossfadeCover } from '../common/CrossfadeCover';
+import { ConfirmDialog } from '../common/Modal';
 import { ScrubBar } from '../common/ScrubBar';
 import { VolumePopover } from '../common/VolumePopover';
 import { AudioSettingsPopover } from './AudioSettingsPopover';
@@ -478,7 +475,6 @@ export const PlayerBar = React.memo(function PlayerBar() {
   const setStageOpen = usePlayerStore((s) => s.setStageOpen);
   const toggleLyricsWindow = usePlayerStore((s) => s.toggleLyricsWindow);
   const loadLyricsForTrack = usePlayerStore((s) => s.loadLyricsForTrack);
-  const applyLyricsUpdate = usePlayerStore((s) => s.applyLyricsUpdate);
 
   const queueDrawerOpen = useNavStore((s) => s.queueDrawerOpen);
   const toggleQueueDrawer = useNavStore((s) => s.toggleQueueDrawer);
@@ -490,21 +486,6 @@ export const PlayerBar = React.memo(function PlayerBar() {
   const [hoveringLeft, setHoveringLeft] = useState(false);
   const [lyricBusy, setLyricBusy] = useState(false);
   const [rescrapeConfirmOpen, setRescrapeConfirmOpen] = useState(false);
-  const { mounted: confirmMounted, exiting: confirmExiting } = usePresence(
-    rescrapeConfirmOpen,
-    145
-  );
-
-  useEffect(() => {
-    if (!rescrapeConfirmOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !lyricBusy) {
-        setRescrapeConfirmOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rescrapeConfirmOpen, lyricBusy]);
 
   const handleRefreshLyrics = useCallback(async () => {
     if (!track || lyricBusy) return;
@@ -520,21 +501,12 @@ export const PlayerBar = React.memo(function PlayerBar() {
     if (!track || lyricBusy) return;
     setLyricBusy(true);
     try {
-      const ws = await apiGetLyricsWorkspace({ trackId: track.id });
-      const updated = await apiRescrapeLyrics({
-        trackId: track.id,
-        expectedRevision: ws.revision ?? 0,
-        recordingVersion: ws.recordingVersion ?? '',
-        etag: ws.etag ?? null,
-      });
-      applyLyricsUpdate(track.id, updated);
-      setRescrapeConfirmOpen(false);
-    } catch {
+      await rescrapeTrackLyrics(track.id);
       setRescrapeConfirmOpen(false);
     } finally {
       setLyricBusy(false);
     }
-  }, [applyLyricsUpdate, lyricBusy, track]);
+  }, [lyricBusy, track]);
 
   const moreMenuItems = useMemo(
     () =>
@@ -566,12 +538,7 @@ export const PlayerBar = React.memo(function PlayerBar() {
   const artistText = track?.artist || '未知歌手';
 
   const effectsActive = crossfadeMs > 0 || replayGainEnabled;
-  const playModeTitle =
-    playMode === 'loop'
-      ? '单曲循环'
-      : playMode === 'shuffle'
-        ? '随机播放'
-        : '列表循环';
+  const playModeTitle = PLAY_MODE_LABELS[playMode];
 
   const handleFooterClick = (e: React.MouseEvent<HTMLElement>) => {
     if (!track) return;
@@ -660,13 +627,7 @@ export const PlayerBar = React.memo(function PlayerBar() {
               : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
           }`}
         >
-          {playMode === 'loop' ? (
-            <Repeat1 className="h-4 w-4" />
-          ) : playMode === 'shuffle' ? (
-            <Shuffle className="h-4 w-4" />
-          ) : (
-            <Repeat className="h-4 w-4" />
-          )}
+          <PlayModeIcon mode={playMode} className="h-4 w-4" />
           {playMode !== 'sequence' && (
             <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-ft-primary" />
           )}
@@ -817,70 +778,15 @@ export const PlayerBar = React.memo(function PlayerBar() {
       </div>
       </div>
 
-      {confirmMounted &&
-        createPortal(
-          <div
-            data-no-stage-open
-            className={`fixed inset-0 z-[110] flex items-center justify-center bg-black/60 backdrop-blur-sm ${
-              confirmExiting ? 'ft-backdrop-exit pointer-events-none' : 'ft-backdrop-enter'
-            }`}
-            onClick={(e) => {
-              e.stopPropagation();
-              if (!lyricBusy) setRescrapeConfirmOpen(false);
-            }}
-          >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="playerbar-rescrape-confirm-title"
-              onClick={(e) => e.stopPropagation()}
-              className={`w-full max-w-sm rounded-[20px] border border-ft-border-strong bg-ft-popover p-5 shadow-ft-popover backdrop-blur-xl ${
-                confirmExiting ? 'ft-dialog-exit' : 'ft-dialog-enter'
-              }`}
-            >
-              <div className="mb-2 flex items-center justify-between">
-                <h3
-                  id="playerbar-rescrape-confirm-title"
-                  className="text-ft-body font-semibold text-ft-primary"
-                >
-                  重新刮削歌词
-                </h3>
-                <button
-                  type="button"
-                  disabled={lyricBusy}
-                  onClick={() => setRescrapeConfirmOpen(false)}
-                  aria-label="关闭"
-                  className="rounded-lg p-1 text-ft-secondary hover:bg-ft-hover hover:text-ft-primary disabled:opacity-40"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-              <p className="text-ft-nav leading-relaxed text-ft-secondary">
-                找到合适的歌词后，将替换本站共用的歌词。确定要重新刮削吗？
-              </p>
-              <div className="mt-5 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  disabled={lyricBusy}
-                  onClick={() => setRescrapeConfirmOpen(false)}
-                  className="rounded-xl px-3.5 py-1.5 text-ft-nav font-medium text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary disabled:opacity-40"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  disabled={lyricBusy}
-                  onClick={() => void handleConfirmRescrape()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-ft-accent px-4 py-1.5 text-ft-nav font-medium text-ft-accent-fg transition-opacity hover:bg-ft-accent-hover disabled:opacity-50"
-                >
-                  {lyricBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  <span>确认重新刮削</span>
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      <ConfirmDialog
+        open={rescrapeConfirmOpen}
+        onClose={() => setRescrapeConfirmOpen(false)}
+        onConfirm={() => void handleConfirmRescrape()}
+        title="重新刮削歌词"
+        description="找到合适的歌词后，将替换本站共用的歌词。确定要重新刮削吗？"
+        confirmLabel="确认重新刮削"
+        busy={lyricBusy}
+      />
     </footer>
   );
 });

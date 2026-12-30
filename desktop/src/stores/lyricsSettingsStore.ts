@@ -1,77 +1,76 @@
 import { create } from 'zustand';
 
-export type LyricsFontWeight = 600 | 700;
-export type LyricsAlign = 'left' | 'center' | 'right';
+export type LyricsAlign = 'left' | 'center' | 'right' | 'staggered';
 export type LyricsLayout = 'single' | 'double';
-export type LyricsColorPresetId = 'platinum' | 'cyan' | 'amber' | 'pure';
+export type LyricsColorPresetId = 'gold' | 'cyan' | 'sky' | 'rose' | 'white' | 'custom';
 
 export interface LyricsColorPreset {
-  id: LyricsColorPresetId;
+  id: Exclude<LyricsColorPresetId, 'custom'>;
   label: string;
   swatch: string;
   activeColor: string;
+  activeGradient?: string;
   inactiveColor: string;
-  strokeColor: string;
-  glowColor: string;
-  translationColor: string;
-  nextLineColor: string;
 }
 
-export const LYRICS_COLOR_PRESETS: Record<LyricsColorPresetId, LyricsColorPreset> = {
-  platinum: {
-    id: 'platinum',
-    label: '经典白金',
-    swatch: 'linear-gradient(135deg, #ffffff 0%, #cbd5e1 100%)',
-    activeColor: '#ffffff',
-    inactiveColor: 'rgba(226, 232, 240, 0.78)',
-    strokeColor: 'rgba(9, 9, 11, 0.92)',
-    glowColor: 'rgba(255, 255, 255, 0.28)',
-    translationColor: 'rgba(241, 245, 249, 0.9)',
-    nextLineColor: 'rgba(203, 213, 225, 0.72)',
+export const LYRICS_PRIMARY_STROKE_COLOR = 'rgba(24, 24, 27, 0.56)';
+export const LYRICS_SECONDARY_STROKE_COLOR = 'rgba(24, 24, 27, 0.50)';
+export const LYRICS_FONT_FAMILY =
+  '"Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif';
+
+export const LYRICS_COLOR_PRESETS: Record<
+  Exclude<LyricsColorPresetId, 'custom'>,
+  LyricsColorPreset
+> = {
+  gold: {
+    id: 'gold',
+    label: '经典金黄',
+    swatch: 'linear-gradient(135deg, #fff380 0%, #f59e0b 100%)',
+    activeColor: '#ffd60a',
+    activeGradient: 'linear-gradient(180deg, #fff59d 0%, #ffd60a 52%, #f59e0b 100%)',
+    inactiveColor: '#ffffff',
   },
   cyan: {
     id: 'cyan',
     label: '霓虹青',
-    swatch: 'linear-gradient(135deg, #22d3ee 0%, #38f2e6 100%)',
-    activeColor: '#38f2e6',
-    inactiveColor: 'rgba(224, 242, 254, 0.76)',
-    strokeColor: 'rgba(4, 22, 34, 0.95)',
-    glowColor: 'rgba(56, 242, 230, 0.36)',
-    translationColor: 'rgba(207, 250, 254, 0.9)',
-    nextLineColor: 'rgba(186, 230, 253, 0.72)',
+    swatch: 'linear-gradient(135deg, #67e8f9 0%, #06b6d4 100%)',
+    activeColor: '#22d3ee',
+    activeGradient: 'linear-gradient(180deg, #cffafe 0%, #22d3ee 52%, #06b6d4 100%)',
+    inactiveColor: '#ffffff',
   },
-  amber: {
-    id: 'amber',
-    label: '暖琥珀',
-    swatch: 'linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%)',
-    activeColor: '#fbbf24',
-    inactiveColor: 'rgba(254, 243, 199, 0.76)',
-    strokeColor: 'rgba(26, 15, 4, 0.95)',
-    glowColor: 'rgba(251, 191, 36, 0.34)',
-    translationColor: 'rgba(254, 243, 199, 0.92)',
-    nextLineColor: 'rgba(253, 230, 138, 0.72)',
+  sky: {
+    id: 'sky',
+    label: '天空蓝',
+    swatch: 'linear-gradient(135deg, #7dd3fc 0%, #0284c7 100%)',
+    activeColor: '#38bdf8',
+    activeGradient: 'linear-gradient(180deg, #e0f2fe 0%, #38bdf8 52%, #0284c7 100%)',
+    inactiveColor: '#ffffff',
   },
-  pure: {
-    id: 'pure',
-    label: '纯白高对比',
-    swatch: 'linear-gradient(135deg, #ffffff 0%, #f4f4f5 50%, #18181b 100%)',
+  rose: {
+    id: 'rose',
+    label: '珊瑚粉',
+    swatch: 'linear-gradient(135deg, #fda4af 0%, #e11d48 100%)',
+    activeColor: '#fb7185',
+    activeGradient: 'linear-gradient(180deg, #ffe4e6 0%, #fb7185 52%, #e11d48 100%)',
+    inactiveColor: '#ffffff',
+  },
+  white: {
+    id: 'white',
+    label: '极简纯白',
+    swatch: 'linear-gradient(135deg, #ffffff 0%, #cbd5e1 100%)',
     activeColor: '#ffffff',
-    inactiveColor: 'rgba(255, 255, 255, 0.74)',
-    strokeColor: 'rgba(0, 0, 0, 0.98)',
-    glowColor: 'rgba(0, 0, 0, 0.5)',
-    translationColor: 'rgba(255, 255, 255, 0.94)',
-    nextLineColor: 'rgba(244, 244, 245, 0.78)',
+    inactiveColor: '#cbd5e1',
   },
 };
 
 export interface LyricsSettingsValues {
   fontSize: number;
-  fontWeight: LyricsFontWeight;
   align: LyricsAlign;
   layout: LyricsLayout;
   showTranslation: boolean;
   colorPreset: LyricsColorPresetId;
-  strokeWidth: number;
+  activeColor: string;
+  inactiveColor: string;
   opacity: number;
 }
 
@@ -79,28 +78,34 @@ const STORAGE_KEY = 'flaretune_desktop_lyrics_settings_v1';
 
 const DEFAULT_SETTINGS: LyricsSettingsValues = {
   fontSize: 28,
-  fontWeight: 700,
   align: 'center',
   layout: 'double',
   showTranslation: true,
-  colorPreset: 'platinum',
-  strokeWidth: 2,
-  opacity: 0.96,
+  colorPreset: 'gold',
+  activeColor: '#ffd60a',
+  inactiveColor: '#ffffff',
+  opacity: 0.98,
 };
 
 function clampFontSize(v: number): number {
   if (!Number.isFinite(v)) return DEFAULT_SETTINGS.fontSize;
-  return Math.max(18, Math.min(48, Math.round(v)));
-}
-
-function clampStrokeWidth(v: number): number {
-  if (!Number.isFinite(v)) return DEFAULT_SETTINGS.strokeWidth;
-  return Math.max(1, Math.min(3, Math.round(v)));
+  return Math.max(18, Math.min(52, Math.round(v)));
 }
 
 function clampOpacity(v: number): number {
   if (!Number.isFinite(v)) return DEFAULT_SETTINGS.opacity;
   return Math.max(0.6, Math.min(1, Math.round(v * 100) / 100));
+}
+
+function normalizeHexColor(value: unknown, fallback: string): string {
+  if (typeof value !== 'string') return fallback;
+  const trimmed = value.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const [, r, g, b] = trimmed.toLowerCase();
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  return fallback;
 }
 
 function loadPersistedSettings(): LyricsSettingsValues {
@@ -109,23 +114,47 @@ function loadPersistedSettings(): LyricsSettingsValues {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return { ...DEFAULT_SETTINGS };
     const parsed = JSON.parse(raw) as Partial<LyricsSettingsValues>;
+    const layout: LyricsLayout =
+      parsed.layout === 'single' || parsed.layout === 'double'
+        ? parsed.layout
+        : DEFAULT_SETTINGS.layout;
+    const rawAlign: LyricsAlign =
+      parsed.align === 'left' ||
+      parsed.align === 'center' ||
+      parsed.align === 'right' ||
+      parsed.align === 'staggered'
+        ? parsed.align
+        : DEFAULT_SETTINGS.align;
+    const align: LyricsAlign =
+      layout === 'single' && rawAlign === 'staggered' ? 'center' : rawAlign;
+
+    let colorPreset: LyricsColorPresetId = DEFAULT_SETTINGS.colorPreset;
+    let activeColor = DEFAULT_SETTINGS.activeColor;
+    let inactiveColor = DEFAULT_SETTINGS.inactiveColor;
+
+    if (parsed.colorPreset === 'custom') {
+      colorPreset = 'custom';
+      activeColor = normalizeHexColor(parsed.activeColor, DEFAULT_SETTINGS.activeColor);
+      inactiveColor = normalizeHexColor(parsed.inactiveColor, DEFAULT_SETTINGS.inactiveColor);
+    } else if (parsed.colorPreset && parsed.colorPreset in LYRICS_COLOR_PRESETS) {
+      const presetId = parsed.colorPreset as Exclude<LyricsColorPresetId, 'custom'>;
+      const preset = LYRICS_COLOR_PRESETS[presetId];
+      colorPreset = presetId;
+      activeColor = preset.activeColor;
+      inactiveColor = preset.inactiveColor;
+    }
+
     return {
       fontSize: clampFontSize(parsed.fontSize ?? DEFAULT_SETTINGS.fontSize),
-      fontWeight: parsed.fontWeight === 600 || parsed.fontWeight === 700 ? parsed.fontWeight : DEFAULT_SETTINGS.fontWeight,
-      align:
-        parsed.align === 'left' || parsed.align === 'center' || parsed.align === 'right'
-          ? parsed.align
-          : DEFAULT_SETTINGS.align,
-      layout: parsed.layout === 'single' || parsed.layout === 'double' ? parsed.layout : DEFAULT_SETTINGS.layout,
+      align,
+      layout,
       showTranslation:
         typeof parsed.showTranslation === 'boolean'
           ? parsed.showTranslation
           : DEFAULT_SETTINGS.showTranslation,
-      colorPreset:
-        parsed.colorPreset && parsed.colorPreset in LYRICS_COLOR_PRESETS
-          ? parsed.colorPreset
-          : DEFAULT_SETTINGS.colorPreset,
-      strokeWidth: clampStrokeWidth(parsed.strokeWidth ?? DEFAULT_SETTINGS.strokeWidth),
+      colorPreset,
+      activeColor,
+      inactiveColor,
       opacity: clampOpacity(parsed.opacity ?? DEFAULT_SETTINGS.opacity),
     };
   } catch {
@@ -144,12 +173,12 @@ function persistSettings(values: LyricsSettingsValues): void {
 
 interface LyricsSettingsStore extends LyricsSettingsValues {
   setFontSize: (fontSize: number) => void;
-  setFontWeight: (fontWeight: LyricsFontWeight) => void;
   setAlign: (align: LyricsAlign) => void;
   setLayout: (layout: LyricsLayout) => void;
   setShowTranslation: (showTranslation: boolean) => void;
-  setColorPreset: (colorPreset: LyricsColorPresetId) => void;
-  setStrokeWidth: (strokeWidth: number) => void;
+  setColorPreset: (colorPreset: Exclude<LyricsColorPresetId, 'custom'>) => void;
+  setActiveColor: (color: string) => void;
+  setInactiveColor: (color: string) => void;
   setOpacity: (opacity: number) => void;
   resetDefaults: () => void;
 }
@@ -157,12 +186,12 @@ interface LyricsSettingsStore extends LyricsSettingsValues {
 function extractValues(state: LyricsSettingsValues): LyricsSettingsValues {
   return {
     fontSize: state.fontSize,
-    fontWeight: state.fontWeight,
     align: state.align,
     layout: state.layout,
     showTranslation: state.showTranslation,
     colorPreset: state.colorPreset,
-    strokeWidth: state.strokeWidth,
+    activeColor: state.activeColor,
+    inactiveColor: state.inactiveColor,
     opacity: state.opacity,
   };
 }
@@ -176,19 +205,16 @@ export const useLyricsSettingsStore = create<LyricsSettingsStore>((set, get) => 
     persistSettings({ ...extractValues(get()), fontSize: next });
   },
 
-  setFontWeight: (fontWeight) => {
-    set({ fontWeight });
-    persistSettings({ ...extractValues(get()), fontWeight });
-  },
-
   setAlign: (align) => {
     set({ align });
     persistSettings({ ...extractValues(get()), align });
   },
 
   setLayout: (layout) => {
-    set({ layout });
-    persistSettings({ ...extractValues(get()), layout });
+    const nextAlign =
+      layout === 'single' && get().align === 'staggered' ? 'center' : get().align;
+    set({ layout, align: nextAlign });
+    persistSettings({ ...extractValues(get()), layout, align: nextAlign });
   },
 
   setShowTranslation: (showTranslation) => {
@@ -197,14 +223,31 @@ export const useLyricsSettingsStore = create<LyricsSettingsStore>((set, get) => 
   },
 
   setColorPreset: (colorPreset) => {
-    set({ colorPreset });
-    persistSettings({ ...extractValues(get()), colorPreset });
+    const preset = LYRICS_COLOR_PRESETS[colorPreset];
+    if (!preset) return;
+    set({
+      colorPreset,
+      activeColor: preset.activeColor,
+      inactiveColor: preset.inactiveColor,
+    });
+    persistSettings({
+      ...extractValues(get()),
+      colorPreset,
+      activeColor: preset.activeColor,
+      inactiveColor: preset.inactiveColor,
+    });
   },
 
-  setStrokeWidth: (strokeWidth) => {
-    const next = clampStrokeWidth(strokeWidth);
-    set({ strokeWidth: next });
-    persistSettings({ ...extractValues(get()), strokeWidth: next });
+  setActiveColor: (color) => {
+    const next = normalizeHexColor(color, get().activeColor);
+    set({ colorPreset: 'custom', activeColor: next });
+    persistSettings({ ...extractValues(get()), colorPreset: 'custom', activeColor: next });
+  },
+
+  setInactiveColor: (color) => {
+    const next = normalizeHexColor(color, get().inactiveColor);
+    set({ colorPreset: 'custom', inactiveColor: next });
+    persistSettings({ ...extractValues(get()), colorPreset: 'custom', inactiveColor: next });
   },
 
   setOpacity: (opacity) => {
@@ -218,3 +261,12 @@ export const useLyricsSettingsStore = create<LyricsSettingsStore>((set, get) => 
     persistSettings({ ...DEFAULT_SETTINGS });
   },
 }));
+
+// Sync desktop lyrics style changes immediately across windows (main <-> lyrics)
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (e) => {
+    if (e.key === STORAGE_KEY || e.key === null) {
+      useLyricsSettingsStore.setState(loadPersistedSettings());
+    }
+  });
+}

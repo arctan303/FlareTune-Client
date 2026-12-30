@@ -1,15 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import {
-  ExternalLink,
-  HardDrive,
-  Info,
-  Loader2,
-  LogOut,
-  Monitor,
-  Sliders,
-  Trash2,
-  User,
-} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ChevronDown, ExternalLink, Loader2, LogOut, RotateCcw, Trash2 } from 'lucide-react';
 import {
   appGetStorageInfo,
   audioClearCache,
@@ -32,33 +22,43 @@ import {
   writeStoredShowSourceBadges,
 } from '../../stores/sourceBadgePreference';
 import { useThemeStore, type ThemeMode } from '../../stores/themeStore';
-import type { AudioQuality, NativePrefs, SongClickAction, StorageInfo } from '../../types/ipc';
-import { SlidingTabs } from '../common/SlidingTabs';
+import {
+  LYRICS_COLOR_PRESETS,
+  LYRICS_FONT_FAMILY,
+  LYRICS_PRIMARY_STROKE_COLOR,
+  LYRICS_SECONDARY_STROKE_COLOR,
+  useLyricsSettingsStore,
+  type LyricsAlign,
+  type LyricsColorPresetId,
+  type LyricsLayout,
+} from '../../stores/lyricsSettingsStore';
+import { formatSleepRemaining, useSleepTimerStore } from '../../stores/sleepTimerStore';
+import type { AudioQuality, NativePrefs, StorageInfo } from '../../types/ipc';
+import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { ConfirmDialog } from '../common/Modal';
+import { showToast, toastError } from '../../stores/toastStore';
 import { ToggleSwitch } from '../common/ToggleSwitch';
 
-type SettingsSectionId = 'account' | 'playback' | 'window' | 'storage' | 'about';
+interface SelectOption<T extends string> {
+  id: T;
+  label: string;
+}
 
-const SECTION_NAV: Array<{ id: SettingsSectionId; label: string; icon: typeof User }> = [
-  { id: 'account', label: '账号与资料', icon: User },
-  { id: 'playback', label: '播放与外观', icon: Sliders },
-  { id: 'window', label: '系统与窗口', icon: Monitor },
-  { id: 'storage', label: '存储与缓存', icon: HardDrive },
-  { id: 'about', label: '关于', icon: Info },
-];
-
-const THEME_OPTIONS: Array<{ id: ThemeMode; label: string }> = [
+const THEME_OPTIONS: Array<SelectOption<ThemeMode>> = [
   { id: 'system', label: '跟随系统' },
   { id: 'light', label: '浅色' },
   { id: 'dark', label: '深色' },
 ];
 
-const SONG_CLICK_OPTIONS: Array<{ id: SongClickAction; label: string }> = [
-  { id: 'insert', label: '插入当前队列' },
-  { id: 'replace', label: '替换整个队列' },
+const SLEEP_TIMER_OPTIONS: Array<SelectOption<string>> = [
+  { id: 'off', label: '关闭' },
+  { id: '15', label: '15 分钟' },
+  { id: '30', label: '30 分钟' },
+  { id: '60', label: '60 分钟' },
+  { id: 'end-of-track', label: '播完当前' },
 ];
 
-const QUALITY_OPTIONS: Array<{ id: AudioQuality; label: string }> = [
+const QUALITY_OPTIONS: Array<SelectOption<AudioQuality>> = [
   { id: 'standard', label: getQualityLabel('standard') },
   { id: 'high', label: getQualityLabel('high') },
   { id: 'lossless', label: getQualityLabel('lossless') },
@@ -70,6 +70,68 @@ const CACHE_LIMIT_OPTIONS: Array<{ id: string; bytes: number; label: string }> =
   { id: '2gb', bytes: 2 * 1024 * 1024 * 1024, label: '2 GB' },
   { id: '5gb', bytes: 5 * 1024 * 1024 * 1024, label: '5 GB' },
 ];
+
+const LYRICS_LAYOUT_OPTIONS: Array<SelectOption<LyricsLayout>> = [
+  { id: 'single', label: '单行' },
+  { id: 'double', label: '双行' },
+];
+
+const LYRICS_ALIGN_OPTIONS_SINGLE: Array<SelectOption<LyricsAlign>> = [
+  { id: 'left', label: '左对齐' },
+  { id: 'center', label: '居中' },
+  { id: 'right', label: '右对齐' },
+];
+
+const LYRICS_ALIGN_OPTIONS_DOUBLE: Array<SelectOption<LyricsAlign>> = [
+  { id: 'left', label: '左对齐' },
+  { id: 'center', label: '居中' },
+  { id: 'right', label: '右对齐' },
+  { id: 'staggered', label: '错行' },
+];
+
+const LYRICS_COLOR_IDS: Array<Exclude<LyricsColorPresetId, 'custom'>> = [
+  'gold',
+  'cyan',
+  'sky',
+  'rose',
+  'white',
+];
+
+function SettingsSelect<T extends string>({
+  options,
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  options: Array<SelectOption<T>>;
+  value: T;
+  onChange: (next: T) => void;
+  ariaLabel: string;
+}) {
+  const currentLabel = options.find((o) => o.id === value)?.label ?? value;
+  const items: CascadeMenuItem[] = options.map((opt) => ({
+    id: opt.id,
+    label: opt.label,
+    checked: opt.id === value,
+    onSelect: () => onChange(opt.id),
+  }));
+
+  return (
+    <CascadeMenu
+      items={items}
+      align="right"
+      ariaLabel={ariaLabel}
+      menuWidthClassName="min-w-[140px]"
+      triggerClassName="inline-flex h-8 min-w-[112px] items-center justify-between gap-2 rounded-lg border border-ft-border bg-ft-surface px-3 text-ft-meta font-medium text-ft-primary transition-colors hover:bg-ft-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ft-focus"
+      trigger={
+        <>
+          <span className="truncate">{currentLabel}</span>
+          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ft-muted" />
+        </>
+      }
+    />
+  );
+}
 
 function matchLimitId(bytes: number): string {
   let closest = CACHE_LIMIT_OPTIONS[1];
@@ -85,7 +147,7 @@ function matchLimitId(bytes: number): string {
 }
 
 export function SettingsView() {
-  const [section, setSection] = useState<SettingsSectionId>('playback');
+  const lastCrossfadeMsRef = useRef(5000);
 
   const user = useAuthStore((s) => s.user);
   const baseUrl = useAuthStore((s) => s.baseUrl);
@@ -95,12 +157,14 @@ export function SettingsView() {
   const crossfadeMs = usePlayerStore((s) => s.crossfadeMs);
   const replayGainEnabled = usePlayerStore((s) => s.replayGainEnabled);
   const lyricsWindowVisible = usePlayerStore((s) => s.lyricsWindowVisible);
+  const lyricsClickThrough = usePlayerStore((s) => s.lyricsClickThrough);
   const preferences = usePlayerStore((s) => s.preferences);
 
   const setQuality = usePlayerStore((s) => s.setQuality);
   const setCrossfade = usePlayerStore((s) => s.setCrossfade);
   const setReplayGain = usePlayerStore((s) => s.setReplayGain);
   const toggleLyricsWindow = usePlayerStore((s) => s.toggleLyricsWindow);
+  const setLyricsClickThrough = usePlayerStore((s) => s.setLyricsClickThrough);
   const updatePreference = usePlayerStore((s) => s.updatePreference);
   const resetPlayer = usePlayerStore((s) => s.resetSessionState);
 
@@ -113,6 +177,59 @@ export function SettingsView() {
   const themeMode = useThemeStore((s) => s.mode);
   const setThemeMode = useThemeStore((s) => s.setMode);
 
+  const sleepMode = useSleepTimerStore((s) => s.mode);
+  const sleepDurationMinutes = useSleepTimerStore((s) => s.durationMinutes);
+  const sleepRemainingSec = useSleepTimerStore((s) => s.remainingSec);
+  const startSleepDuration = useSleepTimerStore((s) => s.startDuration);
+  const startSleepEndOfTrack = useSleepTimerStore((s) => s.startEndOfTrack);
+  const cancelSleepTimer = useSleepTimerStore((s) => s.cancel);
+
+  const lyricsFontSize = useLyricsSettingsStore((s) => s.fontSize);
+  const lyricsAlign = useLyricsSettingsStore((s) => s.align);
+  const lyricsLayout = useLyricsSettingsStore((s) => s.layout);
+  const lyricsShowTranslation = useLyricsSettingsStore((s) => s.showTranslation);
+  const lyricsColorPreset = useLyricsSettingsStore((s) => s.colorPreset);
+  const lyricsActiveColor = useLyricsSettingsStore((s) => s.activeColor);
+  const lyricsInactiveColor = useLyricsSettingsStore((s) => s.inactiveColor);
+  const lyricsOpacity = useLyricsSettingsStore((s) => s.opacity);
+
+  const setLyricsFontSize = useLyricsSettingsStore((s) => s.setFontSize);
+  const setLyricsAlign = useLyricsSettingsStore((s) => s.setAlign);
+  const setLyricsLayout = useLyricsSettingsStore((s) => s.setLayout);
+  const setLyricsShowTranslation = useLyricsSettingsStore((s) => s.setShowTranslation);
+  const setLyricsColorPreset = useLyricsSettingsStore((s) => s.setColorPreset);
+  const setLyricsActiveColor = useLyricsSettingsStore((s) => s.setActiveColor);
+  const setLyricsInactiveColor = useLyricsSettingsStore((s) => s.setInactiveColor);
+  const resetLyricsDefaults = useLyricsSettingsStore((s) => s.resetDefaults);
+
+  const previewStrokeStyle = {
+    WebkitTextStroke: `2.2px ${LYRICS_PRIMARY_STROKE_COLOR}`,
+    paintOrder: 'stroke fill' as const,
+    textShadow: '0 1px 2px rgba(0, 0, 0, 0.2)',
+  };
+  const previewSecondaryStrokeStyle = {
+    WebkitTextStroke: `1.5px ${LYRICS_SECONDARY_STROKE_COLOR}`,
+    paintOrder: 'stroke fill' as const,
+    textShadow: '0 1px 1.5px rgba(0, 0, 0, 0.16)',
+  };
+  const previewActiveFillStyle =
+    lyricsColorPreset !== 'custom' && LYRICS_COLOR_PRESETS[lyricsColorPreset]?.activeGradient
+      ? {
+          backgroundImage: LYRICS_COLOR_PRESETS[lyricsColorPreset].activeGradient,
+          WebkitBackgroundClip: 'text',
+          backgroundClip: 'text',
+          color: 'transparent',
+          WebkitTextFillColor: 'transparent',
+        }
+      : { color: lyricsActiveColor };
+  const previewAlignClass = (a: LyricsAlign) =>
+    a === 'left' ? 'text-left' : a === 'right' ? 'text-right' : 'text-center';
+  const previewShowNextLine = lyricsLayout === 'double' && !lyricsShowTranslation;
+  const previewStaggered = previewShowNextLine && lyricsAlign === 'staggered';
+  const previewResolvedAlign = previewAlignClass(lyricsAlign);
+  const previewPrimaryAlign = previewStaggered ? 'text-left' : previewResolvedAlign;
+  const previewNextAlign = previewStaggered ? 'text-right' : previewResolvedAlign;
+
   const [nativePrefs, setNativePrefs] = useState<NativePrefs>({
     closeToTray: true,
     autoHideFullscreen: true,
@@ -122,13 +239,21 @@ export function SettingsView() {
   const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
   const [cacheClearing, setCacheClearing] = useState(false);
 
-  // Secondary confirmation modal for clearing cloud history
+  // Secondary confirmation modals
   const [confirmClearHistoryOpen, setConfirmClearHistoryOpen] = useState(false);
+  const [confirmClearCacheOpen, setConfirmClearCacheOpen] = useState(false);
+  const [confirmLogoutOpen, setConfirmLogoutOpen] = useState(false);
   const [clearingHistory, setClearingHistory] = useState(false);
 
-  const hasExternalSource = sources.some((s) => s.id !== 'local' && s.id !== 'r2');
+  const hasExternalSource = sources.some((s) => s.isExternal);
   const hasMultipleSources = sources.length >= 2;
   const showSourceBadges = useShowSourceBadges();
+
+  const crossfadeEnabled = crossfadeMs > 0;
+  if (crossfadeMs > 0) {
+    lastCrossfadeMsRef.current = Math.min(12000, Math.max(1000, crossfadeMs));
+  }
+  const crossfadeSec = Math.max(1, Math.min(12, Math.round(crossfadeMs / 1000)));
 
   const refreshStorageInfo = useCallback(async () => {
     if (!isTauriRuntime()) return;
@@ -219,8 +344,8 @@ export function SettingsView() {
     }
   };
 
-  const handleClearAudioCache = async () => {
-    if (cacheClearing || !isTauriRuntime()) return;
+  const handleClearAudioCache = async (): Promise<boolean> => {
+    if (cacheClearing || !isTauriRuntime()) return false;
     setCacheClearing(true);
     try {
       const stats = await audioClearCache();
@@ -233,8 +358,11 @@ export function SettingsView() {
             }
           : prev
       );
-    } catch {
+      return true;
+    } catch (err) {
       await refreshStorageInfo();
+      toastError(err, '清空缓存失败');
+      return false;
     } finally {
       setCacheClearing(false);
     }
@@ -246,6 +374,8 @@ export function SettingsView() {
     try {
       await clearHistory('all');
       setConfirmClearHistoryOpen(false);
+    } catch (err) {
+      toastError(err, '清空收听历史失败');
     } finally {
       setClearingHistory(false);
     }
@@ -260,411 +390,562 @@ export function SettingsView() {
   };
 
   const currentLimitId = matchLimitId(storageInfo?.audioCacheLimitBytes ?? 1024 * 1024 * 1024);
+  const currentSleepValue =
+    sleepMode === 'duration'
+      ? sleepDurationMinutes === null
+        ? '15'
+        : String(sleepDurationMinutes)
+      : sleepMode;
 
   return (
-    <div className="flex flex-1 overflow-hidden bg-ft-base text-ft-primary">
-      {/* Left Navigation Column (flat split layout, no nested gray cards) */}
-      <aside className="w-52 shrink-0 border-r border-ft-border px-3 py-6">
-        <h1 className="mb-4 px-3 font-display text-ft-page font-bold tracking-tight text-ft-primary">
+    <div className="flex-1 overflow-y-auto bg-ft-base px-8 py-7 text-ft-primary">
+      <div className="mx-auto max-w-[680px] space-y-10 pb-16">
+        <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
           设置
         </h1>
-        <nav className="space-y-0.5" aria-label="设置分类">
-          {SECTION_NAV.map((item) => {
-            const Icon = item.icon;
-            const active = section === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setSection(item.id)}
-                className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-ft-nav transition-colors ${
-                  active
-                    ? 'bg-ft-active font-semibold text-ft-primary'
-                    : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+
+        {/* 1. 账号与资料 */}
+        <section className="space-y-3">
+          <h2 className="text-ft-meta font-semibold text-ft-muted">账号与资料</h2>
+          <div className="flex items-center justify-between gap-4 border-t border-ft-border pt-4">
+            <div className="min-w-0">
+              <div className="text-ft-body font-semibold text-ft-primary">
+                {user?.displayName || user?.username || '当前用户'}
+              </div>
+              <div className="mt-0.5 text-ft-meta text-ft-secondary">
+                @{user?.username} · {user?.role === 'admin' ? '管理员' : '成员'}
+              </div>
+              {baseUrl && (
+                <div className="mt-0.5 truncate text-ft-meta text-ft-muted">{baseUrl}</div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setConfirmLogoutOpen(true)}
+              className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-4 py-1.5 text-ft-nav text-rose-500 transition-colors hover:border-rose-500/40 hover:bg-rose-500/12"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>退出登录</span>
+            </button>
+          </div>
+        </section>
+
+        {/* 2. 播放与外观 */}
+        <section className="space-y-2">
+          <h2 className="text-ft-meta font-semibold text-ft-muted">播放与外观</h2>
+          <div className="divide-y divide-ft-border border-t border-ft-border">
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">外观主题</span>
+              <SettingsSelect
+                options={THEME_OPTIONS}
+                value={themeMode}
+                onChange={setThemeMode}
+                ariaLabel="外观主题"
+              />
+            </div>
+
+            {hasExternalSource && (
+              <div className="flex items-center justify-between gap-3 py-4">
+                <span className="text-ft-body font-medium text-ft-primary">在线音源音质</span>
+                <SettingsSelect
+                  options={QUALITY_OPTIONS}
+                  value={quality}
+                  onChange={(q) => void setQuality(q)}
+                  ariaLabel="在线音源音质"
+                />
+              </div>
+            )}
+
+            {hasMultipleSources && (
+              <div className="flex items-center justify-between gap-3 py-4">
+                <span className="text-ft-body font-medium text-ft-primary">显示音源标识</span>
+                <ToggleSwitch
+                  checked={showSourceBadges}
+                  onChange={(next) => writeStoredShowSourceBadges(next)}
+                  ariaLabel="显示音源标识"
+                  size="sm"
+                />
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">音量均衡</span>
+              <ToggleSwitch
+                checked={replayGainEnabled}
+                onChange={(next) => void setReplayGain(next)}
+                ariaLabel="音量均衡"
+                size="sm"
+              />
+            </div>
+
+            {/* Crossfade: switch first, expandable 1-12s duration slider when enabled */}
+            <div className="py-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-ft-body font-medium text-ft-primary">切歌淡入淡出</span>
+                <ToggleSwitch
+                  checked={crossfadeEnabled}
+                  onChange={(next) => void setCrossfade(next ? lastCrossfadeMsRef.current : 0)}
+                  ariaLabel="切歌淡入淡出"
+                  size="sm"
+                />
+              </div>
+              <div
+                className={`grid transition-[grid-template-rows,opacity] duration-[180ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  crossfadeEnabled ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
                 }`}
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-      </aside>
-
-      {/* Right Flat Content Area */}
-      <div className="flex-1 overflow-y-auto px-8 py-7">
-        <div className="mx-auto max-w-2xl space-y-6 pb-12">
-          {section === 'account' && (
-            <div className="space-y-6">
-              <h2 className="font-display text-ft-section font-semibold text-ft-primary">
-                账号与资料
-              </h2>
-
-              <div className="flex items-center justify-between gap-4 border-b border-ft-border pb-5">
-                <div className="min-w-0">
-                  <div className="text-ft-body font-semibold text-ft-primary">
-                    {user?.displayName || user?.username || '当前用户'}
+                <div className="overflow-hidden">
+                  <div className="flex items-center justify-between gap-4 pt-3">
+                    <span className="text-ft-nav text-ft-secondary">淡入淡出时长</span>
+                    <div className="flex items-center gap-3">
+                      <span className="w-10 text-right text-ft-meta tabular-nums text-ft-secondary">
+                        {crossfadeEnabled ? `${crossfadeSec} 秒` : ''}
+                      </span>
+                      <input
+                        type="range"
+                        min={1000}
+                        max={12000}
+                        step={1000}
+                        value={
+                          crossfadeEnabled ? crossfadeSec * 1000 : lastCrossfadeMsRef.current
+                        }
+                        onChange={(e) => void setCrossfade(Number(e.target.value))}
+                        disabled={!crossfadeEnabled}
+                        aria-label="淡入淡出时长"
+                        className="ft-slider w-40"
+                      />
+                    </div>
                   </div>
-                  <div className="mt-1 text-ft-meta text-ft-secondary">
-                    @{user?.username} · {user?.role === 'admin' ? '管理员' : '成员'}
-                  </div>
-                  <div className="mt-0.5 truncate text-ft-meta text-ft-muted">{baseUrl}</div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleLogout()}
-                  className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-4 py-1.5 text-ft-nav text-rose-500 transition-colors hover:border-rose-500/40 hover:bg-rose-500/12"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>退出登录</span>
-                </button>
               </div>
             </div>
-          )}
 
-          {section === 'playback' && (
-            <div className="space-y-6">
-              <h2 className="font-display text-ft-section font-semibold text-ft-primary">
-                播放与外观
-              </h2>
-
-              {/* Theme Mode */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ft-border pb-5">
-                <div>
-                  <div className="text-ft-body font-medium text-ft-primary">外观主题</div>
-                  <div className="text-ft-meta text-ft-muted">
-                    跟随 Windows 系统深浅色并同步 Mica 窗口材质
-                  </div>
-                </div>
-                <SlidingTabs<ThemeMode>
-                  items={THEME_OPTIONS}
-                  value={themeMode}
-                  onChange={setThemeMode}
-                  ariaLabel="外观主题"
-                  className="flex rounded-lg bg-ft-elevated p-0.5"
-                  indicatorClassName="rounded-md bg-ft-accent"
-                  tabClassName="rounded-md px-3 py-1 text-ft-meta font-medium"
-                  activeTabClassName="text-ft-accent-fg"
-                  inactiveTabClassName="text-ft-secondary hover:text-ft-primary"
-                />
-              </div>
-
-              {/* Song click action */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ft-border pb-5">
-                <div>
-                  <div className="text-ft-body font-medium text-ft-primary">
-                    点击单曲时的队列行为
-                  </div>
-                  <div className="text-ft-meta text-ft-muted">与同账号全端同步的收听偏好</div>
-                </div>
-                <SlidingTabs<SongClickAction>
-                  items={SONG_CLICK_OPTIONS}
-                  value={preferences.songClickAction}
-                  onChange={(val) => void updatePreference('songClickAction', val)}
-                  ariaLabel="点击单曲时的队列行为"
-                  className="flex rounded-lg bg-ft-elevated p-0.5"
-                  indicatorClassName="rounded-md bg-ft-accent"
-                  tabClassName="rounded-md px-3 py-1 text-ft-meta font-medium"
-                  activeTabClassName="text-ft-accent-fg"
-                  inactiveTabClassName="text-ft-secondary hover:text-ft-primary"
-                />
-              </div>
-
-              {/* Streaming Quality (shown when external sources are enabled) */}
-              {hasExternalSource && (
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ft-border pb-5">
-                  <div>
-                    <div className="text-ft-body font-medium text-ft-primary">在线音源音质</div>
-                    <div className="text-ft-meta text-ft-muted">
-                      仅影响外部音源，切换后将在下一首生效
-                    </div>
-                  </div>
-                  <SlidingTabs<AudioQuality>
-                    items={QUALITY_OPTIONS}
-                    value={quality}
-                    onChange={(q) => void setQuality(q)}
-                    ariaLabel="在线音源音质"
-                    className="flex rounded-lg bg-ft-elevated p-0.5"
-                    indicatorClassName="rounded-md bg-ft-accent"
-                    tabClassName="rounded-md px-3 py-1 text-ft-meta font-medium"
-                    activeTabClassName="text-ft-accent-fg"
-                    inactiveTabClassName="text-ft-secondary hover:text-ft-primary"
-                  />
-                </div>
-              )}
-
-              {/* Source Badges (shown when multiple sources are enabled) */}
-              {hasMultipleSources && (
-                <div className="flex items-center justify-between gap-3 border-b border-ft-border pb-5">
-                  <div>
-                    <div className="text-ft-body font-medium text-ft-primary">显示音源标识</div>
-                    <div className="text-ft-meta text-ft-muted">
-                      在混合列表、搜索、队列与详情中显示曲目及歌手/专辑来源标识
-                    </div>
-                  </div>
-                  <ToggleSwitch
-                    checked={showSourceBadges}
-                    onChange={(next) => writeStoredShowSourceBadges(next)}
-                    ariaLabel="显示音源标识"
-                    size="sm"
-                  />
-                </div>
-              )}
-
-              {/* ReplayGain */}
-              <div className="flex items-center justify-between gap-3 border-b border-ft-border pb-5">
-                <div>
-                  <div className="text-ft-body font-medium text-ft-primary">
-                    音量均衡 (ReplayGain)
-                  </div>
-                  <div className="text-ft-meta text-ft-muted">自动平衡不同曲目间的响度差异</div>
-                </div>
-                <ToggleSwitch
-                  checked={replayGainEnabled}
-                  onChange={(next) => void setReplayGain(next)}
-                  ariaLabel="ReplayGain 响度均衡"
-                  size="sm"
-                />
-              </div>
-
-              {/* Crossfade */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-ft-border pb-5">
-                <div>
-                  <div className="text-ft-body font-medium text-ft-primary">切歌淡入淡出</div>
+            <div className="flex items-center justify-between gap-3 py-4">
+              <div>
+                <div className="text-ft-body font-medium text-ft-primary">定时关闭</div>
+                {sleepMode !== 'off' && (
                   <div className="text-ft-meta tabular-nums text-ft-muted">
-                    当前：{(crossfadeMs / 1000).toFixed(1)} 秒
-                  </div>
-                </div>
-                <input
-                  type="range"
-                  min={0}
-                  max={12000}
-                  step={500}
-                  value={crossfadeMs}
-                  onChange={(e) => void setCrossfade(Number(e.target.value))}
-                  aria-label="淡入淡出时长"
-                  className="ft-slider w-40"
-                />
-              </div>
-
-              {/* Lyric Interludes */}
-              <div className="flex items-center justify-between gap-3 border-b border-ft-border pb-5">
-                <div>
-                  <div className="text-ft-body font-medium text-ft-primary">歌词间奏呼吸点</div>
-                  <div className="text-ft-meta text-ft-muted">在长间奏段落显示节奏呼吸提示</div>
-                </div>
-                <ToggleSwitch
-                  checked={preferences.showLyricInterludes}
-                  onChange={(next) => void updatePreference('showLyricInterludes', next)}
-                  ariaLabel="歌词间奏呼吸点"
-                  size="sm"
-                />
-              </div>
-
-              {/* Desktop Lyrics */}
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <div className="text-ft-body font-medium text-ft-primary">桌面悬浮歌词</div>
-                  <div className="text-ft-meta text-ft-muted">
-                    独立置顶窗口显示实时逐字/逐行歌词
-                  </div>
-                </div>
-                <ToggleSwitch
-                  checked={lyricsWindowVisible}
-                  onChange={(next) => void toggleLyricsWindow(next)}
-                  ariaLabel="桌面悬浮歌词"
-                  size="sm"
-                />
-              </div>
-            </div>
-          )}
-
-          {section === 'window' && (
-            <div className="space-y-6">
-              <h2 className="font-display text-ft-section font-semibold text-ft-primary">
-                系统与窗口
-              </h2>
-
-              <div className="flex items-center justify-between gap-3 border-b border-ft-border pb-5">
-                <div>
-                  <div className="text-ft-body font-medium text-ft-primary">
-                    关闭主窗口时最小化到系统托盘
-                  </div>
-                  <div className="text-ft-meta text-ft-muted">
-                    点击关闭按钮时保留后台播放，可在托盘菜单中随时退出
-                  </div>
-                </div>
-                <ToggleSwitch
-                  checked={nativePrefs.closeToTray}
-                  onChange={() => void handleToggleCloseToTray()}
-                  ariaLabel="关闭主窗口时最小化到系统托盘"
-                  size="sm"
-                />
-              </div>
-
-              <div className="flex items-center justify-between gap-3 border-b border-ft-border pb-5">
-                <div>
-                  <div className="text-ft-body font-medium text-ft-primary">
-                    全屏 / 游戏时自动隐藏桌面歌词
-                  </div>
-                  <div className="text-ft-meta text-ft-muted">
-                    检测到全屏游戏、视频或演示模式时自动避让，退出后恢复显示
-                  </div>
-                </div>
-                <ToggleSwitch
-                  checked={nativePrefs.autoHideFullscreen}
-                  onChange={() => void handleToggleAutoHideFullscreen()}
-                  ariaLabel="全屏或游戏时自动隐藏桌面歌词"
-                  size="sm"
-                />
-              </div>
-
-              <div className="space-y-3">
-                <div className="text-ft-nav font-medium text-ft-secondary">全局快捷键</div>
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  <div className="flex items-center justify-between rounded-xl border border-ft-border bg-ft-surface px-3.5 py-2.5">
-                    <span className="text-ft-nav text-ft-primary">显示 / 隐藏桌面歌词</span>
-                    <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
-                      Ctrl+Alt+D
-                    </kbd>
-                  </div>
-                  <div className="flex items-center justify-between rounded-xl border border-ft-border bg-ft-surface px-3.5 py-2.5">
-                    <span className="text-ft-nav text-ft-primary">锁定 / 解锁歌词穿透</span>
-                    <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
-                      Ctrl+Alt+L
-                    </kbd>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {section === 'storage' && (
-            <div className="space-y-6">
-              <h2 className="font-display text-ft-section font-semibold text-ft-primary">
-                存储与缓存
-              </h2>
-
-              {/* Runtime Storage Mode & Directory */}
-              <div className="space-y-2 border-b border-ft-border pb-5">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-ft-body font-medium text-ft-primary">运行模式</span>
-                  <span className="rounded-full bg-ft-elevated px-2.5 py-0.5 text-ft-meta font-medium text-ft-primary">
-                    {storageInfo?.isPortable ? '便携模式 (Portable)' : '标准安装模式'}
-                  </span>
-                </div>
-                {storageInfo?.dataDir && (
-                  <div className="flex items-start justify-between gap-4 text-ft-meta">
-                    <span className="shrink-0 text-ft-secondary">数据目录</span>
-                    <span
-                      className="break-all text-right font-mono text-ft-muted"
-                      title={storageInfo.dataDir}
-                    >
-                      {storageInfo.dataDir}
-                    </span>
+                    {sleepMode === 'duration'
+                      ? `剩余 ${formatSleepRemaining(sleepRemainingSec)}`
+                      : '播完当前后暂停'}
                   </div>
                 )}
               </div>
+              <SettingsSelect
+                options={SLEEP_TIMER_OPTIONS}
+                value={currentSleepValue}
+                onChange={(value) => {
+                  if (value === 'off') {
+                    cancelSleepTimer();
+                  } else if (value === 'end-of-track') {
+                    startSleepEndOfTrack();
+                  } else {
+                    startSleepDuration(Number(value));
+                  }
+                }}
+                ariaLabel="定时关闭"
+              />
+            </div>
 
-              {/* Local Audio LRU Cache */}
-              <div className="space-y-4 border-b border-ft-border pb-5">
-                <div className="flex items-center justify-between gap-4">
-                  <div>
-                    <div className="text-ft-body font-medium text-ft-primary">本地音频缓存</div>
-                    <div className="mt-0.5 text-ft-meta tabular-nums text-ft-muted">
-                      已占用{' '}
-                      {storageInfo ? formatFileSize(storageInfo.audioCacheBytes) : '0 B'} / 上限{' '}
-                      {storageInfo
-                        ? formatFileSize(storageInfo.audioCacheLimitBytes)
-                        : '1024.0 MB'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={cacheClearing || !isTauriRuntime()}
-                    onClick={() => void handleClearAudioCache()}
-                    className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-3.5 py-1.5 text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-45"
-                  >
-                    {cacheClearing ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Trash2 className="h-3.5 w-3.5" />
-                    )}
-                    <span>清空缓存</span>
-                  </button>
-                </div>
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">歌词间奏呼吸点</span>
+              <ToggleSwitch
+                checked={preferences.showLyricInterludes}
+                onChange={(next) => void updatePreference('showLyricInterludes', next)}
+                ariaLabel="歌词间奏呼吸点"
+                size="sm"
+              />
+            </div>
+          </div>
+        </section>
 
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="text-ft-nav text-ft-secondary">缓存空间上限</div>
-                  <SlidingTabs<string>
-                    items={CACHE_LIMIT_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
-                    value={currentLimitId}
-                    onChange={(id) => void handleChangeCacheLimit(id)}
-                    ariaLabel="音频缓存上限"
-                    className="flex rounded-lg bg-ft-elevated p-0.5"
-                    indicatorClassName="rounded-md bg-ft-accent"
-                    tabClassName="rounded-md px-3 py-1 text-ft-meta font-medium"
-                    activeTabClassName="text-ft-accent-fg"
-                    inactiveTabClassName="text-ft-secondary hover:text-ft-primary"
+        {/* 2.5 桌面歌词与实时预览 */}
+        <section id="settings-desktop-lyrics" className="scroll-mt-6 space-y-2">
+          <div className="flex items-center justify-between">
+            <h2 className="text-ft-meta font-semibold text-ft-muted">桌面歌词</h2>
+            <button
+              type="button"
+              onClick={resetLyricsDefaults}
+              className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-ft-meta text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>重置</span>
+            </button>
+          </div>
+
+          <div className="divide-y divide-ft-border border-t border-ft-border">
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">桌面悬浮歌词</span>
+              <ToggleSwitch
+                checked={lyricsWindowVisible}
+                onChange={(next) => void toggleLyricsWindow(next)}
+                ariaLabel="桌面悬浮歌词"
+                size="sm"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">锁定桌面歌词</span>
+              <ToggleSwitch
+                checked={lyricsClickThrough}
+                onChange={(next) => void setLyricsClickThrough(next)}
+                ariaLabel="锁定桌面歌词"
+                size="sm"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">排版</span>
+              <SettingsSelect
+                options={LYRICS_LAYOUT_OPTIONS}
+                value={lyricsLayout}
+                onChange={setLyricsLayout}
+                ariaLabel="桌面歌词排版"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">双语翻译</span>
+              <ToggleSwitch
+                checked={lyricsShowTranslation}
+                onChange={setLyricsShowTranslation}
+                ariaLabel="桌面歌词双语翻译"
+                size="sm"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">对齐</span>
+              <SettingsSelect
+                options={
+                  lyricsLayout === 'double'
+                    ? LYRICS_ALIGN_OPTIONS_DOUBLE
+                    : LYRICS_ALIGN_OPTIONS_SINGLE
+                }
+                value={lyricsAlign}
+                onChange={setLyricsAlign}
+                ariaLabel="桌面歌词对齐"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">字号</span>
+              <div className="flex items-center gap-3">
+                <span className="w-10 text-right text-ft-meta tabular-nums text-ft-secondary">
+                  {lyricsFontSize}px
+                </span>
+                <input
+                  type="range"
+                  min={18}
+                  max={52}
+                  step={1}
+                  value={lyricsFontSize}
+                  onChange={(e) => setLyricsFontSize(Number(e.target.value))}
+                  aria-label="桌面歌词字号"
+                  className="ft-slider w-40"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">配色</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {LYRICS_COLOR_IDS.map((id) => {
+                  const p = LYRICS_COLOR_PRESETS[id];
+                  const active = lyricsColorPreset === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setLyricsColorPreset(id)}
+                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-ft-meta transition-colors ${
+                        active
+                          ? 'border-ft-primary bg-ft-active font-medium text-ft-primary'
+                          : 'border-ft-border bg-ft-surface text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+                      }`}
+                    >
+                      <span
+                        className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/15"
+                        style={{ background: p.swatch }}
+                      />
+                      <span>{p.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">自定义颜色</span>
+              <div className="flex items-center gap-3">
+                <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-ft-border bg-ft-surface px-2.5 text-ft-meta text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary">
+                  <input
+                    type="color"
+                    value={lyricsActiveColor}
+                    onChange={(e) => setLyricsActiveColor(e.target.value)}
+                    aria-label="已播放颜色"
+                    className="h-4 w-4 cursor-pointer rounded border-0 bg-transparent p-0"
                   />
-                </div>
-              </div>
-
-              {/* Clear Cloud Listening History (with mandatory secondary confirmation) */}
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <div className="text-ft-body font-medium text-ft-primary">清空云端收听历史</div>
-                  <div className="text-ft-meta text-ft-muted">
-                    永久清除「继续收听」及同账号云端收听记录
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClearHistoryOpen(true)}
-                  className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-3.5 py-1.5 text-ft-nav text-rose-500 transition-colors hover:border-rose-500/40 hover:bg-rose-500/12"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                  <span>清空历史</span>
-                </button>
+                  <span>已播放</span>
+                </label>
+                <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-ft-border bg-ft-surface px-2.5 text-ft-meta text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary">
+                  <input
+                    type="color"
+                    value={lyricsInactiveColor}
+                    onChange={(e) => setLyricsInactiveColor(e.target.value)}
+                    aria-label="未播放颜色"
+                    className="h-4 w-4 cursor-pointer rounded border-0 bg-transparent p-0"
+                  />
+                  <span>未播放</span>
+                </label>
               </div>
             </div>
-          )}
+          </div>
 
-          {section === 'about' && (
-            <div className="space-y-6">
-              <h2 className="font-display text-ft-section font-semibold text-ft-primary">关于</h2>
-
-              <div className="flex items-center justify-between border-b border-ft-border pb-4 text-ft-body">
-                <span className="text-ft-primary">FlareTune Desktop (Windows)</span>
-                <span className="tabular-nums text-ft-meta text-ft-muted">v0.1.0</span>
-              </div>
-
-              {baseUrl && (
-                <div className="flex items-center justify-between border-b border-ft-border pb-4 text-ft-nav">
-                  <span className="text-ft-secondary">当前实例</span>
-                  <span className="truncate font-mono text-ft-meta text-ft-primary">{baseUrl}</span>
-                </div>
-              )}
-
-              {user?.role === 'admin' && baseUrl && (
-                <div>
-                  <a
-                    href={`${baseUrl.replace(/\/+$/, '')}/settings`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1.5 text-ft-nav text-ft-secondary transition-colors hover:text-ft-primary hover:underline"
+          {/* Live Preview Card */}
+          <div className="pt-2">
+            <div className="relative overflow-hidden rounded-xl border border-ft-border bg-gradient-to-br from-slate-700 via-zinc-800 to-stone-900 px-6 py-5 select-none">
+              <div
+                className="flex flex-col justify-center gap-1"
+                style={{ opacity: lyricsOpacity }}
+              >
+                <div className={`w-full overflow-hidden px-1 py-1 ${previewPrimaryAlign}`}>
+                  <span
+                    className="relative inline-block whitespace-nowrap leading-tight tracking-normal"
+                    style={{
+                      fontFamily: LYRICS_FONT_FAMILY,
+                      fontSize: `${Math.min(36, Math.max(18, lyricsFontSize))}px`,
+                      fontWeight: 700,
+                    }}
                   >
-                    <span>在网页端打开管理后台</span>
-                    <ExternalLink className="h-3.5 w-3.5" />
-                  </a>
+                    <span
+                      style={{
+                        color: lyricsInactiveColor,
+                        ...previewStrokeStyle,
+                      }}
+                    >
+                      素胚勾勒出青花笔锋浓转淡
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0"
+                      style={{
+                        ...previewActiveFillStyle,
+                        clipPath: 'inset(-2px 45% -2px -2px)',
+                      }}
+                    >
+                      素胚勾勒出青花笔锋浓转淡
+                    </span>
+                  </span>
+                </div>
+
+                {lyricsShowTranslation && (
+                  <div
+                    className={`w-full truncate leading-snug tracking-normal opacity-[0.96] ${previewResolvedAlign}`}
+                    style={{
+                      fontFamily: LYRICS_FONT_FAMILY,
+                      fontSize: `${Math.max(12, Math.round(Math.min(36, lyricsFontSize) * 0.52))}px`,
+                      fontWeight: 600,
+                      color: lyricsInactiveColor,
+                      ...previewSecondaryStrokeStyle,
+                    }}
+                  >
+                    Blue and white porcelain sketches softly
+                  </div>
+                )}
+
+                {previewShowNextLine && (
+                  <div
+                    className={`w-full truncate leading-snug tracking-normal opacity-[0.88] ${previewNextAlign}`}
+                    style={{
+                      fontFamily: LYRICS_FONT_FAMILY,
+                      fontSize: `${Math.max(14, Math.round(Math.min(36, lyricsFontSize) * 0.68))}px`,
+                      fontWeight: 600,
+                      color: lyricsInactiveColor,
+                      ...previewSecondaryStrokeStyle,
+                    }}
+                  >
+                    瓶身描绘的牡丹一如你初妆
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 3. 系统与窗口 */}
+        <section className="space-y-2">
+          <h2 className="text-ft-meta font-semibold text-ft-muted">系统与窗口</h2>
+          <div className="divide-y divide-ft-border border-t border-ft-border">
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">
+                关闭主窗口时最小化到系统托盘
+              </span>
+              <ToggleSwitch
+                checked={nativePrefs.closeToTray}
+                onChange={() => void handleToggleCloseToTray()}
+                ariaLabel="关闭主窗口时最小化到系统托盘"
+                size="sm"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">
+                全屏 / 游戏时自动隐藏桌面歌词
+              </span>
+              <ToggleSwitch
+                checked={nativePrefs.autoHideFullscreen}
+                onChange={() => void handleToggleAutoHideFullscreen()}
+                ariaLabel="全屏或游戏时自动隐藏桌面歌词"
+                size="sm"
+              />
+            </div>
+
+            <div className="py-4">
+              <div className="mb-2 text-ft-nav font-medium text-ft-secondary">全局快捷键</div>
+              <div className="divide-y divide-ft-border">
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-ft-nav text-ft-primary">显示 / 隐藏桌面歌词</span>
+                  <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
+                    Ctrl+Alt+D
+                  </kbd>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-ft-nav text-ft-primary">锁定 / 解锁歌词穿透</span>
+                  <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
+                    Ctrl+Alt+L
+                  </kbd>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-ft-nav text-ft-primary">播放 / 暂停</span>
+                  <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
+                    Ctrl+Alt+Space
+                  </kbd>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-ft-nav text-ft-primary">下一首</span>
+                  <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
+                    Ctrl+Alt+→
+                  </kbd>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="text-ft-nav text-ft-primary">上一首</span>
+                  <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
+                    Ctrl+Alt+←
+                  </kbd>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* 4. 存储与缓存 */}
+        <section className="space-y-2">
+          <h2 className="text-ft-meta font-semibold text-ft-muted">存储与缓存</h2>
+          <div className="divide-y divide-ft-border border-t border-ft-border">
+            <div className="space-y-2 py-4">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-ft-body font-medium text-ft-primary">运行模式</span>
+                <span className="text-ft-meta font-medium text-ft-secondary">
+                  {storageInfo?.isPortable ? '便携模式' : '标准安装模式'}
+                </span>
+              </div>
+              {storageInfo?.dataDir && (
+                <div className="flex items-start justify-between gap-4 text-ft-meta">
+                  <span className="shrink-0 text-ft-secondary">数据目录</span>
+                  <span
+                    className="break-all text-right font-mono text-ft-muted"
+                    title={storageInfo.dataDir}
+                  >
+                    {storageInfo.dataDir}
+                  </span>
                 </div>
               )}
             </div>
-          )}
-        </div>
+
+            <div className="flex items-center justify-between gap-4 py-4">
+              <div>
+                <div className="text-ft-body font-medium text-ft-primary">本地音频缓存</div>
+                <div className="mt-0.5 text-ft-meta tabular-nums text-ft-muted">
+                  已占用 {storageInfo ? formatFileSize(storageInfo.audioCacheBytes) : '0 B'} / 上限{' '}
+                  {storageInfo ? formatFileSize(storageInfo.audioCacheLimitBytes) : '1024.0 MB'}
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={cacheClearing || !isTauriRuntime()}
+                onClick={() => setConfirmClearCacheOpen(true)}
+                className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-3.5 py-1.5 text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-45"
+              >
+                {cacheClearing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="h-3.5 w-3.5" />
+                )}
+                <span>清空缓存</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">缓存空间上限</span>
+              <SettingsSelect
+                options={CACHE_LIMIT_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
+                value={currentLimitId}
+                onChange={(id) => void handleChangeCacheLimit(id)}
+                ariaLabel="音频缓存上限"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-4 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">清空云端收听历史</span>
+              <button
+                type="button"
+                onClick={() => setConfirmClearHistoryOpen(true)}
+                className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-3.5 py-1.5 text-ft-nav text-rose-500 transition-colors hover:border-rose-500/40 hover:bg-rose-500/12"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>清空历史</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* 5. 关于 */}
+        <section className="space-y-2">
+          <h2 className="text-ft-meta font-semibold text-ft-muted">关于</h2>
+          <div className="divide-y divide-ft-border border-t border-ft-border">
+            <div className="flex items-center justify-between py-4 text-ft-body">
+              <span className="text-ft-primary">FlareTune Desktop</span>
+              <span className="tabular-nums text-ft-meta text-ft-muted">
+                v{typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.0.0'}
+              </span>
+            </div>
+
+            {baseUrl && (
+              <div className="flex items-center justify-between gap-4 py-4 text-ft-nav">
+                <span className="text-ft-secondary">当前实例</span>
+                <span className="truncate font-mono text-ft-meta text-ft-primary">{baseUrl}</span>
+              </div>
+            )}
+
+            {user?.role === 'admin' && baseUrl && (
+              <div className="py-4">
+                <a
+                  href={`${baseUrl.replace(/\/+$/, '')}/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-ft-nav text-ft-secondary transition-colors hover:text-ft-primary hover:underline"
+                >
+                  <span>在网页端打开管理后台</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              </div>
+            )}
+          </div>
+        </section>
       </div>
 
-      {/* Clear Cloud History Confirmation Modal (Cancel left, Danger Confirm right) */}
+      {/* Confirmation Modals */}
       <ConfirmDialog
         open={confirmClearHistoryOpen}
         onClose={() => setConfirmClearHistoryOpen(false)}
@@ -674,6 +955,35 @@ export function SettingsView() {
         confirmLabel="确认清空"
         danger
         busy={clearingHistory}
+      />
+
+      <ConfirmDialog
+        open={confirmClearCacheOpen}
+        onClose={() => setConfirmClearCacheOpen(false)}
+        onConfirm={() => {
+          setConfirmClearCacheOpen(false);
+          void handleClearAudioCache().then((ok) => {
+            if (ok) showToast('success', '已清空本地音频缓存');
+          });
+        }}
+        title="清空本地音频缓存？"
+        description="将删除本机已缓存的在线音频文件，下次播放需要重新下载。收藏、歌单与账号数据不受影响。"
+        confirmLabel="清空缓存"
+        danger
+        busy={cacheClearing}
+      />
+
+      <ConfirmDialog
+        open={confirmLogoutOpen}
+        onClose={() => setConfirmLogoutOpen(false)}
+        onConfirm={() => {
+          setConfirmLogoutOpen(false);
+          void handleLogout();
+        }}
+        title="退出登录？"
+        description="将停止当前播放并清除本机内存中的账号数据，重新登录后可恢复云端收藏与歌单。"
+        confirmLabel="退出登录"
+        danger
       />
     </div>
   );

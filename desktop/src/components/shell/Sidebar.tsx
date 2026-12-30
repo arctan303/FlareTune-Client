@@ -7,18 +7,22 @@ import {
   Home,
   Library,
   ListMusic,
+  Pencil,
   Pin,
   PinOff,
   Plus,
   Star,
+  Trash2,
   User,
   X,
 } from 'lucide-react';
-import { windowToggleMaximize } from '../../lib/ipc';
 import { resolveMediaUrl, resolvePlaylistCoverUrl } from '../../lib/media';
 import { useNavStore, type PrimaryNavTab } from '../../stores/navStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
+import type { PlaylistSummary } from '../../types/ipc';
 import { BrandMark } from '../common/BrandMark';
+import { openContextMenu } from '../common/ContextMenuHost';
+import { ConfirmDialog, Modal } from '../common/Modal';
 
 function SidebarPlaylistThumb({ cover, name }: { cover: string | null; name: string }) {
   const [failed, setFailed] = useState(false);
@@ -65,12 +69,19 @@ export function Sidebar() {
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
   const pinnedItems = usePlaylistStore((s) => s.pinnedItems);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
+  const updatePlaylist = usePlaylistStore((s) => s.updatePlaylist);
+  const deletePlaylist = usePlaylistStore((s) => s.deletePlaylist);
   const refreshFavorites = usePlaylistStore((s) => s.refreshFavorites);
   const togglePin = usePlaylistStore((s) => s.togglePin);
 
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [renamingPlaylist, setRenamingPlaylist] = useState<PlaylistSummary | null>(null);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [renameSubmitting, setRenameSubmitting] = useState(false);
+  const [deletingPlaylist, setDeletingPlaylist] = useState<PlaylistSummary | null>(null);
+  const [deleteSubmitting, setDeleteSubmitting] = useState(false);
   const [pinnedExpanded, setPinnedExpanded] = useState(false);
   const [scrolling, setScrolling] = useState(false);
   const scrollTimerRef = useRef<number | null>(null);
@@ -125,12 +136,49 @@ export function Sidebar() {
     }
   };
 
+  const handleRenameSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!renamingPlaylist || renameSubmitting) return;
+    const trimmed = renameDraft.trim();
+    if (!trimmed) return;
+    setRenameSubmitting(true);
+    try {
+      const updated = await updatePlaylist(
+        renamingPlaylist.id,
+        renamingPlaylist.revision,
+        trimmed
+      );
+      if (updated) {
+        setRenamingPlaylist(null);
+        setRenameDraft('');
+      }
+    } finally {
+      setRenameSubmitting(false);
+    }
+  };
+
+  const handleConfirmDeletePlaylist = async () => {
+    if (!deletingPlaylist || deleteSubmitting) return;
+    const target = deletingPlaylist;
+    setDeleteSubmitting(true);
+    try {
+      const ok = await deletePlaylist(target.id, target.revision);
+      if (ok) {
+        setDeletingPlaylist(null);
+        if (route.kind === 'playlist' && route.playlistId === target.id) {
+          setPrimaryTab('home');
+        }
+      }
+    } finally {
+      setDeleteSubmitting(false);
+    }
+  };
+
   return (
     <aside className="flex w-[216px] shrink-0 flex-col border-r border-ft-border bg-ft-sidebar transition-colors duration-200">
       {/* Top Brand Header (seamless, generous breathing room, draggable) */}
       <div
         data-tauri-drag-region
-        onDoubleClick={() => void windowToggleMaximize()}
         className="flex shrink-0 select-none items-center gap-3 px-4 pb-3.5 pt-5"
       >
         <BrandMark className="h-8 w-8 shrink-0 pointer-events-none" />
@@ -292,9 +340,11 @@ export function Sidebar() {
                       <div className="truncate text-ft-nav font-medium text-ft-primary">
                         {label}
                       </div>
-                      <div className="truncate text-ft-meta text-ft-muted">
-                        {item.kind === 'artist' ? '歌手' : item.artist || '专辑'}
-                      </div>
+                      {item.kind === 'album' && item.artist && (
+                        <div className="truncate text-ft-meta text-ft-muted">
+                          {item.artist}
+                        </div>
+                      )}
                     </div>
                   </button>
                   <button
@@ -309,7 +359,7 @@ export function Sidebar() {
                     }
                     title="取消固定"
                     aria-label={`取消固定 ${label}`}
-                    className="shrink-0 rounded p-1 text-ft-muted opacity-0 transition-opacity hover:bg-ft-hover hover:text-ft-primary group-hover:opacity-100"
+                    className="shrink-0 rounded p-1 text-ft-muted opacity-0 transition-opacity hover:bg-ft-hover hover:text-ft-primary focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
                   >
                     <PinOff className="h-3 w-3" />
                   </button>
@@ -433,6 +483,40 @@ export function Sidebar() {
                     key={pl.id}
                     type="button"
                     onClick={() => openPlaylist(pl.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      openContextMenu(
+                        e.clientX,
+                        e.clientY,
+                        [
+                          {
+                            id: 'open-playlist',
+                            label: '打开歌单',
+                            icon: <ListMusic className="h-4 w-4" />,
+                            onSelect: () => openPlaylist(pl.id),
+                          },
+                          {
+                            id: 'rename-playlist',
+                            label: '重命名歌单',
+                            icon: <Pencil className="h-4 w-4" />,
+                            onSelect: () => {
+                              setRenamingPlaylist(pl);
+                              setRenameDraft(pl.name);
+                            },
+                          },
+                          {
+                            id: 'delete-playlist',
+                            label: '删除歌单',
+                            icon: <Trash2 className="h-4 w-4" />,
+                            danger: true,
+                            dividerBefore: true,
+                            onSelect: () => setDeletingPlaylist(pl),
+                          },
+                        ],
+                        { ariaLabel: `${pl.name} 歌单选项` }
+                      );
+                    }}
                     className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-all duration-150 active:scale-[0.98] ${
                       active
                         ? 'bg-ft-active text-ft-primary'
@@ -455,6 +539,61 @@ export function Sidebar() {
           )}
         </div>
       </div>
+
+      <Modal
+        open={renamingPlaylist !== null}
+        onClose={() => {
+          if (!renameSubmitting) setRenamingPlaylist(null);
+        }}
+        title="重命名歌单"
+        maxWidthClassName="max-w-sm"
+        busy={renameSubmitting}
+      >
+        <form onSubmit={(e) => void handleRenameSubmit(e)} className="space-y-4">
+          <input
+            type="text"
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            placeholder="歌单名称"
+            autoFocus
+            className="h-10 w-full rounded-xl border border-ft-border-strong bg-ft-surface px-3 text-ft-body text-ft-primary placeholder-ft-muted outline-none focus:border-ft-primary/40"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={renameSubmitting}
+              onClick={() => setRenamingPlaylist(null)}
+              className="rounded-xl px-3.5 py-1.5 text-ft-nav font-medium text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary disabled:opacity-40"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              disabled={renameSubmitting || !renameDraft.trim()}
+              className="rounded-xl bg-ft-accent px-4 py-1.5 text-ft-nav font-medium text-ft-accent-fg transition-opacity hover:bg-ft-accent-hover disabled:opacity-40"
+            >
+              保存
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmDialog
+        open={deletingPlaylist !== null}
+        onClose={() => {
+          if (!deleteSubmitting) setDeletingPlaylist(null);
+        }}
+        onConfirm={() => void handleConfirmDeletePlaylist()}
+        title="删除歌单"
+        description={
+          deletingPlaylist
+            ? `确定要永久删除歌单「${deletingPlaylist.name}」吗？此操作无法撤销。`
+            : ''
+        }
+        confirmLabel="删除"
+        danger
+        busy={deleteSubmitting}
+      />
     </aside>
   );
 }

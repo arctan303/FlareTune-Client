@@ -50,6 +50,26 @@ interface ThemeStoreState {
 const initialMode = readStoredMode();
 const initialResolved = resolveTheme(initialMode);
 
+/** Prefer Mica on Windows 11; fall back to Acrylic when Mica is unavailable (e.g. Windows 10). */
+function applyWindowVibrancy(
+  resolved: ResolvedTheme,
+  onResult: (applied: boolean) => void
+): void {
+  void windowApplyMica({ mode: 'mica', dark: resolved === 'dark' })
+    .then((res) => {
+      if (res.applied) {
+        onResult(true);
+        return;
+      }
+      return windowApplyMica({ mode: 'acrylic', dark: resolved === 'dark' }).then((fallback) =>
+        onResult(fallback.applied)
+      );
+    })
+    .catch(() => {
+      onResult(false);
+    });
+}
+
 export const useThemeStore = create<ThemeStoreState>((set, get) => ({
   mode: initialMode,
   resolved: initialResolved,
@@ -64,9 +84,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     const resolved = resolveTheme(mode);
     applyThemeToDom(resolved);
     set({ mode, resolved });
-    void windowApplyMica({ mode: 'mica', dark: resolved === 'dark' })
-      .then((res) => set({ micaApplied: res.applied }))
-      .catch(() => {});
+    applyWindowVibrancy(resolved, (applied) => set({ micaApplied: applied }));
   },
 
   cycleMode: () => {
@@ -82,9 +100,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     applyThemeToDom(resolved);
     set({ mode, resolved });
 
-    void windowApplyMica({ mode: 'mica', dark: resolved === 'dark' })
-      .then((res) => set({ micaApplied: res.applied }))
-      .catch(() => {});
+    applyWindowVibrancy(resolved, (applied) => set({ micaApplied: applied }));
 
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return () => {};
@@ -97,9 +113,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
       const nextResolved: ResolvedTheme = mql.matches ? 'dark' : 'light';
       applyThemeToDom(nextResolved);
       set({ resolved: nextResolved });
-      void windowApplyMica({ mode: 'mica', dark: nextResolved === 'dark' })
-        .then((res) => set({ micaApplied: res.applied }))
-        .catch(() => {});
+      applyWindowVibrancy(nextResolved, (applied) => set({ micaApplied: applied }));
     };
 
     mql.addEventListener('change', handleChange);

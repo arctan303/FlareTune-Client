@@ -1,14 +1,14 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
-import { ListMusic, Star } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ListMusic, Loader2, Star } from 'lucide-react';
 import { useRetainedValue } from '../../hooks/usePresence';
 import { AlbumDetailView } from '../details/AlbumDetailView';
 import { ArtistDetailView } from '../details/ArtistDetailView';
 import { PlaylistDetailView } from '../details/PlaylistDetailView';
 import { ArtistManageDialog } from '../dialogs/ArtistManageDialog';
-import { LyricsWorkbenchDialog } from '../dialogs/LyricsWorkbenchDialog';
 import { TrackInfoDialog } from '../dialogs/TrackInfoDialog';
+import { useEntityCacheStore } from '../../stores/entityCacheStore';
 import { useLibraryStore } from '../../stores/libraryStore';
-import { getRouteKey, useNavStore } from '../../stores/navStore';
+import { getMountKey, getRouteKey, useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import type { UnifiedTrack } from '../../types/ipc';
@@ -23,6 +23,8 @@ import { MultiSelectBar } from './MultiSelectBar';
 import { Sidebar } from './Sidebar';
 import { TitleBar } from './TitleBar';
 
+const MAX_PLAYLIST_TRACKS = 500;
+
 function AddToPlaylistModal() {
   const tracks = useNavStore((s) => s.addToPlaylistTracks);
   const closeAddToPlaylist = useNavStore((s) => s.closeAddToPlaylist);
@@ -30,17 +32,26 @@ function AddToPlaylistModal() {
   const playlists = usePlaylistStore((s) => s.playlists);
   const addTracksToPlaylist = usePlaylistStore((s) => s.addTracksToPlaylist);
 
+  const [submittingId, setSubmittingId] = useState<string | null>(null);
   const open = tracks.length > 0;
   const displayTracks = useRetainedValue(open ? tracks : null) ?? [];
 
   const handleSelect = async (playlistId: string, revision: number) => {
-    await addTracksToPlaylist(
-      playlistId,
-      displayTracks.map((t) => t.id),
-      revision
-    );
-    closeAddToPlaylist();
-    exitMultiSelect();
+    if (submittingId !== null) return;
+    setSubmittingId(playlistId);
+    try {
+      const updated = await addTracksToPlaylist(
+        playlistId,
+        displayTracks.map((t) => t.id),
+        revision
+      );
+      if (updated) {
+        closeAddToPlaylist();
+        exitMultiSelect();
+      }
+    } finally {
+      setSubmittingId(null);
+    }
   };
 
   return (
@@ -49,26 +60,42 @@ function AddToPlaylistModal() {
       onClose={closeAddToPlaylist}
       title={`添加 ${displayTracks.length} 首曲目到歌单`}
       maxWidthClassName="max-w-sm"
+      busy={submittingId !== null}
     >
       <div className="-mx-2 max-h-72 space-y-1 overflow-y-auto">
-        {playlists.map((pl) => (
-          <button
-            key={pl.id}
-            type="button"
-            onClick={() => void handleSelect(pl.id, pl.revision)}
-            className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-ft-hover"
-          >
-            {pl.kind === 'favorite' ? (
-              <Star className="h-4 w-4 shrink-0 fill-rose-500 text-rose-500" />
-            ) : (
-              <ListMusic className="h-4 w-4 shrink-0 text-ft-secondary" />
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-ft-nav font-medium text-ft-primary">{pl.name}</div>
-              <div className="text-ft-meta tabular-nums text-ft-muted">{pl.songCount} 首</div>
-            </div>
-          </button>
-        ))}
+        {playlists.map((pl) => {
+          const atCap = pl.songCount >= MAX_PLAYLIST_TRACKS;
+          const wouldExceed = atCap || pl.songCount + displayTracks.length > MAX_PLAYLIST_TRACKS;
+          const isSubmitting = submittingId === pl.id;
+          const disabled = submittingId !== null || wouldExceed;
+          return (
+            <button
+              key={pl.id}
+              type="button"
+              disabled={disabled}
+              onClick={() => void handleSelect(pl.id, pl.revision)}
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left transition-colors hover:bg-ft-hover disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {pl.kind === 'favorite' ? (
+                <Star className="h-4 w-4 shrink-0 fill-rose-500 text-rose-500" />
+              ) : (
+                <ListMusic className="h-4 w-4 shrink-0 text-ft-secondary" />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-ft-nav font-medium text-ft-primary">{pl.name}</div>
+                <div className="flex items-center gap-2 text-ft-meta tabular-nums text-ft-muted">
+                  <span>{pl.songCount} 首</span>
+                  {wouldExceed && (
+                    <span className="text-rose-500">
+                      {atCap ? `已达 ${MAX_PLAYLIST_TRACKS} 首上限` : `超出 ${MAX_PLAYLIST_TRACKS} 首上限`}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {isSubmitting && <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ft-secondary" />}
+            </button>
+          );
+        })}
       </div>
     </Modal>
   );
@@ -83,9 +110,8 @@ export function LibraryShell() {
   const goBack = useNavStore((s) => s.goBack);
   const viewContainerRef = useRef<HTMLDivElement | null>(null);
   const trackInfoTrack = useNavStore((s) => s.trackInfoTrack);
+  const trackInfoInitialEdit = useNavStore((s) => s.trackInfoInitialEdit);
   const closeTrackInfo = useNavStore((s) => s.closeTrackInfo);
-  const lyricsWorkbenchTrack = useNavStore((s) => s.lyricsWorkbenchTrack);
-  const closeLyricsWorkbench = useNavStore((s) => s.closeLyricsWorkbench);
   const artistManageOpen = useNavStore((s) => s.artistManageOpen);
   const artistManageGroupId = useNavStore((s) => s.artistManageGroupId);
   const artistManageInitialMember = useNavStore((s) => s.artistManageInitialMember);
@@ -135,8 +161,9 @@ export function LibraryShell() {
   }, [refreshNonce]);
 
   const routeKey = getRouteKey(route);
+  const mountKey = getMountKey(route);
 
-  // Track and restore scrollTop per route without remounting on refresh
+  // Track and restore scrollTop per route without remounting on refresh or subView change
   useLayoutEffect(() => {
     const host = viewContainerRef.current;
     if (!host) return;
@@ -151,11 +178,25 @@ export function LibraryShell() {
 
     const saved = useNavStore.getState().scrollPositions[routeKey];
     let restoreRaf = 0;
+    let userScrolled = false;
+    const deadline = performance.now() + 300;
+
+    const attemptRestore = () => {
+      if (userScrolled || typeof saved !== 'number' || saved <= 0) return;
+      const scroller = findScrollable();
+      if (scroller && scroller.scrollHeight > scroller.clientHeight) {
+        scroller.scrollTop = saved;
+        if (Math.abs(scroller.scrollTop - saved) <= 2 || performance.now() >= deadline) {
+          return;
+        }
+      }
+      if (performance.now() < deadline) {
+        restoreRaf = requestAnimationFrame(attemptRestore);
+      }
+    };
+
     if (typeof saved === 'number' && saved > 0) {
-      restoreRaf = requestAnimationFrame(() => {
-        const scroller = findScrollable();
-        if (scroller) scroller.scrollTop = saved;
-      });
+      restoreRaf = requestAnimationFrame(attemptRestore);
     }
 
     const onScroll = (e: Event) => {
@@ -164,11 +205,23 @@ export function LibraryShell() {
         saveScrollPosition(routeKey, target.scrollTop);
       }
     };
+    const cancelRestoreOnUserInput = () => {
+      userScrolled = true;
+      if (restoreRaf) {
+        cancelAnimationFrame(restoreRaf);
+        restoreRaf = 0;
+      }
+    };
+
     host.addEventListener('scroll', onScroll, true);
+    host.addEventListener('wheel', cancelRestoreOnUserInput, { passive: true, capture: true });
+    host.addEventListener('pointerdown', cancelRestoreOnUserInput, { capture: true });
 
     return () => {
       if (restoreRaf) cancelAnimationFrame(restoreRaf);
       host.removeEventListener('scroll', onScroll, true);
+      host.removeEventListener('wheel', cancelRestoreOnUserInput, true);
+      host.removeEventListener('pointerdown', cancelRestoreOnUserInput, true);
       const scroller = findScrollable();
       if (scroller) saveScrollPosition(routeKey, scroller.scrollTop);
     };
@@ -192,7 +245,7 @@ export function LibraryShell() {
         <main className="relative flex flex-1 flex-col overflow-hidden bg-ft-base transition-colors duration-200">
           <div
             ref={viewContainerRef}
-            key={routeKey}
+            key={mountKey}
             className={`${viewMotionClass} flex flex-1 flex-col overflow-hidden`}
           >
             {route.kind === 'home' && <HomeView />}
@@ -222,15 +275,13 @@ export function LibraryShell() {
       {/* Global Phase 1 Dialogs */}
       <TrackInfoDialog
         track={trackInfoTrack}
+        initialEditing={trackInfoInitialEdit}
         onClose={closeTrackInfo}
         onTrackUpdated={(updated: UnifiedTrack) => {
           syncLibraryTrack(updated);
           syncPlayerTrack(updated);
+          useEntityCacheStore.getState().syncTrackMetadata(updated);
         }}
-      />
-      <LyricsWorkbenchDialog
-        track={lyricsWorkbenchTrack}
-        onClose={closeLyricsWorkbench}
       />
       <ArtistManageDialog
         open={artistManageOpen}
@@ -238,6 +289,7 @@ export function LibraryShell() {
         initialMember={artistManageInitialMember}
         onClose={closeArtistManage}
         onSaved={(groupId: string | null) => {
+          useEntityCacheStore.getState().invalidateArtist();
           closeArtistManage();
           if (groupId) openArtist(groupId, null);
         }}

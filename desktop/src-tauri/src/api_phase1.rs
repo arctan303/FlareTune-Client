@@ -1097,11 +1097,15 @@ pub async fn api_update_track(
     expected_updated_at: String,
     title: Option<String>,
     language: Option<String>,
+    update_language: Option<bool>,
     artist: Option<String>,
     artist_ids: Option<Vec<String>>,
+    artist_credits: Option<Vec<Value>>,
     album: Option<String>,
     album_id: Option<String>,
+    update_album_id: Option<bool>,
     cover_ref: Option<String>,
+    update_cover_ref: Option<bool>,
 ) -> Result<UnifiedTrack, IpcError> {
     let raw_id = id.or(track_id).unwrap_or_default();
     let tid = require_non_empty(&raw_id, "id")?;
@@ -1112,22 +1116,46 @@ pub async fn api_update_track(
     if let Some(t) = title {
         body.insert("title".to_string(), Value::String(t));
     }
-    if let Some(l) = language {
+    if update_language == Some(true) {
+        let lang = language
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        body.insert(
+            "language".to_string(),
+            lang.map(Value::String).unwrap_or(Value::Null),
+        );
+    } else if let Some(l) = language {
         body.insert("language".to_string(), Value::String(l));
     }
-    if let Some(a) = artist {
+    if let Some(credits) = artist_credits {
+        body.insert("artistCredits".to_string(), Value::Array(credits));
+    } else if let Some(aids) = artist_ids {
+        body.insert("artistIds".to_string(), json!(aids));
+    } else if let Some(a) = artist {
         body.insert("artist".to_string(), Value::String(a));
     }
-    if let Some(aids) = artist_ids {
-        body.insert("artistIds".to_string(), json!(aids));
-    }
-    if let Some(al) = album {
+    if update_album_id == Some(true) {
+        let aid = album_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        body.insert(
+            "albumId".to_string(),
+            aid.map(Value::String).unwrap_or(Value::Null),
+        );
+    } else if let Some(alid) = album_id {
+        body.insert("albumId".to_string(), Value::String(alid));
+    } else if let Some(al) = album {
         body.insert("album".to_string(), Value::String(al));
     }
-    if let Some(alid) = album_id {
-        body.insert("albumId".to_string(), Value::String(alid));
-    }
-    if let Some(cr) = cover_ref {
+    if update_cover_ref == Some(true) {
+        let cr = cover_ref
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        body.insert(
+            "coverRef".to_string(),
+            cr.map(Value::String).unwrap_or(Value::Null),
+        );
+    } else if let Some(cr) = cover_ref {
         body.insert("coverRef".to_string(), Value::String(cr));
     }
 
@@ -1138,6 +1166,285 @@ pub async fn api_update_track(
     let track_val = val.get("track").cloned().unwrap_or(val);
     serde_json::from_value::<UnifiedTrack>(track_val)
         .map_err(|e| IpcError::new("INVALID_RESPONSE", format!("Failed parsing updated track: {e}")))
+}
+
+fn validate_image_upload(bytes: &[u8], mime_type: &str) -> Result<(&'static str, &'static str), IpcError> {
+    if bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
+        return Err(IpcError::new("INVALID_REQUEST", "图片大小须在 1 字节到 10 MB 之间"));
+    }
+    match mime_type.trim().to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" => Ok(("jpg", "image/jpeg")),
+        "image/png" => Ok(("png", "image/png")),
+        "image/webp" => Ok(("webp", "image/webp")),
+        _ => Err(IpcError::new("INVALID_REQUEST", "仅支持 JPG、PNG 或 WebP 图片")),
+    }
+}
+
+fn next_hex_media_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mixed = nanos ^ (seq.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    format!("{mixed:016x}")
+}
+
+#[tauri::command]
+pub async fn api_get_catalog_track(
+    state: State<'_, ApiState>,
+    track_id: String,
+) -> Result<Value, IpcError> {
+    let tid = require_non_empty(&track_id, "trackId")?;
+    let path = format!("/api/admin/catalog/tracks/{}", url_encode_component(tid));
+    let (data, _) = state
+        .send_json::<Value>(Method::GET, &path, None, false)
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_search_local_catalog_artists(
+    state: State<'_, ApiState>,
+    query: Option<String>,
+) -> Result<Value, IpcError> {
+    let mut params = vec![
+        "source=local".to_string(),
+        "limit=40".to_string(),
+        "offset=0".to_string(),
+    ];
+    if let Some(q) = query.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        params.push(format!("q={}", url_encode_component(&q)));
+    }
+    let path = build_query(params, "/api/admin/catalog/artists");
+    let (data, _) = state
+        .send_json::<Value>(Method::GET, &path, None, false)
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_search_local_catalog_albums(
+    state: State<'_, ApiState>,
+    query: Option<String>,
+) -> Result<Value, IpcError> {
+    let mut params = vec![
+        "source=local".to_string(),
+        "limit=40".to_string(),
+        "offset=0".to_string(),
+    ];
+    if let Some(q) = query.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        params.push(format!("q={}", url_encode_component(&q)));
+    }
+    let path = build_query(params, "/api/admin/catalog/albums");
+    let (data, _) = state
+        .send_json::<Value>(Method::GET, &path, None, false)
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_create_local_catalog_artist(
+    state: State<'_, ApiState>,
+    name: String,
+) -> Result<Value, IpcError> {
+    let clean = require_non_empty(&name, "name")?;
+    let (data, _) = state
+        .send_json::<Value>(
+            Method::POST,
+            "/api/admin/catalog/artists",
+            Some(json!({ "name": clean })),
+            false,
+        )
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_create_local_catalog_album(
+    state: State<'_, ApiState>,
+    title: String,
+    artist_id: Option<String>,
+) -> Result<Value, IpcError> {
+    let clean = require_non_empty(&title, "title")?;
+    let mut body = Map::new();
+    body.insert("title".to_string(), Value::String(clean.to_string()));
+    if let Some(aid) = artist_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        body.insert("artistId".to_string(), Value::String(aid));
+    }
+    let (data, _) = state
+        .send_json::<Value>(
+            Method::POST,
+            "/api/admin/catalog/albums",
+            Some(Value::Object(body)),
+            false,
+        )
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_upload_catalog_cover(
+    state: State<'_, ApiState>,
+    bytes: Vec<u8>,
+    mime_type: String,
+) -> Result<Value, IpcError> {
+    let (ext, content_type) = validate_image_upload(&bytes, &mime_type)?;
+    let hex_id = next_hex_media_id();
+    let path = format!("/api/admin/catalog/media/cover/{hex_id}.{ext}");
+    let (data, _) = state
+        .send_binary::<Value>(Method::PUT, &path, bytes, content_type)
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_get_catalog_artist(
+    state: State<'_, ApiState>,
+    artist_id: String,
+) -> Result<Value, IpcError> {
+    let aid = require_non_empty(&artist_id, "artistId")?;
+    let path = format!("/api/admin/catalog/artists/{}", url_encode_component(aid));
+    let (data, _) = state
+        .send_json::<Value>(Method::GET, &path, None, false)
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_update_catalog_artist_name(
+    state: State<'_, ApiState>,
+    artist_id: String,
+    display_name: String,
+    expected_updated_at: String,
+) -> Result<Value, IpcError> {
+    let aid = require_non_empty(&artist_id, "artistId")?;
+    let expected = require_non_empty(&expected_updated_at, "expectedUpdatedAt")?;
+    let path = format!("/api/admin/catalog/artists/{}", url_encode_component(aid));
+    let (data, _) = state
+        .send_json::<Value>(
+            Method::PATCH,
+            &path,
+            Some(json!({
+                "displayName": display_name.trim(),
+                "expectedUpdatedAt": expected,
+            })),
+            false,
+        )
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_get_artist_photo_workspace(
+    state: State<'_, ApiState>,
+    artist_id: String,
+) -> Result<Value, IpcError> {
+    let aid = require_non_empty(&artist_id, "artistId")?;
+    let path = format!("/api/artists/{}/photos", url_encode_component(aid));
+    let (data, _) = state
+        .send_json::<Value>(Method::GET, &path, None, false)
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_search_artist_photo_candidates(
+    state: State<'_, ApiState>,
+    artist_id: String,
+    query: Option<String>,
+) -> Result<Value, IpcError> {
+    let aid = require_non_empty(&artist_id, "artistId")?;
+    let mut body = Map::new();
+    if let Some(q) = query.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        body.insert("query".to_string(), Value::String(q));
+    }
+    let path = format!("/api/artists/{}/photos/candidates", url_encode_component(aid));
+    let (data, _) = state
+        .send_json::<Value>(Method::POST, &path, Some(Value::Object(body)), false)
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_auto_artist_photo(
+    state: State<'_, ApiState>,
+    artist_id: String,
+    expected_revision: u64,
+) -> Result<Value, IpcError> {
+    let aid = require_non_empty(&artist_id, "artistId")?;
+    let path = format!("/api/artists/{}/photos/automatic", url_encode_component(aid));
+    let (data, _) = state
+        .send_json::<Value>(
+            Method::POST,
+            &path,
+            Some(json!({ "expectedRevision": expected_revision })),
+            false,
+        )
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_select_artist_photo(
+    state: State<'_, ApiState>,
+    artist_id: String,
+    expected_revision: u64,
+    candidate: Value,
+) -> Result<Value, IpcError> {
+    let aid = require_non_empty(&artist_id, "artistId")?;
+    let path = format!("/api/artists/{}/photos", url_encode_component(aid));
+    let (data, _) = state
+        .send_json::<Value>(
+            Method::PUT,
+            &path,
+            Some(json!({
+                "expectedRevision": expected_revision,
+                "candidate": candidate,
+            })),
+            false,
+        )
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_list_lyric_sources(
+    state: State<'_, ApiState>,
+    track_id: Option<String>,
+) -> Result<Value, IpcError> {
+    let mut params = Vec::new();
+    if let Some(tid) = track_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        params.push(format!("trackId={}", url_encode_component(&tid)));
+    }
+    let path = build_query(params, "/api/lyrics/sources");
+    let (data, _) = state
+        .send_json::<Value>(Method::GET, &path, None, false)
+        .await?;
+    Ok(data)
+}
+
+#[tauri::command]
+pub async fn api_upload_artist_photo(
+    state: State<'_, ApiState>,
+    artist_id: String,
+    expected_revision: u64,
+    bytes: Vec<u8>,
+    mime_type: String,
+) -> Result<Value, IpcError> {
+    let aid = require_non_empty(&artist_id, "artistId")?;
+    let (_, content_type) = validate_image_upload(&bytes, &mime_type)?;
+    let path = format!(
+        "/api/artists/{}/photos/upload?expectedRevision={expected_revision}",
+        url_encode_component(aid)
+    );
+    let (data, _) = state
+        .send_binary::<Value>(Method::PUT, &path, bytes, content_type)
+        .await?;
+    Ok(data)
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Disc3, RefreshCw } from 'lucide-react';
 import { apiGetAlbum, normalizeIpcError } from '../../lib/ipc';
+import { shuffleTracks } from '../../core/playbackModes';
 import {
   formatTime,
   getSourceFullName,
@@ -8,16 +9,18 @@ import {
   resolveMediaUrl,
 } from '../../lib/media';
 import { buildAlbumMenuItems } from '../../lib/menuBuilders';
+import { isCacheFresh, useEntityCacheStore } from '../../stores/entityCacheStore';
 import { useLibraryStore } from '../../stores/libraryStore';
-import { useNavStore } from '../../stores/navStore';
+import { getMountKey, useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
+import { useSelectableTracks } from '../../hooks/useSelectableTracks';
 import type { AlbumDetailResponse, IpcError } from '../../types/ipc';
 import type { CascadeMenuItem } from '../common/CascadeMenu';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
 import { SplitCollectionLayout } from '../common/SplitCollectionLayout';
-import { TrackListRow } from '../views/TrackListRow';
+import { TrackListHeader, TrackListRow } from '../views/TrackListRow';
 
 export interface AlbumDetailViewProps {
   albumId: string;
@@ -26,14 +29,26 @@ export interface AlbumDetailViewProps {
 type AlbumTrackSort = 'trackNumber' | 'title' | 'duration';
 
 export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => {
-  const [detail, setDetail] = useState<AlbumDetailResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const mountKey = useMemo(() => getMountKey({ kind: 'album', albumId }), [albumId]);
+  const savedViewState = useNavStore.getState().viewStates[mountKey];
+  const initialSort: AlbumTrackSort =
+    savedViewState?.sortBy === 'title' || savedViewState?.sortBy === 'duration'
+      ? savedViewState.sortBy
+      : 'trackNumber';
+
+  const initialCacheEntry = useEntityCacheStore.getState().getAlbum(albumId);
+
+  const [detail, setDetail] = useState<AlbumDetailResponse | null>(
+    () => initialCacheEntry?.data ?? null
+  );
+  const [loading, setLoading] = useState(() => !initialCacheEntry);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<IpcError | null>(null);
-  const [sortBy, setSortBy] = useState<AlbumTrackSort>('trackNumber');
+  const [sortBy, setSortBy] = useState<AlbumTrackSort>(initialSort);
 
   const openArtist = useNavStore((s) => s.openArtist);
   const refreshNonce = useNavStore((s) => s.refreshNonce);
+  const saveViewState = useNavStore((s) => s.saveViewState);
   const sourcesCount = useLibraryStore((s) => s.sources.length);
   const showSourceBadgesPref = useShowSourceBadges();
   const enterMultiSelect = useNavStore((s) => s.enterMultiSelect);
@@ -41,11 +56,17 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
   const playTrack = usePlayerStore((s) => s.playTrack);
   const pinnedItems = usePlaylistStore((s) => s.pinnedItems);
 
+  const prevRefreshNonceRef = useRef(refreshNonce);
+
+  useEffect(() => {
+    saveViewState(mountKey, { sortBy });
+  }, [mountKey, sortBy, saveViewState]);
+
   const fetchAlbum = useCallback(
-    async (opts?: { cursor?: string | null; append?: boolean }) => {
+    async (opts?: { cursor?: string | null; append?: boolean; silent?: boolean }) => {
       if (opts?.append) {
         setLoadingMore(true);
-      } else {
+      } else if (!opts?.silent) {
         setLoading(true);
         setError(null);
       }
@@ -55,23 +76,32 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
           cursor: opts?.cursor || undefined,
         });
         setDetail((prev) => {
-          if (opts?.append && prev) {
-            const seen = new Set(prev.tracks.map((t) => t.id));
-            return {
-              ...res,
-              tracks: [...prev.tracks, ...res.tracks.filter((t) => !seen.has(t.id))],
-            };
-          }
-          return res;
+          const next =
+            opts?.append && prev
+              ? {
+                  ...res,
+                  tracks: [
+                    ...prev.tracks,
+                    ...res.tracks.filter((t) => !prev.tracks.some((p) => p.id === t.id)),
+                  ],
+                }
+              : res;
+          useEntityCacheStore.getState().setAlbum(albumId, next);
+          return next;
         });
+        if (!opts?.append) {
+          setError(null);
+        }
         return true;
       } catch (err) {
-        if (!opts?.append) {
+        if (!opts?.append && !opts?.silent) {
           setError(normalizeIpcError(err));
         }
         return false;
       } finally {
-        setLoading(false);
+        if (!opts?.silent) {
+          setLoading(false);
+        }
         setLoadingMore(false);
       }
     },
@@ -79,8 +109,24 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
   );
 
   useEffect(() => {
+    const cached = useEntityCacheStore.getState().getAlbum(albumId);
+    if (cached) {
+      setDetail(cached.data);
+      setLoading(false);
+      setError(null);
+      if (!isCacheFresh(cached)) {
+        void fetchAlbum({ silent: true });
+      }
+      return;
+    }
     void fetchAlbum();
-  }, [fetchAlbum, refreshNonce]);
+  }, [albumId, fetchAlbum]);
+
+  useEffect(() => {
+    if (refreshNonce === prevRefreshNonceRef.current) return;
+    prevRefreshNonceRef.current = refreshNonce;
+    void fetchAlbum();
+  }, [refreshNonce, fetchAlbum]);
 
   const sortedTracks = useMemo(() => {
     const list = detail?.tracks ?? [];
@@ -95,6 +141,8 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
     }
     return copy;
   }, [detail?.tracks, sortBy]);
+
+  useSelectableTracks(sortedTracks);
 
   const playableTracks = useMemo(
     () => sortedTracks.filter((t) => isTrackPlayable(t)),
@@ -111,11 +159,7 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
 
   const handleShufflePlay = useCallback(() => {
     if (playableTracks.length === 0) return;
-    const shuffled = [...playableTracks];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
+    const shuffled = shuffleTracks(playableTracks);
     void playTrack(shuffled[0], shuffled, {
       mode: 'manual',
       origin: { kind: 'album', id: detail?.id || albumId },
@@ -243,22 +287,37 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
           {sortedTracks.length === 0 ? (
             <div className="py-16 text-center text-ft-body text-ft-muted">专辑暂无歌曲</div>
           ) : (
-            <div className="divide-y divide-ft-border" role="list">
-              {sortedTracks.map((track, idx) => (
-                <TrackListRow
-                  key={track.id}
-                  track={track}
-                  index={(track.trackNumber ?? idx + 1) - 1}
-                  showIndex
-                  hideCover
-                  hideAlbum
-                  showFavoriteStar
-                  contextQueue={playableTracks}
-                  origin={{ kind: 'album', id: detail.id }}
-                  multiSelectContext={{ source: 'album' }}
-                />
-              ))}
-            </div>
+            <>
+              <TrackListHeader
+                showIndex
+                hideAlbum
+                showFavoriteStar
+                activeSort={
+                  sortBy === 'title' ? 'title' : sortBy === 'duration' ? 'duration' : null
+                }
+                onSortTitle={() => setSortBy((s) => (s === 'title' ? 'trackNumber' : 'title'))}
+                onSortDuration={() =>
+                  setSortBy((s) => (s === 'duration' ? 'trackNumber' : 'duration'))
+                }
+              />
+              <div className="space-y-0.5" role="list">
+                {sortedTracks.map((track, idx) => (
+                  <TrackListRow
+                    key={track.id}
+                    track={track}
+                    layout="table"
+                    index={(track.trackNumber ?? idx + 1) - 1}
+                    showIndex
+                    hideCover
+                    hideAlbum
+                    showFavoriteStar
+                    contextQueue={playableTracks}
+                    origin={{ kind: 'album', id: detail.id }}
+                    multiSelectContext={{ source: 'album' }}
+                  />
+                ))}
+              </div>
+            </>
           )}
 
           <InfiniteScrollTrigger

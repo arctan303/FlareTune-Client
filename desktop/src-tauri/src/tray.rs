@@ -4,18 +4,21 @@
 //! - Right-click menu exposes main window toggle, mini-player toggle, desktop lyrics
 //!   toggle & click-through lock/unlock, media controls (play/pause, prev, next), and quit.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
+use crate::audio::AudioState;
 use crate::models::MediaKeyEvent;
 use crate::native::{
     set_lyrics_click_through_internal, toggle_lyrics_window_internal, toggle_mini_window_internal,
     NativeState,
 };
+use crate::playback_store::PlaybackStoreState;
 
 const TRAY_ID: &str = "flaretune-tray";
 
@@ -182,6 +185,12 @@ pub fn init_system_tray(
                 }
                 MENU_QUIT => {
                     native_for_menu.set_quitting(true);
+                    if let (Some(store), Some(audio)) = (
+                        app_handle.try_state::<PlaybackStoreState>(),
+                        app_handle.try_state::<AudioState>(),
+                    ) {
+                        store.flush_from_audio_state(&audio);
+                    }
                     app_handle.exit(0);
                 }
                 _ => {}
@@ -194,10 +203,23 @@ pub fn init_system_tray(
                 ..
             } = event
             {
-                toggle_main_window(tray_icon.app_handle());
+                // A double-click delivers two `Click(Up)` events; debounce so it toggles once.
+                if take_single_click_slot() {
+                    toggle_main_window(tray_icon.app_handle());
+                }
             }
         })
         .build(app)?;
 
     Ok(handles)
+}
+
+/// Returns true when this left-click should trigger the single-click action.
+/// Two `Click(Up)` events within 350ms count as one double-click action.
+fn take_single_click_slot() -> bool {
+    static START: OnceLock<Instant> = OnceLock::new();
+    static LAST_MS: AtomicU64 = AtomicU64::new(u64::MAX);
+    let now = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let prev = LAST_MS.swap(now, Ordering::AcqRel);
+    prev == u64::MAX || now.saturating_sub(prev) > 350
 }

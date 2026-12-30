@@ -651,6 +651,8 @@ fn default_scale_factor() -> f64 {
 #[serde(rename_all = "camelCase")]
 pub struct WindowBoundsStore {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main: Option<WindowBounds>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lyrics: Option<WindowBounds>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mini: Option<WindowBounds>,

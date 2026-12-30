@@ -183,13 +183,16 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
     }
   }, [open, anchorPoint?.x, anchorPoint?.y, closeSubmenuNow]);
 
+  const narrowSubmenuKey = isNarrow ? activeSubmenuId : null;
+
   // Compute main menu position within viewport (with overflow flip for both modes)
   useLayoutEffect(() => {
     if (!open || !menuMounted) return;
     const menuEl = menuRef.current;
     if (!menuEl) return;
 
-    const menuRect = menuEl.getBoundingClientRect();
+    const menuWidth = menuEl.offsetWidth;
+    const menuHeight = menuEl.offsetHeight;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
 
@@ -200,28 +203,28 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
       // Context menu coordinate mode: flip horizontally/vertically if overflowing viewport
       left = anchorPoint.x;
       top = anchorPoint.y;
-      if (left + menuRect.width > vw - VIEWPORT_PADDING) {
-        const flippedLeft = anchorPoint.x - menuRect.width;
+      if (left + menuWidth > vw - VIEWPORT_PADDING) {
+        const flippedLeft = anchorPoint.x - menuWidth;
         if (flippedLeft >= VIEWPORT_PADDING) left = flippedLeft;
       }
-      if (top + menuRect.height > vh - VIEWPORT_PADDING) {
-        const flippedTop = anchorPoint.y - menuRect.height;
+      if (top + menuHeight > vh - VIEWPORT_PADDING) {
+        const flippedTop = anchorPoint.y - menuHeight;
         if (flippedTop >= VIEWPORT_PADDING) top = flippedTop;
       }
     } else if (triggerRef.current) {
       const tr = triggerRef.current.getBoundingClientRect();
       top = tr.bottom + 8;
-      left = align === 'right' ? tr.right - menuRect.width : tr.left;
-      if (top + menuRect.height > vh - VIEWPORT_PADDING) {
-        const above = tr.top - menuRect.height - 8;
+      left = align === 'right' ? tr.right - menuWidth : tr.left;
+      if (top + menuHeight > vh - VIEWPORT_PADDING) {
+        const above = tr.top - menuHeight - 8;
         if (above >= VIEWPORT_PADDING) top = above;
       }
     }
 
-    left = Math.max(VIEWPORT_PADDING, Math.min(left, vw - menuRect.width - VIEWPORT_PADDING));
-    top = Math.max(VIEWPORT_PADDING, Math.min(top, vh - menuRect.height - VIEWPORT_PADDING));
+    left = Math.max(VIEWPORT_PADDING, Math.min(left, vw - menuWidth - VIEWPORT_PADDING));
+    top = Math.max(VIEWPORT_PADDING, Math.min(top, vh - menuHeight - VIEWPORT_PADDING));
     setMenuPos({ top, left });
-  }, [open, menuMounted, align, anchorPoint, items.length, activeSubmenuId, isNarrow]);
+  }, [open, menuMounted, align, anchorPoint, items.length, narrowSubmenuKey, isNarrow]);
 
   // Compute desktop side-cascading submenu position
   useLayoutEffect(() => {
@@ -232,24 +235,25 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
     const subEl = submenuRef.current;
     if (!subEl) return;
 
-    const subRect = subEl.getBoundingClientRect();
+    const subWidth = subEl.offsetWidth;
+    const subHeight = subEl.offsetHeight;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
 
     let side: 'left' | 'right' = 'right';
     let left = submenuAnchorRect.right + SUBMENU_GAP;
-    if (left + subRect.width > vw - VIEWPORT_PADDING) {
-      const candidateLeft = submenuAnchorRect.left - subRect.width - SUBMENU_GAP;
+    if (left + subWidth > vw - VIEWPORT_PADDING) {
+      const candidateLeft = submenuAnchorRect.left - subWidth - SUBMENU_GAP;
       if (candidateLeft >= VIEWPORT_PADDING || submenuAnchorRect.left > vw - submenuAnchorRect.right) {
         side = 'left';
         left = candidateLeft;
       }
     }
-    left = Math.max(VIEWPORT_PADDING, Math.min(left, vw - subRect.width - VIEWPORT_PADDING));
+    left = Math.max(VIEWPORT_PADDING, Math.min(left, vw - subWidth - VIEWPORT_PADDING));
 
     let top = submenuAnchorRect.top - 7;
-    if (top + subRect.height > vh - VIEWPORT_PADDING) {
-      top = vh - subRect.height - VIEWPORT_PADDING;
+    if (top + subHeight > vh - VIEWPORT_PADDING) {
+      top = vh - subHeight - VIEWPORT_PADDING;
     }
     top = Math.max(VIEWPORT_PADDING, top);
 
@@ -442,6 +446,56 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
     );
   };
 
+  const handleMenuKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
+    const container = e.currentTarget;
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', ' '].includes(e.key)) return;
+    const focusables = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not([disabled])')
+    );
+    if (focusables.length === 0) return;
+    const activeEl = document.activeElement as HTMLButtonElement | null;
+    const currentIndex = activeEl ? focusables.indexOf(activeEl) : -1;
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      e.stopPropagation();
+      const next = currentIndex < 0 ? 0 : (currentIndex + 1) % focusables.length;
+      focusables[next]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      e.stopPropagation();
+      const prev =
+        currentIndex < 0
+          ? focusables.length - 1
+          : (currentIndex - 1 + focusables.length) % focusables.length;
+      focusables[prev]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      e.stopPropagation();
+      focusables[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      e.stopPropagation();
+      focusables[focusables.length - 1]?.focus();
+    } else if (e.key === ' ' && activeEl && focusables.includes(activeEl)) {
+      e.preventDefault();
+      activeEl.click();
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!submenuMounted || isNarrow) return;
+    const raf = requestAnimationFrame(() => {
+      const first = submenuRef.current?.querySelector<HTMLButtonElement>(
+        'button[role="menuitem"]:not([disabled])'
+      );
+      if (first && document.activeElement === activeParentBtnRef.current) {
+        first.focus();
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [submenuMounted, isNarrow, displaySubmenuItem?.id]);
+
   return (
     <>
       {!anchorPoint && (
@@ -472,6 +526,7 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
             <div
               ref={menuRef}
               role="menu"
+              tabIndex={-1}
               aria-label={resolvedAriaLabel}
               style={{
                 position: 'fixed',
@@ -479,6 +534,7 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
                 left: menuPos ? `${menuPos.left}px` : '-9999px',
                 visibility: menuPos ? 'visible' : 'hidden',
               }}
+              onKeyDown={handleMenuKeyDown}
               onContextMenu={(e) => e.preventDefault()}
               className={`z-[120] p-[7px] rounded-[20px] backdrop-blur-xl bg-ft-popover border border-ft-border-strong shadow-ft-popover ${menuWidthClassName} select-none ${
                 menuExiting
@@ -637,7 +693,9 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
                     const parentBtn = activeParentBtnRef.current;
                     closeSubmenuNow();
                     parentBtn?.focus();
+                    return;
                   }
+                  handleMenuKeyDown(e);
                 }}
                 className={`z-[125] p-[7px] rounded-[20px] backdrop-blur-xl bg-ft-popover border border-ft-border-strong shadow-ft-popover min-w-[192px] max-w-[264px] select-none ${
                   submenuExiting

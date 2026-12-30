@@ -102,6 +102,7 @@ impl ApiState {
     pub fn new(app_data_dir: PathBuf, cache_dir: PathBuf) -> Self {
         let client = Client::builder()
             .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(60))
             .pool_idle_timeout(Duration::from_secs(90))
             .user_agent("FlareTune-Desktop/0.1.0")
             .build()
@@ -128,7 +129,10 @@ impl ApiState {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(json) = serde_json::to_string_pretty(data) {
-            let _ = std::fs::write(&self.session_file, json);
+            let tmp = self.session_file.with_extension("json.tmp");
+            if std::fs::write(&tmp, json).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.session_file);
+            }
         }
     }
 
@@ -156,6 +160,11 @@ impl ApiState {
         };
         self.cover_cache.lock().clear();
         self.persist_session(&updated);
+    }
+
+    fn clear_session(&self) {
+        self.update_session(None, None, None);
+        self.cover_cache.lock().clear();
     }
 
     fn maybe_refresh_cookie_from_headers(&self, headers: &HeaderMap) {
@@ -278,6 +287,52 @@ impl ApiState {
             .send()
             .await
             .map_err(|e| IpcError::new("NETWORK_ERROR", format!("Request failed: {e}")))?;
+
+        let resp_headers = resp.headers().clone();
+        self.maybe_refresh_cookie_from_headers(&resp_headers);
+
+        let data = unwrap_api_envelope::<T>(resp).await?;
+        Ok((data, resp_headers))
+    }
+
+    pub(crate) async fn send_binary<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Result<(T, HeaderMap), IpcError> {
+        let snap = self.snapshot_session();
+        let base_url = snap
+            .base_url
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| IpcError::new("UNAUTHORIZED", "Not connected to a FlareTune server"))?;
+
+        let url = format!("{base_url}{path_and_query}");
+        let mut headers = self.build_auth_headers(
+            base_url,
+            &method,
+            snap.session_token.as_deref(),
+            snap.account_id.as_deref(),
+            false,
+        );
+        let size_header = bytes.len().to_string();
+        if let Ok(val) = HeaderValue::from_str(content_type) {
+            headers.insert(reqwest::header::CONTENT_TYPE, val);
+        }
+        if let Ok(val) = HeaderValue::from_str(&size_header) {
+            headers.insert("X-FlareTune-Media-Size", val);
+        }
+
+        let resp = self
+            .client
+            .request(method, &url)
+            .headers(headers)
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| IpcError::new("NETWORK_ERROR", format!("Upload failed: {e}")))?;
 
         let resp_headers = resp.headers().clone();
         self.maybe_refresh_cookie_from_headers(&resp_headers);
@@ -533,20 +588,62 @@ fn load_session_from_disk(path: &PathBuf) -> StoredSession {
         .unwrap_or_default()
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    matches!(lower.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]")
+}
+
 pub fn normalize_base_url(raw: &str) -> Result<String, IpcError> {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err(IpcError::new("INVALID_REQUEST", "Server URL cannot be empty"));
     }
     let parsed = reqwest::Url::parse(trimmed)
         .map_err(|_| IpcError::new("INVALID_REQUEST", "Invalid server URL format"))?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err(IpcError::new(
             "INVALID_REQUEST",
-            "Server URL must use http:// or https://",
+            "Server URL must not contain credentials",
         ));
     }
-    Ok(trimmed.to_string())
+    if parsed.path() != "" && parsed.path() != "/" {
+        return Err(IpcError::new(
+            "INVALID_REQUEST",
+            "Server URL must be an origin without a path",
+        ));
+    }
+    if parsed.query().is_some() {
+        return Err(IpcError::new(
+            "INVALID_REQUEST",
+            "Server URL must not contain a query string",
+        ));
+    }
+    if parsed.fragment().is_some() {
+        return Err(IpcError::new(
+            "INVALID_REQUEST",
+            "Server URL must not contain a fragment",
+        ));
+    }
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| IpcError::new("INVALID_REQUEST", "Server URL must include a host"))?;
+    match parsed.scheme() {
+        "https" => {}
+        "http" if is_loopback_host(host) => {}
+        "http" => {
+            return Err(IpcError::new(
+                "INVALID_REQUEST",
+                "Server URL must use https:// (http:// is only allowed for loopback hosts)",
+            ));
+        }
+        _ => {
+            return Err(IpcError::new(
+                "INVALID_REQUEST",
+                "Server URL must use http:// or https://",
+            ));
+        }
+    }
+    Ok(parsed.origin().ascii_serialization())
 }
 
 /// Extract `__Host-ft_session` token value from a single `Set-Cookie` header string.
@@ -673,13 +770,27 @@ pub async fn api_login(
 
     let resp_headers = resp.headers().clone();
     let token = extract_session_cookie_from_headers(&resp_headers);
-    let auth: AuthPayload = unwrap_api_envelope(resp).await?;
+    let auth: AuthPayload = match unwrap_api_envelope(resp).await {
+        Ok(payload) => payload,
+        Err(err) => {
+            state.clear_session();
+            return Err(err);
+        }
+    };
 
     let account_id = auth.user.as_ref().map(|u| u.account_id.clone());
     if auth.authenticated {
-        let resolved_token = token.or_else(|| state.snapshot_session().session_token);
-        state.update_session(Some(normalized.clone()), resolved_token, account_id);
+        let Some(fresh_token) = token else {
+            state.clear_session();
+            return Err(IpcError::new(
+                "GOOGLE_FAILED",
+                "Server did not issue a session cookie",
+            ));
+        };
+        state.update_session(Some(normalized.clone()), Some(fresh_token), account_id);
         state.cover_cache.lock().clear();
+    } else {
+        state.clear_session();
     }
 
     Ok(SessionState {
@@ -696,13 +807,20 @@ pub async fn api_get_session(
     base_url: Option<String>,
 ) -> Result<SessionState, IpcError> {
     let snap = state.snapshot_session();
+    let stored_base = snap.base_url.clone().filter(|s| !s.is_empty());
     let target_base = match base_url {
         Some(raw) if !raw.trim().is_empty() => normalize_base_url(&raw)?,
-        _ => match snap.base_url {
-            Some(ref saved) if !saved.is_empty() => saved.clone(),
-            _ => return Ok(SessionState::unauthenticated(None)),
+        _ => match stored_base.clone() {
+            Some(saved) => saved,
+            None => return Ok(SessionState::unauthenticated(None)),
         },
     };
+
+    // The stored token is bound to the instance origin it was issued for; never forward
+    // it to another origin requested by the caller (e.g. via injected script).
+    if stored_base.as_deref() != Some(target_base.as_str()) {
+        return Ok(SessionState::unauthenticated(Some(target_base)));
+    }
 
     let Some(token) = snap.session_token.as_deref().filter(|t| !t.is_empty()) else {
         return Ok(SessionState::unauthenticated(Some(target_base)));
@@ -754,6 +872,213 @@ pub async fn api_get_session(
         must_change_password: auth.must_change_password,
         user: auth.user,
     })
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceStatus {
+    pub state: String,
+    pub server_version: Option<String>,
+}
+
+/// Validate an instance root URL against `/api/instance/status` before attempting login.
+#[tauri::command]
+pub async fn api_check_instance(
+    state: State<'_, ApiState>,
+    base_url: String,
+) -> Result<InstanceStatus, IpcError> {
+    let normalized = normalize_base_url(&base_url)?;
+    let url = format!("{normalized}/api/instance/status");
+    let headers = state.build_auth_headers(&normalized, &Method::GET, None, None, false);
+    let resp = state
+        .client
+        .get(&url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|e| IpcError::new("NETWORK_ERROR", format!("Instance check failed: {e}")))?;
+    let data: serde_json::Value = unwrap_api_envelope(resp).await?;
+    let state_str = data
+        .get("state")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown")
+        .to_string();
+    let server_version = data
+        .get("serverVersion")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    Ok(InstanceStatus {
+        state: state_str,
+        server_version,
+    })
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleStatus {
+    pub enabled: bool,
+    pub native_enabled: bool,
+    pub desktop_loopback: bool,
+}
+
+/// Probe whether the instance offers Google login for the desktop loopback handoff.
+/// Missing/disabled Google configuration is reported as `{ enabled: false }` rather than an error,
+/// so the password form stays usable on older servers.
+#[tauri::command]
+pub async fn api_google_status(
+    state: State<'_, ApiState>,
+    base_url: String,
+) -> Result<GoogleStatus, IpcError> {
+    let normalized = normalize_base_url(&base_url)?;
+    let url = format!("{normalized}/api/auth/google/status?client=desktop");
+    let headers = state.build_auth_headers(&normalized, &Method::GET, None, None, false);
+    let resp = state
+        .client
+        .get(&url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|e| IpcError::new("NETWORK_ERROR", format!("Google status check failed: {e}")))?;
+
+    if resp.status().as_u16() == 404 {
+        return Ok(GoogleStatus {
+            enabled: false,
+            native_enabled: false,
+            desktop_loopback: false,
+        });
+    }
+
+    match unwrap_api_envelope::<serde_json::Value>(resp).await {
+        Ok(data) => {
+            let enabled = data.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+            let native_enabled = data
+                .get("nativeEnabled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let desktop_loopback = data
+                .get("desktopLoopback")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            Ok(GoogleStatus {
+                enabled,
+                native_enabled: enabled && native_enabled,
+                desktop_loopback: enabled && desktop_loopback,
+            })
+        }
+        Err(err)
+            if matches!(
+                err.code.as_str(),
+                "NOT_FOUND" | "UNAUTHORIZED" | "google_secret_unavailable"
+            ) =>
+        {
+            Ok(GoogleStatus {
+                enabled: false,
+                native_enabled: false,
+                desktop_loopback: false,
+            })
+        }
+        Err(err) => Err(err),
+    }
+}
+
+/// Exchange a one-time Google handoff code (received via the loopback HTTP callback)
+/// together with the PKCE verifier generated by this client.
+#[tauri::command]
+pub async fn api_google_exchange(
+    state: State<'_, ApiState>,
+    base_url: String,
+    code: String,
+    code_verifier: String,
+) -> Result<SessionState, IpcError> {
+    let normalized = normalize_base_url(&base_url)?;
+    let url = format!("{normalized}/api/auth/google/exchange");
+    let headers = state.build_auth_headers(&normalized, &Method::POST, None, None, false);
+    let resp = state
+        .client
+        .post(&url)
+        .headers(headers)
+        .json(&serde_json::json!({
+            "code": code,
+            "codeVerifier": code_verifier,
+        }))
+        .send()
+        .await
+        .map_err(|e| IpcError::new("NETWORK_ERROR", format!("Google exchange failed: {e}")))?;
+
+    let resp_headers = resp.headers().clone();
+    let token = extract_session_cookie_from_headers(&resp_headers);
+    let auth: AuthPayload = match unwrap_api_envelope(resp).await {
+        Ok(payload) => payload,
+        Err(err) => {
+            state.clear_session();
+            return Err(err);
+        }
+    };
+
+    let account_id = auth.user.as_ref().map(|u| u.account_id.clone());
+    if auth.authenticated {
+        let Some(fresh_token) = token else {
+            state.clear_session();
+            return Err(IpcError::new(
+                "GOOGLE_FAILED",
+                "Server did not issue a session cookie",
+            ));
+        };
+        state.update_session(Some(normalized.clone()), Some(fresh_token), account_id);
+        state.cover_cache.lock().clear();
+    } else {
+        state.clear_session();
+    }
+
+    Ok(SessionState {
+        base_url: Some(normalized),
+        authenticated: auth.authenticated,
+        must_change_password: auth.must_change_password,
+        user: auth.user,
+    })
+}
+
+/// Change the signed-in account password. The server clears the session cookie on success,
+/// so callers must sign in again with the new password.
+#[tauri::command]
+pub async fn api_change_password(
+    state: State<'_, ApiState>,
+    current_password: String,
+    new_password: String,
+) -> Result<(), IpcError> {
+    let snap = state.snapshot_session();
+    let base_url = snap
+        .base_url
+        .clone()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| IpcError::new("UNAUTHORIZED", "Not signed in"))?;
+    let token = snap
+        .session_token
+        .clone()
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| IpcError::new("UNAUTHORIZED", "Not signed in"))?;
+    let url = format!("{base_url}/api/auth/change-password");
+    let headers = state.build_auth_headers(
+        &base_url,
+        &Method::POST,
+        Some(&token),
+        snap.account_id.as_deref(),
+        false,
+    );
+    let resp = state
+        .client
+        .post(&url)
+        .headers(headers)
+        .json(&serde_json::json!({
+            "currentPassword": current_password,
+            "newPassword": new_password,
+        }))
+        .send()
+        .await
+        .map_err(|e| IpcError::new("NETWORK_ERROR", format!("Change password failed: {e}")))?;
+    let _: serde_json::Value = unwrap_api_envelope(resp).await?;
+    state.clear_session_token();
+    Ok(())
 }
 
 #[tauri::command]
@@ -921,9 +1246,32 @@ mod tests {
     #[test]
     fn normalizes_base_url() {
         assert_eq!(
-            normalize_base_url("  https://tune-dev.arcinks.com/// ").unwrap(),
+            normalize_base_url("  https://tune-dev.arcinks.com/ ").unwrap(),
             "https://tune-dev.arcinks.com"
         );
+        assert!(normalize_base_url("https://tune-dev.arcinks.com///").is_err());
+        assert_eq!(
+            normalize_base_url("https://tune-dev.arcinks.com:8443/").unwrap(),
+            "https://tune-dev.arcinks.com:8443"
+        );
+        assert_eq!(
+            normalize_base_url("http://localhost:3000/").unwrap(),
+            "http://localhost:3000"
+        );
+        assert_eq!(
+            normalize_base_url("http://127.0.0.1:8080").unwrap(),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            normalize_base_url("http://[::1]:8080/").unwrap(),
+            "http://[::1]:8080"
+        );
+        assert!(normalize_base_url("http://example.com").is_err());
+        assert!(normalize_base_url("https://example.com/subpath").is_err());
+        assert!(normalize_base_url("https://example.com?foo=bar").is_err());
+        assert!(normalize_base_url("https://example.com#frag").is_err());
+        assert!(normalize_base_url("https://user:pass@example.com").is_err());
+        assert!(normalize_base_url("https://user@example.com").is_err());
         assert!(normalize_base_url("ftp://example.com").is_err());
         assert!(normalize_base_url("   ").is_err());
     }

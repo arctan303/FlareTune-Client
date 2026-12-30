@@ -1,0 +1,438 @@
+//! Native atomic playback session persistence (`playback_state.json`).
+//!
+//! Stores per-account playback queue/progress/checkpoint receipts separately from
+//! playback preferences (`playMode`, `volume`, `quality`, `crossfadeMs`,
+//! `replayGainEnabled`) so clearing a queue never drops user preferences.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::audio::AudioState;
+use crate::models::IpcError;
+
+pub const PLAYBACK_STORE_VERSION: u32 = 1;
+pub const MAX_PERSISTED_QUEUE: usize = 500;
+
+fn default_version() -> u32 {
+    PLAYBACK_STORE_VERSION
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PersistedPlaybackPrefs {
+    pub play_mode: Option<String>,
+    pub volume: Option<f32>,
+    pub muted: Option<bool>,
+    pub prev_volume: Option<f32>,
+    pub quality: Option<String>,
+    pub crossfade_ms: Option<u32>,
+    pub replay_gain_enabled: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PersistedCheckpointReceipt {
+    pub revision: i64,
+    pub fingerprint: Option<String>,
+    pub locally_claimed: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PersistedAccountPlayback {
+    pub queue: Vec<serde_json::Value>,
+    pub queue_index: i64,
+    pub track_id: Option<String>,
+    pub position_sec: f64,
+    pub updated_at: u64,
+    pub applied_checkpoint: Option<PersistedCheckpointReceipt>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PersistedPlaybackStore {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    pub device_id: Option<String>,
+    pub active_account_key: Option<String>,
+    pub prefs: PersistedPlaybackPrefs,
+    pub accounts: HashMap<String, PersistedAccountPlayback>,
+}
+
+impl Default for PersistedPlaybackStore {
+    fn default() -> Self {
+        Self {
+            version: PLAYBACK_STORE_VERSION,
+            device_id: None,
+            active_account_key: None,
+            prefs: PersistedPlaybackPrefs::default(),
+            accounts: HashMap::new(),
+        }
+    }
+}
+
+fn normalize_store(mut store: PersistedPlaybackStore) -> PersistedPlaybackStore {
+    if store.version == 0 {
+        store.version = PLAYBACK_STORE_VERSION;
+    }
+    for account in store.accounts.values_mut() {
+        if account.queue.len() > MAX_PERSISTED_QUEUE {
+            // Keep the window centered on the current item so `queue_index` / `track_id`
+            // still point at the same track after truncation.
+            let len = account.queue.len();
+            let anchor = if account.queue_index >= 0 && (account.queue_index as usize) < len {
+                account.queue_index as usize
+            } else {
+                0
+            };
+            let start = anchor
+                .saturating_sub(MAX_PERSISTED_QUEUE / 2)
+                .min(len - MAX_PERSISTED_QUEUE);
+            account.queue = account.queue[start..start + MAX_PERSISTED_QUEUE].to_vec();
+            account.queue_index = (anchor - start) as i64;
+        }
+        if !account.position_sec.is_finite() || account.position_sec < 0.0 {
+            account.position_sec = 0.0;
+        }
+        if account.queue.is_empty() {
+            account.queue_index = -1;
+            account.track_id = None;
+            account.position_sec = 0.0;
+        } else {
+            if account.queue_index < 0 {
+                account.queue_index = 0;
+            } else if account.queue_index >= account.queue.len() as i64 {
+                account.queue_index = (account.queue.len() as i64) - 1;
+            }
+        }
+    }
+    store
+}
+
+fn read_store_file(path: &Path) -> Option<PersistedPlaybackStore> {
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str::<PersistedPlaybackStore>(&raw)
+        .ok()
+        .map(normalize_store)
+}
+
+fn load_store_from_path(path: &Path) -> PersistedPlaybackStore {
+    if let Some(store) = read_store_file(path) {
+        return store;
+    }
+    // A crash between removing and replacing the primary file (or a torn write) can
+    // leave only the backup behind; recovering it avoids dropping all playback state.
+    let backup_path = path.with_extension("json.bak");
+    if let Some(store) = read_store_file(&backup_path) {
+        return store;
+    }
+    PersistedPlaybackStore::default()
+}
+
+fn atomic_write_json(path: &Path, store: &PersistedPlaybackStore) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp_path = path.with_extension("json.tmp");
+    let serialized = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
+    {
+        let mut file = fs::File::create(&tmp_path).map_err(|e| e.to_string())?;
+        file.write_all(&serialized).map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        // On Windows, `std::fs::rename` fails if the destination file already exists.
+        if path.exists() {
+            let backup_path = path.with_extension("json.bak");
+            let _ = fs::remove_file(&backup_path);
+            if let Err(err) = fs::rename(path, &backup_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err.to_string());
+            }
+            match fs::rename(&tmp_path, path) {
+                Ok(()) => {
+                    let _ = fs::remove_file(&backup_path);
+                    return Ok(());
+                }
+                Err(err) => {
+                    // Best-effort restore of previous file if rename failed.
+                    let _ = fs::rename(&backup_path, path);
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(err.to_string());
+                }
+            }
+        }
+    }
+
+    fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        e.to_string()
+    })
+}
+
+pub struct PlaybackStoreState {
+    file_path: PathBuf,
+    data: Mutex<PersistedPlaybackStore>,
+}
+
+impl PlaybackStoreState {
+    pub fn new(app_data_dir: PathBuf) -> Self {
+        let file_path = app_data_dir.join("playback_state.json");
+        let loaded = load_store_from_path(&file_path);
+        Self {
+            file_path,
+            data: Mutex::new(loaded),
+        }
+    }
+
+    pub fn load(&self) -> PersistedPlaybackStore {
+        self.data.lock().clone()
+    }
+
+    pub fn save(&self, state: PersistedPlaybackStore) -> Result<(), String> {
+        let normalized = normalize_store(state);
+        let mut guard = self.data.lock();
+        atomic_write_json(&self.file_path, &normalized)?;
+        *guard = normalized;
+        Ok(())
+    }
+
+    /// Best-effort flush before app exits so the last few seconds of playback progress
+    /// and current audio preferences survive even when WebView2 `beforeunload` does not run.
+    pub fn flush_from_audio_state(&self, audio: &AudioState) {
+        let snap = audio.current_state();
+        let mut guard = self.data.lock();
+
+        guard.prefs.volume = Some(snap.volume.clamp(0.0, 1.0));
+        guard.prefs.muted = Some(snap.volume == 0.0);
+        if snap.volume > 0.0 {
+            guard.prefs.prev_volume = Some(snap.volume.clamp(0.0, 1.0));
+        }
+        guard.prefs.quality = Some(snap.quality.as_query_str().to_string());
+        guard.prefs.crossfade_ms = Some(snap.crossfade_ms);
+        guard.prefs.replay_gain_enabled = Some(snap.replay_gain_enabled);
+
+        if let (Some(account_key), Some(track)) =
+            (guard.active_account_key.clone(), snap.track.as_ref())
+        {
+            if let Some(account) = guard.accounts.get_mut(&account_key) {
+                if account.track_id.as_deref() == Some(track.id.as_str())
+                    && snap.position_sec.is_finite()
+                    && snap.position_sec > 0.0
+                {
+                    account.position_sec = snap.position_sec;
+                    account.updated_at = now_epoch_ms();
+                }
+            }
+        }
+
+        let _ = atomic_write_json(&self.file_path, &guard);
+    }
+}
+
+#[tauri::command]
+pub fn playback_state_load(
+    store: State<'_, PlaybackStoreState>,
+) -> Result<PersistedPlaybackStore, IpcError> {
+    Ok(store.load())
+}
+
+#[tauri::command]
+pub fn playback_state_save(
+    store: State<'_, PlaybackStoreState>,
+    state: PersistedPlaybackStore,
+) -> Result<(), IpcError> {
+    store.save(state).map_err(|msg| IpcError {
+        code: "PLAYBACK_STATE_SAVE_FAILED".to_string(),
+        message: msg,
+        status: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_temp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "flaretune_playback_store_{}_{}_{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::create_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn roundtrip_save_and_reload_including_overwrite() {
+        let dir = make_temp_dir("roundtrip");
+        let state = PlaybackStoreState::new(dir.clone());
+
+        let mut store = PersistedPlaybackStore::default();
+        store.device_id = Some("win-test-123".to_string());
+        store.active_account_key = Some("https://example.com|acc1".to_string());
+        store.prefs.play_mode = Some("random".to_string());
+        store.prefs.volume = Some(0.65);
+        store.prefs.quality = Some("lossless".to_string());
+        store.accounts.insert(
+            "https://example.com|acc1".to_string(),
+            PersistedAccountPlayback {
+                queue: vec![serde_json::json!({ "id": "t1", "title": "Song 1" })],
+                queue_index: 0,
+                track_id: Some("t1".to_string()),
+                position_sec: 42.5,
+                updated_at: 1000,
+                applied_checkpoint: Some(PersistedCheckpointReceipt {
+                    revision: 7,
+                    fingerprint: Some("fp".to_string()),
+                    locally_claimed: true,
+                }),
+            },
+        );
+        state.save(store).expect("first save should succeed");
+
+        // Second save exercises Windows overwrite path.
+        let mut updated = state.load();
+        updated.prefs.play_mode = Some("single".to_string());
+        updated
+            .accounts
+            .get_mut("https://example.com|acc1")
+            .unwrap()
+            .position_sec = 88.0;
+        state.save(updated).expect("second save should succeed");
+
+        let reloaded = PlaybackStoreState::new(dir.clone()).load();
+        assert_eq!(reloaded.device_id.as_deref(), Some("win-test-123"));
+        assert_eq!(reloaded.prefs.play_mode.as_deref(), Some("single"));
+        assert_eq!(reloaded.prefs.volume, Some(0.65));
+        assert_eq!(reloaded.prefs.quality.as_deref(), Some("lossless"));
+        let acc = reloaded
+            .accounts
+            .get("https://example.com|acc1")
+            .expect("account should exist");
+        assert_eq!(acc.queue.len(), 1);
+        assert_eq!(acc.position_sec, 88.0);
+        assert_eq!(acc.applied_checkpoint.as_ref().unwrap().revision, 7);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_queue_preserves_prefs() {
+        let dir = make_temp_dir("empty_queue");
+        let state = PlaybackStoreState::new(dir.clone());
+
+        let mut store = PersistedPlaybackStore::default();
+        store.prefs.play_mode = Some("loop".to_string());
+        store.prefs.volume = Some(0.42);
+        store.accounts.insert(
+            "origin|u1".to_string(),
+            PersistedAccountPlayback {
+                queue: vec![],
+                queue_index: 3,
+                track_id: Some("stale".to_string()),
+                position_sec: 12.0,
+                updated_at: 100,
+                applied_checkpoint: None,
+            },
+        );
+        state.save(store).expect("save should succeed");
+
+        let reloaded = PlaybackStoreState::new(dir.clone()).load();
+        assert_eq!(reloaded.prefs.play_mode.as_deref(), Some("loop"));
+        assert_eq!(reloaded.prefs.volume, Some(0.42));
+        let acc = reloaded.accounts.get("origin|u1").unwrap();
+        assert!(acc.queue.is_empty());
+        assert_eq!(acc.queue_index, -1);
+        assert!(acc.track_id.is_none());
+        assert_eq!(acc.position_sec, 0.0);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn queue_is_truncated_to_max_limit() {
+        let dir = make_temp_dir("truncate");
+        let state = PlaybackStoreState::new(dir.clone());
+
+        let mut store = PersistedPlaybackStore::default();
+        let queue = (0..620)
+            .map(|i| serde_json::json!({ "id": format!("t{i}") }))
+            .collect();
+        store.accounts.insert(
+            "origin|u1".to_string(),
+            PersistedAccountPlayback {
+                queue,
+                queue_index: 600,
+                track_id: Some("t600".to_string()),
+                position_sec: 5.0,
+                updated_at: 1,
+                applied_checkpoint: None,
+            },
+        );
+        state.save(store).expect("save should succeed");
+
+        let reloaded = state.load();
+        let acc = reloaded.accounts.get("origin|u1").unwrap();
+        assert_eq!(acc.queue.len(), MAX_PERSISTED_QUEUE);
+        // The window stays centered on the current item so queue_index/track_id remain consistent.
+        assert_eq!(acc.queue_index, 480);
+        assert_eq!(acc.queue[acc.queue_index as usize]["id"], serde_json::json!("t600"));
+        assert_eq!(acc.track_id.as_deref(), Some("t600"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_primary_file_recovers_from_backup() {
+        let dir = make_temp_dir("backup");
+        let state = PlaybackStoreState::new(dir.clone());
+        let mut store = PersistedPlaybackStore::default();
+        store.prefs.volume = Some(0.42);
+        state.save(store).expect("save should succeed");
+
+        let main = dir.join("playback_state.json");
+        let backup = dir.join("playback_state.json.bak");
+        fs::rename(&main, &backup).unwrap();
+
+        let loaded = PlaybackStoreState::new(dir.clone()).load();
+        assert_eq!(loaded.prefs.volume, Some(0.42));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupted_json_falls_back_to_default() {
+        let dir = make_temp_dir("corrupt");
+        let file = dir.join("playback_state.json");
+        fs::write(&file, "{ not valid json").unwrap();
+
+        let loaded = PlaybackStoreState::new(dir.clone()).load();
+        assert_eq!(loaded.version, PLAYBACK_STORE_VERSION);
+        assert!(loaded.accounts.is_empty());
+        assert!(loaded.prefs.play_mode.is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

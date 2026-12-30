@@ -22,6 +22,7 @@ import {
 import { buildAlbumMenuItems, buildArtistMenuItems } from '../../lib/menuBuilders';
 import { useAuthStore } from '../../stores/authStore';
 import { useLibraryStore } from '../../stores/libraryStore';
+import { useSelectableTracks } from '../../hooks/useSelectableTracks';
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
@@ -33,7 +34,7 @@ import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { ConfirmDialog } from '../common/Modal';
 import { SlidingTabs } from '../common/SlidingTabs';
 import { SplitCollectionLayout } from '../common/SplitCollectionLayout';
-import { TrackListRow } from './TrackListRow';
+import { TrackListHeader, TrackListRow } from './TrackListRow';
 
 type HistoryTab = 'songs' | 'artists' | 'collections' | 'queues';
 type HistorySortMode = 'recent' | 'frequent';
@@ -103,7 +104,7 @@ export function HistoryView() {
 
   const history = useLibraryStore((s) => s.history);
   const historyLoading = useLibraryStore((s) => s.historyLoading);
-  const playStats = useLibraryStore((s) => s.playStats);
+  const historyError = useLibraryStore((s) => s.historyError);  const playStats = useLibraryStore((s) => s.playStats);
   const playStatsLoading = useLibraryStore((s) => s.playStatsLoading);
   const sourcesCount = useLibraryStore((s) => s.sources.length);
   const fetchHistory = useLibraryStore((s) => s.fetchHistory);
@@ -230,6 +231,7 @@ export function HistoryView() {
     () => activeSongList.filter(isTrackPlayable),
     [activeSongList]
   );
+  useSelectableTracks(activeTab === 'songs' ? activeSongList : []);
   const showSourceBadgesPref = useShowSourceBadges();
   const showSourceBadge =
     showSourceBadgesPref && sourcesCount >= 2 && listHasMixedSources(activeSongList);
@@ -417,6 +419,19 @@ export function HistoryView() {
             />
           </div>
 
+          {historyError && activeTab !== 'queues' && (
+            <div className="flex items-center gap-3 rounded-xl border border-ft-border bg-ft-surface px-4 py-2.5 text-ft-nav text-ft-secondary">
+              <span>历史记录加载失败：{historyError.message || '请稍后重试'}</span>
+              <button
+                type="button"
+                onClick={() => void fetchHistory()}
+                className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
+              >
+                重试
+              </button>
+            </div>
+          )}
+
               {((isFrequent ? playStatsLoading && !playStats : historyLoading && !history) &&
                 activeTab !== 'queues') ? (
                 <div className="flex h-56 items-center justify-center">
@@ -429,45 +444,56 @@ export function HistoryView() {
                       暂无常听歌曲记录
                     </div>
                   ) : (
-                    <div className="divide-y divide-ft-border" role="list">
-                      {frequentTracks.map((track, idx) => (
-                        <TrackListRow
-                          key={track.id}
-                          track={track}
-                          index={idx}
-                          showIndex
-                          contextQueue={frequentTracks}
-                          showSourceBadge={showSourceBadge}
-                          multiSelectContext={{ source: 'history' }}
-                          rightExtra={
-                            <span className="shrink-0 tabular-nums text-ft-meta text-ft-muted">
-                              {track.playCount} 次
-                            </span>
-                          }
-                        />
-                      ))}
-                    </div>
+                    <>
+                      <TrackListHeader showIndex showFavoriteStar extraColumnLabel="播放次数" />
+                      <div className="space-y-0.5" role="list">
+                        {frequentTracks.map((track, idx) => (
+                          <TrackListRow
+                            key={track.id}
+                            track={track}
+                            layout="table"
+                            index={idx}
+                            showIndex
+                            showFavoriteStar
+                            showExtraColumn
+                            contextQueue={frequentTracks}
+                            showSourceBadge={showSourceBadge}
+                            multiSelectContext={{ source: 'history' }}
+                            rightExtra={
+                              <span className="shrink-0 tabular-nums text-ft-meta text-ft-muted">
+                                {track.playCount} 次
+                              </span>
+                            }
+                          />
+                        ))}
+                      </div>
+                    </>
                   )
                 ) : tracks.length === 0 ? (
                   <div className="py-16 text-center text-ft-body text-ft-muted">
                     暂无歌曲播放历史
                   </div>
                 ) : (
-                  <div className="divide-y divide-ft-border" role="list">
-                    {tracks.map((track, idx) => (
-                      <TrackListRow
-                        key={track.id}
-                        track={track}
-                        index={idx}
-                        showIndex
-                        contextQueue={tracks}
-                        showSourceBadge={showSourceBadge}
-                        multiSelectContext={{ source: 'history' }}
-                        onRemove={(t) => void clearHistory('track', [t.id])}
-                        removeLabel="从播放历史移除"
-                      />
-                    ))}
-                  </div>
+                  <>
+                    <TrackListHeader showIndex showFavoriteStar />
+                    <div className="space-y-0.5" role="list">
+                      {tracks.map((track, idx) => (
+                        <TrackListRow
+                          key={track.id}
+                          track={track}
+                          layout="table"
+                          index={idx}
+                          showIndex
+                          showFavoriteStar
+                          contextQueue={tracks}
+                          showSourceBadge={showSourceBadge}
+                          multiSelectContext={{ source: 'history' }}
+                          onRemove={(t) => void clearHistory('track', [t.id])}
+                          removeLabel="从播放历史移除"
+                        />
+                      ))}
+                    </div>
+                  </>
                 )
               ) : activeTab === 'artists' ? (
                 isFrequent ? (

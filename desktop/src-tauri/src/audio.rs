@@ -799,9 +799,24 @@ impl AudioState {
     }
 }
 
+/// Identity of the current default output device + format; used to detect hot-plug / device switches.
+fn current_output_signature() -> Option<String> {
+    let host = cpal::default_host();
+    let device = host.default_output_device()?;
+    let name = device.name().ok()?;
+    let cfg = device.default_output_config().ok()?;
+    Some(format!(
+        "{name}|{}|{}|{:?}",
+        cfg.sample_rate().0,
+        cfg.channels(),
+        cfg.sample_format()
+    ))
+}
+
 fn build_cpal_output(
     mixer: Arc<Mutex<MixerInner>>,
     finished_flag: Arc<AtomicBool>,
+    stream_failed: Arc<AtomicBool>,
 ) -> Option<(cpal::Stream, u32)> {
     let host = cpal::default_host();
     let device = host.default_output_device()?;
@@ -811,9 +826,14 @@ fn build_cpal_output(
     let sample_format = supported.sample_format();
     let config: StreamConfig = supported.into();
 
-    let err_fn = |err| {
-        eprintln!("[flaretune] CPAL output stream error: {err}");
+    let make_err = || {
+        let failed = Arc::clone(&stream_failed);
+        move |err: cpal::StreamError| {
+            eprintln!("[flaretune] CPAL output stream error: {err}");
+            failed.store(true, Ordering::Release);
+        }
     };
+    let err_fn = make_err();
 
     let stream = match sample_format {
         SampleFormat::F32 => device
@@ -937,9 +957,15 @@ fn run_audio_engine(
     let last_mem_cache: Arc<Mutex<Option<MemCachedTrack>>> = Arc::new(Mutex::new(None));
 
     let active_finished_flag = Arc::new(AtomicBool::new(false));
-    let output_stream = build_cpal_output(Arc::clone(&mixer), Arc::clone(&active_finished_flag));
+    let stream_failed_flag = Arc::new(AtomicBool::new(false));
+    let mut output_stream = build_cpal_output(
+        Arc::clone(&mixer),
+        Arc::clone(&active_finished_flag),
+        Arc::clone(&stream_failed_flag),
+    );
     let output_sample_rate = output_stream.as_ref().map(|(_, sr)| *sr).unwrap_or(48_000);
-    let _keep_stream_alive = output_stream.map(|(s, _)| s);
+    let mut output_device_sig = current_output_signature();
+    let mut last_device_check = std::time::Instant::now();
 
     // Spawn dedicated 60fps FFT analyzer thread with strict power saving
     let fft_playing_flag = Arc::new(AtomicBool::new(false));
@@ -1011,6 +1037,33 @@ fn run_audio_engine(
     };
 
     loop {
+        // Watchdog: rebuild the output stream after device errors (sleep/resume, unplugged
+        // headphones) or when the system default output device changes (Bluetooth, dock).
+        let stream_error = stream_failed_flag.swap(false, Ordering::AcqRel);
+        let mut device_changed = false;
+        if last_device_check.elapsed() >= Duration::from_millis(1500) {
+            last_device_check = std::time::Instant::now();
+            let sig = current_output_signature();
+            if sig != output_device_sig {
+                output_device_sig = sig;
+                device_changed = true;
+            }
+        }
+        if stream_error || device_changed {
+            drop(output_stream.take());
+            output_stream = build_cpal_output(
+                Arc::clone(&mixer),
+                Arc::clone(&active_finished_flag),
+                Arc::clone(&stream_failed_flag),
+            );
+            if output_stream.is_some() {
+                eprintln!(
+                    "[flaretune] audio output stream rebuilt ({})",
+                    if device_changed { "device changed" } else { "stream error" }
+                );
+            }
+        }
+
         // Wait for a command directly on std::sync::mpsc (never blocks on Tokio runtime)
         let is_active_playback = matches!(
             snapshot.read().status,
@@ -1783,6 +1836,17 @@ fn build_track_stream_request(
 ) -> Result<(String, HeaderMap), IpcError> {
     let (base_url, headers) = api.build_media_headers()?;
     let url = build_track_stream_url(&base_url, track, quality)?;
+    // `track.media_url` may be an absolute URL pointing at a third-party host (or a
+    // tampered catalog entry). The session cookie must never leave the instance origin.
+    let base_origin = reqwest::Url::parse(&base_url)
+        .map_err(|e| IpcError::new("INVALID_REQUEST", format!("Invalid instance URL: {e}")))?;
+    let target = reqwest::Url::parse(&url)
+        .map_err(|e| IpcError::new("INVALID_REQUEST", format!("Invalid track stream URL: {e}")))?;
+    let headers = if is_same_origin(&base_origin, &target) {
+        headers
+    } else {
+        strip_cross_origin_headers(&headers)
+    };
     Ok((url, headers))
 }
 

@@ -19,6 +19,8 @@ import type {
   PlaylistDetail,
   PlaylistSummary,
 } from '../types/ipc';
+import { toastError } from './toastStore';
+import { useEntityCacheStore } from './entityCacheStore';
 
 interface PlaylistStoreState {
   playlists: PlaylistSummary[];
@@ -147,6 +149,9 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
     try {
       const res = await apiToggleFavorite({ trackId, favorite: nextFav });
       const normalized = res.playlist ? normalizePlaylistDetail(res.playlist) : null;
+      if (normalized) {
+        useEntityCacheStore.getState().setPlaylist(normalized.id, normalized);
+      }
       const confirmedIds = new Set<string>((normalized?.tracks ?? []).map((t) => t.id));
       set((s) => ({
         favoriteIds: confirmedIds,
@@ -159,9 +164,10 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
         ),
       }));
       return res.favorite;
-    } catch {
+    } catch (err) {
       // Rollback on failure
       set({ favoriteIds: prevIds });
+      toastError(err, '收藏操作失败');
       return wasFav;
     }
   },
@@ -188,7 +194,8 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       const pins = (res.items ?? []).filter((it) => it.kind === 'artist' || it.kind === 'album');
       set({ pinnedItems: pins, libraryRevision: res.revision ?? 0 });
       return action === 'add';
-    } catch {
+    } catch (err) {
+      toastError(err, '更新曲库固定项失败');
       return currentlyPinned;
     }
   },
@@ -207,6 +214,7 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       return res.playlist;
     } catch (err) {
       set({ error: normalizeIpcError(err) });
+      toastError(err, '创建歌单失败');
       return null;
     }
   },
@@ -214,10 +222,12 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
   updatePlaylist: async (id, expectedRevision, name, description) => {
     try {
       const res = await apiUpdatePlaylist({ id, expectedRevision, name, description });
+      useEntityCacheStore.getState().setPlaylist(id, res.playlist);
       await get().refreshPlaylists();
       return res.playlist;
     } catch (err) {
       set({ error: normalizeIpcError(err) });
+      toastError(err, '保存歌单失败');
       return null;
     }
   },
@@ -225,12 +235,14 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
   deletePlaylist: async (id, expectedRevision) => {
     try {
       await apiDeletePlaylist({ id, expectedRevision });
+      useEntityCacheStore.getState().invalidatePlaylist(id);
       set((s) => ({
         playlists: s.playlists.filter((p) => p.id !== id),
       }));
       return true;
     } catch (err) {
       set({ error: normalizeIpcError(err) });
+      toastError(err, '删除歌单失败');
       return false;
     }
   },
@@ -248,6 +260,7 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
         rev = detail.playlist.revision;
       }
       const res = await apiAddPlaylistTracks({ id: playlistId, expectedRevision: rev, trackIds });
+      useEntityCacheStore.getState().setPlaylist(playlistId, res.playlist);
       await get().refreshPlaylists();
       if (playlistId === get().favoritePlaylistId) {
         const ids = new Set<string>((res.playlist.tracks ?? []).map((t) => t.id));
@@ -256,6 +269,7 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       return res.playlist;
     } catch (err) {
       set({ error: normalizeIpcError(err) });
+      toastError(err, '加入歌单失败');
       return null;
     }
   },
@@ -273,6 +287,7 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
         rev = detail.playlist.revision;
       }
       const res = await apiRemovePlaylistTracks({ id: playlistId, expectedRevision: rev, trackIds });
+      useEntityCacheStore.getState().setPlaylist(playlistId, res.playlist);
       await get().refreshPlaylists();
       if (playlistId === get().favoritePlaylistId) {
         const ids = new Set<string>((res.playlist.tracks ?? []).map((t) => t.id));
@@ -281,11 +296,13 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       return res.playlist;
     } catch (err) {
       set({ error: normalizeIpcError(err) });
+      toastError(err, '移除歌曲失败');
       return null;
     }
   },
 
-  reset: () =>
+  reset: () => {
+    useEntityCacheStore.getState().clearAll();
     set({
       playlists: [],
       favoritePlaylistId: null,
@@ -295,5 +312,6 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       libraryRevision: 0,
       loading: false,
       error: null,
-    }),
+    });
+  },
 }));

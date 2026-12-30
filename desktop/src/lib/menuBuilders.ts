@@ -13,7 +13,6 @@ import {
   Hash,
   Info,
   Languages,
-  ListEnd,
   ListMusic,
   ListPlus,
   Pencil,
@@ -33,6 +32,8 @@ import {
   UserRound,
 } from 'lucide-react';
 import type { CascadeMenuItem } from '../components/common/CascadeMenu';
+import { formatTrackIdForCopy } from '../core/format';
+import { showToast } from '../stores/toastStore';
 import { apiResolveArtist } from './ipc';
 import {
   formatFileSize,
@@ -55,7 +56,10 @@ const icon = (Comp: React.ComponentType<{ className?: string }>, className = 'w-
 function copyText(text: string): void {
   if (!text) return;
   if (navigator.clipboard?.writeText) {
-    void navigator.clipboard.writeText(text).catch(() => {});
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => showToast('success', '已复制', { durationMs: 1400 }))
+      .catch(() => showToast('error', '复制失败，请重试'));
     return;
   }
   try {
@@ -67,8 +71,9 @@ function copyText(text: string): void {
     el.select();
     document.execCommand('copy');
     el.remove();
+    showToast('success', '已复制', { durationMs: 1400 });
   } catch {
-    // ignore
+    showToast('error', '复制失败，请重试');
   }
 }
 
@@ -291,13 +296,13 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
       id: 'info-copy-id',
       label: '复制歌曲 ID',
       icon: icon(Hash),
-      onSelect: () => copyText(track.id),
+      onSelect: () => copyText(formatTrackIdForCopy(track.id)),
     },
     {
       id: 'info-detail-dialog',
       label: isAdmin ? '编辑歌曲信息' : '查看歌曲详情',
       icon: icon(isAdmin ? Pencil : Info),
-      onSelect: () => nav.openTrackInfo(track),
+      onSelect: () => nav.openTrackInfo(track, isAdmin),
     }
   );
 
@@ -328,7 +333,11 @@ function buildLyricsToolsSubmenu(track: UnifiedTrack): CascadeMenuItem {
         id: 'lyrics-workbench',
         label: '歌词工作台',
         icon: icon(Languages),
-        onSelect: () => nav.openLyricsWorkbench(track),
+        onSelect: () => {
+          const player = usePlayerStore.getState();
+          player.setStageOpen(true);
+          nav.openLyricsWorkbench(track);
+        },
       },
     ],
   };
@@ -414,16 +423,16 @@ export function buildTrackMenuItems(
 
   const items: CascadeMenuItem[] = [];
 
-  if (opts?.includePlayNow && playable) {
+  if (playable && opts?.includePlayNow !== false) {
     items.push({
       id: 'play-now',
-      label: '立即播放',
+      label: '播放',
       icon: icon(Play),
       onSelect: () => {
-        if (opts.onPlayNow) {
+        if (opts?.onPlayNow) {
           opts.onPlayNow(track);
         } else {
-          void player.handleTrackClick(track, opts.contextQueue, opts.origin);
+          void player.handleTrackClick(track, opts?.contextQueue, opts?.origin);
         }
       },
     });
@@ -439,20 +448,12 @@ export function buildTrackMenuItems(
   });
 
   if (playable) {
-    items.push(
-      {
-        id: 'play-next',
-        label: '插播到下一首',
-        icon: icon(ListPlus),
-        onSelect: () => player.playNextInQueue(track),
-      },
-      {
-        id: 'add-queue',
-        label: '加入播放队列',
-        icon: icon(ListEnd),
-        onSelect: () => player.addToQueue(track),
-      }
-    );
+    items.push({
+      id: 'play-next',
+      label: '下一首播放',
+      icon: icon(ListPlus),
+      onSelect: () => player.playNextInQueue(track),
+    });
   }
 
   items.push(
@@ -1084,7 +1085,11 @@ export function buildPlayerStageMenuItems(
       dividerBefore: true,
       disabled: !track,
       onSelect: () => {
-        if (track) nav.openLyricsWorkbench(track);
+        if (track) {
+          const player = usePlayerStore.getState();
+          player.setStageOpen(true);
+          nav.openLyricsWorkbench(track);
+        }
       },
     },
     {

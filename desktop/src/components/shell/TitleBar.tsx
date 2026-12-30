@@ -1,11 +1,9 @@
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  ArrowLeftRight,
   ArrowRight,
   ChevronDown,
   ExternalLink,
-  Globe,
   Loader2,
   LogOut,
   Minimize2,
@@ -16,7 +14,6 @@ import {
   RotateCw,
   Search,
   Settings,
-  Shield,
   Square,
   Sun,
   X,
@@ -24,19 +21,20 @@ import {
 import {
   miniWindowToggle,
   windowClose,
-  windowIsMaximized,
   windowMinimize,
   windowToggleMaximize,
 } from '../../lib/ipc';
 import { resolveMediaUrl } from '../../lib/media';
+import { isTypingShortcutTarget } from '../../core/shortcuts';
+import { useWindowMaximized } from '../../hooks/useWindowMaximized';
 import { useAuthStore } from '../../stores/authStore';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import { useThemeStore, type ThemeMode } from '../../stores/themeStore';
-import { BrandMark } from '../common/BrandMark';
 import { usePresence } from '../../hooks/usePresence';
+import { ConfirmDialog } from '../common/Modal';
 
 function formatInstanceHost(baseUrl: string): string {
   try {
@@ -48,8 +46,9 @@ function formatInstanceHost(baseUrl: string): string {
 }
 
 export function TitleBar() {
-  const [maximized, setMaximized] = useState(false);
+  const [maximized, setMaximized] = useWindowMaximized();
   const [accountOpen, setAccountOpen] = useState(false);
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
   const [refreshSpinning, setRefreshSpinning] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
@@ -115,10 +114,6 @@ export function TitleBar() {
   const ThemeIcon = themeMode === 'light' ? Sun : themeMode === 'dark' ? Moon : Monitor;
 
   useEffect(() => {
-    void windowIsMaximized().then(setMaximized);
-  }, []);
-
-  useEffect(() => {
     return () => {
       if (spinTimerRef.current !== null) {
         window.clearTimeout(spinTimerRef.current);
@@ -130,13 +125,28 @@ export function TitleBar() {
   useEffect(() => {
     if (!authenticated) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (document.querySelector('[data-ft-modal="true"]')) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
         return;
       }
-      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const typing = isTypingShortcutTarget(e.target);
+      if (
+        !typing &&
+        e.key === '/' &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey
+      ) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+      if (!typing && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
           goBack();
@@ -198,7 +208,7 @@ export function TitleBar() {
   };
 
   const handleLogoutAndReturnToLogin = async () => {
-    setAccountOpen(false);
+    setLogoutConfirmOpen(false);
     resetPlayer();
     resetLibrary();
     resetNav();
@@ -218,23 +228,15 @@ export function TitleBar() {
   }, [avatarUrl]);
 
   return (
-    <header className="relative z-40 flex h-14 shrink-0 items-center bg-ft-base pl-5 pr-0 transition-colors duration-200">
+    <header
+      className={`relative z-40 flex h-14 shrink-0 items-center pl-5 pr-0 transition-colors duration-200 ${
+        authenticated ? 'bg-ft-base' : 'bg-transparent'
+      }`}
+    >
       {/* Left: Minimal Brand when unauthenticated, or History Navigation aligned with content when authenticated */}
       <div className="flex h-full shrink-0 items-center gap-2">
         {!authenticated ? (
-          <div
-            data-tauri-drag-region
-            onDoubleClick={handleToggleMaximize}
-            className="flex h-full items-center gap-2 select-none"
-          >
-            <BrandMark className="h-5 w-5 shrink-0 pointer-events-none" />
-            <span
-              data-tauri-drag-region
-              className="text-ft-body font-semibold tracking-tight text-ft-primary"
-            >
-              FlareTune
-            </span>
-          </div>
+          <div data-tauri-drag-region className="h-full w-12 select-none" />
         ) : (
           <div className="flex items-center gap-1">
             <button
@@ -345,12 +347,25 @@ export function TitleBar() {
       {/* Draggable flexible spacer */}
       <div
         data-tauri-drag-region
-        onDoubleClick={handleToggleMaximize}
         className="h-full min-w-[24px] flex-1 select-none"
       />
 
       {/* Right: Account Capsule + Settings Gear + Divider + Native Window Controls */}
       <div className="flex h-full shrink-0 items-center">
+        {!authenticated && (
+          <div className="mr-1.5 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={cycleThemeMode}
+              title={`主题：${THEME_LABEL[themeMode]}`}
+              aria-label={`切换主题，当前：${THEME_LABEL[themeMode]}`}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.95]"
+            >
+              <ThemeIcon className="h-4 w-4" />
+            </button>
+            <div className="mx-1 h-4 w-px bg-ft-border" />
+          </div>
+        )}
         {authenticated && user && (
           <div className="mr-1.5 flex items-center gap-1">
             {/* Account capsule + popover */}
@@ -387,14 +402,14 @@ export function TitleBar() {
               {accountPresence.mounted && (
                 <div
                   role="menu"
-                  className={`absolute right-0 top-full z-50 mt-2 w-72 origin-top-right rounded-2xl border border-ft-border-strong bg-ft-popover p-3 shadow-ft-popover backdrop-blur-xl ${
+                  className={`absolute right-0 top-full z-50 mt-2 w-64 origin-top-right rounded-2xl border border-ft-border-strong bg-ft-popover p-2 shadow-ft-popover backdrop-blur-xl ${
                     accountPresence.exiting
                       ? 'ft-popover-exit pointer-events-none'
                       : 'ft-popover-enter'
                   }`}
                 >
-                  {/* Profile header */}
-                  <div className="flex items-center gap-3 rounded-xl bg-ft-hover p-2.5">
+                  {/* Clean borderless profile header */}
+                  <div className="flex items-center gap-3 px-2.5 py-2">
                     {showAvatarImg ? (
                       <img
                         src={avatarUrl!}
@@ -408,33 +423,19 @@ export function TitleBar() {
                       </div>
                     )}
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-ft-nav font-semibold text-ft-primary">
-                          {accountName}
-                        </span>
-                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-ft-active px-1.5 py-0.5 text-[11px] text-ft-secondary">
-                          {user.role === 'admin' && <Shield className="h-2.5 w-2.5" />}
-                          {user.role === 'admin' ? '管理员' : '成员'}
-                        </span>
+                      <div className="truncate text-ft-nav font-semibold text-ft-primary">
+                        {accountName}
                       </div>
-                      <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">
-                        @{user.username}
+                      <div
+                        className="mt-0.5 truncate text-ft-meta text-ft-muted"
+                        title={baseUrl || undefined}
+                      >
+                        @{user.username} · {instanceHost}
                       </div>
                     </div>
                   </div>
 
-                  {/* Instance info */}
-                  <div className="mt-2.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-ft-meta text-ft-secondary">
-                    <Globe className="h-3.5 w-3.5 shrink-0 text-ft-muted" />
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate font-medium text-ft-primary" title={baseUrl}>
-                        {instanceHost}
-                      </div>
-                      <div className="truncate text-ft-meta text-ft-muted">{baseUrl}</div>
-                    </div>
-                  </div>
-
-                  <div className="my-2 border-t border-ft-border" />
+                  <div className="my-1.5 border-t border-ft-border" />
 
                   {/* Actions */}
                   <div className="space-y-0.5">
@@ -448,9 +449,7 @@ export function TitleBar() {
                         <ThemeIcon className="h-3.5 w-3.5 text-ft-secondary" />
                         <span>外观主题</span>
                       </span>
-                      <span className="rounded-md bg-ft-elevated px-2 py-0.5 text-ft-meta text-ft-secondary">
-                        {THEME_LABEL[themeMode]}
-                      </span>
+                      <span className="text-ft-meta text-ft-muted">{THEME_LABEL[themeMode]}</span>
                     </button>
 
                     {user.role === 'admin' && baseUrl && (
@@ -462,31 +461,26 @@ export function TitleBar() {
                         role="menuitem"
                         className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover"
                       >
-                        <span>在网页端打开管理后台</span>
+                        <span>打开管理后台</span>
                         <ExternalLink className="h-3.5 w-3.5 text-ft-secondary" />
                       </a>
                     )}
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => void handleLogoutAndReturnToLogin()}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover"
-                    >
-                      <ArrowLeftRight className="h-3.5 w-3.5 text-ft-secondary" />
-                      <span>切换账号 / 切换实例</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => void handleLogoutAndReturnToLogin()}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-ft-nav text-rose-500 transition-colors hover:bg-rose-500/12"
-                    >
-                      <LogOut className="h-3.5 w-3.5" />
-                      <span>退出登录</span>
-                    </button>
                   </div>
+
+                  <div className="my-1.5 border-t border-ft-border" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountOpen(false);
+                      setLogoutConfirmOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-ft-nav text-rose-500 transition-colors hover:bg-rose-500/10"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>退出登录</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -550,6 +544,16 @@ export function TitleBar() {
           </button>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={logoutConfirmOpen}
+        onClose={() => setLogoutConfirmOpen(false)}
+        onConfirm={() => void handleLogoutAndReturnToLogin()}
+        title="退出登录？"
+        description="将停止当前播放并清除本机内存中的账号数据，重新登录后可恢复云端收藏与歌单。"
+        confirmLabel="退出登录"
+        danger
+      />
     </header>
   );
 }

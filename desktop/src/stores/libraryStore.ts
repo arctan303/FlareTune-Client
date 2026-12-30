@@ -26,6 +26,38 @@ import type {
 export type LanguageFilter = '' | 'zh' | 'en' | 'ja' | 'ko' | 'instrumental' | 'other';
 export type SourceFilter = 'all' | string;
 export type SortOrder = 'recently_added' | 'desc' | 'asc';
+export type SearchType = 'tracks' | 'artists' | 'albums';
+
+export type SearchTypeFlags = Record<SearchType, boolean>;
+export type SearchTypeErrors = Record<SearchType, IpcError | null>;
+
+const emptySearchFlags = (): SearchTypeFlags => ({
+  tracks: false,
+  artists: false,
+  albums: false,
+});
+
+const emptySearchErrors = (): SearchTypeErrors => ({
+  tracks: null,
+  artists: null,
+  albums: null,
+});
+
+function mergeWarnings(
+  ...lists: Array<SourceWarning[] | undefined>
+): SourceWarning[] {
+  const seen = new Set<string>();
+  const merged: SourceWarning[] = [];
+  for (const list of lists) {
+    for (const warning of list ?? []) {
+      const key = `${warning.source}:${warning.code ?? warning.message ?? ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(warning);
+    }
+  }
+  return merged;
+}
 
 interface LibraryStoreState {
   // Instance sources
@@ -35,8 +67,10 @@ interface LibraryStoreState {
   // Home data
   randomTracks: UnifiedTrack[];
   randomLoading: boolean;
+  randomError: IpcError | null;
   history: HistoryResponse | null;
   historyLoading: boolean;
+  historyError: IpcError | null;
   playStats: PlayStatsResponse | null;
   playStatsLoading: boolean;
 
@@ -60,6 +94,7 @@ interface LibraryStoreState {
   artistsLoadingMore: boolean;
   albums: UnifiedAlbum[];
   albumsLoaded: boolean;
+  albumsError: IpcError | null;
   albumsNextCursor: string | null;
   albumsLoading: boolean;
   albumsLoadingMore: boolean;
@@ -77,6 +112,8 @@ interface LibraryStoreState {
   searchAlbumsCursor: string | null;
   searchLoading: boolean;
   searchLoadingMore: boolean;
+  searchMoreLoading: SearchTypeFlags;
+  searchMoreError: SearchTypeErrors;
   searchError: IpcError | null;
   sourceWarnings: SourceWarning[];
 
@@ -92,23 +129,25 @@ interface LibraryStoreState {
   setSource: (src: SourceFilter) => void;
   setSort: (sort: SortOrder) => void;
   fetchTracks: (reset?: boolean) => Promise<void>;
-  loadMoreTracks: () => Promise<void>;
+  loadMoreTracks: () => Promise<boolean>;
 
   fetchArtists: (opts?: { language?: LanguageFilter; source?: SourceFilter }) => Promise<void>;
-  loadMoreArtists: (opts?: { language?: LanguageFilter; source?: SourceFilter }) => Promise<void>;
+  loadMoreArtists: (opts?: { language?: LanguageFilter; source?: SourceFilter }) => Promise<boolean>;
   fetchAlbums: (opts?: { language?: LanguageFilter; source?: SourceFilter }) => Promise<void>;
-  loadMoreAlbums: (opts?: { language?: LanguageFilter; source?: SourceFilter }) => Promise<void>;
+  loadMoreAlbums: (opts?: { language?: LanguageFilter; source?: SourceFilter }) => Promise<boolean>;
 
   setQuery: (q: string) => void;
   setSearchSource: (src: SourceFilter) => void;
   runSearch: (q?: string, overrideSource?: SourceFilter) => Promise<void>;
   retrySearchSource: (src: string) => Promise<void>;
-  loadMoreSearch: (type: 'tracks' | 'artists' | 'albums') => Promise<void>;
+  loadMoreSearch: (type: SearchType) => Promise<boolean>;
   clearSearch: () => void;
 
   syncTrackMetadata: (updated: UnifiedTrack) => void;
   reset: () => void;
 }
+
+let searchRequestSeq = 0;
 
 export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   sources: [],
@@ -116,8 +155,10 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
 
   randomTracks: [],
   randomLoading: false,
+  randomError: null,
   history: null,
   historyLoading: false,
+  historyError: null,
   playStats: null,
   playStatsLoading: false,
 
@@ -139,6 +180,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   artistsLoadingMore: false,
   albums: [],
   albumsLoaded: false,
+  albumsError: null,
   albumsNextCursor: null,
   albumsLoading: false,
   albumsLoadingMore: false,
@@ -155,6 +197,8 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   searchAlbumsCursor: null,
   searchLoading: false,
   searchLoadingMore: false,
+  searchMoreLoading: emptySearchFlags(),
+  searchMoreError: emptySearchErrors(),
   searchError: null,
   sourceWarnings: [],
 
@@ -168,7 +212,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   },
 
   fetchRandomTracks: async (excludeCurrent = false) => {
-    set({ randomLoading: true });
+    set({ randomLoading: true, randomError: null });
     try {
       const exclude = excludeCurrent
         ? get()
@@ -177,19 +221,19 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
             .join(',')
         : undefined;
       const res = await apiRandomTracks({ limit: 24, exclude: exclude || undefined });
-      set({ randomTracks: res.tracks ?? [], randomLoading: false });
-    } catch {
-      set({ randomLoading: false });
+      set({ randomTracks: res.tracks ?? [], randomLoading: false, randomError: null });
+    } catch (err) {
+      set({ randomLoading: false, randomError: normalizeIpcError(err) });
     }
   },
 
   fetchHistory: async () => {
-    set({ historyLoading: true });
+    set({ historyLoading: true, historyError: null });
     try {
       const res = await apiGetHistory();
-      set({ history: res, historyLoading: false });
-    } catch {
-      set({ historyLoading: false });
+      set({ history: res, historyLoading: false, historyError: null });
+    } catch (err) {
+      set({ historyLoading: false, historyError: normalizeIpcError(err) });
     }
   },
 
@@ -204,12 +248,21 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   },
 
   clearHistory: async (kind, ids) => {
-    const rev = get().history?.revision ?? 0;
     try {
-      const res = await apiClearHistory({ expectedRevision: rev, kind, ids });
-      set({ history: res });
-    } catch {
-      // ignore
+      let revision = get().history?.revision;
+      if (revision === undefined) {
+        // History may not have been loaded yet (e.g. clearing directly from Settings);
+        // fetch the current revision first so the server-side concurrency check succeeds.
+        const current = await apiGetHistory();
+        set({ history: current });
+        revision = current.revision;
+      }
+      const res = await apiClearHistory({ expectedRevision: revision, kind, ids });
+      set({ history: res, historyError: null });
+    } catch (err) {
+      const error = normalizeIpcError(err);
+      set({ historyError: error });
+      throw error;
     }
   },
 
@@ -268,7 +321,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
 
   loadMoreTracks: async () => {
     const { nextCursor, loadingMore, language, source, sort, tracks } = get();
-    if (!nextCursor || loadingMore) return;
+    if (!nextCursor || loadingMore) return true;
     set({ loadingMore: true });
     try {
       const res = await apiFetchTracks({
@@ -285,11 +338,13 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         nextCursor: res.nextCursor ?? null,
         loadingMore: false,
       });
+      return true;
     } catch (err) {
       set({
         loadingMore: false,
         error: normalizeIpcError(err),
       });
+      return false;
     }
   },
 
@@ -321,10 +376,10 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
 
   loadMoreArtists: async (opts) => {
     const { artistsNextCursor, artistsLoadingMore, artists } = get();
-    if (!artistsNextCursor || artistsLoadingMore) return;
+    if (!artistsNextCursor || artistsLoadingMore) return true;
     const lang = opts?.language !== undefined ? opts.language : get().language;
     const src = opts?.source !== undefined ? opts.source : get().source;
-    set({ artistsLoadingMore: true });
+    set({ artistsLoadingMore: true, artistsError: null });
     try {
       const res = await apiListArtists({
         limit: 40,
@@ -337,16 +392,20 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         artists: [...artists, ...(res.artists ?? []).filter((a) => !existing.has(a.id))],
         artistsNextCursor: res.nextCursor ?? null,
         artistsLoadingMore: false,
+        artistsError: null,
       });
-    } catch {
-      set({ artistsLoadingMore: false });
+      return true;
+    } catch (err) {
+      // Keep the cursor so the user can retry from the same position.
+      set({ artistsLoadingMore: false, artistsError: normalizeIpcError(err) });
+      return false;
     }
   },
 
   fetchAlbums: async (opts) => {
     const lang = opts?.language !== undefined ? opts.language : get().language;
     const src = opts?.source !== undefined ? opts.source : get().source;
-    set({ albumsLoading: true });
+    set({ albumsLoading: true, albumsError: null });
     try {
       const res = await apiListAlbums({
         limit: 40,
@@ -358,18 +417,23 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         albumsLoaded: true,
         albumsNextCursor: res.nextCursor ?? null,
         albumsLoading: false,
+        albumsError: null,
       });
-    } catch {
-      set({ albumsLoaded: true, albumsLoading: false });
+    } catch (err) {
+      set({
+        albumsLoaded: true,
+        albumsLoading: false,
+        albumsError: normalizeIpcError(err),
+      });
     }
   },
 
   loadMoreAlbums: async (opts) => {
     const { albumsNextCursor, albumsLoadingMore, albums } = get();
-    if (!albumsNextCursor || albumsLoadingMore) return;
+    if (!albumsNextCursor || albumsLoadingMore) return true;
     const lang = opts?.language !== undefined ? opts.language : get().language;
     const src = opts?.source !== undefined ? opts.source : get().source;
-    set({ albumsLoadingMore: true });
+    set({ albumsLoadingMore: true, albumsError: null });
     try {
       const res = await apiListAlbums({
         limit: 40,
@@ -382,9 +446,12 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         albums: [...albums, ...(res.albums ?? []).filter((a) => !existing.has(a.id))],
         albumsNextCursor: res.nextCursor ?? null,
         albumsLoadingMore: false,
+        albumsError: null,
       });
-    } catch {
-      set({ albumsLoadingMore: false });
+      return true;
+    } catch (err) {
+      set({ albumsLoadingMore: false, albumsError: normalizeIpcError(err) });
+      return false;
     }
   },
 
@@ -404,43 +471,71 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       return;
     }
     const src = overrideSource ?? get().searchSource;
+    const source = src === 'all' ? null : src;
+    searchRequestSeq += 1;
+    const requestSeq = searchRequestSeq;
     set({
       query: raw,
       activeQuery: raw,
       searchSource: src,
       searchLoading: true,
+      searchLoadingMore: false,
+      searchMoreLoading: emptySearchFlags(),
+      searchMoreError: emptySearchErrors(),
       searchError: null,
       sourceWarnings: [],
+      searchTracks: [],
+      searchArtists: [],
+      searchAlbums: [],
+      searchTracksCursor: null,
+      searchArtistsCursor: null,
+      searchAlbumsCursor: null,
     });
-    try {
-      const res = await apiSearch({
-        q: raw,
-        type: 'all',
-        source: src === 'all' ? null : src,
-        limit: 30,
-      });
-      set({
-        searchTracks: res.tracks ?? [],
-        searchTracksCursor: res.nextCursor ?? null,
-        searchArtists: res.artists ?? [],
-        searchArtistsCursor: null,
-        searchAlbums: res.albums ?? [],
-        searchAlbumsCursor: null,
-        sourceWarnings: res.sourceWarnings ?? [],
-        searchLoading: false,
-        searchError: null,
-      });
-    } catch (err) {
-      set({
-        searchLoading: false,
-        searchError: normalizeIpcError(err),
-      });
-    }
+    // Each resource has its own cursor on the server; querying them separately keeps
+    // artists/albums pagination alive instead of relying on a single mixed `type=all` cursor.
+    const [tracksRes, artistsRes, albumsRes] = await Promise.allSettled([
+      apiSearch({ q: raw, type: 'tracks', source, limit: 30 }),
+      apiSearch({ q: raw, type: 'artists', source, limit: 30 }),
+      apiSearch({ q: raw, type: 'albums', source, limit: 30 }),
+    ]);
+    if (requestSeq !== searchRequestSeq) return;
+
+    const failures = [tracksRes, artistsRes, albumsRes].filter(
+      (r): r is PromiseRejectedResult => r.status === 'rejected'
+    );
+    const allFailed = failures.length === 3;
+    const toError = (r: PromiseSettledResult<unknown>) =>
+      r.status === 'rejected' ? normalizeIpcError(r.reason) : null;
+
+    set({
+      searchTracks: tracksRes.status === 'fulfilled' ? tracksRes.value.tracks ?? [] : [],
+      searchTracksCursor:
+        tracksRes.status === 'fulfilled' ? tracksRes.value.nextCursor ?? null : null,
+      searchArtists: artistsRes.status === 'fulfilled' ? artistsRes.value.artists ?? [] : [],
+      searchArtistsCursor:
+        artistsRes.status === 'fulfilled' ? artistsRes.value.nextCursor ?? null : null,
+      searchAlbums: albumsRes.status === 'fulfilled' ? albumsRes.value.albums ?? [] : [],
+      searchAlbumsCursor:
+        albumsRes.status === 'fulfilled' ? albumsRes.value.nextCursor ?? null : null,
+      sourceWarnings: mergeWarnings(
+        tracksRes.status === 'fulfilled' ? tracksRes.value.sourceWarnings : [],
+        artistsRes.status === 'fulfilled' ? artistsRes.value.sourceWarnings : [],
+        albumsRes.status === 'fulfilled' ? albumsRes.value.sourceWarnings : []
+      ),
+      searchLoading: false,
+      searchError: allFailed && failures[0] ? normalizeIpcError(failures[0].reason) : null,
+      searchMoreError: {
+        tracks: allFailed ? null : toError(tracksRes),
+        artists: allFailed ? null : toError(artistsRes),
+        albums: allFailed ? null : toError(albumsRes),
+      },
+    });
   },
 
   retrySearchSource: async (src) => {
-    const { activeQuery, searchTracks, searchArtists, searchAlbums, sourceWarnings } = get();
+    const { activeQuery } = get();
     if (!activeQuery) return;
+    const requestSeq = searchRequestSeq;
     try {
       const res = await apiSearch({
         q: activeQuery,
@@ -448,76 +543,127 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         source: src,
         limit: 30,
       });
-      const existingTracks = new Set(searchTracks.map((t) => t.id));
-      const existingArtists = new Set(searchArtists.map((a) => a.id));
-      const existingAlbums = new Set(searchAlbums.map((a) => a.id));
+      if (requestSeq !== searchRequestSeq) return;
+      const current = get();
+      const existingTracks = new Set(current.searchTracks.map((t) => t.id));
+      const existingArtists = new Set(current.searchArtists.map((a) => a.id));
+      const existingAlbums = new Set(current.searchAlbums.map((a) => a.id));
+      const prevErrors = current.searchMoreError;
       set({
-        searchTracks: [...searchTracks, ...(res.tracks ?? []).filter((t) => !existingTracks.has(t.id))],
-        searchArtists: [...searchArtists, ...(res.artists ?? []).filter((a) => !existingArtists.has(a.id))],
-        searchAlbums: [...searchAlbums, ...(res.albums ?? []).filter((a) => !existingAlbums.has(a.id))],
-        sourceWarnings: sourceWarnings.filter((w) => w.source !== src).concat(res.sourceWarnings ?? []),
+        searchTracks: [
+          ...current.searchTracks,
+          ...(res.tracks ?? []).filter((t) => !existingTracks.has(t.id)),
+        ],
+        searchArtists: [
+          ...current.searchArtists,
+          ...(res.artists ?? []).filter((a) => !existingArtists.has(a.id)),
+        ],
+        searchAlbums: [
+          ...current.searchAlbums,
+          ...(res.albums ?? []).filter((a) => !existingAlbums.has(a.id)),
+        ],
+        sourceWarnings: mergeWarnings(
+          current.sourceWarnings.filter((w) => w.source !== src),
+          res.sourceWarnings ?? []
+        ),
+        searchError: null,
+        searchMoreError: {
+          tracks: prevErrors.tracks && !(res.tracks && res.tracks.length > 0) ? prevErrors.tracks : null,
+          artists:
+            prevErrors.artists && !(res.artists && res.artists.length > 0) ? prevErrors.artists : null,
+          albums: prevErrors.albums && !(res.albums && res.albums.length > 0) ? prevErrors.albums : null,
+        },
       });
-    } catch {
-      // keep warning
+    } catch (err) {
+      if (requestSeq !== searchRequestSeq) return;
+      set({ searchError: normalizeIpcError(err) });
     }
   },
 
   loadMoreSearch: async (type) => {
-    const {
-      activeQuery,
-      searchSource,
-      searchLoadingMore,
-      searchTracks,
-      searchTracksCursor,
-      searchArtists,
-      searchArtistsCursor,
-      searchAlbums,
-      searchAlbumsCursor,
-    } = get();
+    const st = get();
     const cursor =
       type === 'tracks'
-        ? searchTracksCursor
+        ? st.searchTracksCursor
         : type === 'artists'
-          ? searchArtistsCursor
-          : searchAlbumsCursor;
-    if (!activeQuery || !cursor || searchLoadingMore) return;
-    set({ searchLoadingMore: true });
+          ? st.searchArtistsCursor
+          : st.searchAlbumsCursor;
+    if (!st.activeQuery || !cursor || st.searchMoreLoading[type]) return true;
+
+    const requestSeq = searchRequestSeq;
+    set((s) => {
+      const searchMoreLoading = { ...s.searchMoreLoading, [type]: true };
+      return {
+        searchMoreLoading,
+        searchLoadingMore: true,
+        searchMoreError: { ...s.searchMoreError, [type]: null },
+      };
+    });
+
     try {
       const res = await apiSearch({
-        q: activeQuery,
+        q: st.activeQuery,
         type,
-        source: searchSource === 'all' ? null : searchSource,
+        source: st.searchSource === 'all' ? null : st.searchSource,
         limit: 30,
         cursor,
       });
+      if (requestSeq !== searchRequestSeq) return true;
+
+      const current = get();
       if (type === 'tracks') {
-        const existing = new Set(searchTracks.map((t) => t.id));
+        const existing = new Set(current.searchTracks.map((t) => t.id));
         set({
-          searchTracks: [...searchTracks, ...(res.tracks ?? []).filter((t) => !existing.has(t.id))],
+          searchTracks: [
+            ...current.searchTracks,
+            ...(res.tracks ?? []).filter((t) => !existing.has(t.id)),
+          ],
           searchTracksCursor: res.nextCursor ?? null,
-          searchLoadingMore: false,
         });
       } else if (type === 'artists') {
-        const existing = new Set(searchArtists.map((a) => a.id));
+        const existing = new Set(current.searchArtists.map((a) => a.id));
         set({
-          searchArtists: [...searchArtists, ...(res.artists ?? []).filter((a) => !existing.has(a.id))],
+          searchArtists: [
+            ...current.searchArtists,
+            ...(res.artists ?? []).filter((a) => !existing.has(a.id)),
+          ],
           searchArtistsCursor: res.nextCursor ?? null,
-          searchLoadingMore: false,
         });
       } else {
-        const existing = new Set(searchAlbums.map((a) => a.id));
+        const existing = new Set(current.searchAlbums.map((a) => a.id));
         set({
-          searchAlbums: [...searchAlbums, ...(res.albums ?? []).filter((a) => !existing.has(a.id))],
+          searchAlbums: [
+            ...current.searchAlbums,
+            ...(res.albums ?? []).filter((a) => !existing.has(a.id)),
+          ],
           searchAlbumsCursor: res.nextCursor ?? null,
-          searchLoadingMore: false,
         });
       }
+      set((s) => {
+        const searchMoreLoading = { ...s.searchMoreLoading, [type]: false };
+        return {
+          searchMoreLoading,
+          searchLoadingMore: Object.values(searchMoreLoading).some(Boolean),
+        };
+      });
+      return true;
     } catch (err) {
-      set({ searchLoadingMore: false, searchError: normalizeIpcError(err) });
+      if (requestSeq !== searchRequestSeq) return true;
+      const error = normalizeIpcError(err);
+      set((s) => {
+        const searchMoreLoading = { ...s.searchMoreLoading, [type]: false };
+        return {
+          searchMoreLoading,
+          searchLoadingMore: Object.values(searchMoreLoading).some(Boolean),
+          searchMoreError: { ...s.searchMoreError, [type]: error },
+        };
+      });
+      return false;
     }
   },
 
   clearSearch: () => {
+    searchRequestSeq += 1;
     set({
       query: '',
       activeQuery: '',
@@ -529,6 +675,8 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       searchAlbumsCursor: null,
       searchLoading: false,
       searchLoadingMore: false,
+      searchMoreLoading: emptySearchFlags(),
+      searchMoreError: emptySearchErrors(),
       searchError: null,
       sourceWarnings: [],
     });
@@ -545,13 +693,16 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   },
 
   reset: () => {
+    searchRequestSeq += 1;
     set({
       sources: [],
       sourcesLoaded: false,
       randomTracks: [],
       randomLoading: false,
+      randomError: null,
       history: null,
       historyLoading: false,
+      historyError: null,
       playStats: null,
       playStatsLoading: false,
       tracks: [],
@@ -566,6 +717,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       artistsNextCursor: null,
       albums: [],
       albumsLoaded: false,
+      albumsError: null,
       albumsNextCursor: null,
       query: '',
       activeQuery: '',
@@ -577,6 +729,8 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       searchAlbumsCursor: null,
       searchLoading: false,
       searchLoadingMore: false,
+      searchMoreLoading: emptySearchFlags(),
+      searchMoreError: emptySearchErrors(),
       searchError: null,
       sourceWarnings: [],
     });

@@ -1,3 +1,4 @@
+import { formatTrackInfoForCopy as formatTrackInfoCore } from '../core/format';
 import type { UnifiedTrack } from '../types/ipc';
 
 export type RGB = [number, number, number];
@@ -261,9 +262,21 @@ function restrainColor(r: number, g: number, b: number, maxSat = 0.42, targetLum
 }
 
 const paletteCache = new Map<string, CoverPalette>();
+const PALETTE_CACHE_LIMIT = 64;
+
+function cachePalette(imageUrl: string, palette: CoverPalette) {
+  paletteCache.delete(imageUrl);
+  paletteCache.set(imageUrl, palette);
+  while (paletteCache.size > PALETTE_CACHE_LIMIT) {
+    const oldest = paletteCache.keys().next().value;
+    if (oldest === undefined) break;
+    paletteCache.delete(oldest);
+  }
+}
 
 /**
  * Extract 3 harmonious low-saturation ambient colors from an album cover URL.
+ * Only successful extractions are cached so a transient failure/timeout can retry later.
  */
 export async function extractCoverPalette(imageUrl: string | null): Promise<CoverPalette> {
   if (!imageUrl) return DEFAULT_PALETTE;
@@ -275,10 +288,10 @@ export async function extractCoverPalette(imageUrl: string | null): Promise<Cove
     img.crossOrigin = 'anonymous';
     let settled = false;
 
-    const finish = (palette: CoverPalette) => {
+    const finish = (palette: CoverPalette, cacheResult = false) => {
       if (settled) return;
       settled = true;
-      paletteCache.set(imageUrl, palette);
+      if (cacheResult) cachePalette(imageUrl, palette);
       resolve(palette);
     };
 
@@ -334,7 +347,7 @@ export async function extractCoverPalette(imageUrl: string | null): Promise<Cove
           restrainColor(c1[0], c1[1], c1[2], 0.38, 0.26),
           restrainColor(c2[0], c2[1], c2[2], 0.32, 0.15),
         ];
-        finish(palette);
+        finish(palette, true);
       } catch {
         finish(DEFAULT_PALETTE);
       }
@@ -351,14 +364,12 @@ export async function extractCoverPalette(imageUrl: string | null): Promise<Cove
 
 /**
  * Shared clipboard formatter for song info across `TrackInfoDialog` and context/⋮ menus.
+ * Format follows the cross-client contract (`标题 - 歌手`).
  */
 export function formatTrackInfoForCopy(track: UnifiedTrack): string {
-  const lines = [
-    `歌曲：${track.displayTitle || track.title}`,
-    `歌手：${track.artist || '未知歌手'}`,
-    `专辑：${track.album || '未知专辑'}`,
-    `来源：${getSourceFullName(track.source)}`,
-    track.duration ? `时长：${formatTime(track.duration)}` : null,
-  ].filter(Boolean);
-  return lines.join('\n');
+  return formatTrackInfoCore({
+    displayTitle: track.displayTitle,
+    title: track.title,
+    artist: track.artist,
+  });
 }

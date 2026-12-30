@@ -85,7 +85,9 @@ export function HomeView() {
   const tracks = useLibraryStore((s) => s.tracks);
   const randomTracks = useLibraryStore((s) => s.randomTracks);
   const randomLoading = useLibraryStore((s) => s.randomLoading);
+  const randomError = useLibraryStore((s) => s.randomError);
   const history = useLibraryStore((s) => s.history);
+  const historyError = useLibraryStore((s) => s.historyError);
   const sourcesCount = useLibraryStore((s) => s.sources.length);
 
   const fetchTracks = useLibraryStore((s) => s.fetchTracks);
@@ -93,7 +95,6 @@ export function HomeView() {
   const fetchHistory = useLibraryStore((s) => s.fetchHistory);
 
   const currentTrackId = usePlayerStore((s) => s.track?.id);
-  const handleTrackClick = usePlayerStore((s) => s.handleTrackClick);
   const playTrack = usePlayerStore((s) => s.playTrack);
 
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
@@ -106,19 +107,20 @@ export function HomeView() {
 
   useEffect(() => {
     if (tracks.length === 0) void fetchTracks(true);
-    if (randomTracks.length === 0 && !randomLoading) void fetchRandomTracks(false);
-    if (!history) void fetchHistory();
+    if (randomTracks.length === 0 && !randomLoading && !randomError) void fetchRandomTracks(false);
+    if (!history && !historyError) void fetchHistory();
   }, [
     fetchHistory,
     fetchRandomTracks,
     fetchTracks,
     history,
+    historyError,
+    randomError,
     randomLoading,
     randomTracks.length,
     tracks.length,
   ]);
 
-  const recentTracks = history?.tracks ?? [];
   const continueItems = useMemo<ContinueListeningEntry[]>(() => {
     const entries: ContinueListeningEntry[] = [];
     for (const t of history?.tracks ?? []) {
@@ -149,6 +151,17 @@ export function HomeView() {
     return entries.slice(0, 27);
   }, [history]);
 
+  const continueTracks = useMemo(
+    () =>
+      continueItems
+        .filter(
+          (entry): entry is Extract<ContinueListeningEntry, { kind: 'track' }> =>
+            entry.kind === 'track'
+        )
+        .map((entry) => entry.track),
+    [continueItems]
+  );
+
   const randomSlice = randomTracks.slice(0, 24);
   const librarySlice = tracks.slice(0, 24);
   const showRandomSourceBadge = sourcesCount >= 2 && listHasMixedSources(randomSlice);
@@ -167,6 +180,18 @@ export function HomeView() {
   return (
     <div className="flex-1 overflow-y-auto px-7 py-6">
       <div className="w-full space-y-9 pb-10">
+        {historyError && continueItems.length === 0 && (
+          <div className="flex items-center gap-3 rounded-xl border border-ft-border bg-ft-surface px-4 py-2.5 text-ft-nav text-ft-secondary">
+            <span>收听记录加载失败：{historyError.message || '请稍后重试'}</span>
+            <button
+              type="button"
+              onClick={() => void fetchHistory()}
+              className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
+            >
+              重试
+            </button>
+          </div>
+        )}
         {/* Continue Listening: 2-row square cover tile grid (cap 27, clean title only + 6px white dot) */}
         {continueItems.length > 0 && (
           <section className="space-y-3.5">
@@ -198,13 +223,13 @@ export function HomeView() {
                           aria-disabled={!playable || undefined}
                           onClick={() => {
                             if (!playable) return;
-                            void handleTrackClick(t, recentTracks);
+                            void playTrack(t, continueTracks, { mode: 'manual' });
                           }}
                           onKeyDown={(e) => {
                             if (!playable) return;
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              void handleTrackClick(t, recentTracks);
+                              void playTrack(t, continueTracks, { mode: 'manual' });
                             }
                           }}
                           onContextMenu={(e) => {
@@ -214,8 +239,10 @@ export function HomeView() {
                               e.clientX,
                               e.clientY,
                               buildTrackMenuItems(t, {
-                                contextQueue: recentTracks,
+                                contextQueue: continueTracks,
                                 includePlayNow: true,
+                                onPlayNow: (track) =>
+                                  void playTrack(track, continueTracks, { mode: 'manual' }),
                               }),
                               { ariaLabel: `${title} 歌曲选项` }
                             );
@@ -247,12 +274,6 @@ export function HomeView() {
                                 'linear-gradient(180deg, rgba(0,0,0,0.02) 44%, rgba(0,0,0,0.82) 100%)',
                             }}
                           />
-
-                          {playable && (
-                            <div className="pointer-events-none absolute left-2.5 top-2.5 flex h-8 w-8 items-center justify-center rounded-full bg-black/60 text-white opacity-0 backdrop-blur-md transition-opacity duration-160 group-hover/tile:opacity-100">
-                              <Play className="h-3.5 w-3.5 translate-x-[1px] fill-white" />
-                            </div>
-                          )}
 
                           {/* Bottom-left concise title + 6px white dot when currently playing */}
                           <div className="absolute inset-x-0 bottom-0 p-2.5">
@@ -452,9 +473,22 @@ export function HomeView() {
           />
 
           {randomSlice.length === 0 ? (
-            <div className="rounded-xl border border-ft-border bg-ft-surface py-10 text-center text-ft-nav text-ft-muted">
-              {randomLoading ? '正在获取推荐曲目…' : '暂无推荐曲目'}
-            </div>
+            randomError && !randomLoading ? (
+              <div className="flex items-center justify-center gap-3 rounded-xl border border-ft-border bg-ft-surface py-10 text-ft-nav text-ft-secondary">
+                <span>推荐加载失败：{randomError.message || '请稍后重试'}</span>
+                <button
+                  type="button"
+                  onClick={() => void fetchRandomTracks(true)}
+                  className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
+                >
+                  重试
+                </button>
+              </div>
+            ) : (
+              <div className="rounded-xl border border-ft-border bg-ft-surface py-10 text-center text-ft-nav text-ft-muted">
+                {randomLoading ? '正在获取推荐曲目…' : '暂无推荐曲目'}
+              </div>
+            )
           ) : (
             <SongColumnShelf
               tracks={randomSlice}

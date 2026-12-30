@@ -20,6 +20,8 @@ import {
   lyricsWindowSetClickThrough,
   lyricsWindowToggle,
   normalizeIpcError,
+  playbackStateLoad,
+  playbackStateSave,
 } from '../lib/ipc';
 import {
   DEFAULT_PALETTE,
@@ -34,6 +36,8 @@ import type {
   IpcError,
   ListeningPreferences,
   LyricsResponse,
+  PersistedAccountPlayback,
+  PersistedPlaybackStore,
   PlaybackCheckpoint,
   PlaybackCheckpointSummary,
   PlaybackStatus,
@@ -43,9 +47,20 @@ import type {
   UnifiedTrack,
 } from '../types/ipc';
 import { useAuthStore } from './authStore';
+import { showToast } from './toastStore';
+import { useSleepTimerStore } from './sleepTimerStore';
+import { useLyricsSettingsStore } from './lyricsSettingsStore';
+import {
+  PLAY_MODE_LABELS,
+  nextPlayMode,
+  normalizePlayMode,
+  resolveAutoAdvance,
+  resolveManualNext,
+  resolvePrevIndex,
+  type PlayMode,
+} from '../core/playbackModes';
 
-export type StageMode = 'fluid' | 'vinyl';
-export type PlayMode = 'sequence' | 'loop' | 'shuffle';
+export type { PlayMode };
 
 export interface PlayContextOrigin {
   kind?: PlayOriginKind;
@@ -61,6 +76,7 @@ const MAX_CHECKPOINT_QUEUE_TRACKS = 50;
 const MAX_CHECKPOINT_POSITION_SEC = 86_400;
 const CHECKPOINT_SYNC_DEBOUNCE_MS = 1800;
 const LOCAL_PLAYBACK_TICK_SAVE_INTERVAL_MS = 5000;
+const LOCAL_PERSIST_DEBOUNCE_MS = 250;
 const REMOTE_SUMMARY_POLL_MIN_INTERVAL_MS = 5000;
 
 /* --------------------------------------------------------------------------
@@ -101,7 +117,7 @@ function writePlaybackClock(posSec: number, bufferedSec?: number): void {
 }
 
 interface LocalPlaybackSnapshot {
-  version: 1;
+  version: 2;
   queue: UnifiedTrack[];
   queueIndex: number;
   trackId: string | null;
@@ -125,6 +141,80 @@ interface CheckpointPayload {
   deviceLabel: string;
 }
 
+// Module-level native playback store cache & serialized writer
+let persistedStoreCache: PersistedPlaybackStore | null = null;
+let persistedStoreLoaded = false;
+let prefsHydrated = false;
+let persistSaveTimer: number | null = null;
+let persistWriteInFlight = false;
+let persistDirty = false;
+
+function cloneStoreForSave(store: PersistedPlaybackStore): PersistedPlaybackStore {
+  return {
+    version: store.version || 1,
+    deviceId: store.deviceId ?? null,
+    activeAccountKey: store.activeAccountKey ?? null,
+    prefs: { ...store.prefs },
+    accounts: { ...store.accounts },
+  };
+}
+
+function ensurePersistedStoreCache(): PersistedPlaybackStore {
+  if (!persistedStoreCache) {
+    persistedStoreCache = {
+      version: 1,
+      deviceId: null,
+      activeAccountKey: null,
+      prefs: {},
+      accounts: {},
+    };
+  }
+  return persistedStoreCache;
+}
+
+function flushPersistedStoreSave(immediate = false): void {
+  if (!persistedStoreLoaded) return;
+  persistDirty = true;
+
+  const execute = () => {
+    if (persistWriteInFlight || !persistDirty || !persistedStoreCache) return;
+    persistDirty = false;
+    persistWriteInFlight = true;
+    const payload = cloneStoreForSave(persistedStoreCache);
+    void playbackStateSave(payload)
+      .catch(() => {
+        // Non-blocking: retry on next mutation/tick
+      })
+      .finally(() => {
+        persistWriteInFlight = false;
+        if (persistDirty && persistSaveTimer === null) {
+          persistSaveTimer = window.setTimeout(() => {
+            persistSaveTimer = null;
+            execute();
+          }, LOCAL_PERSIST_DEBOUNCE_MS);
+        }
+      });
+  };
+
+  if (persistSaveTimer !== null) {
+    window.clearTimeout(persistSaveTimer);
+    persistSaveTimer = null;
+  }
+
+  if (immediate) {
+    execute();
+  } else {
+    persistSaveTimer = window.setTimeout(() => {
+      persistSaveTimer = null;
+      execute();
+    }, LOCAL_PERSIST_DEBOUNCE_MS);
+  }
+}
+
+function isValidAudioQuality(raw: unknown): raw is AudioQuality {
+  return raw === 'standard' || raw === 'high' || raw === 'lossless';
+}
+
 function generateWinDeviceId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
     return `win-${globalThis.crypto.randomUUID()}`;
@@ -133,16 +223,24 @@ function generateWinDeviceId(): string {
 }
 
 function getOrCreateDeviceId(): string {
+  const store = ensurePersistedStoreCache();
+  if (store.deviceId && store.deviceId.trim().length > 0 && store.deviceId.length <= 128) {
+    return store.deviceId;
+  }
   try {
     const existing = localStorage.getItem(DEVICE_ID_STORAGE_KEY)?.trim();
     if (existing && existing.length <= 128) {
+      store.deviceId = existing;
       return existing;
     }
     const created = generateWinDeviceId();
+    store.deviceId = created;
     localStorage.setItem(DEVICE_ID_STORAGE_KEY, created);
     return created;
   } catch {
-    return 'win-desktop';
+    const fallback = generateWinDeviceId();
+    store.deviceId = fallback;
+    return fallback;
   }
 }
 
@@ -157,17 +255,31 @@ function getAccountStorageSuffix(): string | null {
   return `${origin}|${user.accountId}`;
 }
 
-function readLocalPlaybackSnapshot(accountSuffix: string): LocalPlaybackSnapshot | null {
+function readLegacyLocalPlaybackSnapshot(accountSuffix: string): LocalPlaybackSnapshot | null {
   try {
     const raw = localStorage.getItem(`${LOCAL_PLAYBACK_STORAGE_PREFIX}${accountSuffix}`);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<LocalPlaybackSnapshot>;
-    if (parsed?.version !== 1 || !Array.isArray(parsed.queue)) return null;
+    const parsed = JSON.parse(raw) as Partial<
+      Omit<LocalPlaybackSnapshot, 'version' | 'playMode'> & {
+        version: 1 | 2;
+        playMode: unknown;
+      }
+    >;
+    if ((parsed?.version !== 1 && parsed?.version !== 2) || !Array.isArray(parsed.queue)) {
+      return null;
+    }
     const validQueue = parsed.queue.filter(
       (t): t is UnifiedTrack => Boolean(t && typeof t.id === 'string' && t.id.trim().length > 0)
     );
-    const playMode: PlayMode =
-      parsed.playMode === 'loop' || parsed.playMode === 'shuffle' ? parsed.playMode : 'sequence';
+    const rawPlayMode =
+      parsed.version === 1
+        ? parsed.playMode === 'loop'
+          ? 'single'
+          : parsed.playMode === 'sequence'
+            ? 'loop'
+            : parsed.playMode
+        : parsed.playMode;
+    const playMode = normalizePlayMode(rawPlayMode);
     const positionSec =
       typeof parsed.positionSec === 'number' && Number.isFinite(parsed.positionSec)
         ? Math.max(0, parsed.positionSec)
@@ -177,7 +289,7 @@ function readLocalPlaybackSnapshot(accountSuffix: string): LocalPlaybackSnapshot
         ? parsed.queueIndex
         : -1;
     return {
-      version: 1,
+      version: 2,
       queue: validQueue.slice(0, MAX_LOCAL_PERSISTED_QUEUE),
       queueIndex,
       trackId: typeof parsed.trackId === 'string' ? parsed.trackId : null,
@@ -190,23 +302,7 @@ function readLocalPlaybackSnapshot(accountSuffix: string): LocalPlaybackSnapshot
   }
 }
 
-function writeLocalPlaybackSnapshot(
-  accountSuffix: string,
-  snapshot: LocalPlaybackSnapshot | null
-): void {
-  const key = `${LOCAL_PLAYBACK_STORAGE_PREFIX}${accountSuffix}`;
-  try {
-    if (!snapshot || snapshot.queue.length === 0) {
-      localStorage.removeItem(key);
-      return;
-    }
-    localStorage.setItem(key, JSON.stringify(snapshot));
-  } catch {
-    // Ignore storage quota / restricted context errors
-  }
-}
-
-function readAppliedCheckpoint(accountSuffix: string): AppliedCheckpointReceipt | null {
+function readLegacyAppliedCheckpoint(accountSuffix: string): AppliedCheckpointReceipt | null {
   try {
     const raw = localStorage.getItem(`${APPLIED_CHECKPOINT_STORAGE_PREFIX}${accountSuffix}`);
     if (!raw) return null;
@@ -228,18 +324,46 @@ function readAppliedCheckpoint(accountSuffix: string): AppliedCheckpointReceipt 
   }
 }
 
+function readAppliedCheckpoint(accountSuffix: string): AppliedCheckpointReceipt | null {
+  const store = persistedStoreCache;
+  const nativeReceipt = store?.accounts?.[accountSuffix]?.appliedCheckpoint;
+  if (
+    nativeReceipt &&
+    typeof nativeReceipt.revision === 'number' &&
+    Number.isSafeInteger(nativeReceipt.revision) &&
+    nativeReceipt.revision > 0
+  ) {
+    return {
+      revision: nativeReceipt.revision,
+      fingerprint: typeof nativeReceipt.fingerprint === 'string' ? nativeReceipt.fingerprint : null,
+      locallyClaimed: Boolean(nativeReceipt.locallyClaimed),
+    };
+  }
+  return readLegacyAppliedCheckpoint(accountSuffix);
+}
+
 function writeAppliedCheckpoint(
   accountSuffix: string,
   receipt: AppliedCheckpointReceipt
 ): void {
-  try {
-    localStorage.setItem(
-      `${APPLIED_CHECKPOINT_STORAGE_PREFIX}${accountSuffix}`,
-      JSON.stringify(receipt)
-    );
-  } catch {
-    // Ignore storage errors
-  }
+  const store = ensurePersistedStoreCache();
+  const prevAccount: PersistedAccountPlayback = store.accounts[accountSuffix] ?? {
+    queue: [],
+    queueIndex: -1,
+    trackId: null,
+    positionSec: 0,
+    updatedAt: Date.now(),
+  };
+  store.activeAccountKey = accountSuffix;
+  store.accounts[accountSuffix] = {
+    ...prevAccount,
+    appliedCheckpoint: {
+      revision: receipt.revision,
+      fingerprint: receipt.fingerprint ?? null,
+      locallyClaimed: Boolean(receipt.locallyClaimed),
+    },
+  };
+  flushPersistedStoreSave(false);
 }
 
 function selectionFingerprint(trackId: string | null, queue: UnifiedTrack[]): string {
@@ -460,7 +584,6 @@ interface PlayerStoreState {
 
   // Stage & Desktop Lyrics & Mini Player & Power Saving
   stageOpen: boolean;
-  stageMode: StageMode;
   lyricsWindowVisible: boolean;
   lyricsClickThrough: boolean;
   miniWindowVisible: boolean;
@@ -470,7 +593,9 @@ interface PlayerStoreState {
 
   // Lyrics & Palette
   lyrics: LyricsResponse | null;
+  lyricsPreview: { trackId: string; lyrics: LyricsResponse } | null;
   lyricsLoading: boolean;
+  lyricsError: IpcError | null;
   lyricsTrackId: string | null;
   showTranslation: boolean;
   palette: CoverPalette;
@@ -492,6 +617,7 @@ interface PlayerStoreState {
   playNextInQueue: (tracks: UnifiedTrack | UnifiedTrack[]) => void;
   addToQueue: (tracks: UnifiedTrack | UnifiedTrack[]) => void;
   removeFromQueue: (index: number) => void;
+  moveQueueItem: (from: number, to: number) => void;
   clearQueue: () => void;
   togglePlayPause: () => Promise<void>;
   playNext: (manual?: boolean) => Promise<void>;
@@ -504,7 +630,6 @@ interface PlayerStoreState {
   setReplayGain: (enabled: boolean) => Promise<void>;
   cyclePlayMode: () => void;
   setStageOpen: (open: boolean) => void;
-  setStageMode: (mode: StageMode) => void;
   toggleShowTranslation: () => void;
   toggleLyricsWindow: (visible?: boolean) => Promise<void>;
   setLyricsWindowVisible: (visible: boolean, clickThrough?: boolean) => void;
@@ -514,13 +639,15 @@ interface PlayerStoreState {
   syncFftPowerState: () => Promise<void>;
   loadLyricsForTrack: (trackId: string, force?: boolean) => Promise<void>;
   applyLyricsUpdate: (trackId: string, lyrics: LyricsResponse) => void;
+  setLyricsPreview: (trackId: string, lyrics: LyricsResponse) => void;
+  clearLyricsPreview: () => void;
   syncTrackMetadata: (updated: UnifiedTrack) => void;
 
   // Checkpoint & Preferences & Local Persistence
   hydrateSessionPlayback: () => Promise<void>;
   checkRemoteCheckpoint: (opts?: { force?: boolean }) => Promise<void>;
   saveCheckpointNow: (opts?: { immediate?: boolean; force?: boolean }) => Promise<void>;
-  persistLocalPlaybackNow: () => void;
+  persistLocalPlaybackNow: (immediate?: boolean) => void;
   updatePreference: <K extends keyof ListeningPreferences>(
     key: K,
     value: ListeningPreferences[K]
@@ -583,7 +710,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     };
 
     const onHideOrUnload = () => {
-      get().persistLocalPlaybackNow();
+      get().persistLocalPlaybackNow(true);
       if (localMutationVersion !== savedMutationVersion) {
         void get().saveCheckpointNow({ immediate: true });
       }
@@ -633,7 +760,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     stageOpen: false,
-    stageMode: 'fluid',
     lyricsWindowVisible: false,
     lyricsClickThrough: false,
     miniWindowVisible: false,
@@ -642,9 +768,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     windowActive: true,
 
     lyrics: null,
+    lyricsPreview: null,
     lyricsLoading: false,
+    lyricsError: null,
     lyricsTrackId: null,
-    showTranslation: true,
+    showTranslation: useLyricsSettingsStore.getState().showTranslation,
     palette: DEFAULT_PALETTE,
 
     applyAudioState: (ev) => {
@@ -664,16 +792,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (ev.status === 'idle' && !ev.track && prev.needsAudioLoad && prev.track) {
         lastStateTimestampMs = ev.timestampMs;
         const patch: Partial<PlayerStoreState> = {};
-        if (prev.volume !== ev.volume) patch.volume = ev.volume;
-        const nextMuted = ev.volume === 0;
-        if (prev.muted !== nextMuted) patch.muted = nextMuted;
-        if (ev.volume > 0 && prev.prevVolume !== ev.volume) patch.prevVolume = ev.volume;
-        if (prev.crossfadeMs !== ev.crossfadeMs) patch.crossfadeMs = ev.crossfadeMs;
-        if (prev.replayGainEnabled !== ev.replayGainEnabled) {
-          patch.replayGainEnabled = ev.replayGainEnabled;
+        if (prefsHydrated) {
+          if (prev.volume !== ev.volume) patch.volume = ev.volume;
+          const nextMuted = ev.volume === 0;
+          if (prev.muted !== nextMuted) patch.muted = nextMuted;
+          if (ev.volume > 0 && prev.prevVolume !== ev.volume) patch.prevVolume = ev.volume;
+          if (prev.crossfadeMs !== ev.crossfadeMs) patch.crossfadeMs = ev.crossfadeMs;
+          if (prev.replayGainEnabled !== ev.replayGainEnabled) {
+            patch.replayGainEnabled = ev.replayGainEnabled;
+          }
+          if (prev.quality !== ev.quality) patch.quality = ev.quality;
         }
         if (prev.appliedGainDb !== ev.appliedGainDb) patch.appliedGainDb = ev.appliedGainDb;
-        if (prev.quality !== ev.quality) patch.quality = ev.quality;
         if (Object.keys(patch).length > 0) {
           set(patch);
         }
@@ -709,17 +839,23 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (statusChanged) patch.status = ev.status;
       if (trackChanged) patch.track = nextTrack;
       if (prev.durationSec !== nextDuration) patch.durationSec = nextDuration;
-      if (prev.volume !== ev.volume) patch.volume = ev.volume;
-      if (prev.muted !== nextMuted) patch.muted = nextMuted;
-      if (ev.volume > 0 && prev.prevVolume !== ev.volume) patch.prevVolume = ev.volume;
-      if (prev.crossfadeMs !== ev.crossfadeMs) patch.crossfadeMs = ev.crossfadeMs;
-      if (prev.replayGainEnabled !== ev.replayGainEnabled) {
-        patch.replayGainEnabled = ev.replayGainEnabled;
+      if (prefsHydrated) {
+        if (prev.volume !== ev.volume) patch.volume = ev.volume;
+        if (prev.muted !== nextMuted) patch.muted = nextMuted;
+        if (ev.volume > 0 && prev.prevVolume !== ev.volume) patch.prevVolume = ev.volume;
+        if (prev.crossfadeMs !== ev.crossfadeMs) patch.crossfadeMs = ev.crossfadeMs;
+        if (prev.replayGainEnabled !== ev.replayGainEnabled) {
+          patch.replayGainEnabled = ev.replayGainEnabled;
+        }
+        if (prev.quality !== ev.quality) patch.quality = ev.quality;
       }
       if (prev.appliedGainDb !== ev.appliedGainDb) patch.appliedGainDb = ev.appliedGainDb;
-      if (prev.quality !== ev.quality) patch.quality = ev.quality;
       if (prev.error !== nextError) patch.error = nextError;
       if (ev.track && prev.needsAudioLoad) patch.needsAudioLoad = false;
+      if (ev.track && prev.queue.length === 0 && prefsHydrated) {
+        patch.queue = [ev.track];
+        patch.queueIndex = 0;
+      }
 
       // Keep reactive positionSec accurate on discrete transitions without churning on ticks
       if (trackChanged || (statusChanged && ev.status !== 'playing')) {
@@ -889,10 +1025,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     handleTrackClick: async (track, contextQueue, origin) => {
       if (!isTrackPlayable(track)) return;
-      const { preferences, queue, queueIndex } = get();
-      const action: SongClickAction = preferences.songClickAction;
+      const { queue, queueIndex } = get();
+      const isCollection =
+        origin?.kind === 'album' || origin?.kind === 'playlist' || origin?.kind === 'artist';
 
-      if (action === 'replace' && contextQueue && contextQueue.length > 0) {
+      if (isCollection && contextQueue && contextQueue.length > 0) {
         await get().playTrack(track, contextQueue, { mode: 'manual', origin });
         return;
       }
@@ -915,7 +1052,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     playNextInQueue: (input) => {
-      const items = (Array.isArray(input) ? input : [input]).filter(isTrackPlayable);
+      const currentTrackId = get().track?.id;
+      const items = (Array.isArray(input) ? input : [input])
+        .filter(isTrackPlayable)
+        .filter((t) => t.id !== currentTrackId);
       if (items.length === 0) return;
       const { queue, queueIndex } = get();
       if (queue.length === 0) {
@@ -952,12 +1092,27 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     removeFromQueue: (index) => {
       const { queue, queueIndex } = get();
       if (index < 0 || index >= queue.length) return;
+      // The current playing track cannot be removed from the queue (Product-Spec §4).
+      if (index === queueIndex) return;
       const nextQueue = queue.filter((_, i) => i !== index);
       let nextIndex = queueIndex;
       if (index < queueIndex) {
         nextIndex = queueIndex - 1;
-      } else if (index === queueIndex) {
-        nextIndex = Math.min(queueIndex, nextQueue.length - 1);
+      }
+      set({ queue: nextQueue, queueIndex: nextIndex });
+      claimLocalControl();
+    },
+
+    moveQueueItem: (from, to) => {
+      const { queue, queueIndex, track } = get();
+      if (from === to || from < 0 || to < 0 || from >= queue.length || to >= queue.length) return;
+      const nextQueue = [...queue];
+      const [moved] = nextQueue.splice(from, 1);
+      nextQueue.splice(to, 0, moved);
+      let nextIndex = queueIndex;
+      if (track) {
+        const found = nextQueue.findIndex((t) => t.id === track.id);
+        if (found >= 0) nextIndex = found;
       }
       set({ queue: nextQueue, queueIndex: nextIndex });
       claimLocalControl();
@@ -1015,25 +1170,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     playNext: async (manual = true) => {
       const { queue, queueIndex, playMode, track } = get();
-      const playable = queue.filter(isTrackPlayable);
-      if (playable.length === 0) return;
+      if (queue.length === 0) return;
+      // Sleep timer "end of track": stop instead of auto-advancing once.
+      if (!manual && useSleepTimerStore.getState().consumeEndOfTrack()) return;
 
-      if (playMode === 'loop' && track && !manual) {
-        await get().playTrack(track, queue, { mode: 'repeat' });
+      const decision = manual
+        ? resolveManualNext(queue, queueIndex, playMode, Math.random, isTrackPlayable)
+        : resolveAutoAdvance(queue, queueIndex, playMode, Math.random, isTrackPlayable);
+
+      if (decision.type === 'stop') return;
+
+      if (decision.type === 'repeat') {
+        if (track) await get().playTrack(track, queue, { mode: 'repeat' });
         return;
       }
 
-      let nextIdx: number;
-      if (playMode === 'shuffle' && queue.length > 1) {
-        nextIdx = Math.floor(Math.random() * queue.length);
-        if (nextIdx === queueIndex) {
-          nextIdx = (nextIdx + 1) % queue.length;
-        }
-      } else {
-        nextIdx = (queueIndex + 1) % queue.length;
-      }
-
-      const candidate = queue[nextIdx] ?? playable[0];
+      const candidate = queue[decision.index];
       if (candidate) {
         await get().playTrack(candidate, queue, { mode: manual ? 'manual' : 'auto' });
       }
@@ -1046,8 +1198,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         return;
       }
       if (queue.length === 0) return;
-      const prevIdx = queueIndex <= 0 ? queue.length - 1 : queueIndex - 1;
-      const candidate = queue[prevIdx];
+      const prevIdx = resolvePrevIndex(queue, queueIndex, isTrackPlayable);
+      const candidate = prevIdx >= 0 ? queue[prevIdx] : undefined;
       if (candidate) {
         await get().playTrack(candidate, queue, { mode: 'manual' });
       }
@@ -1085,6 +1237,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         muted: clamped === 0,
         ...(clamped > 0 ? { prevVolume: clamped } : {}),
       });
+      get().persistLocalPlaybackNow();
       await audioSetVolume({ volume: clamped });
     },
 
@@ -1095,12 +1248,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         await get().setVolume(target);
       } else {
         set({ prevVolume: volume, muted: true, volume: 0 });
+        get().persistLocalPlaybackNow();
         await audioSetVolume({ volume: 0 });
       }
     },
 
     setQuality: async (quality) => {
       set({ quality });
+      get().persistLocalPlaybackNow();
       try {
         await audioSetQuality({ quality });
       } catch {
@@ -1111,20 +1266,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     setCrossfade: async (durationMs) => {
       const clamped = Math.max(0, Math.min(12000, Math.round(durationMs)));
       set({ crossfadeMs: clamped });
+      get().persistLocalPlaybackNow();
       await audioSetCrossfade({ durationMs: clamped });
     },
 
     setReplayGain: async (enabled) => {
       set({ replayGainEnabled: enabled });
+      get().persistLocalPlaybackNow();
       await audioSetReplayGain({ enabled, preampDb: 0 });
     },
 
     cyclePlayMode: () => {
-      const order: PlayMode[] = ['sequence', 'loop', 'shuffle'];
-      const current = get().playMode;
-      const next = order[(order.indexOf(current) + 1) % order.length];
+      const next = nextPlayMode(get().playMode);
       set({ playMode: next });
-      get().persistLocalPlaybackNow();
+      get().persistLocalPlaybackNow(true);
+      showToast('info', `已切换为：${PLAY_MODE_LABELS[next]}`, { durationMs: 1800 });
     },
 
     setStageOpen: (open) => {
@@ -1132,12 +1288,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       void get().syncFftPowerState();
     },
 
-    setStageMode: (mode) => {
-      set({ stageMode: mode });
-      void get().syncFftPowerState();
+    toggleShowTranslation: () => {
+      const next = !get().showTranslation;
+      set({ showTranslation: next });
+      useLyricsSettingsStore.getState().setShowTranslation(next);
     },
-
-    toggleShowTranslation: () => set((s) => ({ showTranslation: !s.showTranslation })),
 
     toggleLyricsWindow: async (visible) => {
       try {
@@ -1184,16 +1339,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     syncFftPowerState: async () => {
-      const { windowActive, stageOpen, stageMode, status, fftEnabled } = get();
-      const shouldEnable =
-        windowActive && stageOpen && stageMode === 'vinyl' && status === 'playing';
-      if (shouldEnable === fftEnabled) return;
-      set({ fftEnabled: shouldEnable });
-      if (!shouldEnable) {
-        resetFftBuffer();
-      }
+      // 3D Vinyl mode is archived on `wip/desktop-vinyl-3d` for v1; keep Rust FFT off.
+      if (!get().fftEnabled) return;
+      set({ fftEnabled: false });
+      resetFftBuffer();
       try {
-        await audioSetFftEnabled({ enabled: shouldEnable });
+        await audioSetFftEnabled({ enabled: false });
       } catch {
         // ignore
       }
@@ -1201,22 +1352,44 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     loadLyricsForTrack: async (trackId, force = false) => {
       if (!force && get().lyricsTrackId === trackId && get().lyrics) return;
-      set({ lyricsLoading: true, lyricsTrackId: trackId, lyrics: null });
+      set({
+        lyricsLoading: true,
+        lyricsTrackId: trackId,
+        lyrics: null,
+        lyricsPreview: null,
+        lyricsError: null,
+      });
       try {
         const res = await apiFetchLyrics({ trackId });
         if (get().lyricsTrackId === trackId) {
-          set({ lyrics: res, lyricsLoading: false });
+          set({ lyrics: res, lyricsLoading: false, lyricsError: null });
         }
-      } catch {
+      } catch (err) {
         if (get().lyricsTrackId === trackId) {
-          set({ lyrics: null, lyricsLoading: false });
+          set({ lyrics: null, lyricsLoading: false, lyricsError: normalizeIpcError(err) });
         }
       }
     },
 
     applyLyricsUpdate: (trackId, lyrics) => {
       if (get().track?.id === trackId || get().lyricsTrackId === trackId) {
-        set({ lyrics, lyricsTrackId: trackId, lyricsLoading: false });
+        set({
+          lyrics,
+          lyricsPreview: null,
+          lyricsTrackId: trackId,
+          lyricsLoading: false,
+          lyricsError: null,
+        });
+      }
+    },
+
+    setLyricsPreview: (trackId, lyrics) => {
+      set({ lyricsPreview: { trackId, lyrics } });
+    },
+
+    clearLyricsPreview: () => {
+      if (get().lyricsPreview !== null) {
+        set({ lyricsPreview: null });
       }
     },
 
@@ -1228,42 +1401,81 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       get().persistLocalPlaybackNow();
     },
 
-    persistLocalPlaybackNow: () => {
+    persistLocalPlaybackNow: (immediate = false) => {
       const suffix = getAccountStorageSuffix();
-      if (!suffix) return;
       const st = get();
-      if (st.queue.length === 0 && !st.track) {
-        writeLocalPlaybackSnapshot(suffix, null);
-        return;
-      }
-      const pos = Math.floor(Math.max(0, st.getInterpolatedPositionSec()));
-      const boundedQueue = st.queue.slice(0, MAX_LOCAL_PERSISTED_QUEUE);
-      const safeIndex =
-        st.queueIndex >= 0 && st.queueIndex < boundedQueue.length
-          ? st.queueIndex
-          : st.track
-            ? Math.max(
-                0,
-                boundedQueue.findIndex((t) => t.id === st.track?.id)
-              )
-            : -1;
-      writeLocalPlaybackSnapshot(suffix, {
-        version: 1,
-        queue: boundedQueue,
-        queueIndex: safeIndex,
-        trackId: st.track?.id ?? null,
-        positionSec: pos,
+      const store = ensurePersistedStoreCache();
+
+      // Preferences are always persisted independently of queue emptiness.
+      store.prefs = {
         playMode: st.playMode,
-        updatedAt: Date.now(),
-      });
+        volume: st.volume,
+        muted: st.muted,
+        prevVolume: st.prevVolume,
+        quality: st.quality,
+        crossfadeMs: st.crossfadeMs,
+        replayGainEnabled: st.replayGainEnabled,
+      };
+
+      if (suffix) {
+        store.activeAccountKey = suffix;
+        const prevAccount = store.accounts[suffix];
+        if (st.queue.length === 0 && !st.track) {
+          store.accounts[suffix] = {
+            queue: [],
+            queueIndex: -1,
+            trackId: null,
+            positionSec: 0,
+            updatedAt: Date.now(),
+            appliedCheckpoint: prevAccount?.appliedCheckpoint ?? null,
+          };
+        } else {
+          const pos = Math.floor(Math.max(0, st.getInterpolatedPositionSec()));
+          const sourceQueue = st.queue.length > 0 ? st.queue : st.track ? [st.track] : [];
+          const rawIndex =
+            st.queueIndex >= 0 && st.queueIndex < sourceQueue.length
+              ? st.queueIndex
+              : st.track
+                ? sourceQueue.findIndex((t) => t.id === st.track?.id)
+                : -1;
+          let boundedQueue = sourceQueue;
+          let boundedIndex = rawIndex;
+          if (sourceQueue.length > MAX_LOCAL_PERSISTED_QUEUE) {
+            // Keep the window centered on the current track so restoring never jumps to the wrong row.
+            const anchor = rawIndex >= 0 ? rawIndex : 0;
+            const start = Math.max(
+              0,
+              Math.min(
+                sourceQueue.length - MAX_LOCAL_PERSISTED_QUEUE,
+                anchor - Math.floor(MAX_LOCAL_PERSISTED_QUEUE / 2)
+              )
+            );
+            boundedQueue = sourceQueue.slice(start, start + MAX_LOCAL_PERSISTED_QUEUE);
+            boundedIndex = rawIndex >= 0 ? rawIndex - start : -1;
+          }
+          const safeIndex = boundedIndex >= 0 && boundedIndex < boundedQueue.length ? boundedIndex : -1;
+          store.accounts[suffix] = {
+            queue: boundedQueue,
+            queueIndex: safeIndex,
+            trackId: safeIndex >= 0 ? st.track?.id ?? null : null,
+            positionSec: safeIndex >= 0 ? pos : 0,
+            updatedAt: Date.now(),
+            appliedCheckpoint: prevAccount?.appliedCheckpoint ?? null,
+          };
+        }
+      }
+
+      flushPersistedStoreSave(immediate);
     },
 
     hydrateSessionPlayback: async () => {
       ensureLifecycleListeners();
+      const sessionSuffix = getAccountStorageSuffix();
 
       // 1. Load listening preferences
       try {
         const prefRes = await apiGetPreferences();
+        if (getAccountStorageSuffix() !== sessionSuffix) return;
         if (prefRes?.preferences) {
           set({ preferences: prefRes.preferences });
         }
@@ -1271,49 +1483,189 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         // keep defaults
       }
 
-      // 2. Restore local per-account queue, progress & playMode in PAUSED state (never auto-play)
-      const suffix = getAccountStorageSuffix();
-      if (suffix && !get().track) {
-        const localSaved = readLocalPlaybackSnapshot(suffix);
-        if (localSaved && localSaved.queue.length > 0) {
-          const targetIdx =
-            localSaved.trackId
-              ? localSaved.queue.findIndex((t) => t.id === localSaved.trackId)
-              : localSaved.queueIndex;
-          const resolvedIdx =
-            targetIdx >= 0 && targetIdx < localSaved.queue.length
-              ? targetIdx
-              : Math.max(0, Math.min(localSaved.queue.length - 1, localSaved.queueIndex));
-          const restoredTrack = localSaved.queue[resolvedIdx];
+      // 2. Load native persisted store (`playback_state.json`) & migrate legacy localStorage once
+      const suffix = sessionSuffix;
+      let loadedStore: PersistedPlaybackStore = {
+        version: 1,
+        deviceId: null,
+        activeAccountKey: null,
+        prefs: {},
+        accounts: {},
+      };
+      try {
+        loadedStore = await playbackStateLoad();
+      } catch {
+        // fall back to empty store
+      }
+      if (getAccountStorageSuffix() !== sessionSuffix) return;
 
-          if (restoredTrack) {
+      persistedStoreCache = {
+        version: loadedStore.version || 1,
+        deviceId: loadedStore.deviceId ?? null,
+        activeAccountKey: loadedStore.activeAccountKey ?? null,
+        prefs: loadedStore.prefs ? { ...loadedStore.prefs } : {},
+        accounts: loadedStore.accounts ? { ...loadedStore.accounts } : {},
+      };
+      persistedStoreLoaded = true;
+
+      let migrated = false;
+      if (!persistedStoreCache.deviceId) {
+        getOrCreateDeviceId();
+        migrated = true;
+      }
+
+      const legacySnapshot = suffix ? readLegacyLocalPlaybackSnapshot(suffix) : null;
+      const legacyReceipt = suffix ? readLegacyAppliedCheckpoint(suffix) : null;
+      if (suffix) {
+        persistedStoreCache.activeAccountKey = suffix;
+        const existingAccount = persistedStoreCache.accounts[suffix];
+        // Migrate the legacy snapshot only once: an existing account entry (even an
+        // intentionally emptied queue) means the native store is already authoritative.
+        if (!existingAccount && legacySnapshot) {
+          persistedStoreCache.accounts[suffix] = {
+            queue: legacySnapshot.queue,
+            queueIndex: legacySnapshot.queueIndex,
+            trackId: legacySnapshot.trackId,
+            positionSec: legacySnapshot.positionSec,
+            updatedAt: legacySnapshot.updatedAt,
+            appliedCheckpoint: legacyReceipt ?? null,
+          };
+          migrated = true;
+        } else if (existingAccount && !existingAccount.appliedCheckpoint && legacyReceipt) {
+          existingAccount.appliedCheckpoint = legacyReceipt;
+          migrated = true;
+        }
+        if (!persistedStoreCache.prefs.playMode && legacySnapshot?.playMode) {
+          persistedStoreCache.prefs.playMode = legacySnapshot.playMode;
+          migrated = true;
+        }
+      }
+
+      // 3. Restore playback preferences independently of queue state & push to Rust audio engine
+      const p = persistedStoreCache.prefs;
+      const prefPatch: Partial<PlayerStoreState> = {};
+      if (p.playMode) {
+        prefPatch.playMode = normalizePlayMode(p.playMode);
+      }
+      if (typeof p.volume === 'number' && Number.isFinite(p.volume)) {
+        prefPatch.volume = Math.max(0, Math.min(1, p.volume));
+      }
+      if (typeof p.muted === 'boolean') {
+        prefPatch.muted = p.muted;
+      }
+      if (typeof p.prevVolume === 'number' && Number.isFinite(p.prevVolume) && p.prevVolume > 0) {
+        prefPatch.prevVolume = Math.max(0, Math.min(1, p.prevVolume));
+      }
+      if (isValidAudioQuality(p.quality)) {
+        prefPatch.quality = p.quality;
+      }
+      if (typeof p.crossfadeMs === 'number' && Number.isFinite(p.crossfadeMs)) {
+        prefPatch.crossfadeMs = Math.max(0, Math.min(12000, Math.round(p.crossfadeMs)));
+      }
+      if (typeof p.replayGainEnabled === 'boolean') {
+        prefPatch.replayGainEnabled = p.replayGainEnabled;
+      }
+
+      if (Object.keys(prefPatch).length > 0) {
+        applyingRemote = true;
+        set(prefPatch);
+        applyingRemote = false;
+
+        const targetVol = prefPatch.muted ? 0 : prefPatch.volume;
+        const syncTasks: Array<Promise<unknown>> = [];
+        if (targetVol !== undefined) {
+          syncTasks.push(audioSetVolume({ volume: targetVol }).catch(() => {}));
+        }
+        if (prefPatch.quality !== undefined) {
+          syncTasks.push(audioSetQuality({ quality: prefPatch.quality }).catch(() => {}));
+        }
+        if (prefPatch.crossfadeMs !== undefined) {
+          syncTasks.push(audioSetCrossfade({ durationMs: prefPatch.crossfadeMs }).catch(() => {}));
+        }
+        if (prefPatch.replayGainEnabled !== undefined) {
+          syncTasks.push(
+            audioSetReplayGain({ enabled: prefPatch.replayGainEnabled, preampDb: 0 }).catch(() => {})
+          );
+        }
+        if (syncTasks.length > 0) {
+          await Promise.allSettled(syncTasks);
+        }
+      }
+      if (getAccountStorageSuffix() !== sessionSuffix) return;
+      prefsHydrated = true;
+
+      // 4. Restore local per-account queue & progress in PAUSED state (never auto-play),
+      //    and also reconcile when Rust already returned a live track before hydrate ran (e.g. HMR).
+      if (suffix && (!get().track || get().queue.length === 0)) {
+        const currentTrack = get().track;
+        const accountSaved = persistedStoreCache.accounts[suffix];
+        const validQueue =
+          accountSaved && Array.isArray(accountSaved.queue)
+            ? accountSaved.queue.filter(
+                (t): t is UnifiedTrack => Boolean(t && typeof t.id === 'string' && t.id.trim().length > 0)
+              )
+            : [];
+
+        if (!currentTrack) {
+          if (validQueue.length > 0 && accountSaved) {
+            const targetIdx = accountSaved.trackId
+              ? validQueue.findIndex((t) => t.id === accountSaved.trackId)
+              : accountSaved.queueIndex;
+            const resolvedIdx =
+              targetIdx >= 0 && targetIdx < validQueue.length
+                ? targetIdx
+                : Math.max(0, Math.min(validQueue.length - 1, accountSaved.queueIndex));
+            const restoredTrack = validQueue[resolvedIdx];
+            const restoredPos =
+              typeof accountSaved.positionSec === 'number' && Number.isFinite(accountSaved.positionSec)
+                ? Math.max(0, accountSaved.positionSec)
+                : 0;
+
+            if (restoredTrack) {
+              applyingRemote = true;
+              writePlaybackClock(restoredPos, 0);
+              set({
+                queue: validQueue,
+                queueIndex: resolvedIdx,
+                track: restoredTrack,
+                positionSec: restoredPos,
+                durationSec: restoredTrack.duration ?? 0,
+                status: 'paused',
+                needsAudioLoad: true,
+                localPerfTimestampMs: playbackClock.localPerfTimestampMs,
+              });
+              applyingRemote = false;
+
+              void get().loadLyricsForTrack(restoredTrack.id);
+              const coverUrl = resolveMediaUrl(restoredTrack.coverUrl);
+              void extractCoverPalette(coverUrl).then((palette) => {
+                if (get().track?.id === restoredTrack.id) {
+                  set({ palette });
+                }
+              });
+            }
+          }
+        } else if (get().queue.length === 0) {
+          if (validQueue.length > 0) {
+            const existingIdx = validQueue.findIndex((t) => t.id === currentTrack.id);
+            const nextQueue = existingIdx >= 0 ? validQueue : [currentTrack, ...validQueue];
+            const nextIndex = existingIdx >= 0 ? existingIdx : 0;
             applyingRemote = true;
-            writePlaybackClock(localSaved.positionSec, 0);
-            set({
-              queue: localSaved.queue,
-              queueIndex: resolvedIdx,
-              track: restoredTrack,
-              positionSec: localSaved.positionSec,
-              durationSec: restoredTrack.duration ?? 0,
-              playMode: localSaved.playMode,
-              status: 'paused',
-              needsAudioLoad: true,
-              localPerfTimestampMs: playbackClock.localPerfTimestampMs,
-            });
+            set({ queue: nextQueue, queueIndex: nextIndex });
             applyingRemote = false;
-
-            void get().loadLyricsForTrack(restoredTrack.id);
-            const coverUrl = resolveMediaUrl(restoredTrack.coverUrl);
-            void extractCoverPalette(coverUrl).then((palette) => {
-              if (get().track?.id === restoredTrack.id) {
-                set({ palette });
-              }
-            });
+          } else {
+            applyingRemote = true;
+            set({ queue: [currentTrack], queueIndex: 0 });
+            applyingRemote = false;
           }
         }
       }
 
-      // 3. Check remote cross-device checkpoint summary (lightweight `?summary=1`)
+      if (migrated) {
+        flushPersistedStoreSave(true);
+      }
+
+      // 5. Check remote cross-device checkpoint summary (lightweight `?summary=1`)
       await get().checkRemoteCheckpoint({ force: true });
     },
 
@@ -1535,7 +1887,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     resetSessionState: () => {
       cancelCheckpointTimer();
+      useSleepTimerStore.getState().cancel();
       applyingRemote = false;
+      prefsHydrated = false;
       localMutationVersion = 0;
       savedMutationVersion = 0;
       lastSyncedFingerprint = '';
@@ -1562,6 +1916,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         stageOpen: false,
         fftEnabled: false,
         lyrics: null,
+        lyricsPreview: null,
         lyricsTrackId: null,
         palette: DEFAULT_PALETTE,
         error: null,
@@ -1570,9 +1925,39 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   };
 });
 
+export function selectStageLyrics(s: PlayerStoreState): LyricsResponse | null {
+  return s.lyricsPreview && s.lyricsPreview.trackId === s.track?.id
+    ? s.lyricsPreview.lyrics
+    : s.lyrics;
+}
+
 // Persist `playMode` even when mutated directly via `usePlayerStore.setState({ playMode })` (e.g., PlayerBar)
 usePlayerStore.subscribe((state, prev) => {
   if (!applyingRemote && state.playMode !== prev.playMode) {
     state.persistLocalPlaybackNow();
   }
+});
+
+// Translation visibility has one owner (lyricsSettingsStore, persisted); keep the main
+// window's player state in sync when the desktop lyrics window toggles it.
+useLyricsSettingsStore.subscribe((state, prev) => {
+  if (state.showTranslation !== prev.showTranslation) {
+    const current = usePlayerStore.getState();
+    if (current.showTranslation !== state.showTranslation) {
+      usePlayerStore.setState({ showTranslation: state.showTranslation });
+    }
+  }
+});
+
+// Expose the cover palette as CSS custom properties so shell surfaces (player bar,
+// sidebar, mini window, desktop lyrics) can share the active track's color mood.
+usePlayerStore.subscribe((state, prev) => {
+  if (state.palette === prev.palette || typeof document === 'undefined') return;
+  const root = document.documentElement;
+  state.palette.forEach((rgb, index) => {
+    root.style.setProperty(
+      `--ft-cover-${index + 1}`,
+      `rgb(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])})`
+    );
+  });
 });

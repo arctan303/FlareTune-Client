@@ -6,12 +6,11 @@ import {
   Music,
   Pause,
   Play,
-  Repeat,
-  Repeat1,
-  Shuffle,
   SkipBack,
   SkipForward,
 } from 'lucide-react';
+import { PLAY_MODE_LABELS } from '../../core/playbackModes';
+import { PlayModeIcon } from '../common/PlayModeIcon';
 import {
   buildWordSweepGradient,
   computeLyricsFrame,
@@ -19,7 +18,7 @@ import {
 } from '../../lib/lyricsEngine';
 import { formatTime, resolveMediaUrl } from '../../lib/media';
 import { useNavStore } from '../../stores/navStore';
-import { subscribePlaybackClock, usePlayerStore } from '../../stores/playerStore';
+import { selectStageLyrics, subscribePlaybackClock, usePlayerStore } from '../../stores/playerStore';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { CrossfadeCover } from '../common/CrossfadeCover';
 import { ScrubBar } from '../common/ScrubBar';
@@ -83,9 +82,16 @@ const ClassicPlaybackTimeline = React.memo(function ClassicPlaybackTimeline({
 
   const [displayPos, setDisplayPos] = useState(() => getInterpolatedPositionSec());
   const [draggingPos, setDraggingPos] = useState<number | null>(null);
+  const pendingSeekRef = useRef<{ value: number; expiresAt: number } | null>(null);
 
   useEffect(() => {
     const syncOnce = () => {
+      const pending = pendingSeekRef.current;
+      if (pending && performance.now() < pending.expiresAt) {
+        setDisplayPos(pending.value);
+        return;
+      }
+      pendingSeekRef.current = null;
       setDisplayPos(getInterpolatedPositionSec());
     };
     syncOnce();
@@ -111,6 +117,10 @@ const ClassicPlaybackTimeline = React.memo(function ClassicPlaybackTimeline({
       unsubClock();
     };
   }, [isActive, status, track?.id, getInterpolatedPositionSec]);
+
+  useEffect(() => {
+    pendingSeekRef.current = null;
+  }, [track?.id]);
 
   const effectivePos = draggingPos ?? displayPos;
   const maxDuration = durationSec > 0 ? durationSec : track?.duration ?? 0;
@@ -142,6 +152,7 @@ const ClassicPlaybackTimeline = React.memo(function ClassicPlaybackTimeline({
         onChange={(v) => setDraggingPos(v)}
         onCommit={(v) => {
           const clamped = Math.max(0, Math.min(maxDuration || 0, v));
+          pendingSeekRef.current = { value: clamped, expiresAt: performance.now() + 260 };
           setDisplayPos(clamped);
           setDraggingPos(null);
           void seek(clamped);
@@ -183,7 +194,7 @@ const LiveInterludeDots = React.memo(function LiveInterludeDots({
   onSeekDot: (timeSec: number) => void;
 }) {
   const getInterpolatedPositionSec = usePlayerStore((s) => s.getInterpolatedPositionSec);
-  const offsetMs = usePlayerStore((s) => s.lyrics?.offsetMs ?? 0);
+  const offsetMs = usePlayerStore((s) => selectStageLyrics(s)?.offsetMs ?? 0);
 
   const computeProgress = useCallback(() => {
     const duration = endSec - startSec;
@@ -276,8 +287,15 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
 }: FluidLyricsStageProps) {
   const track = usePlayerStore((s) => s.track);
   const status = usePlayerStore((s) => s.status);
-  const lyrics = usePlayerStore((s) => s.lyrics);
+  const lyrics = usePlayerStore(selectStageLyrics);
   const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
+  const lyricsError = usePlayerStore((s) => s.lyricsError);
+  const lyricsTrackId = usePlayerStore((s) =>
+    s.lyricsPreview && s.lyricsPreview.trackId === s.track?.id
+      ? s.lyricsPreview.trackId
+      : s.lyricsTrackId
+  );
+  const loadLyricsForTrack = usePlayerStore((s) => s.loadLyricsForTrack);
   const showTranslation = usePlayerStore((s) => s.showTranslation);
   const showLyricInterludes = usePlayerStore((s) => s.preferences.showLyricInterludes !== false);
   const palette = usePlayerStore((s) => s.palette);
@@ -731,13 +749,7 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
             <button
               type="button"
               onClick={cyclePlayMode}
-              title={
-                playMode === 'loop'
-                  ? '单曲循环'
-                  : playMode === 'shuffle'
-                    ? '随机播放'
-                    : '顺序播放'
-              }
+              title={PLAY_MODE_LABELS[playMode]}
               aria-label="切换播放模式"
               className={`flex items-center justify-center rounded-full transition-colors duration-150 hover:bg-white/[0.1] hover:text-white ${
                 playMode !== 'sequence' ? 'text-white' : 'text-white/75'
@@ -747,31 +759,14 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                 height: 'calc(40 * var(--classic-ctrl-unit))',
               }}
             >
-              {playMode === 'loop' ? (
-                <Repeat1
-                  className="ft-classic-stroke-icon"
-                  style={{
-                    width: 'calc(23 * var(--classic-ctrl-unit))',
-                    height: 'calc(23 * var(--classic-ctrl-unit))',
-                  }}
-                />
-              ) : playMode === 'shuffle' ? (
-                <Shuffle
-                  className="ft-classic-stroke-icon"
-                  style={{
-                    width: 'calc(23 * var(--classic-ctrl-unit))',
-                    height: 'calc(23 * var(--classic-ctrl-unit))',
-                  }}
-                />
-              ) : (
-                <Repeat
-                  className="ft-classic-stroke-icon"
-                  style={{
-                    width: 'calc(23 * var(--classic-ctrl-unit))',
-                    height: 'calc(23 * var(--classic-ctrl-unit))',
-                  }}
-                />
-              )}
+              <PlayModeIcon
+                mode={playMode}
+                className="ft-classic-stroke-icon"
+                style={{
+                  width: 'calc(23 * var(--classic-ctrl-unit))',
+                  height: 'calc(23 * var(--classic-ctrl-unit))',
+                }}
+              />
             </button>
 
             <div
@@ -910,6 +905,27 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                 style={{ color: 'rgba(255, 255, 255, 0.55)' }}
               >
                 正在加载歌词...
+              </div>
+            ) : lyricsError ? (
+              <div className="flex h-full flex-col items-start justify-center gap-3">
+                <div
+                  className="text-xl font-medium"
+                  style={{ color: 'rgba(255, 255, 255, 0.62)' }}
+                >
+                  歌词加载失败
+                </div>
+                <p className="text-sm" style={{ color: 'rgba(255, 255, 255, 0.45)' }}>
+                  {lyricsError.message}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (lyricsTrackId) void loadLyricsForTrack(lyricsTrackId, true);
+                  }}
+                  className="rounded-full border border-white/25 px-4 py-1.5 text-sm text-white/85 transition-colors hover:bg-white/10"
+                >
+                  重试
+                </button>
               </div>
             ) : !lyrics || lyrics.status === 'not_needed' ? (
               <div

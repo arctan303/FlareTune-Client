@@ -1,32 +1,48 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ExternalLink,
+  ImagePlus,
   Loader2,
   Plus,
   Search,
+  Sparkles,
   Trash2,
   UserMinus,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
-import { usePresence } from '../../hooks/usePresence';
+import { Modal } from '../common/Modal';
 import {
   apiAddArtistGroupMember,
+  apiAutoArtistPhoto,
   apiCreateArtistGroup,
   apiDissolveArtistGroup,
+  apiGetArtistPhotoWorkspace,
+  apiGetCatalogArtist,
   apiListArtistGroups,
   apiRemoveArtistGroupMember,
   apiSearchArtistGroupCandidates,
+  apiSearchArtistPhotoCandidates,
+  apiSelectArtistPhoto,
   apiUpdateArtistGroup,
+  apiUpdateCatalogArtistName,
+  apiUploadArtistPhoto,
   normalizeIpcError,
+  openExternalUrl,
 } from '../../lib/ipc';
 import { getSourceFullName, resolveMediaUrl } from '../../lib/media';
+import { useAuthStore } from '../../stores/authStore';
+import { showToast } from '../../stores/toastStore';
 import type {
   ArtistGroup,
   ArtistGroupCandidate,
   ArtistMemberRef,
+  ArtistPhotoCandidate,
+  ArtistPhotoWorkspace,
+  CatalogArtistDetail,
 } from '../../types/ipc';
 
 export interface ArtistManageDialogProps {
@@ -42,6 +58,42 @@ export interface ArtistManageDialogProps {
   onSaved?: (groupId: string | null) => void;
 }
 
+const MAX_PHOTO_DIM = 1600;
+const ALLOWED_PHOTO_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+
+async function encodeFileToWebp(file: File): Promise<{ bytes: Uint8Array; mimeType: string }> {
+  if (!ALLOWED_PHOTO_TYPES.has((file.type || 'image/jpeg').toLowerCase())) {
+    throw new Error('仅支持 JPG、PNG 或 WebP 图片');
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('无法读取图片文件'));
+      el.src = url;
+    });
+    const scale = Math.min(1, MAX_PHOTO_DIM / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('无法初始化图片画布');
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/webp', 0.88)
+    );
+    if (!blob) throw new Error('图片编码失败');
+    const buf = await blob.arrayBuffer();
+    return { bytes: new Uint8Array(buf), mimeType: 'image/webp' };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
 export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
   open,
   initialGroupId = null,
@@ -49,6 +101,9 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
   onClose,
   onSaved,
 }) => {
+  const user = useAuthStore((s) => s.user);
+  const isAdmin = user?.role === 'admin';
+
   const [loading, setLoading] = useState(false);
   const [revision, setRevision] = useState(0);
   const [groups, setGroups] = useState<ArtistGroup[]>([]);
@@ -58,6 +113,20 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
   const [nameInput, setNameInput] = useState('');
   const [aliases, setAliases] = useState<string[]>([]);
   const [aliasDraft, setAliasDraft] = useState('');
+
+  // Single-source admin rename state (when NOT merged into a group)
+  const [catalogArtist, setCatalogArtist] = useState<CatalogArtistDetail | null>(null);
+  const [singleNameInput, setSingleNameInput] = useState('');
+
+  // Fixed 16:9 artist photo workspace state
+  const [photoWorkspace, setPhotoWorkspace] = useState<ArtistPhotoWorkspace | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoPickerOpen, setPhotoPickerOpen] = useState(false);
+  const [photoQuery, setPhotoQuery] = useState('');
+  const [photoCandidates, setPhotoCandidates] = useState<ArtistPhotoCandidate[]>([]);
+  const [photoSearched, setPhotoSearched] = useState(false);
+  const [previewCandidate, setPreviewCandidate] = useState<ArtistPhotoCandidate | null>(null);
+  const photoFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Draft members when creating a brand new group (strictly requires >= 2)
   const [draftMembers, setDraftMembers] = useState<ArtistMemberRef[]>([]);
@@ -79,6 +148,8 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
     [groups, activeGroupId]
   );
 
+  const photoTargetId = activeGroup?.id ?? initialMember?.id ?? null;
+
   const syncFormFromGroup = useCallback((group: ArtistGroup | null, fallbackName = '') => {
     if (group) {
       setNameInput(group.name || '');
@@ -91,6 +162,22 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
     setDissolveConfirm(false);
   }, []);
 
+  const loadPhotoWorkspace = useCallback(async (targetId: string | null) => {
+    if (!targetId) {
+      setPhotoWorkspace(null);
+      return;
+    }
+    try {
+      const ws = await apiGetArtistPhotoWorkspace(targetId);
+      setPhotoWorkspace(ws);
+    } catch (err) {
+      const normalized = normalizeIpcError(err);
+      if (normalized.status === 404) {
+        setPhotoWorkspace(null);
+      }
+    }
+  }, []);
+
   const loadGroups = useCallback(
     async (preserveForm = false) => {
       setLoading(true);
@@ -101,20 +188,22 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
         setRevision(res.revision ?? 0);
         setGroups(nextGroups);
 
-        if (!preserveForm) {
-          let matched: ArtistGroup | null = null;
-          if (initialGroupId) {
-            matched = nextGroups.find((g) => g.id === initialGroupId) ?? null;
-          }
-          if (!matched && initialMember) {
-            matched =
-              nextGroups.find((g) => g.members.some((m) => m.id === initialMember.id)) ?? null;
-          }
+        let matched: ArtistGroup | null = null;
+        if (initialGroupId) {
+          matched = nextGroups.find((g) => g.id === initialGroupId) ?? null;
+        }
+        if (!matched && initialMember) {
+          matched =
+            nextGroups.find((g) => g.members.some((m) => m.id === initialMember.id)) ?? null;
+        }
 
+        if (!preserveForm) {
           if (matched) {
             setActiveGroupId(matched.id);
             syncFormFromGroup(matched);
             setDraftMembers([]);
+            setCatalogArtist(null);
+            setSingleNameInput('');
           } else {
             setActiveGroupId(null);
             syncFormFromGroup(null, initialMember?.name ?? '');
@@ -130,15 +219,35 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
                   ]
                 : []
             );
+            if (isAdmin && initialMember?.id) {
+              try {
+                const detail = await apiGetCatalogArtist(initialMember.id);
+                setCatalogArtist(detail);
+                setSingleNameInput(detail.displayName?.trim() || detail.originalName || initialMember.name);
+              } catch {
+                setCatalogArtist(null);
+                setSingleNameInput(initialMember.name);
+              }
+            } else {
+              setCatalogArtist(null);
+              setSingleNameInput(initialMember?.name ?? '');
+            }
           }
+          const targetId = matched?.id ?? initialMember?.id ?? null;
+          setPhotoQuery(matched?.name || initialMember?.name || '');
+          setPhotoCandidates([]);
+          setPhotoSearched(false);
+          setPreviewCandidate(null);
+          setPhotoPickerOpen(false);
+          await loadPhotoWorkspace(targetId);
         }
       } catch (err) {
-        setErrorMsg(normalizeIpcError(err).message || '加载总歌手列表失败');
+        setErrorMsg(normalizeIpcError(err).message || '加载歌手管理数据失败');
       } finally {
         setLoading(false);
       }
     },
-    [initialGroupId, initialMember, syncFormFromGroup]
+    [initialGroupId, initialMember, isAdmin, syncFormFromGroup, loadPhotoWorkspace]
   );
 
   useEffect(() => {
@@ -152,16 +261,121 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
     void loadGroups(false);
   }, [open, loadGroups]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !busyAction) {
-        onClose();
+  // --- Photo actions ---
+
+  const handlePhotoError = async (err: unknown) => {
+    const normalized = normalizeIpcError(err);
+    if (normalized.code === 'CANDIDATE_EXPIRED') {
+      setErrorMsg('候选写真已过期，已刷新状态，请重新搜索候选。');
+      setPhotoCandidates([]);
+      setPreviewCandidate(null);
+      setPhotoSearched(false);
+      await loadPhotoWorkspace(photoTargetId);
+    } else if (normalized.status === 409 || normalized.code === 'ARTIST_PHOTO_CHANGED') {
+      setErrorMsg('歌手写真已被其他操作更新，已刷新最新状态。');
+      setPreviewCandidate(null);
+      await loadPhotoWorkspace(photoTargetId);
+    } else {
+      setErrorMsg(normalized.message || '写真操作失败');
+    }
+  };
+
+  const handleAutoPhoto = async () => {
+    if (!photoTargetId || !photoWorkspace || photoBusy) return;
+    setPhotoBusy(true);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const res = await apiAutoArtistPhoto(photoTargetId, photoWorkspace.revision);
+      setPhotoWorkspace({
+        revision: res.revision,
+        managed: res.managed,
+        photo: res.photo,
+        mode: res.mode,
+      });
+      setPreviewCandidate(null);
+      if (res.outcome === 'updated') {
+        showToast('success', '已自动匹配并更新歌手写真');
+        onSaved?.(activeGroup?.id ?? null);
+      } else if (res.outcome === 'unchanged') {
+        showToast('info', '当前已是最佳写真，未作更改');
+      } else {
+        showToast('info', '未找到合适的自动匹配写真，可尝试「刮削挑选」或手动上传');
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, busyAction, onClose]);
+    } catch (err) {
+      await handlePhotoError(err);
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handleSearchPhotoCandidates = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!photoTargetId || photoBusy) return;
+    setPhotoBusy(true);
+    setErrorMsg(null);
+    try {
+      const list = await apiSearchArtistPhotoCandidates(photoTargetId, photoQuery);
+      setPhotoCandidates(list);
+      setPhotoSearched(true);
+      setPreviewCandidate(null);
+    } catch (err) {
+      await handlePhotoError(err);
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handleConfirmPhotoCandidate = async () => {
+    if (!photoTargetId || !photoWorkspace || !previewCandidate || photoBusy) return;
+    setPhotoBusy(true);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const updated = await apiSelectArtistPhoto(
+        photoTargetId,
+        photoWorkspace.revision,
+        previewCandidate
+      );
+      setPhotoWorkspace(updated);
+      setPreviewCandidate(null);
+      setPhotoPickerOpen(false);
+      showToast('success', '歌手写真已更新');
+      onSaved?.(activeGroup?.id ?? null);
+    } catch (err) {
+      await handlePhotoError(err);
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  const handleUploadPhotoFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !photoTargetId || !photoWorkspace || photoBusy) return;
+    setPhotoBusy(true);
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const encoded = await encodeFileToWebp(file);
+      const updated = await apiUploadArtistPhoto(
+        photoTargetId,
+        photoWorkspace.revision,
+        encoded.bytes,
+        encoded.mimeType
+      );
+      setPhotoWorkspace(updated);
+      setPreviewCandidate(null);
+      showToast('success', '歌手写真已上传');
+      onSaved?.(activeGroup?.id ?? null);
+    } catch (err) {
+      await handlePhotoError(err);
+    } finally {
+      setPhotoBusy(false);
+    }
+  };
+
+  // --- Member / Group actions ---
 
   const handleManualSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -198,9 +412,13 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
 
   const handleConflictRefresh = async (err: unknown) => {
     const normalized = normalizeIpcError(err);
-    if (normalized.status === 409) {
+    if (
+      normalized.status === 409 ||
+      normalized.code === 'REVISION_CONFLICT' ||
+      normalized.code === 'ARTIST_ALREADY_LINKED'
+    ) {
       await loadGroups(true);
-      setErrorMsg('数据版本已更新，已刷新最新状态，请重试操作。');
+      setErrorMsg('数据版本已更新，已自动刷新最新状态，请重试操作。');
     } else {
       setErrorMsg(normalized.message || '操作失败');
     }
@@ -228,6 +446,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
         syncFormFromGroup(res.group);
         setDraftMembers([]);
         setNoticeMsg('总歌手已创建');
+        await loadPhotoWorkspace(res.group.id);
         onSaved?.(res.group.id);
       }
     } catch (err) {
@@ -259,6 +478,7 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
         setGroups((prev) => prev.map((g) => (g.id === res.group!.id ? res.group! : g)));
         syncFormFromGroup(res.group);
         setNoticeMsg('资料已保存');
+        showToast('success', '歌手资料已保存');
         onSaved?.(res.group.id);
       }
     } catch (err) {
@@ -268,9 +488,48 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
     }
   };
 
+  const handleSaveSingleArtistName = async () => {
+    if (!catalogArtist || !isAdmin) return;
+    const trimmed = singleNameInput.trim();
+    if (!trimmed) {
+      setErrorMsg('展示名不能为空');
+      return;
+    }
+    setBusyAction('rename-single');
+    setErrorMsg(null);
+    setNoticeMsg(null);
+    try {
+      const updated = await apiUpdateCatalogArtistName({
+        artistId: catalogArtist.id,
+        displayName: trimmed,
+        expectedUpdatedAt: catalogArtist.updatedAt,
+      });
+      setCatalogArtist(updated);
+      setSingleNameInput(updated.displayName?.trim() || updated.originalName);
+      setNoticeMsg('歌手展示名已更新');
+      showToast('success', '歌手展示名已更新');
+      onSaved?.(null);
+    } catch (err) {
+      const normalized = normalizeIpcError(err);
+      if (normalized.status === 409) {
+        try {
+          const fresh = await apiGetCatalogArtist(catalogArtist.id);
+          setCatalogArtist(fresh);
+          setSingleNameInput(fresh.displayName?.trim() || fresh.originalName);
+        } catch {
+          // ignore
+        }
+        setErrorMsg('歌手信息已被其他操作更新，已刷新，请重试保存。');
+      } else {
+        setErrorMsg(normalized.message || '更新展示名失败');
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleAddMember = async (cand: ArtistGroupCandidate) => {
     if (!activeGroup) {
-      // Draft mode: add to local list
       if (draftMembers.some((m) => m.id === cand.id)) return;
       setDraftMembers((prev) => [
         ...prev,
@@ -324,10 +583,15 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       });
       setRevision(res.revision);
       if (res.group) {
-        // Single remaining member is preserved without auto-dissolving
         setGroups((prev) => prev.map((g) => (g.id === res.group!.id ? res.group! : g)));
         setNoticeMsg(`已移出成员「${member.name}」`);
         onSaved?.(res.group.id);
+      } else if (res.dissolved) {
+        setGroups((prev) => prev.filter((g) => g.id !== activeGroup.id));
+        setActiveGroupId(null);
+        syncFormFromGroup(null);
+        setNoticeMsg('总歌手已解散');
+        onSaved?.(null);
       }
     } catch (err) {
       await handleConflictRefresh(err);
@@ -336,11 +600,10 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
     }
   };
 
-  const handleDissolveGroup = async () => {
+  const handleDissolve = async () => {
     if (!activeGroup) return;
     setBusyAction('dissolve');
     setErrorMsg(null);
-    setNoticeMsg(null);
     try {
       const res = await apiDissolveArtistGroup({
         id: activeGroup.id,
@@ -350,6 +613,8 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
       setGroups((prev) => prev.filter((g) => g.id !== activeGroup.id));
       setActiveGroupId(null);
       setDissolveConfirm(false);
+      syncFormFromGroup(null);
+      showToast('success', '已解散合并总歌手');
       onSaved?.(null);
       onClose();
     } catch (err) {
@@ -359,274 +624,470 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
     }
   };
 
-  const { mounted, exiting } = usePresence(open, 145);
-
-  if (!mounted) return null;
-
-  const currentMembers = activeGroup ? activeGroup.members : draftMembers;
-  const memberIdSet = new Set(currentMembers.map((m) => m.id));
+  const displayedMembers = activeGroup ? activeGroup.members : draftMembers;
+  const activePhotoUrl = previewCandidate
+    ? previewCandidate.url
+    : photoWorkspace?.photo?.url
+      ? resolveMediaUrl(photoWorkspace.photo.url)
+      : null;
+  const attribution = photoWorkspace?.photo?.attribution ?? photoWorkspace?.photo ?? null;
+  const isBusy = busyAction !== null || photoBusy;
 
   return (
-    <div
-      className={`fixed inset-0 z-[110] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 ${
-        exiting ? 'ft-backdrop-exit pointer-events-none' : 'ft-backdrop-enter'
-      }`}
-      onClick={() => !busyAction && onClose()}
+    <Modal
+      open={open}
+      onClose={onClose}
+      ariaLabel="歌手管理"
+      maxWidthClassName="max-w-[880px]"
+      zIndexClassName="z-[110]"
+      hideCloseButton
+      busy={isBusy}
+      panelClassName="relative w-full max-w-[880px] rounded-[22px] border border-ft-border-strong bg-ft-popover shadow-ft-popover outline-none backdrop-blur-xl overflow-hidden flex flex-col max-h-[88vh]"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="总歌手管理"
-        onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-3xl max-h-[85vh] flex flex-col rounded-2xl bg-ft-popover border border-ft-border-strong shadow-ft-popover backdrop-blur-xl overflow-hidden text-ft-primary ${
-          exiting ? 'ft-dialog-exit' : 'ft-dialog-enter'
-        }`}
-      >
-        {/* Header */}
-        <header className="shrink-0 px-5 py-4 border-b border-ft-border flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-ft-section font-semibold text-ft-primary">
-              {activeGroup ? '管理总歌手' : '新建总歌手'}
-            </h2>
-            <p className="text-ft-meta text-ft-secondary mt-0.5">
-              {activeGroup
-                ? '编辑聚合名称、别名及各音源成员'
-                : '将不同音源的同一位歌手合并为总歌手（至少选择 2 位成员）'}
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={Boolean(busyAction)}
-            onClick={onClose}
-            aria-label="关闭"
-            className="h-8 w-8 rounded-full flex items-center justify-center text-ft-secondary hover:text-ft-primary hover:bg-ft-hover transition-colors"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </header>
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-ft-border px-5 py-3.5 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <Users className="w-4 h-4 text-ft-secondary shrink-0" />
+          <h2 className="font-display text-ft-body font-semibold text-ft-primary truncate">
+            {activeGroup ? `歌手管理 · ${activeGroup.name}` : `歌手管理 · ${initialMember?.name || '新建总歌手'}`}
+          </h2>
+          {loading && <Loader2 className="w-3.5 h-3.5 animate-spin text-ft-muted shrink-0" />}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          disabled={isBusy}
+          aria-label="关闭"
+          className="h-7 w-7 rounded-full flex items-center justify-center text-ft-secondary hover:text-ft-primary hover:bg-ft-hover transition-colors disabled:opacity-40"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
 
-        {(errorMsg || noticeMsg) && (
-          <div
-            className={`shrink-0 px-5 py-2 text-ft-meta border-b border-ft-border ${
-              errorMsg ? 'bg-rose-500/15 text-rose-500 dark:text-rose-300' : 'bg-ft-hover text-ft-primary'
-            }`}
-          >
-            {errorMsg || noticeMsg}
-          </div>
-        )}
+      {/* Feedback Banner */}
+      {(errorMsg || noticeMsg) && (
+        <div className="px-5 pt-3 shrink-0 space-y-1.5">
+          {errorMsg && (
+            <div className="flex items-center gap-2 rounded-xl bg-rose-500/10 px-3 py-2 text-ft-meta text-rose-500">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              <span className="flex-1">{errorMsg}</span>
+            </div>
+          )}
+          {noticeMsg && !errorMsg && (
+            <div className="flex items-center gap-2 rounded-xl bg-ft-elevated px-3 py-2 text-ft-meta text-ft-primary">
+              <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+              <span className="flex-1">{noticeMsg}</span>
+            </div>
+          )}
+        </div>
+      )}
 
-        {/* Two-column desktop workbench */}
-        {loading ? (
-          <div className="flex-1 py-16 flex items-center justify-center gap-2 text-ft-body text-ft-secondary">
-            <Loader2 className="w-4 h-4 animate-spin" />
-            <span>正在加载歌手分组信息…</span>
-          </div>
-        ) : (
-          <div className="flex-1 min-h-0 overflow-y-auto grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-ft-border">
-            {/* Left Column: Name & Aliases */}
-            <div className="p-5 space-y-4">
-              <div>
-                <label className="block text-ft-meta text-ft-secondary mb-1.5">总歌手名称</label>
-                <input
-                  type="text"
-                  value={nameInput}
-                  onChange={(e) => setNameInput(e.target.value)}
-                  placeholder="输入显示名称"
-                  className="w-full h-10 px-3 rounded-xl bg-ft-input border border-ft-border-strong text-ft-body text-ft-primary placeholder-ft-muted focus:outline-none focus:border-ft-primary/40"
-                />
-              </div>
-
-              <div>
-                <label className="block text-ft-meta text-ft-secondary mb-1.5">别名</label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    value={aliasDraft}
-                    onChange={(e) => setAliasDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddAlias();
-                      }
-                    }}
-                    placeholder="添加别名后按回车"
-                    className="flex-1 h-9 px-3 rounded-xl bg-ft-input border border-ft-border-strong text-ft-body text-ft-primary placeholder-ft-muted focus:outline-none focus:border-ft-primary/40"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddAlias}
-                    className="h-9 px-3 rounded-xl bg-ft-elevated hover:bg-ft-active text-ft-nav text-ft-primary flex items-center gap-1 transition-colors"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>添加</span>
-                  </button>
-                </div>
-
-                {aliases.length > 0 && (
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
-                    {aliases.map((alias) => (
-                      <span
-                        key={alias}
-                        className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-full bg-ft-elevated border border-ft-border text-ft-meta text-ft-primary"
-                      >
-                        <span>{alias}</span>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveAlias(alias)}
-                          aria-label={`移除别名 ${alias}`}
-                          className="p-0.5 rounded-full text-ft-secondary hover:text-ft-primary hover:bg-ft-hover"
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Current Members */}
-              <div className="pt-2">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-ft-meta font-medium text-ft-secondary">
-                    已包含成员（{currentMembers.length}）
-                  </span>
-                  {!activeGroup && currentMembers.length < 2 && (
-                    <span className="text-ft-meta text-amber-500">还需至少 {2 - currentMembers.length} 位</span>
+      {/* Main 2-Column Content */}
+      <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div className="grid gap-5 md:grid-cols-[minmax(0,1.08fr)_minmax(0,0.92fr)]">
+          {/* LEFT COLUMN: 16:9 Photo Workspace + Name / Aliases */}
+          <div className="space-y-4">
+            {/* Fixed 16:9 Photo Panel */}
+            {photoTargetId && photoWorkspace?.managed ? (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-ft-meta font-medium text-ft-secondary">歌手写真（16:9）</span>
+                  {previewCandidate && (
+                    <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-500">
+                      预览中 · 未保存
+                    </span>
                   )}
                 </div>
 
-                {currentMembers.length === 0 ? (
-                  <p className="text-ft-meta text-ft-muted py-4 text-center rounded-xl bg-ft-input">
-                    请从右侧搜索并添加成员歌手
-                  </p>
-                ) : (
-                  <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
-                    {currentMembers.map((member) => {
-                      const avatar = resolveMediaUrl(member.coverUrl);
-                      const removing = busyAction === `remove:${member.id}`;
-                      return (
-                        <div
-                          key={member.id}
-                          className="flex items-center gap-2.5 p-2 rounded-xl bg-ft-input border border-ft-border"
+                <div className="relative aspect-video w-full overflow-hidden rounded-2xl border border-ft-border bg-ft-elevated">
+                  {activePhotoUrl ? (
+                    <img
+                      src={activePhotoUrl}
+                      alt={activeGroup?.name || initialMember?.name || '歌手写真'}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-ft-muted">
+                      <ImagePlus className="h-6 w-6" />
+                      <span className="text-ft-meta">暂无固定写真</span>
+                    </div>
+                  )}
+
+                  {photoBusy && (
+                    <div className="absolute inset-0 flex items-center justify-center bg-black/45 backdrop-blur-[2px]">
+                      <Loader2 className="h-5 w-5 animate-spin text-white" />
+                    </div>
+                  )}
+                </div>
+
+                {/* Photo Actions */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    ref={photoFileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={(e) => void handleUploadPhotoFile(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    disabled={photoBusy}
+                    onClick={() => void handleAutoPhoto()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-ft-meta font-medium text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-45"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-ft-secondary" />
+                    <span>自动匹配</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={photoBusy}
+                    onClick={() => setPhotoPickerOpen((v) => !v)}
+                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-ft-meta font-medium transition-colors disabled:opacity-45 ${
+                      photoPickerOpen
+                        ? 'border-ft-primary/40 bg-ft-active text-ft-primary'
+                        : 'border-ft-border-strong bg-ft-input text-ft-primary hover:bg-ft-hover'
+                    }`}
+                  >
+                    <Search className="h-3.5 w-3.5 text-ft-secondary" />
+                    <span>{photoPickerOpen ? '收起候选' : '刮削挑选'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={photoBusy}
+                    onClick={() => photoFileInputRef.current?.click()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-ft-meta font-medium text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-45"
+                  >
+                    <ImagePlus className="h-3.5 w-3.5 text-ft-secondary" />
+                    <span>上传图片</span>
+                  </button>
+                  {previewCandidate && (
+                    <button
+                      type="button"
+                      disabled={photoBusy}
+                      onClick={() => void handleConfirmPhotoCandidate()}
+                      className="ml-auto inline-flex h-8 items-center gap-1 rounded-lg bg-ft-accent px-3 text-ft-meta font-medium text-ft-accent-fg hover:bg-ft-accent-hover disabled:opacity-45"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>使用此照片</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Attribution */}
+                {!previewCandidate && (attribution?.credit || attribution?.license || attribution?.pageUrl) && (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-ft-muted">
+                    {attribution.credit && <span>摄影：{attribution.credit}</span>}
+                    {attribution.license && <span>许可：{attribution.license}</span>}
+                    {attribution.pageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => void openExternalUrl(attribution.pageUrl!)}
+                        className="inline-flex items-center gap-0.5 text-ft-secondary hover:text-ft-primary hover:underline"
+                      >
+                        <span>来源页</span>
+                        <ExternalLink className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Scrape Candidate Picker */}
+                {photoPickerOpen && (
+                  <div className="rounded-xl border border-ft-border-strong bg-ft-surface p-2.5 space-y-2.5">
+                    <form onSubmit={(e) => void handleSearchPhotoCandidates(e)} className="flex gap-1.5">
+                      <input
+                        type="text"
+                        value={photoQuery}
+                        onChange={(e) => setPhotoQuery(e.target.value)}
+                        placeholder="搜索歌手写真关键词…"
+                        className="h-8 flex-1 rounded-lg border border-ft-border bg-ft-input px-2.5 text-ft-meta text-ft-primary outline-none focus:border-ft-primary/40"
+                      />
+                      <button
+                        type="submit"
+                        disabled={photoBusy}
+                        className="h-8 rounded-lg bg-ft-accent px-3 text-ft-meta font-medium text-ft-accent-fg disabled:opacity-45"
+                      >
+                        搜索
+                      </button>
+                    </form>
+
+                    {photoCandidates.length === 0 ? (
+                      <div className="py-4 text-center text-ft-meta text-ft-muted">
+                        {photoSearched ? '未找到候选写真，可调整关键词重试' : '点击搜索查找可选写真'}
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-0.5">
+                        {photoCandidates.map((cand, idx) => {
+                          const selected =
+                            previewCandidate?.url === cand.url ||
+                            (previewCandidate?.id && previewCandidate.id === cand.id);
+                          return (
+                            <button
+                              key={cand.id || `${cand.url}_${idx}`}
+                              type="button"
+                              onClick={() => setPreviewCandidate(cand)}
+                              className={`group relative aspect-video overflow-hidden rounded-lg border transition-all ${
+                                selected
+                                  ? 'border-ft-accent ring-2 ring-ft-accent/50'
+                                  : 'border-ft-border hover:border-ft-primary/40'
+                              }`}
+                            >
+                              <img
+                                src={cand.url}
+                                alt={cand.credit || '候选写真'}
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                              />
+                              {selected && (
+                                <span className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg">
+                                  <Check className="h-2.5 w-2.5 stroke-[3]" />
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : null}
+
+            {/* Name & Aliases (Group or Single-source Admin Rename) */}
+            {activeGroup ? (
+              <div className="space-y-3 border-t border-ft-border pt-3.5">
+                <div>
+                  <label className="block text-ft-meta text-ft-secondary mb-1">总歌手名称</label>
+                  <input
+                    type="text"
+                    maxLength={256}
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-ft-border-strong bg-ft-input px-3 text-ft-body text-ft-primary outline-none focus:border-ft-primary/40"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-ft-meta text-ft-secondary mb-1">别名</label>
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {aliases.length === 0 ? (
+                      <span className="text-ft-meta text-ft-muted">暂无别名</span>
+                    ) : (
+                      aliases.map((alias) => (
+                        <span
+                          key={alias}
+                          className="inline-flex items-center gap-1 rounded-full border border-ft-border-strong bg-ft-surface px-2.5 py-0.5 text-ft-meta text-ft-primary"
                         >
-                          <div className="w-9 h-9 rounded-full overflow-hidden bg-ft-elevated shrink-0">
-                            {avatar ? (
-                              <img src={avatar} alt="" className="w-full h-full object-cover" />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center text-ft-muted">
-                                <Users className="w-4 h-4" />
-                              </div>
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p className="text-ft-nav font-medium text-ft-primary truncate">{member.name}</p>
-                            <p className="text-ft-meta text-ft-secondary truncate">
-                              {getSourceFullName(member.source)}
-                            </p>
-                          </div>
+                          <span>{alias}</span>
                           <button
                             type="button"
-                            disabled={Boolean(busyAction)}
-                            onClick={() => void handleRemoveMember(member)}
-                            title="移出成员"
-                            aria-label={`移出成员 ${member.name}`}
-                            className="h-7 w-7 rounded-full flex items-center justify-center text-ft-secondary hover:text-rose-500 hover:bg-rose-500/12 transition-colors disabled:opacity-40"
+                            onClick={() => handleRemoveAlias(alias)}
+                            aria-label={`移除别名 ${alias}`}
+                            className="text-ft-muted hover:text-ft-primary"
                           >
-                            {removing ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <UserMinus className="w-3.5 h-3.5" />
-                            )}
+                            <X className="h-3 w-3" />
                           </button>
-                        </div>
-                      );
-                    })}
+                        </span>
+                      ))
+                    )}
                   </div>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={aliasDraft}
+                      onChange={(e) => setAliasDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddAlias();
+                        }
+                      }}
+                      placeholder="输入别名并回车添加"
+                      className="h-8 flex-1 rounded-lg border border-ft-border bg-ft-input px-2.5 text-ft-meta text-ft-primary outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddAlias}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-ft-meta text-ft-primary hover:bg-ft-hover"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>添加</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-3 border-t border-ft-border pt-3.5">
+                {isAdmin && catalogArtist ? (
+                  <div>
+                    <label className="block text-ft-meta text-ft-secondary mb-1">
+                      展示名
+                    </label>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        maxLength={256}
+                        value={singleNameInput}
+                        onChange={(e) => setSingleNameInput(e.target.value)}
+                        className="h-9 flex-1 rounded-xl border border-ft-border-strong bg-ft-input px-3 text-ft-body text-ft-primary outline-none focus:border-ft-primary/40"
+                      />
+                      <button
+                        type="button"
+                        disabled={isBusy || !singleNameInput.trim()}
+                        onClick={() => void handleSaveSingleArtistName()}
+                        className="h-9 shrink-0 rounded-xl bg-ft-accent px-3.5 text-ft-meta font-medium text-ft-accent-fg hover:bg-ft-accent-hover disabled:opacity-45"
+                      >
+                        {busyAction === 'rename-single' ? '保存中…' : '保存名称'}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+
+                <div>
+                  <label className="block text-ft-meta text-ft-secondary mb-1">
+                    总歌手名称
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={256}
+                    value={nameInput}
+                    onChange={(e) => setNameInput(e.target.value)}
+                    placeholder="合并后的总歌手名称"
+                    className="h-9 w-full rounded-xl border border-ft-border-strong bg-ft-input px-3 text-ft-body text-ft-primary outline-none focus:border-ft-primary/40"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* RIGHT COLUMN: Members & Manual Candidate Search */}
+          <div className="space-y-4 md:border-l md:border-ft-border md:pl-5">
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-ft-meta font-medium text-ft-secondary">
+                  {activeGroup ? `已合并来源成员 (${displayedMembers.length})` : `待合并成员 (${displayedMembers.length})`}
+                </span>
+              </div>
+              <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                {displayedMembers.length === 0 ? (
+                  <div className="rounded-xl border border-ft-border bg-ft-input/40 py-4 text-center text-ft-meta text-ft-muted">
+                    暂无成员，请在下方搜索并添加
+                  </div>
+                ) : (
+                  displayedMembers.map((member) => {
+                    const cover = resolveMediaUrl(member.coverUrl);
+                    return (
+                      <div
+                        key={member.id}
+                        className="flex items-center gap-2.5 rounded-xl border border-ft-border bg-ft-input/50 px-2.5 py-2"
+                      >
+                        {cover ? (
+                          <img
+                            src={cover}
+                            alt={member.name}
+                            className="h-8 w-8 shrink-0 rounded-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ft-elevated text-ft-muted">
+                            <Users className="h-3.5 w-3.5" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate text-ft-meta font-medium text-ft-primary">
+                            {member.name}
+                          </div>
+                          <div className="truncate text-[11px] text-ft-muted">
+                            {getSourceFullName(member.source || 'local')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleRemoveMember(member)}
+                          title="移出成员"
+                          aria-label={`移出成员 ${member.name}`}
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-ft-muted transition-colors hover:bg-rose-500/10 hover:text-rose-500 disabled:opacity-40"
+                        >
+                          <UserMinus className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })
                 )}
               </div>
             </div>
 
-            {/* Right Column: Manual Candidate Search */}
-            <div className="p-5 flex flex-col min-h-0">
-              <label className="block text-ft-meta text-ft-secondary mb-1.5">搜索并添加成员歌手</label>
-              <form onSubmit={handleManualSearch} className="flex items-center gap-2">
+            {/* Manual Candidate Search */}
+            <div className="space-y-2 border-t border-ft-border pt-3.5">
+              <div className="text-ft-meta font-medium text-ft-secondary">搜索合并来源成员</div>
+              <form onSubmit={(e) => void handleManualSearch(e)} className="flex gap-1.5">
                 <input
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="输入歌手名称手动搜索…"
-                  className="flex-1 h-9 px-3 rounded-xl bg-ft-input border border-ft-border-strong text-ft-body text-ft-primary placeholder-ft-muted focus:outline-none focus:border-ft-primary/40"
+                  placeholder="输入歌手名搜索…"
+                  className="h-8 flex-1 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-ft-meta text-ft-primary outline-none focus:border-ft-primary/40"
                 />
                 <button
                   type="submit"
                   disabled={searching || !searchQuery.trim()}
-                  className="h-9 px-3.5 rounded-xl bg-ft-accent hover:bg-ft-accent-hover text-ft-accent-fg text-ft-nav font-medium flex items-center gap-1.5 shrink-0 disabled:opacity-40 transition-colors"
+                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-ft-accent px-3 text-ft-meta font-medium text-ft-accent-fg disabled:opacity-45"
                 >
                   {searching ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <Search className="w-3.5 h-3.5" />
+                    <Search className="h-3.5 w-3.5" />
                   )}
                   <span>搜索</span>
                 </button>
               </form>
 
-              <div className="mt-3 flex-1 overflow-y-auto space-y-1.5 max-h-80 pr-0.5">
+              <div className="max-h-56 overflow-y-auto space-y-1.5 pr-0.5">
                 {!hasSearched ? (
-                  <div className="py-12 text-center text-ft-meta text-ft-muted">
-                    输入关键词并点击「搜索」查找跨源候选歌手。
+                  <div className="py-4 text-center text-ft-meta text-ft-muted">
+                    输入关键词搜索
                   </div>
                 ) : candidates.length === 0 ? (
-                  <div className="py-12 text-center text-ft-meta text-ft-muted">未找到匹配的候选歌手</div>
+                  <div className="py-4 text-center text-ft-meta text-ft-muted">未找到匹配的候选歌手</div>
                 ) : (
                   candidates.map((cand) => {
-                    const alreadyAdded = memberIdSet.has(cand.id);
-                    const inOtherGroup = Boolean(cand.groupId && cand.groupId !== activeGroup?.id);
-                    const adding = busyAction === `add:${cand.id}`;
-                    const avatar = resolveMediaUrl(cand.coverUrl);
+                    const already = displayedMembers.some((m) => m.id === cand.id);
+                    const cover = resolveMediaUrl(cand.coverUrl);
                     return (
                       <div
                         key={cand.id}
-                        className="flex items-center gap-2.5 p-2 rounded-xl bg-ft-input hover:bg-ft-hover border border-ft-border transition-colors"
+                        className="flex items-center gap-2.5 rounded-xl border border-ft-border bg-ft-surface px-2.5 py-2"
                       >
-                        <div className="w-9 h-9 rounded-full overflow-hidden bg-ft-elevated shrink-0">
-                          {avatar ? (
-                            <img src={avatar} alt="" className="w-full h-full object-cover" />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-ft-muted">
-                              <Users className="w-4 h-4" />
-                            </div>
-                          )}
-                        </div>
+                        {cover ? (
+                          <img
+                            src={cover}
+                            alt={cand.name}
+                            className="h-8 w-8 shrink-0 rounded-full object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ft-elevated text-ft-muted">
+                            <Users className="h-3.5 w-3.5" />
+                          </div>
+                        )}
                         <div className="min-w-0 flex-1">
-                          <p className="text-ft-nav font-medium text-ft-primary truncate">{cand.name}</p>
-                          <p className="text-ft-meta text-ft-secondary truncate">
+                          <div className="truncate text-ft-meta font-medium text-ft-primary">
+                            {cand.name}
+                          </div>
+                          <div className="truncate text-[11px] text-ft-muted">
                             {getSourceFullName(cand.source)}
-                            {inOtherGroup && cand.groupName ? ` · 已归属「${cand.groupName}」` : ''}
-                          </p>
+                          </div>
                         </div>
                         <button
                           type="button"
-                          disabled={alreadyAdded || inOtherGroup || Boolean(busyAction)}
+                          disabled={already || isBusy}
                           onClick={() => void handleAddMember(cand)}
-                          className={`h-7 px-2.5 rounded-full text-ft-meta flex items-center gap-1 shrink-0 transition-colors ${
-                            alreadyAdded
-                              ? 'bg-ft-elevated text-ft-secondary cursor-default'
-                              : inOtherGroup
-                              ? 'bg-ft-input text-ft-muted cursor-not-allowed'
-                              : 'bg-ft-active hover:bg-ft-accent hover:text-ft-accent-fg text-ft-primary'
-                          }`}
+                          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-[11px] font-medium text-ft-primary hover:bg-ft-hover disabled:opacity-40"
                         >
-                          {adding ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : alreadyAdded ? (
-                            <>
-                              <Check className="w-3 h-3" />
-                              <span>已选</span>
-                            </>
+                          {already ? (
+                            <span>已添加</span>
                           ) : (
                             <>
-                              <UserPlus className="w-3 h-3" />
+                              <UserPlus className="h-3 w-3" />
                               <span>添加</span>
                             </>
                           )}
@@ -638,84 +1099,80 @@ export const ArtistManageDialog: React.FC<ArtistManageDialogProps> = ({
               </div>
             </div>
           </div>
-        )}
+        </div>
+      </div>
 
-        {/* Footer: Left Dissolve (with inline confirmation) + Right Cancel / Save */}
-        <footer className="shrink-0 px-5 py-3.5 border-t border-ft-border bg-ft-sidebar flex items-center justify-between gap-3 flex-wrap">
-          <div>
-            {activeGroup && (
-              dissolveConfirm ? (
-                <div className="flex items-center gap-2">
-                  <span className="text-ft-meta text-rose-500 flex items-center gap-1">
-                    <AlertTriangle className="w-3.5 h-3.5" />
-                    确认解散此总歌手？
-                  </span>
-                  <button
-                    type="button"
-                    disabled={Boolean(busyAction)}
-                    onClick={() => setDissolveConfirm(false)}
-                    className="h-8 px-2.5 rounded-full bg-ft-elevated text-ft-primary text-ft-meta hover:bg-ft-active"
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(busyAction)}
-                    onClick={() => void handleDissolveGroup()}
-                    className="h-8 px-3 rounded-full bg-rose-500 hover:bg-rose-400 text-white text-ft-meta font-medium flex items-center gap-1 transition-colors disabled:opacity-50"
-                  >
-                    {busyAction === 'dissolve' && <Loader2 className="w-3 h-3 animate-spin" />}
-                    <span>确认解散</span>
-                  </button>
-                </div>
-              ) : (
+      {/* Footer */}
+      <div className="flex items-center justify-between border-t border-ft-border px-5 py-3 shrink-0">
+        <div>
+          {activeGroup ? (
+            dissolveConfirm ? (
+              <div className="flex items-center gap-2">
+                <span className="text-ft-meta text-rose-500">确定解散该合并总歌手？</span>
                 <button
                   type="button"
-                  disabled={Boolean(busyAction)}
-                  onClick={() => setDissolveConfirm(true)}
-                  className="h-8 px-3 rounded-full text-ft-meta text-rose-500 hover:bg-rose-500/12 flex items-center gap-1.5 transition-colors"
+                  disabled={isBusy}
+                  onClick={() => void handleDissolve()}
+                  className="rounded-lg bg-ft-danger px-2.5 py-1 text-ft-meta font-medium text-ft-danger-fg hover:bg-ft-danger-hover disabled:opacity-50"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>解散总歌手</span>
+                  确认解散
                 </button>
-              )
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={Boolean(busyAction)}
-              onClick={onClose}
-              className="h-9 px-4 rounded-full bg-ft-elevated hover:bg-ft-active text-ft-body text-ft-primary transition-colors"
-            >
-              取消
-            </button>
-            {activeGroup ? (
-              <button
-                type="button"
-                disabled={Boolean(busyAction) || !nameInput.trim()}
-                onClick={() => void handleUpdateGroupProfile()}
-                className="h-9 px-5 rounded-full bg-ft-accent hover:bg-ft-accent-hover text-ft-accent-fg text-ft-body font-medium flex items-center gap-1.5 disabled:opacity-40 transition-colors"
-              >
-                {busyAction === 'update' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>完成</span>
-              </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setDissolveConfirm(false)}
+                  className="rounded-lg px-2 py-1 text-ft-meta text-ft-secondary hover:bg-ft-hover"
+                >
+                  取消
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
-                disabled={Boolean(busyAction) || draftMembers.length < 2}
-                onClick={() => void handleCreateGroup()}
-                className="h-9 px-5 rounded-full bg-ft-accent hover:bg-ft-accent-hover text-ft-accent-fg text-ft-body font-medium flex items-center gap-1.5 disabled:opacity-40 transition-colors"
+                disabled={isBusy}
+                onClick={() => setDissolveConfirm(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-ft-meta font-medium text-rose-500 hover:bg-rose-500/10 disabled:opacity-40"
               >
-                {busyAction === 'create' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>创建总歌手（{draftMembers.length}）</span>
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>解散合并</span>
               </button>
-            )}
-          </div>
-        </footer>
+            )
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={onClose}
+            className="h-9 rounded-full bg-ft-elevated px-4 text-ft-nav text-ft-primary hover:bg-ft-active disabled:opacity-45"
+          >
+            取消
+          </button>
+          {activeGroup ? (
+            <button
+              type="button"
+              disabled={isBusy || !nameInput.trim()}
+              onClick={() => void handleUpdateGroupProfile()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-ft-accent px-5 text-ft-nav font-medium text-ft-accent-fg hover:bg-ft-accent-hover disabled:opacity-45"
+            >
+              {busyAction === 'update' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>完成</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={isBusy || draftMembers.length < 2}
+              onClick={() => void handleCreateGroup()}
+              className="inline-flex h-9 items-center gap-1.5 rounded-full bg-ft-accent px-5 text-ft-nav font-medium text-ft-accent-fg hover:bg-ft-accent-hover disabled:opacity-45"
+            >
+              {busyAction === 'create' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>创建总歌手</span>
+            </button>
+          )}
+        </div>
       </div>
-    </div>
+    </Modal>
   );
 };
 

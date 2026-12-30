@@ -4,10 +4,12 @@ mod audio;
 mod audio_cache;
 mod models;
 mod native;
+mod playback_store;
 mod storage;
 mod taskbar;
 mod tray;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager};
@@ -15,6 +17,7 @@ use tauri::{Emitter, Manager};
 use crate::api::ApiState;
 use crate::audio::AudioState;
 use crate::native::{ManagedWindowKind, NativeState};
+use crate::playback_store::PlaybackStoreState;
 use crate::storage::AppPaths;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -23,6 +26,14 @@ pub fn run() {
     let portable_root = storage::init_portable_env_before_builder();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // Second launch focuses the existing instance instead of starting a duplicate stack.
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("ftmedia", |ctx, request, responder| {
             let Some(api_state) = ctx.app_handle().try_state::<ApiState>() else {
@@ -54,6 +65,7 @@ pub fn run() {
 
             let api_state = ApiState::new(app_paths.root_dir.clone(), app_paths.cache_dir.clone());
             let native_state = Arc::new(NativeState::new(app_paths.root_dir.clone()));
+            let playback_store = PlaybackStoreState::new(app_paths.root_dir.clone());
 
             // Manage core path/API/native states immediately before audio initialization
             // so IPC commands and ftmedia protocol requests never hit unmanaged state
@@ -61,6 +73,7 @@ pub fn run() {
             app.manage(app_paths.clone());
             app.manage(api_state.clone());
             app.manage(Arc::clone(&native_state));
+            app.manage(playback_store);
 
             let audio_state = AudioState::new(
                 app.handle().clone(),
@@ -78,8 +91,34 @@ pub fn run() {
                 {
                     eprintln!("[flaretune] Main window set_icon failed: {err}");
                 }
+                // Restore last window geometry and keep persisting it across moves/resizes.
+                native::restore_window_bounds(&main_window, &native_state, ManagedWindowKind::Main);
+                native::attach_bounds_persistence(
+                    &main_window,
+                    Arc::clone(&native_state),
+                    ManagedWindowKind::Main,
+                );
+                // The window starts hidden to avoid a white/black flash before the first paint;
+                // the frontend calls `window_show_main` once mounted. Fallback timer guarantees
+                // the window still appears if the frontend fails to boot.
+                let app_for_ready = app.handle().clone();
                 let app_handle = app.handle().clone();
                 let native_for_main_close = Arc::clone(&native_state);
+                let hidden_to_tray = Arc::new(AtomicBool::new(false));
+                let hidden_for_fallback = Arc::clone(&hidden_to_tray);
+                let hidden_for_close = Arc::clone(&hidden_to_tray);
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1800));
+                    if hidden_for_fallback.load(Ordering::Acquire) {
+                        return;
+                    }
+                    if let Some(win) = app_for_ready.get_webview_window("main") {
+                        if !win.is_visible().unwrap_or(false) {
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
                 let main_win_clone = main_window.clone();
                 main_window.on_window_event(move |event| {
                     if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -87,9 +126,16 @@ pub fn run() {
                             && native_for_main_close.close_to_tray()
                         {
                             api.prevent_close();
+                            hidden_for_close.store(true, Ordering::Release);
                             let _ = main_win_clone.hide();
                         } else {
                             native_for_main_close.set_quitting(true);
+                            if let (Some(store), Some(audio)) = (
+                                app_handle.try_state::<PlaybackStoreState>(),
+                                app_handle.try_state::<AudioState>(),
+                            ) {
+                                store.flush_from_audio_state(&audio);
+                            }
                             app_handle.exit(0);
                         }
                     }
@@ -172,7 +218,16 @@ pub fn run() {
             // API & Session commands (Phase 0)
             api::api_login,
             api::api_get_session,
+            api::api_check_instance,
+            api::api_change_password,
+            api::api_google_status,
+            api::api_google_exchange,
             api::api_logout,
+            native::take_google_callback,
+            native::start_google_loopback_listener,
+            native::cancel_google_loopback_listener,
+            native::take_failed_shortcuts,
+            native::open_external_url,
             api::api_fetch_tracks,
             api::api_search,
             api::api_fetch_lyrics,
@@ -223,6 +278,21 @@ pub fn run() {
             api_phase1::api_rescrape_lyrics,
             api_phase1::api_save_lyrics_offset,
             api_phase1::api_update_track,
+            // Catalog edit relations, cover upload, single-source artist rename & artist photos
+            api_phase1::api_get_catalog_track,
+            api_phase1::api_search_local_catalog_artists,
+            api_phase1::api_search_local_catalog_albums,
+            api_phase1::api_create_local_catalog_artist,
+            api_phase1::api_create_local_catalog_album,
+            api_phase1::api_upload_catalog_cover,
+            api_phase1::api_get_catalog_artist,
+            api_phase1::api_update_catalog_artist_name,
+            api_phase1::api_get_artist_photo_workspace,
+            api_phase1::api_search_artist_photo_candidates,
+            api_phase1::api_auto_artist_photo,
+            api_phase1::api_select_artist_photo,
+            api_phase1::api_upload_artist_photo,
+            api_phase1::api_list_lyric_sources,
             // Audio engine & FFT commands (Phase 0)
             audio::audio_play,
             audio::audio_pause,
@@ -239,7 +309,11 @@ pub fn run() {
             audio::audio_set_cache_limit,
             // Storage / Portable mode info
             storage::app_get_storage_info,
+            // Native playback session persistence
+            playback_store::playback_state_load,
+            playback_store::playback_state_save,
             // Windows native, desktop lyrics & mini-player commands
+            native::window_show_main,
             native::window_apply_mica,
             native::window_set_close_to_tray,
             native::window_get_native_prefs,

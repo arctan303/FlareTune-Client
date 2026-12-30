@@ -11,10 +11,17 @@ import type {
   ArtistGroupListResponse,
   ArtistGroupMutationResponse,
   ArtistListResponse,
+  ArtistPhotoAutomaticResult,
+  ArtistPhotoCandidate,
+  ArtistPhotoWorkspace,
   AudioCacheStats,
   AudioFftEvent,
   AudioQuality,
   AudioStateEvent,
+  CatalogArtistCredit,
+  CatalogArtistDetail,
+  CatalogEntityCandidate,
+  CatalogTrackDetail,
   FavoriteToggleResponse,
   HistoryClearKind,
   HistoryResponse,
@@ -31,6 +38,7 @@ import type {
   LyricsWorkspaceResponse,
   MiniWindowState,
   NativePrefs,
+  PersistedPlaybackStore,
   PlaybackCheckpoint,
   PlaybackCheckpointResponse,
   PlayEventInput,
@@ -128,10 +136,111 @@ export async function apiLogout(): Promise<void> {
   return safeInvoke<void>('api_logout', {});
 }
 
+export interface InstanceStatus {
+  state: string;
+  serverVersion?: string | null;
+}
+
+export async function apiCheckInstance(baseUrl: string): Promise<InstanceStatus> {
+  if (!isTauriRuntime()) {
+    return { state: 'ready', serverVersion: null };
+  }
+  return safeInvoke<InstanceStatus>('api_check_instance', { baseUrl });
+}
+
+export async function apiChangePassword(params: {
+  currentPassword: string;
+  newPassword: string;
+}): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('api_change_password', params);
+}
+
+export interface GoogleLoginStatus {
+  enabled: boolean;
+  nativeEnabled: boolean;
+  desktopLoopback: boolean;
+}
+
+export async function apiGoogleStatus(baseUrl: string): Promise<GoogleLoginStatus> {
+  if (!isTauriRuntime()) {
+    return { enabled: false, nativeEnabled: false, desktopLoopback: false };
+  }
+  return safeInvoke<GoogleLoginStatus>('api_google_status', { baseUrl });
+}
+
+export async function startGoogleLoopbackListener(): Promise<number> {
+  if (!isTauriRuntime()) {
+    throw {
+      code: 'PREVIEW_MODE',
+      message: '当前处于纯浏览器预览模式，请通过 Tauri 桌面端发起 Google 登录。',
+    } satisfies IpcError;
+  }
+  return safeInvoke<number>('start_google_loopback_listener', {});
+}
+
+export async function cancelGoogleLoopbackListener(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke<void>('cancel_google_loopback_listener', {});
+  } catch {
+    // ignore
+  }
+}
+
+export async function apiGoogleExchange(params: {
+  baseUrl: string;
+  code: string;
+  codeVerifier: string;
+}): Promise<SessionState> {
+  if (!isTauriRuntime()) {
+    throw {
+      code: 'PREVIEW_MODE',
+      message: '当前处于纯浏览器预览模式，请通过 Tauri 桌面端连接 FlareTune 实例。',
+    } satisfies IpcError;
+  }
+  return safeInvoke<SessionState>('api_google_exchange', params);
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  return safeInvoke<void>('open_external_url', { url });
+}
+
+export async function takeGoogleCallback(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  try {
+    const url = await invoke<string | null>('take_google_callback');
+    return typeof url === 'string' && url ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function listenGoogleCallback(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen('native://google-callback', () => {
+    handler();
+  });
+}
+
+export async function takeFailedShortcuts(): Promise<string[]> {
+  if (!isTauriRuntime()) return [];
+  try {
+    const failed = await invoke<string[]>('take_failed_shortcuts');
+    return Array.isArray(failed) ? failed : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function apiGetSession(params?: { baseUrl?: string }): Promise<SessionState> {
   if (!isTauriRuntime()) {
     return {
-      baseUrl: params?.baseUrl ?? 'https://tune-dev.arcinks.com',
+      baseUrl: params?.baseUrl ?? '',
       authenticated: false,
       mustChangePassword: false,
       user: null,
@@ -603,13 +712,173 @@ export async function apiUpdateTrack(params: {
   expectedUpdatedAt: string;
   title?: string;
   language?: string | null;
+  updateLanguage?: boolean;
   artist?: string;
   artistIds?: string[];
+  artistCredits?: CatalogArtistCredit[];
   album?: string;
   albumId?: string | null;
+  updateAlbumId?: boolean;
   coverRef?: string | null;
+  updateCoverRef?: boolean;
 }): Promise<UnifiedTrack> {
   return safeInvoke<UnifiedTrack>('api_update_track', params);
+}
+
+// --- Catalog Edit Relations, Cover Upload, Single-Source Rename & Artist Photos ---
+
+export async function apiGetCatalogTrack(trackId: string): Promise<CatalogTrackDetail> {
+  return safeInvoke<CatalogTrackDetail>('api_get_catalog_track', { trackId });
+}
+
+export async function apiSearchLocalCatalogArtists(query?: string): Promise<CatalogEntityCandidate[]> {
+  const res = await safeInvoke<{ artists?: Array<Record<string, unknown>> }>(
+    'api_search_local_catalog_artists',
+    { query: query?.trim() || undefined }
+  );
+  return (res.artists ?? [])
+    .filter((row) => (row.source ?? 'local') === 'local' && typeof row.id === 'string')
+    .map((row) => ({
+      id: String(row.id),
+      name: String(row.displayName || row.name || row.originalName || row.id),
+      source: 'local',
+    }));
+}
+
+export async function apiSearchLocalCatalogAlbums(query?: string): Promise<CatalogEntityCandidate[]> {
+  const res = await safeInvoke<{ albums?: Array<Record<string, unknown>> }>(
+    'api_search_local_catalog_albums',
+    { query: query?.trim() || undefined }
+  );
+  return (res.albums ?? [])
+    .filter((row) => (row.source ?? 'local') === 'local' && typeof row.id === 'string')
+    .map((row) => ({
+      id: String(row.id),
+      name: String(row.displayName || row.title || row.originalName || row.id),
+      subtitle: typeof row.artist === 'string' && row.artist.trim() ? row.artist.trim() : null,
+      source: 'local',
+    }));
+}
+
+export async function apiCreateLocalCatalogArtist(name: string): Promise<CatalogEntityCandidate> {
+  const res = await safeInvoke<Record<string, unknown>>('api_create_local_catalog_artist', {
+    name: name.trim(),
+  });
+  return {
+    id: String(res.id),
+    name: String(res.displayName || res.name || name.trim()),
+    source: 'local',
+  };
+}
+
+export async function apiCreateLocalCatalogAlbum(
+  title: string,
+  artistId?: string | null
+): Promise<CatalogEntityCandidate> {
+  const res = await safeInvoke<Record<string, unknown>>('api_create_local_catalog_album', {
+    title: title.trim(),
+    artistId: artistId?.trim() || undefined,
+  });
+  return {
+    id: String(res.id),
+    name: String(res.displayName || res.title || title.trim()),
+    subtitle: typeof res.artist === 'string' && res.artist.trim() ? res.artist.trim() : null,
+    source: 'local',
+  };
+}
+
+export async function apiUploadCatalogCover(bytes: Uint8Array, mimeType: string): Promise<string> {
+  const res = await safeInvoke<{ path?: string; url?: string }>('api_upload_catalog_cover', {
+    bytes: Array.from(bytes),
+    mimeType,
+  });
+  const raw =
+    res.path || (res.url ? res.url.replace(/^\/media\/covers?\//, 'cover/') : '');
+  if (!raw.startsWith('cover/')) {
+    throw { code: 'INVALID_RESPONSE', message: '封面上传返回路径无效' } satisfies IpcError;
+  }
+  return raw;
+}
+
+export async function apiGetCatalogArtist(artistId: string): Promise<CatalogArtistDetail> {
+  return safeInvoke<CatalogArtistDetail>('api_get_catalog_artist', { artistId });
+}
+
+export async function apiUpdateCatalogArtistName(params: {
+  artistId: string;
+  displayName: string;
+  expectedUpdatedAt: string;
+}): Promise<CatalogArtistDetail> {
+  return safeInvoke<CatalogArtistDetail>('api_update_catalog_artist_name', params);
+}
+
+export async function apiGetArtistPhotoWorkspace(artistId: string): Promise<ArtistPhotoWorkspace> {
+  return safeInvoke<ArtistPhotoWorkspace>('api_get_artist_photo_workspace', { artistId });
+}
+
+export async function apiSearchArtistPhotoCandidates(
+  artistId: string,
+  query?: string
+): Promise<ArtistPhotoCandidate[]> {
+  const res = await safeInvoke<{ candidates?: ArtistPhotoCandidate[] }>(
+    'api_search_artist_photo_candidates',
+    { artistId, query: query?.trim() || undefined }
+  );
+  return res.candidates ?? [];
+}
+
+export async function apiAutoArtistPhoto(
+  artistId: string,
+  expectedRevision: number
+): Promise<ArtistPhotoAutomaticResult> {
+  return safeInvoke<ArtistPhotoAutomaticResult>('api_auto_artist_photo', {
+    artistId,
+    expectedRevision,
+  });
+}
+
+export async function apiSelectArtistPhoto(
+  artistId: string,
+  expectedRevision: number,
+  candidate: ArtistPhotoCandidate
+): Promise<ArtistPhotoWorkspace> {
+  return safeInvoke<ArtistPhotoWorkspace>('api_select_artist_photo', {
+    artistId,
+    expectedRevision,
+    candidate,
+  });
+}
+
+export async function apiListLyricSources(trackId?: string): Promise<Record<string, string>> {
+  try {
+    const res = await safeInvoke<{ details?: Array<{ id?: string; name?: string }> }>(
+      'api_list_lyric_sources',
+      { trackId: trackId?.trim() || undefined }
+    );
+    const map: Record<string, string> = {};
+    for (const row of res.details ?? []) {
+      if (row.id && row.name && row.name.trim()) {
+        map[row.id] = row.name.trim();
+      }
+    }
+    return map;
+  } catch {
+    return {};
+  }
+}
+
+export async function apiUploadArtistPhoto(
+  artistId: string,
+  expectedRevision: number,
+  bytes: Uint8Array,
+  mimeType: string
+): Promise<ArtistPhotoWorkspace> {
+  return safeInvoke<ArtistPhotoWorkspace>('api_upload_artist_photo', {
+    artistId,
+    expectedRevision,
+    bytes: Array.from(bytes),
+    mimeType,
+  });
 }
 
 // --- Audio Engine Commands ---
@@ -944,6 +1213,20 @@ export async function listenLyricsSync(
   return listen<LyricsSyncEvent>('lyrics://sync', (ev) => handler(ev.payload));
 }
 
+export async function requestLyricsSync(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await emitTo('main', 'lyrics://request-sync', {});
+  } catch {
+    // ignore if main window is not ready yet
+  }
+}
+
+export async function listenLyricsSyncRequest(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen('lyrics://request-sync', () => handler());
+}
+
 export async function listenLyricsWindowState(
   handler: (event: LyricsWindowState) => void
 ): Promise<UnlistenFn> {
@@ -972,6 +1255,74 @@ export async function listenNativePrefsChanged(
   return listen<NativePrefs>('native://prefs-changed', (ev) => handler(ev.payload));
 }
 
+export async function windowShowMain(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  try {
+    await invoke<void>('window_show_main', {});
+  } catch {
+    // ignore
+  }
+}
+
+export async function openMainLyricsSettings(): Promise<void> {
+  if (!isTauriRuntime()) {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(LYRICS_CHANNEL_NAME);
+      ch.postMessage({ type: 'open-lyrics-settings' });
+      ch.close();
+    }
+    return;
+  }
+  await windowShowMain();
+  try {
+    await emitTo('main', 'app://open-lyrics-settings', {});
+  } catch {
+    // ignore if main window is not ready yet
+  }
+}
+
+export async function listenOpenLyricsSettings(handler: () => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) {
+    if (typeof BroadcastChannel === 'undefined') return () => {};
+    const ch = new BroadcastChannel(LYRICS_CHANNEL_NAME);
+    ch.onmessage = (ev) => {
+      if (ev.data?.type === 'open-lyrics-settings') handler();
+    };
+    return () => ch.close();
+  }
+  return listen('app://open-lyrics-settings', () => handler());
+}
+
+export async function listenMediaSeek(handler: (positionSec: number) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<number>('native://media-seek', (ev) => {
+    if (typeof ev.payload === 'number') handler(ev.payload);
+  });
+}
+
+export async function listenMediaSeekBy(handler: (deltaSec: number) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<number>('native://media-seek-by', (ev) => {
+    if (typeof ev.payload === 'number') handler(ev.payload);
+  });
+}
+
+export async function listenMediaVolume(handler: (volume: number) => void): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<number>('native://media-volume', (ev) => {
+    if (typeof ev.payload === 'number') handler(ev.payload);
+  });
+}
+
+export async function listenShortcutStatus(
+  handler: (failed: string[]) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<string[]>('native://shortcut-status', (ev) => {
+    if (Array.isArray(ev.payload)) handler(ev.payload);
+  });
+}
+
 export async function listenMediaKey(
   handler: (action: MediaKeyAction) => void
 ): Promise<UnlistenFn> {
@@ -984,4 +1335,46 @@ export async function listenMediaKey(
       handler(p.action);
     }
   });
+}
+
+// --- Native Playback Session Persistence ---
+
+const PREVIEW_PLAYBACK_STATE_KEY = 'flaretune:desktop:playback-store:v1';
+
+export async function playbackStateLoad(): Promise<PersistedPlaybackStore> {
+  if (!isTauriRuntime()) {
+    try {
+      const raw = localStorage.getItem(PREVIEW_PLAYBACK_STATE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<PersistedPlaybackStore>;
+        if (parsed && typeof parsed === 'object') {
+          return {
+            version: typeof parsed.version === 'number' ? parsed.version : 1,
+            deviceId: typeof parsed.deviceId === 'string' ? parsed.deviceId : null,
+            activeAccountKey:
+              typeof parsed.activeAccountKey === 'string' ? parsed.activeAccountKey : null,
+            prefs: parsed.prefs && typeof parsed.prefs === 'object' ? parsed.prefs : {},
+            accounts:
+              parsed.accounts && typeof parsed.accounts === 'object' ? parsed.accounts : {},
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return { version: 1, prefs: {}, accounts: {} };
+  }
+  return safeInvoke<PersistedPlaybackStore>('playback_state_load');
+}
+
+export async function playbackStateSave(state: PersistedPlaybackStore): Promise<void> {
+  if (!isTauriRuntime()) {
+    try {
+      localStorage.setItem(PREVIEW_PLAYBACK_STATE_KEY, JSON.stringify(state));
+    } catch {
+      // ignore storage errors
+    }
+    return;
+  }
+  await safeInvoke<void>('playback_state_save', { state });
 }

@@ -1,4 +1,4 @@
-import { ListPlus, Play, Plus, Trash2, X } from 'lucide-react';
+import { CheckSquare, ListPlus, Play, Plus, Square, Trash2, X } from 'lucide-react';
 import { usePresence } from '../../hooks/usePresence';
 import { isTrackPlayable } from '../../lib/media';
 import { useNavStore } from '../../stores/navStore';
@@ -11,6 +11,11 @@ export function MultiSelectBar() {
   const selectedMap = useNavStore((s) => s.selectedTracksMap);
   const ctx = useNavStore((s) => s.multiSelectContext);
   const exitMultiSelect = useNavStore((s) => s.exitMultiSelect);
+  const selectableTracks = useNavStore((s) => s.selectableTracks);
+  const selectAllTracks = useNavStore((s) => s.selectAllTracks);
+  const allSelected =
+    selectableTracks.length > 0 &&
+    selectableTracks.every((track) => selectedIds.includes(track.id));
   const openAddToPlaylist = useNavStore((s) => s.openAddToPlaylist);
 
   const playTrack = usePlayerStore((s) => s.playTrack);
@@ -109,6 +114,19 @@ export function MultiSelectBar() {
         >
           <Trash2 className="h-3.5 w-3.5" />
           <span>{ctx?.source === 'favorites' ? '取消收藏' : '移出歌单'}</span>
+        </button>
+      )}
+
+      {selectableTracks.length > 0 && (
+        <button
+          type="button"
+          onClick={() => selectAllTracks(allSelected ? [] : selectableTracks)}
+          aria-label={allSelected ? '取消全选' : '全选'}
+          title={allSelected ? '取消全选' : '全选'}
+          className="flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-ft-nav text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
+        >
+          {allSelected ? <CheckSquare className="h-3.5 w-3.5" /> : <Square className="h-3.5 w-3.5" />}
+          <span>{allSelected ? '取消全选' : '全选'}</span>
         </button>
       )}
 

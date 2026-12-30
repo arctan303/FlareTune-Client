@@ -8,44 +8,40 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {
-  AlignCenter,
-  AlignLeft,
-  AlignRight,
   GripHorizontal,
-  Languages,
   Lock,
-  Minus,
   Pause,
   Play,
-  Plus,
-  RotateCcw,
+  Settings,
   SkipBack,
   SkipForward,
-  SlidersHorizontal,
   Unlock,
   X,
 } from 'lucide-react';
+import { LogicalSize } from '@tauri-apps/api/dpi';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   emitMediaKeyAction,
+  isTauriRuntime,
   listenLyricsSync,
   listenLyricsUnlockHover,
   listenLyricsWindowState,
   lyricsWindowGetState,
   lyricsWindowSetClickThrough,
   lyricsWindowToggle,
+  openMainLyricsSettings,
+  requestLyricsSync,
   windowStartDragging,
   windowStartResizeDragging,
   type WindowResizeDirection,
 } from '../../lib/ipc';
-import { usePresence } from '../../hooks/usePresence';
 import {
   LYRICS_COLOR_PRESETS,
+  LYRICS_FONT_FAMILY,
+  LYRICS_PRIMARY_STROKE_COLOR,
+  LYRICS_SECONDARY_STROKE_COLOR,
   useLyricsSettingsStore,
-  type LyricsAlign,
-  type LyricsColorPreset,
   type LyricsColorPresetId,
-  type LyricsFontWeight,
-  type LyricsLayout,
 } from '../../stores/lyricsSettingsStore';
 import type { LyricsSyncEvent, LyricWord } from '../../types/ipc';
 import { InterludeDots } from '../stage/InterludeDots';
@@ -78,24 +74,105 @@ function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
 
-function buildStrokeStyle(
-  strokeWidth: number,
-  strokeColor: string,
-  extraGlow?: string
+const MIN_LYRICS_FONT_SIZE = 18;
+const MAX_LYRICS_FONT_SIZE = 52;
+
+function computeIdealWindowHeight(fontSize: number, twoRows: boolean): number {
+  const raw = twoRows ? 46 + fontSize * 2.35 : 44 + fontSize * 1.35;
+  return Math.max(88, Math.round(raw));
+}
+
+function computeFontSizeFromHeight(height: number, twoRows: boolean): number {
+  const raw = twoRows ? (height - 46) / 2.35 : (height - 44) / 1.35;
+  return Math.max(MIN_LYRICS_FONT_SIZE, Math.min(MAX_LYRICS_FONT_SIZE, Math.round(raw)));
+}
+
+type HorizontalAlign = 'left' | 'center' | 'right';
+
+const BASE_PRIMARY_STROKE_STYLE: CSSProperties = {
+  WebkitTextStroke: `2.2px ${LYRICS_PRIMARY_STROKE_COLOR}`,
+  paintOrder: 'stroke fill',
+  textShadow: '0 1px 2px rgba(0, 0, 0, 0.2)',
+};
+
+const SECONDARY_STROKE_STYLE: CSSProperties = {
+  WebkitTextStroke: `1.5px ${LYRICS_SECONDARY_STROKE_COLOR}`,
+  paintOrder: 'stroke fill',
+  textShadow: '0 1px 1.5px rgba(0, 0, 0, 0.16)',
+};
+
+function buildActiveFillStyle(
+  colorPreset: LyricsColorPresetId,
+  activeColor: string
 ): CSSProperties {
-  const sw = Math.max(1, Math.min(3, strokeWidth));
-  const shadows = [
-    `0 1px ${sw + 1}px ${strokeColor}`,
-    `0 2px ${sw * 4 + 4}px rgba(0, 0, 0, 0.72)`,
-  ];
-  if (extraGlow) {
-    shadows.push(`0 0 12px ${extraGlow}`);
+  if (colorPreset !== 'custom') {
+    const preset = LYRICS_COLOR_PRESETS[colorPreset];
+    if (preset?.activeGradient) {
+      return {
+        backgroundImage: preset.activeGradient,
+        WebkitBackgroundClip: 'text',
+        backgroundClip: 'text',
+        color: 'transparent',
+        WebkitTextFillColor: 'transparent',
+      };
+    }
   }
+  return { color: activeColor };
+}
+
+const SINGLE_PASS_LEAD_IN = 0.08;
+const SINGLE_PASS_TAIL_HOLD = 0.92;
+
+function computeSinglePassScrollOffsetPx(progress: number, maxScrollPx: number): number {
+  if (maxScrollPx <= 0) return 0;
+  const span = SINGLE_PASS_TAIL_HOLD - SINGLE_PASS_LEAD_IN;
+  const t = clamp01((clamp01(progress) - SINGLE_PASS_LEAD_IN) / span);
+  return t * maxScrollPx;
+}
+
+function buildEdgeFadeMaskStyle(
+  scrollOffsetPx: number,
+  overflowPx: number
+): CSSProperties | undefined {
+  if (overflowPx <= 0) return undefined;
+  const leftFaded = scrollOffsetPx > 1;
+  const rightFaded = scrollOffsetPx < overflowPx - 1;
+  if (!leftFaded && !rightFaded) return undefined;
+  const leftStop = leftFaded ? 'transparent 0%, black 4%' : 'black 0%';
+  const rightStop = rightFaded ? 'black 96%, transparent 100%' : 'black 100%';
+  const mask = `linear-gradient(90deg, ${leftStop}, ${rightStop})`;
   return {
-    WebkitTextStroke: `${sw * 1.65}px ${strokeColor}`,
-    paintOrder: 'stroke fill',
-    textShadow: shadows.join(', '),
-  } as CSSProperties;
+    maskImage: mask,
+    WebkitMaskImage: mask,
+  };
+}
+
+function useHorizontalOverflow<T extends HTMLElement>(deps: ReadonlyArray<unknown>) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<T | null>(null);
+  const [overflowPx, setOverflowPx] = useState(0);
+
+  const measureOverflow = useCallback(() => {
+    const container = containerRef.current;
+    const content = contentRef.current;
+    if (!container || !content) return;
+    const diff = Math.ceil(content.scrollWidth - container.clientWidth);
+    setOverflowPx(diff > 2 ? diff : 0);
+  }, []);
+
+  useEffect(() => {
+    measureOverflow();
+    const container = containerRef.current;
+    const content = contentRef.current;
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => measureOverflow());
+    if (container) ro.observe(container);
+    if (content) ro.observe(content);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [measureOverflow, ...deps]);
+
+  return { containerRef, contentRef, overflowPx };
 }
 
 interface KaraokeLineProps {
@@ -103,88 +180,50 @@ interface KaraokeLineProps {
   words?: LyricWord[];
   currentTimeSec: number;
   lineProgress: number;
+  overallProgress: number;
   fontSize: number;
-  fontWeight: LyricsFontWeight;
-  strokeWidth: number;
-  preset: LyricsColorPreset;
-  align: LyricsAlign;
+  colorPreset: LyricsColorPresetId;
+  activeColor: string;
+  inactiveColor: string;
+  align: HorizontalAlign;
   lineKey: string;
+  onTextHover?: () => void;
 }
 
 /**
- * Dual-layer clip-path 60fps karaoke renderer:
- * - Bottom layer: full text with crisp outer stroke + soft shadow + inactive color.
- * - Top layer: pixel-aligned identical text with active color clipped by `clip-path: inset(0 X% 0 0)`.
- * - Long lines never truncate; they smoothly pan horizontally following vocal progress.
+ * Separated stroke/fill 60fps karaoke renderer:
+ * - Bottom layer: full text with soft charcoal stroke drawn ONCE + unplayed fill color.
+ * - Top layer: fill-ONLY (no stroke, no shadow) active text clipped by `clip-path`,
+ *   preventing double-stroke darkening on the played portion.
+ * - Long lines never truncate; they smoothly pan horizontally following vocal progress
+ *   (on an inner element separated from `ft-lyric-line-enter` so CSS animation fill never overrides `transform`).
  */
 function KaraokeLine({
   text,
   words,
   currentTimeSec,
   lineProgress,
+  overallProgress,
   fontSize,
-  fontWeight,
-  strokeWidth,
-  preset,
+  colorPreset,
+  activeColor,
+  inactiveColor,
   align,
   lineKey,
+  onTextHover,
 }: KaraokeLineProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
-  const [overflowPx, setOverflowPx] = useState(0);
+  const { containerRef, contentRef, overflowPx } = useHorizontalOverflow<HTMLDivElement>([
+    text,
+    words,
+    fontSize,
+    lineKey,
+  ]);
 
-  const measureOverflow = useCallback(() => {
-    const container = containerRef.current;
-    const content = contentRef.current;
-    if (!container || !content) return;
-    const diff = content.scrollWidth - container.clientWidth;
-    setOverflowPx(diff > 4 ? diff : 0);
-  }, []);
+  const scrollOffsetPx = computeSinglePassScrollOffsetPx(overallProgress, overflowPx);
 
-  useEffect(() => {
-    measureOverflow();
-    const container = containerRef.current;
-    if (!container || typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(() => measureOverflow());
-    ro.observe(container);
-    return () => ro.disconnect();
-  }, [measureOverflow, text, words, fontSize, fontWeight, strokeWidth]);
-
-  // Compute overall progress (0..1) for smooth horizontal panning on long lines
-  const overallProgress = useMemo(() => {
-    if (words && words.length > 0) {
-      let totalChars = 0;
-      let sungChars = 0;
-      for (const w of words) {
-        const len = Math.max(1, w.text.length);
-        totalChars += len;
-        if (currentTimeSec >= w.endTime) {
-          sungChars += len;
-        } else if (currentTimeSec > w.startTime) {
-          const wp = clamp01((currentTimeSec - w.startTime) / Math.max(0.016, w.endTime - w.startTime));
-          sungChars += len * wp;
-        }
-      }
-      return totalChars > 0 ? clamp01(sungChars / totalChars) : lineProgress;
-    }
-    return clamp01(lineProgress);
-  }, [words, currentTimeSec, lineProgress]);
-
-  const scrollOffsetPx = useMemo(() => {
-    if (overflowPx <= 0) return 0;
-    // Start scrolling once vocal passes 28% and reach end smoothly around 88%
-    const t = clamp01((overallProgress - 0.28) / 0.6);
-    return t * overflowPx;
-  }, [overflowPx, overallProgress]);
-
-  const baseStroke = useMemo(
-    () => buildStrokeStyle(strokeWidth, preset.strokeColor),
-    [strokeWidth, preset.strokeColor]
-  );
-
-  const activeStroke = useMemo(
-    () => buildStrokeStyle(strokeWidth, preset.strokeColor, preset.glowColor),
-    [strokeWidth, preset.strokeColor, preset.glowColor]
+  const activeFillStyle = useMemo(
+    () => buildActiveFillStyle(colorPreset, activeColor),
+    [colorPreset, activeColor]
   );
 
   const justifyClass =
@@ -202,78 +241,146 @@ function KaraokeLine({
   return (
     <div
       ref={containerRef}
-      className={`relative flex w-full overflow-hidden py-0.5 ${justifyClass}`}
-      style={
-        overflowPx > 0
-          ? {
-              maskImage:
-                'linear-gradient(90deg, transparent 0%, black 4%, black 96%, transparent 100%)',
-              WebkitMaskImage:
-                'linear-gradient(90deg, transparent 0%, black 4%, black 96%, transparent 100%)',
-            }
-          : undefined
-      }
+      className={`relative flex w-full overflow-hidden px-1 py-1 ${justifyClass}`}
+      style={buildEdgeFadeMaskStyle(scrollOffsetPx, overflowPx)}
     >
       <div
         key={lineKey}
-        ref={contentRef}
-        className="ft-lyric-line-enter font-display inline-flex whitespace-nowrap leading-[1.24] tracking-tight will-change-transform"
-        style={{
-          fontSize: `${fontSize}px`,
-          fontWeight,
-          transform: overflowPx > 0 ? `translate3d(${-scrollOffsetPx}px, 0, 0)` : undefined,
-        }}
+        className="ft-lyric-line-enter shrink-0 px-3"
+        onMouseEnter={onTextHover}
       >
-        {hasWords ? (
-          words!.map((word, idx) => {
-            const wordPct =
-              currentTimeSec <= word.startTime
-                ? 0
-                : currentTimeSec >= word.endTime
-                  ? 100
-                  : clamp01(
-                      (currentTimeSec - word.startTime) /
-                        Math.max(0.016, word.endTime - word.startTime)
-                    ) * 100;
-            const roundedPct = Math.round(wordPct * 10) / 10;
+        <div
+          ref={contentRef}
+          className="inline-flex shrink-0 whitespace-nowrap leading-[1.24] tracking-normal will-change-transform"
+          style={{
+            fontFamily: LYRICS_FONT_FAMILY,
+            fontSize: `${fontSize}px`,
+            fontWeight: 700,
+            transform: overflowPx > 0 ? `translate3d(${-scrollOffsetPx}px, 0, 0)` : undefined,
+          }}
+        >
+          {hasWords ? (
+            words!.map((word, idx) => {
+              const wordPct =
+                currentTimeSec <= word.startTime
+                  ? 0
+                  : currentTimeSec >= word.endTime
+                    ? 100
+                    : clamp01(
+                        (currentTimeSec - word.startTime) /
+                          Math.max(0.016, word.endTime - word.startTime)
+                      ) * 100;
+              const roundedPct = Math.round(wordPct * 10) / 10;
 
-            return (
-              <span key={idx} className="relative inline-block whitespace-pre">
-                <span style={{ ...baseStroke, color: preset.inactiveColor }}>{word.text}</span>
-                {roundedPct > 0 && (
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 whitespace-pre"
-                    style={{
-                      ...activeStroke,
-                      color: preset.activeColor,
-                      clipPath: `inset(0 ${Math.max(0, 100 - roundedPct)}% 0 0)`,
-                    }}
-                  >
+              return (
+                <span key={idx} className="relative inline-block whitespace-pre">
+                  <span style={{ ...BASE_PRIMARY_STROKE_STYLE, color: inactiveColor }}>
                     {word.text}
                   </span>
-                )}
-              </span>
-            );
-          })
-        ) : (
-          <span className="relative inline-block whitespace-pre">
-            <span style={{ ...baseStroke, color: preset.inactiveColor }}>{text}</span>
-            {linePct > 0 && (
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 whitespace-pre"
-                style={{
-                  ...activeStroke,
-                  color: preset.activeColor,
-                  clipPath: `inset(0 ${Math.max(0, 100 - linePct)}% 0 0)`,
-                }}
-              >
-                {text}
-              </span>
-            )}
-          </span>
-        )}
+                  {roundedPct > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 whitespace-pre"
+                      style={{
+                        ...activeFillStyle,
+                        clipPath: `inset(-2px ${Math.max(0, 100 - roundedPct)}% -2px -2px)`,
+                      }}
+                    >
+                      {word.text}
+                    </span>
+                  )}
+                </span>
+              );
+            })
+          ) : (
+            <span className="relative inline-block whitespace-pre">
+              <span style={{ ...BASE_PRIMARY_STROKE_STYLE, color: inactiveColor }}>{text}</span>
+              {linePct > 0 && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 whitespace-pre"
+                  style={{
+                    ...activeFillStyle,
+                    clipPath: `inset(-2px ${Math.max(0, 100 - linePct)}% -2px -2px)`,
+                  }}
+                >
+                  {text}
+                </span>
+              )}
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+interface ProgressSyncedLineProps {
+  text: string;
+  lineKey: string;
+  progress: number;
+  fontSize: number;
+  color: string;
+  strokeStyle: CSSProperties;
+  align: HorizontalAlign;
+  onTextHover?: () => void;
+}
+
+/**
+ * Single-line progress-synced horizontal scroll renderer for bilingual translations,
+ * matching Android's `ProgressSyncedLyricText`.
+ */
+function ProgressSyncedLine({
+  text,
+  lineKey,
+  progress,
+  fontSize,
+  color,
+  strokeStyle,
+  align,
+  onTextHover,
+}: ProgressSyncedLineProps) {
+  const { containerRef, contentRef, overflowPx } = useHorizontalOverflow<HTMLSpanElement>([
+    text,
+    fontSize,
+    lineKey,
+  ]);
+
+  const scrollOffsetPx = computeSinglePassScrollOffsetPx(progress, overflowPx);
+
+  const justifyClass =
+    overflowPx > 0
+      ? 'justify-start'
+      : align === 'left'
+        ? 'justify-start'
+        : align === 'right'
+          ? 'justify-end'
+          : 'justify-center';
+
+  return (
+    <div
+      ref={containerRef}
+      className={`relative flex w-full overflow-hidden px-0.5 py-0.5 ${justifyClass}`}
+      style={buildEdgeFadeMaskStyle(scrollOffsetPx, overflowPx)}
+    >
+      <div
+        key={lineKey}
+        className="ft-lyric-line-enter shrink-0 px-3"
+        onMouseEnter={onTextHover}
+      >
+        <span
+          ref={contentRef}
+          className="inline-block shrink-0 whitespace-nowrap font-semibold leading-snug tracking-normal will-change-transform"
+          style={{
+            fontFamily: LYRICS_FONT_FAMILY,
+            fontSize: `${fontSize}px`,
+            color,
+            ...strokeStyle,
+            transform: overflowPx > 0 ? `translate3d(${-scrollOffsetPx}px, 0, 0)` : undefined,
+          }}
+        >
+          {text}
+        </span>
       </div>
     </div>
   );
@@ -290,45 +397,55 @@ const RESIZE_HANDLES: Array<{ dir: WindowResizeDirection; className: string }> =
   { dir: 'SouthEast', className: 'bottom-0 right-0 h-3 w-3 cursor-nwse-resize' },
 ];
 
-const COLOR_PRESET_IDS: LyricsColorPresetId[] = ['platinum', 'cyan', 'amber', 'pure'];
-
 export function DesktopLyricsView() {
   const [sync, setSync] = useState<LyricsSyncEvent>(DEFAULT_SYNC);
   const [visible, setVisible] = useState(true);
   const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
+  const [interacting, setInteracting] = useState(false);
   const [locked, setLocked] = useState(false);
   const [unlockHovered, setUnlockHovered] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
 
+  const resizeIdleTimerRef = useRef<number | null>(null);
+  const hoverLeaveTimerRef = useRef<number | null>(null);
   const syncAnchorRef = useRef<{ basePosSec: number; receivedPerfMs: number }>({
     basePosSec: 0,
     receivedPerfMs: typeof performance !== 'undefined' ? performance.now() : 0,
   });
-  const settingsRef = useRef<HTMLDivElement | null>(null);
 
   const fontSize = useLyricsSettingsStore((s) => s.fontSize);
-  const fontWeight = useLyricsSettingsStore((s) => s.fontWeight);
   const align = useLyricsSettingsStore((s) => s.align);
   const layout = useLyricsSettingsStore((s) => s.layout);
   const showTranslation = useLyricsSettingsStore((s) => s.showTranslation);
   const colorPreset = useLyricsSettingsStore((s) => s.colorPreset);
-  const strokeWidth = useLyricsSettingsStore((s) => s.strokeWidth);
+  const activeColor = useLyricsSettingsStore((s) => s.activeColor);
+  const inactiveColor = useLyricsSettingsStore((s) => s.inactiveColor);
   const opacity = useLyricsSettingsStore((s) => s.opacity);
-
   const setFontSize = useLyricsSettingsStore((s) => s.setFontSize);
-  const setFontWeight = useLyricsSettingsStore((s) => s.setFontWeight);
-  const setAlign = useLyricsSettingsStore((s) => s.setAlign);
-  const setLayout = useLyricsSettingsStore((s) => s.setLayout);
-  const setShowTranslation = useLyricsSettingsStore((s) => s.setShowTranslation);
-  const setColorPreset = useLyricsSettingsStore((s) => s.setColorPreset);
-  const setStrokeWidth = useLyricsSettingsStore((s) => s.setStrokeWidth);
-  const setOpacity = useLyricsSettingsStore((s) => s.setOpacity);
-  const resetDefaults = useLyricsSettingsStore((s) => s.resetDefaults);
 
-  const preset = LYRICS_COLOR_PRESETS[colorPreset] ?? LYRICS_COLOR_PRESETS.platinum;
-  const { mounted: settingsMounted, exiting: settingsExiting } = usePresence(settingsOpen, 130);
+  const hasTwoRows = layout === 'double' || showTranslation;
+  const lastWindowHeightRef = useRef<number>(
+    typeof window !== 'undefined' ? window.innerHeight : 160
+  );
+  const programmaticResizeUntilRef = useRef(0);
+  const isUserResizingRef = useRef(false);
+  const fontSizeRef = useRef(fontSize);
+  fontSizeRef.current = fontSize;
+  const hasTwoRowsRef = useRef(hasTwoRows);
+  hasTwoRowsRef.current = hasTwoRows;
+
+  const syncWindowHeightToIdeal = useCallback((targetFontSize: number, twoRows: boolean) => {
+    if (!isTauriRuntime()) return;
+    const idealH = computeIdealWindowHeight(targetFontSize, twoRows);
+    const curW = Math.max(420, Math.round(window.innerWidth || 960));
+    const curH = Math.round(window.innerHeight || 0);
+    if (Math.abs(curH - idealH) < 3) return;
+    programmaticResizeUntilRef.current = performance.now() + 350;
+    lastWindowHeightRef.current = idealH;
+    void getCurrentWindow()
+      .setSize(new LogicalSize(curW, idealH))
+      .catch(() => {});
+  }, []);
 
   // Hydrate window lock state & subscribe to Rust/main events
   useEffect(() => {
@@ -365,9 +482,12 @@ export function DesktopLyricsView() {
         setVisible(st.visible);
         setLocked(st.clickThrough);
         if (!st.visible || st.clickThrough) {
-          setSettingsOpen(false);
+          if (hoverLeaveTimerRef.current !== null) {
+            window.clearTimeout(hoverLeaveTimerRef.current);
+            hoverLeaveTimerRef.current = null;
+          }
           setHovered(false);
-          setFocused(false);
+          setInteracting(false);
         }
         if (!st.visible || !st.clickThrough) {
           setUnlockHovered(false);
@@ -387,6 +507,8 @@ export function DesktopLyricsView() {
         return;
       }
       unlisteners.push(u3);
+
+      void requestLyricsSync();
     };
 
     void register();
@@ -396,6 +518,13 @@ export function DesktopLyricsView() {
       for (const u of unlisteners) u();
     };
   }, []);
+
+  // Request fresh sync whenever the lyrics window transitions to visible
+  useEffect(() => {
+    if (visible) {
+      void requestLyricsSync();
+    }
+  }, [visible]);
 
   // Local 60fps rAF interpolation loop (active ONLY while window is visible & playing)
   useEffect(() => {
@@ -418,25 +547,6 @@ export function DesktopLyricsView() {
     };
   }, [visible, sync.isPlaying, sync.trackId, sync.lineIndex]);
 
-  // Close settings popover on outside click or Escape
-  useEffect(() => {
-    if (!settingsOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
-        setSettingsOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setSettingsOpen(false);
-    };
-    window.addEventListener('mousedown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => {
-      window.removeEventListener('mousedown', onDown);
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [settingsOpen]);
-
   const handleTogglePlay = async () => {
     await emitMediaKeyAction('play_pause');
   };
@@ -449,10 +559,30 @@ export function DesktopLyricsView() {
     await emitMediaKeyAction('next');
   };
 
+  const cancelHoverLeave = useCallback(() => {
+    if (hoverLeaveTimerRef.current !== null) {
+      window.clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
+    }
+  }, []);
+
+  const enterHover = useCallback(() => {
+    cancelHoverLeave();
+    if (!locked && visible) setHovered(true);
+  }, [cancelHoverLeave, locked, visible]);
+
+  const scheduleHoverLeave = useCallback(() => {
+    cancelHoverLeave();
+    hoverLeaveTimerRef.current = window.setTimeout(() => {
+      setHovered(false);
+      hoverLeaveTimerRef.current = null;
+    }, 600);
+  }, [cancelHoverLeave]);
+
   const handleSetLocked = async (enabled: boolean) => {
     setLocked(enabled);
     if (enabled) {
-      setSettingsOpen(false);
+      cancelHoverLeave();
       setHovered(false);
     } else {
       setUnlockHovered(false);
@@ -460,11 +590,35 @@ export function DesktopLyricsView() {
     await lyricsWindowSetClickThrough({ enabled });
   };
 
+  // Keep window height tightly hugging toolbar + lyrics when fontSize or row count changes
+  useEffect(() => {
+    if (visible && !isUserResizingRef.current) {
+      syncWindowHeightToIdeal(fontSize, hasTwoRows);
+    }
+  }, [fontSize, hasTwoRows, visible, syncWindowHeightToIdeal]);
+
+  const markResizing = useCallback(() => {
+    cancelHoverLeave();
+    setInteracting(true);
+    if (resizeIdleTimerRef.current !== null) {
+      window.clearTimeout(resizeIdleTimerRef.current);
+    }
+    resizeIdleTimerRef.current = window.setTimeout(() => {
+      isUserResizingRef.current = false;
+      setInteracting(false);
+      resizeIdleTimerRef.current = null;
+      const maxIdealH = computeIdealWindowHeight(MAX_LYRICS_FONT_SIZE, hasTwoRowsRef.current);
+      if (window.innerHeight > maxIdealH + 8) {
+        syncWindowHeightToIdeal(fontSizeRef.current, hasTwoRowsRef.current);
+      }
+    }, 260);
+  }, [cancelHoverLeave, syncWindowHeightToIdeal]);
+
   const handleClose = async () => {
+    cancelHoverLeave();
     setVisible(false);
     setHovered(false);
-    setFocused(false);
-    setSettingsOpen(false);
+    setInteracting(false);
     setUnlockHovered(false);
     await lyricsWindowToggle({ visible: false });
   };
@@ -473,7 +627,8 @@ export function DesktopLyricsView() {
     if (locked || e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, input, [data-no-drag="true"]')) return;
-    void windowStartDragging();
+    markResizing();
+    void windowStartDragging().finally(() => markResizing());
   };
 
   // Compute interpolated line & interlude progress
@@ -487,6 +642,28 @@ export function DesktopLyricsView() {
     }
     return clamp01(sync.lineProgress);
   }, [sync.lineStartSec, sync.lineEndSec, sync.lineProgress, currentTimeSec]);
+
+  // Shared vocal progress (0..1) driving synchronized scrolling for primary lyric and translation
+  const overallProgress = useMemo(() => {
+    if (sync.words && sync.words.length > 0) {
+      let totalChars = 0;
+      let sungChars = 0;
+      for (const w of sync.words) {
+        const len = Math.max(1, w.text.length);
+        totalChars += len;
+        if (currentTimeSec >= w.endTime) {
+          sungChars += len;
+        } else if (currentTimeSec > w.startTime) {
+          const wp = clamp01(
+            (currentTimeSec - w.startTime) / Math.max(0.016, w.endTime - w.startTime)
+          );
+          sungChars += len * wp;
+        }
+      }
+      return totalChars > 0 ? clamp01(sungChars / totalChars) : interpolatedLineProgress;
+    }
+    return interpolatedLineProgress;
+  }, [sync.words, currentTimeSec, interpolatedLineProgress]);
 
   const interpolatedInterludeProgress = useMemo(() => {
     if (
@@ -502,58 +679,117 @@ export function DesktopLyricsView() {
     return clamp01(sync.interludeProgress);
   }, [sync.interludeStartSec, sync.interludeEndSec, sync.interludeProgress, currentTimeSec]);
 
-  const showUnlockedChrome = visible && !locked && (hovered || settingsOpen);
-  const isUnlockedActive = hovered || settingsOpen || focused;
+  // Reset hover with a 600ms grace delay when cursor briefly crosses the edge,
+  // keep the bounding backdrop visible during resize gestures, and auto-scale
+  // font size when the window height changes (width-only resize keeps fontSize).
+  useEffect(() => {
+    let active = true;
+    const handleWindowResize = () => {
+      markResizing();
+      const h = window.innerHeight;
+      if (performance.now() < programmaticResizeUntilRef.current) {
+        if (h > 0) lastWindowHeightRef.current = h;
+        return;
+      }
+      if (h <= 0 || Math.abs(h - lastWindowHeightRef.current) < 2) return;
+      isUserResizingRef.current = true;
+      lastWindowHeightRef.current = h;
+
+      const next = computeFontSizeFromHeight(h, hasTwoRowsRef.current);
+      if (next !== fontSizeRef.current) {
+        fontSizeRef.current = next;
+        setFontSize(next);
+      }
+    };
+    window.addEventListener('blur', scheduleHoverLeave);
+    document.addEventListener('mouseleave', scheduleHoverLeave);
+    window.addEventListener('resize', handleWindowResize);
+    let unlistenResize: (() => void) | null = null;
+    if (isTauriRuntime()) {
+      void getCurrentWindow()
+        .onResized(() => {
+          if (active) markResizing();
+        })
+        .then((fn) => {
+          if (active) unlistenResize = fn;
+          else fn();
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+      window.removeEventListener('blur', scheduleHoverLeave);
+      document.removeEventListener('mouseleave', scheduleHoverLeave);
+      window.removeEventListener('resize', handleWindowResize);
+      unlistenResize?.();
+      cancelHoverLeave();
+      if (resizeIdleTimerRef.current !== null) {
+        window.clearTimeout(resizeIdleTimerRef.current);
+        resizeIdleTimerRef.current = null;
+      }
+    };
+  }, [cancelHoverLeave, markResizing, scheduleHoverLeave, setFontSize]);
+
+  const isUnlockedActive = hovered || interacting;
+  const showUnlockedChrome = visible && !locked && isUnlockedActive;
   const containerSurfaceClass = !visible
     ? 'opacity-0 pointer-events-none bg-transparent border-transparent'
-    : locked
-      ? 'bg-transparent border-transparent'
-      : isUnlockedActive
-        ? 'bg-zinc-950/75 backdrop-blur-md border-white/25'
-        : 'bg-zinc-950/55 backdrop-blur-md border-white/15';
+    : !locked && isUnlockedActive
+      ? 'bg-zinc-950/55 backdrop-blur-md border-white/15'
+      : 'bg-transparent border-transparent';
 
-  const secondaryStroke = useMemo(
-    () => buildStrokeStyle(Math.max(1, strokeWidth - 0.5), preset.strokeColor),
-    [strokeWidth, preset.strokeColor]
-  );
+  const hasEmptyState =
+    Boolean(sync.trackId) && sync.lineIndex < 0 && !sync.isInterlude;
+  const emptyStatusLabel = !hasEmptyState
+    ? null
+    : sync.lyricsStatus === 'not_needed' || sync.lyricsReason === 'instrumental'
+      ? '纯音乐，请欣赏'
+      : sync.lyricsStatus === 'loading'
+        ? '正在加载歌词…'
+        : sync.lyricsStatus === 'error'
+          ? '歌词加载失败'
+          : sync.lyricsStatus === 'not_found'
+            ? '暂无歌词'
+            : null;
+  const hasTranslation = Boolean(showTranslation && sync.translation && !emptyStatusLabel);
 
-  // Alignment helpers (KTV staggered when layout === 'double' and align === 'center')
-  const isStaggeredDouble = layout === 'double' && align === 'center' && Boolean(sync.nextText);
-  const primaryAlign: LyricsAlign = isStaggeredDouble ? 'left' : align;
-  const nextAlignClass = isStaggeredDouble
-    ? 'text-right'
-    : align === 'left'
-      ? 'text-left'
-      : align === 'right'
-        ? 'text-right'
-        : 'text-center';
-  const translationAlignClass =
-    primaryAlign === 'left'
-      ? 'text-left'
-      : primaryAlign === 'right'
-        ? 'text-right'
-        : 'text-center';
-
-  const displayText = sync.text || sync.title || 'FlareTune 桌面歌词';
+  // Double-line alternating mode is disabled whenever bilingual translation is visible
+  // so the window shows at most 2 lines (current lyric + translation).
+  const isAlternatingDouble =
+    layout === 'double' &&
+    !hasTranslation &&
+    !sync.isInterlude &&
+    sync.lineIndex >= 0 &&
+    !emptyStatusLabel;
+  const isStaggered = isAlternatingDouble && align === 'staggered';
+  const resolvedAlign: HorizontalAlign = align === 'staggered' ? 'center' : align;
+  const topAlign: HorizontalAlign = isStaggered ? 'left' : resolvedAlign;
+  const bottomAlign: HorizontalAlign = isStaggered ? 'right' : resolvedAlign;
+  const isEvenLine = sync.lineIndex % 2 === 0;
+  const primaryAlign: HorizontalAlign = isAlternatingDouble
+    ? isEvenLine
+      ? topAlign
+      : bottomAlign
+    : resolvedAlign;
+  const alignClassOf = (a: HorizontalAlign) =>
+    a === 'left' ? 'text-left' : a === 'right' ? 'text-right' : 'text-center';
+  const translationAlignClass = alignClassOf(resolvedAlign);
+  const displayText = emptyStatusLabel || sync.text || sync.title || 'FlareTune 桌面歌词';
+  const trackCaption =
+    emptyStatusLabel && sync.trackId
+      ? sync.artist
+        ? `${sync.title} — ${sync.artist}`
+        : sync.title
+      : null;
 
   return (
     <main
-      onMouseEnter={() => {
-        if (!locked && visible) setHovered(true);
+      onMouseMove={() => {
+        if (hovered || interacting) cancelHoverLeave();
       }}
-      onMouseLeave={() => {
-        if (!settingsOpen) setHovered(false);
-      }}
-      onFocusCapture={() => {
-        if (!locked && visible) setFocused(true);
-      }}
-      onBlurCapture={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-          setFocused(false);
-        }
-      }}
+      onMouseLeave={scheduleHoverLeave}
       onMouseDown={handleBackgroundMouseDown}
-      className={`relative flex h-full w-full select-none flex-col items-center justify-center overflow-visible rounded-2xl border px-7 py-3 ${
+      className={`relative flex h-full w-full select-none flex-col items-center justify-center overflow-visible rounded-xl border px-6 pb-2.5 pt-8 ${
         visible ? 'transition-colors duration-200' : ''
       } ${containerSurfaceClass}`}
     >
@@ -565,7 +801,8 @@ export function DesktopLyricsView() {
             data-no-drag="true"
             onMouseDown={(e) => {
               e.stopPropagation();
-              void windowStartResizeDragging(dir);
+              markResizing();
+              void windowStartResizeDragging(dir).finally(() => markResizing());
             }}
             className={`absolute z-30 ${className}`}
           />
@@ -605,19 +842,19 @@ export function DesktopLyricsView() {
         </div>
       )}
 
-      {/* Unlocked Hover Frosted Control Bar */}
+      {/* Unlocked Hover Frosted Control Bar (single-row compact toolbar) */}
       {!locked && (
         <div
-          ref={settingsRef}
-          className={`absolute left-1/2 top-1.5 z-40 -translate-x-1/2 transition-opacity duration-150 ${
+          className={`absolute left-1/2 top-1 z-40 -translate-x-1/2 transition-opacity duration-150 ${
             showUnlockedChrome ? 'opacity-100' : 'pointer-events-none opacity-0'
           }`}
         >
-          <div className="flex items-center gap-1 rounded-full border border-white/12 bg-zinc-900/88 px-2 py-1 shadow-xl backdrop-blur-xl">
+          <div className="flex w-fit items-center gap-1 rounded-full border border-white/12 bg-zinc-900/88 px-2 py-1 shadow-xl backdrop-blur-xl">
             <div
               onMouseDown={(e) => {
                 e.stopPropagation();
-                void windowStartDragging();
+                markResizing();
+                void windowStartDragging().finally(() => markResizing());
               }}
               title="拖动歌词窗口"
               className="flex h-6 cursor-move items-center px-1 text-zinc-400 hover:text-zinc-200"
@@ -663,17 +900,12 @@ export function DesktopLyricsView() {
 
             <button
               type="button"
-              onClick={() => setSettingsOpen((v) => !v)}
-              title="歌词样式设置"
-              aria-label="歌词样式设置"
-              aria-expanded={settingsOpen}
-              className={`flex h-6 w-6 items-center justify-center rounded-full transition-colors ${
-                settingsOpen
-                  ? 'bg-white/20 text-white'
-                  : 'text-zinc-300 hover:bg-white/10 hover:text-white'
-              }`}
+              onClick={() => void openMainLyricsSettings()}
+              title="桌面歌词设置"
+              aria-label="桌面歌词设置"
+              className="flex h-6 w-6 items-center justify-center rounded-full text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <Settings className="h-3.5 w-3.5" />
             </button>
 
             <button
@@ -696,218 +928,6 @@ export function DesktopLyricsView() {
               <X className="h-3.5 w-3.5" />
             </button>
           </div>
-
-          {/* Style Settings Popover */}
-          {settingsMounted && (
-            <div
-              data-no-drag="true"
-              className={`mt-1.5 w-[336px] max-h-[calc(100vh-52px)] overflow-y-auto rounded-2xl border border-white/14 bg-zinc-950/94 p-3 text-xs text-zinc-200 shadow-2xl backdrop-blur-2xl ${
-                settingsExiting ? 'ft-popover-exit' : 'ft-popover-enter'
-              }`}
-            >
-              <div className="mb-2.5 flex items-center justify-between">
-                <span className="font-medium text-zinc-100">桌面歌词样式</span>
-                <button
-                  type="button"
-                  onClick={resetDefaults}
-                  title="恢复默认样式"
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-white/10 hover:text-zinc-100"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>重置</span>
-                </button>
-              </div>
-
-              <div className="space-y-2.5">
-                {/* Font Size */}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="w-12 shrink-0 text-zinc-400">字号</span>
-                  <div className="flex flex-1 items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setFontSize(fontSize - 2)}
-                      className="flex h-5 w-5 items-center justify-center rounded bg-white/8 hover:bg-white/15"
-                      aria-label="减小字号"
-                    >
-                      <Minus className="h-3 w-3" />
-                    </button>
-                    <input
-                      type="range"
-                      min={18}
-                      max={48}
-                      step={1}
-                      value={fontSize}
-                      onChange={(e) => setFontSize(Number(e.target.value))}
-                      aria-label="歌词字号"
-                      className="ft-slider flex-1"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setFontSize(fontSize + 2)}
-                      className="flex h-5 w-5 items-center justify-center rounded bg-white/8 hover:bg-white/15"
-                      aria-label="增大字号"
-                    >
-                      <Plus className="h-3 w-3" />
-                    </button>
-                    <span className="w-8 text-right tabular-nums text-[11px] text-zinc-300">
-                      {fontSize}
-                    </span>
-                  </div>
-                </div>
-
-                {/* Layout + Translation + Weight */}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="w-12 shrink-0 text-zinc-400">排版</span>
-                  <div className="flex flex-1 items-center gap-1">
-                    {(['single', 'double'] as LyricsLayout[]).map((mode) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => setLayout(mode)}
-                        className={`flex-1 rounded-md py-1 text-[11px] font-medium transition-colors ${
-                          layout === mode
-                            ? 'bg-zinc-100 text-zinc-950'
-                            : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12]'
-                        }`}
-                      >
-                        {mode === 'single' ? '单行' : '双行错行'}
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => setShowTranslation(!showTranslation)}
-                      title="显示双语翻译"
-                      className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
-                        showTranslation
-                          ? 'bg-zinc-100 text-zinc-950'
-                          : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12]'
-                      }`}
-                    >
-                      <Languages className="h-3 w-3" />
-                      <span>双语</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Alignment + Font Weight */}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="w-12 shrink-0 text-zinc-400">对齐</span>
-                  <div className="flex flex-1 items-center gap-1.5">
-                    <div className="flex flex-1 rounded-md bg-white/[0.06] p-0.5">
-                      {(
-                        [
-                          { id: 'left', icon: AlignLeft, label: '左对齐' },
-                          { id: 'center', icon: AlignCenter, label: '居中' },
-                          { id: 'right', icon: AlignRight, label: '右对齐' },
-                        ] as const
-                      ).map(({ id, icon: Icon, label }) => (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => setAlign(id)}
-                          title={label}
-                          aria-label={label}
-                          className={`flex flex-1 items-center justify-center rounded py-1 transition-colors ${
-                            align === id
-                              ? 'bg-zinc-100 text-zinc-950'
-                              : 'text-zinc-400 hover:text-zinc-100'
-                          }`}
-                        >
-                          <Icon className="h-3.5 w-3.5" />
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex rounded-md bg-white/[0.06] p-0.5">
-                      {([600, 700] as LyricsFontWeight[]).map((w) => (
-                        <button
-                          key={w}
-                          type="button"
-                          onClick={() => setFontWeight(w)}
-                          className={`rounded px-2 py-1 text-[11px] transition-colors ${
-                            fontWeight === w
-                              ? 'bg-zinc-100 font-semibold text-zinc-950'
-                              : 'text-zinc-400 hover:text-zinc-100'
-                          }`}
-                        >
-                          {w === 600 ? '中粗' : '加粗'}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Color Presets */}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="w-12 shrink-0 text-zinc-400">配色</span>
-                  <div className="grid flex-1 grid-cols-4 gap-1">
-                    {COLOR_PRESET_IDS.map((id) => {
-                      const p = LYRICS_COLOR_PRESETS[id];
-                      const active = colorPreset === id;
-                      return (
-                        <button
-                          key={id}
-                          type="button"
-                          onClick={() => setColorPreset(id)}
-                          className={`flex flex-col items-center gap-1 rounded-lg border px-1 py-1 text-[10px] transition-colors ${
-                            active
-                              ? 'border-white/50 bg-white/14 text-white'
-                              : 'border-white/8 bg-white/[0.04] text-zinc-400 hover:border-white/20 hover:text-zinc-200'
-                          }`}
-                        >
-                          <span
-                            className="h-3 w-3 rounded-full ring-1 ring-white/25"
-                            style={{ background: p.swatch }}
-                          />
-                          <span className="truncate">{p.label.slice(0, 4)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Stroke Width + Opacity */}
-                <div className="flex items-center justify-between gap-2">
-                  <span className="w-12 shrink-0 text-zinc-400">描边</span>
-                  <div className="flex flex-1 items-center gap-1">
-                    {[1, 2, 3].map((sw) => (
-                      <button
-                        key={sw}
-                        type="button"
-                        onClick={() => setStrokeWidth(sw)}
-                        className={`flex-1 rounded-md py-1 text-[11px] transition-colors ${
-                          strokeWidth === sw
-                            ? 'bg-zinc-100 font-medium text-zinc-950'
-                            : 'bg-white/[0.06] text-zinc-300 hover:bg-white/[0.12]'
-                        }`}
-                      >
-                        {sw}px
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-2">
-                  <span className="w-12 shrink-0 text-zinc-400">透明度</span>
-                  <div className="flex flex-1 items-center gap-2">
-                    <input
-                      type="range"
-                      min={0.6}
-                      max={1}
-                      step={0.02}
-                      value={opacity}
-                      onChange={(e) => setOpacity(Number(e.target.value))}
-                      aria-label="歌词透明度"
-                      className="ft-slider flex-1"
-                    />
-                    <span className="w-9 text-right tabular-nums text-[11px] text-zinc-300">
-                      {Math.round(opacity * 100)}%
-                    </span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
       )}
 
@@ -917,54 +937,135 @@ export function DesktopLyricsView() {
         style={{ opacity }}
       >
         {sync.isInterlude ? (
-          <div className="flex w-full items-center justify-center py-2 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
-            <InterludeDots
-              progress={interpolatedInterludeProgress}
-              size="lg"
-              playing={sync.isPlaying}
-            />
+          <div className="flex w-full items-center justify-center py-2">
+            <div
+              onMouseEnter={enterHover}
+              className="px-4 py-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
+            >
+              <InterludeDots
+                progress={interpolatedInterludeProgress}
+                size="lg"
+                playing={sync.isPlaying}
+              />
+            </div>
           </div>
+        ) : isAlternatingDouble ? (
+          <>
+            {/* Top alternating row (even lines sing here, odd lines preview next here) */}
+            {isEvenLine ? (
+              <KaraokeLine
+                text={displayText}
+                words={sync.words}
+                currentTimeSec={currentTimeSec}
+                lineProgress={interpolatedLineProgress}
+                overallProgress={overallProgress}
+                fontSize={fontSize}
+                colorPreset={colorPreset}
+                activeColor={activeColor}
+                inactiveColor={inactiveColor}
+                align={topAlign}
+                lineKey={`${sync.trackId ?? 'idle'}:${sync.lineIndex}`}
+                onTextHover={enterHover}
+              />
+            ) : (
+              <div className={`w-full overflow-hidden ${alignClassOf(topAlign)}`}>
+                <span
+                  onMouseEnter={enterHover}
+                  className="inline-block max-w-full truncate px-3 font-semibold leading-snug tracking-normal opacity-[0.88]"
+                  style={{
+                    fontFamily: LYRICS_FONT_FAMILY,
+                    fontSize: `${Math.max(13, Math.round(fontSize * 0.68))}px`,
+                    color: inactiveColor,
+                    ...SECONDARY_STROKE_STYLE,
+                  }}
+                >
+                  {sync.nextText || '\u00A0'}
+                </span>
+              </div>
+            )}
+
+            {/* Bottom alternating row (odd lines sing here, even lines preview next here) */}
+            {!isEvenLine ? (
+              <KaraokeLine
+                text={displayText}
+                words={sync.words}
+                currentTimeSec={currentTimeSec}
+                lineProgress={interpolatedLineProgress}
+                overallProgress={overallProgress}
+                fontSize={fontSize}
+                colorPreset={colorPreset}
+                activeColor={activeColor}
+                inactiveColor={inactiveColor}
+                align={bottomAlign}
+                lineKey={`${sync.trackId ?? 'idle'}:${sync.lineIndex}`}
+                onTextHover={enterHover}
+              />
+            ) : (
+              <div className={`w-full overflow-hidden ${alignClassOf(bottomAlign)}`}>
+                <span
+                  onMouseEnter={enterHover}
+                  className="inline-block max-w-full truncate px-3 font-semibold leading-snug tracking-normal opacity-[0.88]"
+                  style={{
+                    fontFamily: LYRICS_FONT_FAMILY,
+                    fontSize: `${Math.max(13, Math.round(fontSize * 0.68))}px`,
+                    color: inactiveColor,
+                    ...SECONDARY_STROKE_STYLE,
+                  }}
+                >
+                  {sync.nextText || '\u00A0'}
+                </span>
+              </div>
+            )}
+          </>
         ) : (
           <KaraokeLine
             text={displayText}
             words={sync.words}
             currentTimeSec={currentTimeSec}
             lineProgress={interpolatedLineProgress}
+            overallProgress={overallProgress}
             fontSize={fontSize}
-            fontWeight={fontWeight}
-            strokeWidth={strokeWidth}
-            preset={preset}
+            colorPreset={colorPreset}
+            activeColor={activeColor}
+            inactiveColor={inactiveColor}
             align={primaryAlign}
             lineKey={`${sync.trackId ?? 'idle'}:${sync.lineIndex}`}
+            onTextHover={enterHover}
           />
         )}
 
         {/* Bilingual Translation */}
-        {showTranslation && sync.translation && (
-          <p
-            className={`w-full truncate font-medium leading-snug ${translationAlignClass}`}
-            style={{
-              fontSize: `${Math.max(13, Math.round(fontSize * 0.56))}px`,
-              color: preset.translationColor,
-              ...secondaryStroke,
-            }}
-          >
-            {sync.translation}
-          </p>
+        {hasTranslation && (
+          <div className="opacity-[0.96]">
+            <ProgressSyncedLine
+              text={sync.translation!}
+              lineKey={`${sync.trackId ?? 'idle'}:${sync.lineIndex}:tr`}
+              progress={overallProgress}
+              fontSize={Math.max(13, Math.round(fontSize * 0.56))}
+              color={inactiveColor}
+              strokeStyle={SECONDARY_STROKE_STYLE}
+              align={resolvedAlign}
+              onTextHover={enterHover}
+            />
+          </div>
         )}
 
-        {/* Double-Line Staggered KTV Next Line */}
-        {layout === 'double' && sync.nextText && (
-          <p
-            className={`w-full truncate font-medium leading-snug ${nextAlignClass}`}
-            style={{
-              fontSize: `${Math.max(13, Math.round(fontSize * 0.62))}px`,
-              color: preset.nextLineColor,
-              ...secondaryStroke,
-            }}
-          >
-            {sync.nextText}
-          </p>
+        {/* Secondary track caption when displaying explicit empty/status state */}
+        {layout === 'double' && trackCaption && (
+          <div className={`w-full overflow-hidden ${translationAlignClass}`}>
+            <span
+              onMouseEnter={enterHover}
+              className="inline-block max-w-full truncate px-3 font-semibold leading-snug tracking-normal opacity-[0.88]"
+              style={{
+                fontFamily: LYRICS_FONT_FAMILY,
+                fontSize: `${Math.max(12, Math.round(fontSize * 0.52))}px`,
+                color: inactiveColor,
+                ...SECONDARY_STROKE_STYLE,
+              }}
+            >
+              {trackCaption}
+            </span>
+          </div>
         )}
       </div>
     </main>

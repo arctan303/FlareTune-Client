@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { lyricsEmitSync, miniEmitLyricsSync } from '../lib/ipc';
+import { listenLyricsSyncRequest, lyricsEmitSync, miniEmitLyricsSync } from '../lib/ipc';
 import { buildLyricsSyncPayload } from '../lib/lyricsEngine';
 import { subscribePlaybackClock, usePlayerStore } from '../stores/playerStore';
 import type { LyricsResponse, LyricsSyncEvent } from '../types/ipc';
@@ -53,6 +53,8 @@ export function useLyricsSyncBroadcaster(): void {
   const status = usePlayerStore((s) => s.status);
   const trackId = usePlayerStore((s) => s.track?.id ?? null);
   const lyrics = usePlayerStore((s) => s.lyrics);
+  const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
+  const lyricsError = usePlayerStore((s) => s.lyricsError);
 
   const anyVisible = lyricsWindowVisible || miniWindowVisible;
   const lastPushRef = useRef<{
@@ -76,9 +78,9 @@ export function useLyricsSyncBroadcaster(): void {
     }
   };
 
-  const pushIfNeeded = useCallback((forceDriftCheck = false) => {
+  const pushIfNeeded = useCallback((forceDriftCheck = false, forcePush = false) => {
     const state = usePlayerStore.getState();
-    if (!state.lyricsWindowVisible && !state.miniWindowVisible) return;
+    if (!forcePush && !state.lyricsWindowVisible && !state.miniWindowVisible) return;
 
     const isPlaying = state.status === 'playing';
     const currentPosSec = state.getInterpolatedPositionSec();
@@ -87,14 +89,15 @@ export function useLyricsSyncBroadcaster(): void {
       state.lyrics,
       isPlaying,
       currentPosSec,
-      true
+      true,
+      { lyricsLoading: state.lyricsLoading, lyricsError: Boolean(state.lyricsError) }
     );
 
     const prev = lastPushRef.current;
     const nowPerf = performance.now();
-    let shouldPush = !prev;
+    let shouldPush = !prev || forcePush;
 
-    if (prev) {
+    if (prev && !forcePush) {
       const predictedPos = prev.isPlaying
         ? prev.posSec + Math.max(0, (nowPerf - prev.pushedAtPerfMs) / 1000)
         : prev.posSec;
@@ -127,15 +130,35 @@ export function useLyricsSyncBroadcaster(): void {
         lyricsVis: state.lyricsWindowVisible,
         miniVis: state.miniWindowVisible,
       };
-      emitToTargets(payload, state.lyricsWindowVisible, state.miniWindowVisible);
+      emitToTargets(
+        payload,
+        forcePush || state.lyricsWindowVisible,
+        forcePush || state.miniWindowVisible
+      );
     }
   }, []);
+
+  // Respond immediately to cold-start sync requests from companion windows
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listenLyricsSyncRequest(() => {
+      if (active) pushIfNeeded(false, true);
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [pushIfNeeded]);
 
   // Push immediately on discrete state changes (track, lyrics, play/pause, visibility)
   useEffect(() => {
     if (!anyVisible) return;
     pushIfNeeded(false);
-  }, [anyVisible, lyricsWindowVisible, miniWindowVisible, status, trackId, lyrics, pushIfNeeded]);
+  }, [anyVisible, lyricsWindowVisible, miniWindowVisible, status, trackId, lyrics, lyricsLoading, lyricsError, pushIfNeeded]);
 
   // Imperatively observe the external playback clock ONLY when a companion window is visible
   useEffect(() => {

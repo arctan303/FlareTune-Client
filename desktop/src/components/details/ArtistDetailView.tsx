@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Disc3,
   Loader2,
@@ -9,12 +9,19 @@ import {
   Users,
 } from 'lucide-react';
 import { apiGetArtist, normalizeIpcError } from '../../lib/ipc';
+import { shuffleTracks } from '../../core/playbackModes';
 import { getSourceBadge, isTrackPlayable, resolveMediaUrl } from '../../lib/media';
 import { buildAlbumMenuItems, buildArtistMenuItems } from '../../lib/menuBuilders';
-import { useNavStore } from '../../stores/navStore';
+import {
+  artistCacheKey,
+  isCacheFresh,
+  useEntityCacheStore,
+} from '../../stores/entityCacheStore';
+import { getMountKey, useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
+import { useSelectableTracks } from '../../hooks/useSelectableTracks';
 import type { ArtistDetailResponse, IpcError } from '../../types/ipc';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
@@ -23,7 +30,7 @@ import { ResponsiveCardGrid } from '../common/ResponsiveCardGrid';
 import { SectionHeading } from '../common/SectionHeading';
 import { SongColumnShelf } from '../common/SongColumnShelf';
 import { SourceFilterButton } from '../common/SourceFilterButton';
-import { TrackListRow } from '../views/TrackListRow';
+import { TrackListHeader, TrackListRow } from '../views/TrackListRow';
 
 export interface ArtistDetailViewProps {
   artistId: string;
@@ -36,12 +43,32 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   artistId,
   initialSource = null,
 }) => {
-  const [detail, setDetail] = useState<ArtistDetailResponse | null>(null);
-  const [loading, setLoading] = useState(true);
+  const mountKey = useMemo(
+    () => getMountKey({ kind: 'artist', artistId, source: initialSource }),
+    [artistId, initialSource]
+  );
+  const savedViewState = useNavStore.getState().viewStates[mountKey];
+  const initialFilter =
+    savedViewState?.sourceFilter !== undefined
+      ? savedViewState.sourceFilter
+      : (initialSource ?? null);
+  const initialSort: ArtistTrackSort =
+    savedViewState?.sortBy === 'title' || savedViewState?.sortBy === 'duration'
+      ? savedViewState.sortBy
+      : 'default';
+
+  const initialCacheEntry = useEntityCacheStore
+    .getState()
+    .getArtist(artistCacheKey(artistId, initialFilter));
+
+  const [detail, setDetail] = useState<ArtistDetailResponse | null>(
+    () => initialCacheEntry?.data ?? null
+  );
+  const [loading, setLoading] = useState(() => !initialCacheEntry);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<IpcError | null>(null);
-  const [sourceFilter, setSourceFilter] = useState<string | null>(initialSource ?? null);
-  const [sortBy, setSortBy] = useState<ArtistTrackSort>('default');
+  const [sourceFilter, setSourceFilter] = useState<string | null>(initialFilter);
+  const [sortBy, setSortBy] = useState<ArtistTrackSort>(initialSort);
   const [songOverflow, setSongOverflow] = useState(false);
   const [albumVisibleCount, setAlbumVisibleCount] = useState(0);
 
@@ -50,6 +77,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   );
   const setArtistSubView = useNavStore((s) => s.setArtistSubView);
   const refreshNonce = useNavStore((s) => s.refreshNonce);
+  const saveViewState = useNavStore((s) => s.saveViewState);
   const openAlbum = useNavStore((s) => s.openAlbum);
   const openArtistManage = useNavStore((s) => s.openArtistManage);
   const enterMultiSelect = useNavStore((s) => s.enterMultiSelect);
@@ -57,15 +85,23 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   const playTrack = usePlayerStore((s) => s.playTrack);
   const pinnedItems = usePlaylistStore((s) => s.pinnedItems);
 
+  const prevRefreshNonceRef = useRef(refreshNonce);
+
   useEffect(() => {
-    setSourceFilter(initialSource ?? null);
-  }, [artistId, initialSource]);
+    saveViewState(mountKey, { sortBy, sourceFilter });
+  }, [mountKey, sortBy, sourceFilter, saveViewState]);
 
   const fetchArtist = useCallback(
-    async (opts?: { cursor?: string | null; append?: boolean; visit?: boolean }) => {
+    async (opts?: {
+      cursor?: string | null;
+      append?: boolean;
+      visit?: boolean;
+      silent?: boolean;
+    }) => {
+      const key = artistCacheKey(artistId, sourceFilter);
       if (opts?.append) {
         setLoadingMore(true);
-      } else {
+      } else if (!opts?.silent) {
         setLoading(true);
         setError(null);
       }
@@ -74,24 +110,35 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
           id: artistId,
           source: sourceFilter || undefined,
           cursor: opts?.cursor || undefined,
-          visit: opts?.visit ?? (!opts?.append && !sourceFilter),
+          visit: opts?.visit ?? (!opts?.append && !opts?.silent && !sourceFilter),
         });
         setDetail((prev) => {
-          if (opts?.append && prev) {
-            const seen = new Set(prev.tracks.map((t) => t.id));
-            const mergedTracks = [...prev.tracks, ...res.tracks.filter((t) => !seen.has(t.id))];
-            return { ...res, tracks: mergedTracks };
-          }
-          return res;
+          const next =
+            opts?.append && prev
+              ? {
+                  ...res,
+                  tracks: [
+                    ...prev.tracks,
+                    ...res.tracks.filter((t) => !prev.tracks.some((p) => p.id === t.id)),
+                  ],
+                }
+              : res;
+          useEntityCacheStore.getState().setArtist(key, next);
+          return next;
         });
+        if (!opts?.append) {
+          setError(null);
+        }
         return true;
       } catch (err) {
-        if (!opts?.append) {
+        if (!opts?.append && !opts?.silent) {
           setError(normalizeIpcError(err));
         }
         return false;
       } finally {
-        setLoading(false);
+        if (!opts?.silent) {
+          setLoading(false);
+        }
         setLoadingMore(false);
       }
     },
@@ -99,13 +146,24 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   );
 
   useEffect(() => {
+    const key = artistCacheKey(artistId, sourceFilter);
+    const cached = useEntityCacheStore.getState().getArtist(key);
+    if (cached) {
+      setDetail(cached.data);
+      setLoading(false);
+      setError(null);
+      if (!isCacheFresh(cached)) {
+        void fetchArtist({ silent: true });
+      }
+      return;
+    }
     void fetchArtist();
-  }, [fetchArtist]);
+  }, [artistId, sourceFilter, fetchArtist]);
 
   useEffect(() => {
-    if (refreshNonce > 0) {
-      void fetchArtist();
-    }
+    if (refreshNonce === prevRefreshNonceRef.current) return;
+    prevRefreshNonceRef.current = refreshNonce;
+    void fetchArtist();
   }, [refreshNonce, fetchArtist]);
 
   const isGroup = useMemo(() => {
@@ -145,6 +203,8 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
     return copy;
   }, [detail?.tracks, sortBy]);
 
+  useSelectableTracks(sortedTracks);
+
   const playableTracks = useMemo(
     () => sortedTracks.filter((t) => isTrackPlayable(t)),
     [sortedTracks]
@@ -162,11 +222,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
 
   const handleShufflePlay = useCallback(() => {
     if (playableTracks.length === 0) return;
-    const shuffled = [...playableTracks];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
+    const shuffled = shuffleTracks(playableTracks);
     void playTrack(shuffled[0], shuffled, {
       mode: 'manual',
       origin: { kind: 'artist', id: detail?.id || artistId },
@@ -262,13 +318,17 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
       <div className="flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary">
         <div className="flex-1 overflow-y-auto px-6 py-5">
           <div className="mx-auto max-w-[960px] pb-16">
-            {/* Clean header (reuses global TitleBar ← for back) + concise scene actions */}
-            <div className="mb-5 flex items-end justify-between gap-3">
-              <div className="min-w-0">
-                <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">{detail.name}</p>
-                <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
+            {/* Proposal A: concise single-line merged header (reuses global TitleBar ← for back) */}
+            <div className="mb-4 flex items-center justify-between gap-3">
+              <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
+                <h1 className="truncate font-display text-ft-page font-bold tracking-tight text-ft-primary">
+                  {detail.name}
+                  <span className="mx-1.5 font-normal text-ft-muted">·</span>
                   全部歌曲
                 </h1>
+                <span className="shrink-0 text-ft-meta tabular-nums text-ft-muted">
+                  {sortedTracks.length} 首{detail.nextCursor ? '+' : ''}
+                </span>
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
@@ -293,11 +353,23 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
               </div>
             ) : (
               <>
-                <div className="divide-y divide-ft-border" role="list">
+                <TrackListHeader
+                  showIndex
+                  showFavoriteStar
+                  activeSort={
+                    sortBy === 'title' ? 'title' : sortBy === 'duration' ? 'duration' : null
+                  }
+                  onSortTitle={() => setSortBy((s) => (s === 'title' ? 'default' : 'title'))}
+                  onSortDuration={() =>
+                    setSortBy((s) => (s === 'duration' ? 'default' : 'duration'))
+                  }
+                />
+                <div className="space-y-0.5" role="list">
                   {sortedTracks.map((track, idx) => (
                     <TrackListRow
                       key={track.id}
                       track={track}
+                      layout="table"
                       index={idx}
                       showIndex
                       showFavoriteStar

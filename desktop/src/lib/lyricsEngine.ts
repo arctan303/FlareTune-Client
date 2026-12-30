@@ -190,9 +190,17 @@ export function buildLyricsSyncPayload(
   lyrics: LyricsResponse | null,
   isPlaying: boolean,
   timeSec: number,
-  showTranslation: boolean
+  showTranslation: boolean,
+  opts?: { lyricsLoading?: boolean; lyricsError?: boolean }
 ): LyricsSyncEvent {
   const frame = computeLyricsFrame(lyrics, timeSec);
+  const lyricsStatus: LyricsSyncEvent['lyricsStatus'] = !track
+    ? undefined
+    : opts?.lyricsLoading
+      ? 'loading'
+      : opts?.lyricsError
+        ? 'error'
+        : lyrics?.status ?? 'not_found';
   return {
     trackId: track?.id ?? null,
     title: track?.displayTitle || track?.title || 'FlareTune',
@@ -215,5 +223,7 @@ export function buildLyricsSyncPayload(
     lineEndSec: frame.lineEndSec,
     interludeStartSec: frame.interludeStartSec,
     interludeEndSec: frame.interludeEndSec,
+    lyricsStatus,
+    lyricsReason: lyrics?.reason ?? null,
   };
 }

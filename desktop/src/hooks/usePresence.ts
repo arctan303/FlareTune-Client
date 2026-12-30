@@ -13,7 +13,6 @@ export interface PresenceState {
  */
 export function usePresence(open: boolean, exitMs = 150): PresenceState {
   const [mounted, setMounted] = useState(open);
-  const [exiting, setExiting] = useState(false);
   const timerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -24,19 +23,13 @@ export function usePresence(open: boolean, exitMs = 150): PresenceState {
 
     if (open) {
       setMounted(true);
-      setExiting(false);
       return;
     }
 
-    if (!mounted) {
-      setExiting(false);
-      return;
-    }
+    if (!mounted) return;
 
-    setExiting(true);
     timerRef.current = window.setTimeout(() => {
       setMounted(false);
-      setExiting(false);
       timerRef.current = null;
     }, exitMs);
 
@@ -48,7 +41,7 @@ export function usePresence(open: boolean, exitMs = 150): PresenceState {
     };
   }, [open, exitMs, mounted]);
 
-  return { mounted: open || mounted, exiting: open ? false : exiting };
+  return { mounted: open || mounted, exiting: !open && mounted };
 }
 
 /**

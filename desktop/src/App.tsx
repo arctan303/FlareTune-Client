@@ -1,7 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { AlertCircle, Loader2, X } from 'lucide-react';
-import { ContextMenuHost } from './components/common/ContextMenuHost';
+import { Loader2 } from 'lucide-react';
+import { ContextMenuHost, openContextMenu } from './components/common/ContextMenuHost';
+import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { ShortcutsHelpDialog } from './components/common/ShortcutsHelpDialog';
+import { ToastViewport } from './components/common/ToastViewport';
 import { DesktopLyricsView } from './components/lyrics/DesktopLyricsView';
 import { MiniPlayerView } from './components/mini/MiniPlayerView';
 import { LibraryShell } from './components/shell/LibraryShell';
@@ -13,25 +16,42 @@ import { ImmersiveStage } from './components/stage/ImmersiveStage';
 import { useGpuPowerSave } from './hooks/useGpuPowerSave';
 import { useLyricsSyncBroadcaster } from './hooks/useLyricsSyncBroadcaster';
 import { usePresence } from './hooks/usePresence';
+import { useWindowMaximized } from './hooks/useWindowMaximized';
 import { updateFftBuffer } from './lib/fftBuffer';
+import {
+  routeGlobalShortcut,
+  SEEK_STEP_SECONDS,
+  VOLUME_STEP,
+} from './core/shortcuts';
 import {
   audioGetState,
   isTauriRuntime,
   listenAudioFft,
   listenAudioState,
+  listenGoogleCallback,
   listenLyricsWindowState,
   listenMediaKey,
+  listenMediaSeek,
+  listenMediaSeekBy,
+  listenMediaVolume,
   listenMiniWindowState,
+  listenOpenLyricsSettings,
+  listenShortcutStatus,
   lyricsWindowGetState,
   miniWindowGetState,
-  windowIsMaximized,
+  takeFailedShortcuts,
+  takeGoogleCallback,
+  windowShowMain,
   windowStartResizeDragging,
 } from './lib/ipc';
 import { useAuthStore } from './stores/authStore';
 import { useLibraryStore } from './stores/libraryStore';
+import { useNavStore } from './stores/navStore';
 import { usePlayerStore } from './stores/playerStore';
 import { usePlaylistStore } from './stores/playlistStore';
+import { useSleepTimerStore } from './stores/sleepTimerStore';
 import { useThemeStore } from './stores/themeStore';
+import { showToast } from './stores/toastStore';
 
 type WindowKind = 'main' | 'lyrics' | 'mini';
 
@@ -40,74 +60,27 @@ function LyricsSyncBridge() {
   return null;
 }
 
-function PlaybackErrorToast() {
+function PlaybackErrorBridge() {
   const status = usePlayerStore((s) => s.status);
   const error = usePlayerStore((s) => s.error);
-  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
-
-  const errorKey =
-    status === 'error' && error ? `${error.code}:${error.message}` : null;
+  const lastKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!errorKey) {
-      setDismissedKey(null);
+    const key = status === 'error' && error ? `${error.code ?? ''}:${error.message ?? ''}` : null;
+    if (!key) {
+      lastKeyRef.current = null;
+      return;
     }
-  }, [errorKey]);
+    if (lastKeyRef.current === key) return;
+    lastKeyRef.current = key;
+    showToast('error', error?.message || '播放失败', { code: error?.code ?? null });
+  }, [status, error]);
 
-  if (!errorKey || errorKey === dismissedKey || !error) return null;
-
-  return (
-    <div
-      role="alert"
-      className="ft-popover-enter fixed bottom-[90px] left-1/2 z-[60] flex max-w-[min(560px,92vw)] -translate-x-1/2 items-center gap-2.5 rounded-full border border-rose-500/35 bg-ft-popover px-4 py-2 text-ft-nav text-ft-primary shadow-ft-popover backdrop-blur-xl"
-    >
-      <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-      <span className="truncate">
-        {error.message || '播放失败'}
-        {error.code ? <span className="ml-1.5 text-ft-meta text-ft-muted">({error.code})</span> : null}
-      </span>
-      <button
-        type="button"
-        aria-label="关闭错误提示"
-        onClick={() => setDismissedKey(errorKey)}
-        className="ml-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
-      >
-        <X className="h-3.5 w-3.5" />
-      </button>
-    </div>
-  );
+  return null;
 }
 
 function WindowResizeGrip() {
-  const [maximized, setMaximized] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    const sync = () => {
-      void windowIsMaximized().then((next) => {
-        if (active) setMaximized(next);
-      });
-    };
-    sync();
-
-    window.addEventListener('resize', sync);
-    let unlistenResize: (() => void) | null = null;
-    if (isTauriRuntime()) {
-      void getCurrentWindow()
-        .onResized(() => sync())
-        .then((fn) => {
-          if (!active) fn();
-          else unlistenResize = fn;
-        })
-        .catch(() => {});
-    }
-
-    return () => {
-      active = false;
-      window.removeEventListener('resize', sync);
-      unlistenResize?.();
-    };
-  }, []);
+  const [maximized] = useWindowMaximized();
 
   if (maximized) return null;
 
@@ -154,7 +127,9 @@ function getWindowKind(): WindowKind {
 function MainWindowApp() {
   const initializing = useAuthStore((s) => s.initializing);
   const authenticated = useAuthStore((s) => s.authenticated);
+  const mustChangePassword = useAuthStore((s) => s.mustChangePassword);
   const initSession = useAuthStore((s) => s.initSession);
+  const sessionReady = authenticated && !mustChangePassword;
 
   const stageOpen = usePlayerStore((s) => s.stageOpen);
   const applyAudioState = usePlayerStore((s) => s.applyAudioState);
@@ -166,6 +141,7 @@ function MainWindowApp() {
   const initTheme = useThemeStore((s) => s.initTheme);
   const stagePresence = usePresence(authenticated && stageOpen, 320);
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
 
   // Prevent keyboard Tab focus penetration into the background shell while full-screen stage is open
   useEffect(() => {
@@ -178,6 +154,157 @@ function MainWindowApp() {
   // GPU/CPU power-saving hook (stops FFT + rAF when hidden/minimized/stage closed)
   const isStageActive = useGpuPowerSave();
 
+  // Suppress the WebView2 browser context menu and browser accelerators (F5 reload clears
+  // in-memory Zustand state, Ctrl+P prints, F12 opens devtools). Editable fields get a small
+  // native-style edit menu instead of the browser menu.
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const editable =
+        target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+      if (editable) {
+        e.preventDefault();
+        const input = target as HTMLInputElement | HTMLTextAreaElement;
+        const hasSelection =
+          input.selectionStart !== null &&
+          input.selectionEnd !== null &&
+          input.selectionStart !== input.selectionEnd;
+        openContextMenu(
+          e.clientX,
+          e.clientY,
+          [
+            {
+              id: 'cut',
+              label: '剪切',
+              disabled: !hasSelection || input.readOnly || input.disabled,
+              onSelect: () => document.execCommand('cut'),
+            },
+            {
+              id: 'copy',
+              label: '复制',
+              disabled: !hasSelection,
+              onSelect: () => document.execCommand('copy'),
+            },
+            {
+              id: 'paste',
+              label: '粘贴',
+              disabled: input.readOnly || input.disabled,
+              onSelect: () => document.execCommand('paste'),
+            },
+            {
+              id: 'select-all',
+              label: '全选',
+              onSelect: () => input.select(),
+            },
+          ],
+          { ariaLabel: '编辑菜单' }
+        );
+        return;
+      }
+      e.preventDefault();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if (key === 'f5' || key === 'f12') {
+        e.preventDefault();
+        return;
+      }
+      if (e.ctrlKey && e.shiftKey && (key === 'i' || key === 'j' || key === 'c')) {
+        e.preventDefault();
+        return;
+      }
+      if (e.ctrlKey && !e.altKey && (key === 'r' || key === 'p' || key === 's' || key === 'u')) {
+        e.preventDefault();
+        return;
+      }
+
+      const hasOpenModal = Boolean(document.querySelector('[data-ft-modal="true"]'));
+      const action = routeGlobalShortcut(e, { hasOpenModal });
+      if (!action) return;
+      if (action === 'open-search') return; // TitleBar owns search focus
+      // The full-screen stage has its own Space handler (it also reveals controls).
+      if (action === 'toggle-play' && usePlayerStore.getState().stageOpen) return;
+      if (action === 'toggle-shortcuts-help') {
+        e.preventDefault();
+        setShortcutsHelpOpen((open) => !open);
+        return;
+      }
+      if (!useAuthStore.getState().authenticated) return;
+      const player = usePlayerStore.getState();
+      switch (action) {
+        case 'toggle-play': {
+          e.preventDefault();
+          const wasPlaying = player.status === 'playing';
+          void player.togglePlayPause();
+          showToast('info', wasPlaying ? '已暂停' : '继续播放', { durationMs: 1500 });
+          break;
+        }
+        case 'next':
+          e.preventDefault();
+          void player.playNext(true);
+          showToast('info', '⏭ 下一首', { durationMs: 1500 });
+          break;
+        case 'prev':
+          e.preventDefault();
+          void player.playPrev();
+          showToast('info', '⏮ 上一首', { durationMs: 1500 });
+          break;
+        case 'seek-backward': {
+          e.preventDefault();
+          const target = Math.max(0, player.getInterpolatedPositionSec() - SEEK_STEP_SECONDS);
+          void player.seek(target);
+          showToast('info', `快退 ${SEEK_STEP_SECONDS} 秒`, { durationMs: 1200 });
+          break;
+        }
+        case 'seek-forward': {
+          e.preventDefault();
+          const target = player.getInterpolatedPositionSec() + SEEK_STEP_SECONDS;
+          void player.seek(target);
+          showToast('info', `快进 ${SEEK_STEP_SECONDS} 秒`, { durationMs: 1200 });
+          break;
+        }
+        case 'volume-up': {
+          e.preventDefault();
+          const next = Math.min(1, Math.round((player.volume + VOLUME_STEP) * 10) / 10);
+          void player.setVolume(next);
+          showToast('info', `音量：${Math.round(next * 100)}%`, { durationMs: 1200 });
+          break;
+        }
+        case 'volume-down': {
+          e.preventDefault();
+          const next = Math.max(0, Math.round((player.volume - VOLUME_STEP) * 10) / 10);
+          void player.setVolume(next);
+          showToast('info', `音量：${Math.round(next * 100)}%`, { durationMs: 1200 });
+          break;
+        }
+        case 'toggle-stage':
+          e.preventDefault();
+          player.setStageOpen(!player.stageOpen);
+          break;
+        case 'toggle-favorite': {
+          e.preventDefault();
+          const current = player.track;
+          if (!current) break;
+          void usePlaylistStore
+            .getState()
+            .toggleFavorite(current.id)
+            .then((fav) => {
+              showToast('success', fav ? '已收藏' : '已取消收藏', { durationMs: 1500 });
+            });
+          break;
+        }
+        default:
+          break;
+      }
+    };
+    document.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, []);
+
   // Initialize tri-state theme (system/light/dark) + Windows 11 Mica sync
   useEffect(() => {
     return initTheme();
@@ -185,6 +312,8 @@ function MainWindowApp() {
 
   // Restore auth session, audio engine & companion window states
   useEffect(() => {
+    // Main window starts hidden to avoid a first-frame flash; reveal once React is mounted.
+    void windowShowMain();
     void initSession();
     void audioGetState().then((st) => {
       if (st) applyAudioState(st);
@@ -197,15 +326,71 @@ function MainWindowApp() {
     });
   }, [initSession, applyAudioState]);
 
-  // Hydrate account data once authenticated
+  // Google OAuth deep-link callback (`flaretune://auth/google/callback?...`)
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    const checkPending = () => {
+      if (!active) return;
+      void takeGoogleCallback().then((url) => {
+        if (url && active) {
+          void useAuthStore.getState().completeGoogleLogin(url);
+        }
+      });
+    };
+    const onFocus = () => {
+      if (useAuthStore.getState().googleAwaiting) {
+        checkPending();
+      }
+    };
+    void listenGoogleCallback(checkPending).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    // A cold start launched by the deep link carries the callback URL in argv.
+    checkPending();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      active = false;
+      window.removeEventListener('focus', onFocus);
+      unlisten?.();
+    };
+  }, []);
+
+  // Cross-window jump: desktop lyrics gear button opens Settings -> Desktop Lyrics
   useEffect(() => {
     if (!authenticated) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listenOpenLyricsSettings(() => {
+      if (!active) return;
+      useNavStore.getState().setPrimaryTab('settings');
+      requestAnimationFrame(() => {
+        window.setTimeout(() => {
+          document
+            .getElementById('settings-desktop-lyrics')
+            ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 80);
+      });
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [authenticated]);
+
+  // Hydrate account data once authenticated
+  useEffect(() => {
+    if (!sessionReady) return;
     void Promise.allSettled([
       fetchSources(),
       loadAllPlaylists(),
       hydrateSessionPlayback(),
     ]);
-  }, [authenticated, fetchSources, loadAllPlaylists, hydrateSessionPlayback]);
+  }, [sessionReady, fetchSources, loadAllPlaylists, hydrateSessionPlayback]);
 
   // Periodic 1s ticker for 10s auto-admit & 30s valid-listen tracking while playing
   useEffect(() => {
@@ -214,6 +399,13 @@ function MainWindowApp() {
       const st = usePlayerStore.getState();
       if (st.status === 'playing') {
         st.tickPlaybackTracking();
+      }
+      if (useSleepTimerStore.getState().tick()) {
+        const player = usePlayerStore.getState();
+        if (player.status === 'playing') {
+          void player.togglePlayPause();
+        }
+        showToast('info', '定时关闭已暂停播放');
       }
     }, 1000);
     return () => window.clearInterval(timer);
@@ -292,6 +484,51 @@ function MainWindowApp() {
         return;
       }
       unlisteners.push(u5);
+
+      const u6 = await listenMediaSeek((positionSec) => {
+        if (active) void usePlayerStore.getState().seek(positionSec);
+      });
+      if (!active) {
+        u6();
+        return;
+      }
+      unlisteners.push(u6);
+
+      const u7 = await listenMediaSeekBy((deltaSec) => {
+        if (!active) return;
+        const player = usePlayerStore.getState();
+        const target = player.getInterpolatedPositionSec() + deltaSec;
+        void player.seek(Math.max(0, target));
+      });
+      if (!active) {
+        u7();
+        return;
+      }
+      unlisteners.push(u7);
+
+      const u8 = await listenMediaVolume((volume) => {
+        if (active) void usePlayerStore.getState().setVolume(volume);
+      });
+      if (!active) {
+        u8();
+        return;
+      }
+      unlisteners.push(u8);
+
+      const u9 = await listenShortcutStatus((failed) => {
+        if (!active || failed.length === 0) return;
+        showToast('error', `全局快捷键被占用：${failed.join('、')}`, { durationMs: 8000 });
+      });
+      if (!active) {
+        u9();
+        return;
+      }
+      unlisteners.push(u9);
+
+      void takeFailedShortcuts().then((failed) => {
+        if (!active || failed.length === 0) return;
+        showToast('error', `全局快捷键被占用：${failed.join('、')}`, { durationMs: 8000 });
+      });
     };
 
     void register();
@@ -306,6 +543,7 @@ function MainWindowApp() {
 
   return (
     <div
+      data-mica={micaApplied ? 'true' : undefined}
       className={`flex h-full w-full flex-col overflow-hidden text-ft-primary transition-colors duration-200 ${
         micaApplied ? 'bg-ft-base-mica' : 'bg-ft-base'
       }`}
@@ -324,7 +562,7 @@ function MainWindowApp() {
               <Loader2 className="h-5 w-5 animate-spin text-ft-secondary" />
             </div>
           </>
-        ) : !authenticated ? (
+        ) : !sessionReady ? (
           <>
             <TitleBar />
             <LoginView />
@@ -356,20 +594,35 @@ function MainWindowApp() {
 
       {authenticated && <LyricsSyncBridge />}
 
-      {authenticated && <PlaybackErrorToast />}
+      <PlaybackErrorBridge />
+
+      <ToastViewport />
 
       {authenticated && <QueueDrawer />}
 
       {!stageOpen && <WindowResizeGrip />}
 
       <ContextMenuHost />
+
+      <ShortcutsHelpDialog
+        open={shortcutsHelpOpen}
+        onClose={() => setShortcutsHelpOpen(false)}
+      />
     </div>
   );
 }
 
 export default function App() {
   const kind = getWindowKind();
-  if (kind === 'lyrics') return <DesktopLyricsView />;
-  if (kind === 'mini') return <MiniPlayerView />;
-  return <MainWindowApp />;
+  return (
+    <ErrorBoundary>
+      {kind === 'lyrics' ? (
+        <DesktopLyricsView />
+      ) : kind === 'mini' ? (
+        <MiniPlayerView />
+      ) : (
+        <MainWindowApp />
+      )}
+    </ErrorBoundary>
+  );
 }

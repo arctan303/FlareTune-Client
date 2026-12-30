@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ListMusic, Loader2, RefreshCw, X } from 'lucide-react';
 import { apiGetPlaylist, normalizeIpcError } from '../../lib/ipc';
+import { shuffleTracks } from '../../core/playbackModes';
 import {
   getSourceFullName,
   isTrackPlayable,
@@ -8,15 +9,18 @@ import {
   resolvePlaylistCoverUrl,
 } from '../../lib/media';
 import { buildPlaylistMenuItems } from '../../lib/menuBuilders';
-import { useNavStore } from '../../stores/navStore';
+import { isCacheFresh, useEntityCacheStore } from '../../stores/entityCacheStore';
+import { getMountKey, useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
+import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
+import { useSelectableTracks } from '../../hooks/useSelectableTracks';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import type { IpcError, PlaylistDetail, UnifiedTrack } from '../../types/ipc';
 import type { CascadeMenuItem } from '../common/CascadeMenu';
 import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { ConfirmDialog, Modal } from '../common/Modal';
 import { SplitCollectionLayout } from '../common/SplitCollectionLayout';
-import { TrackListRow } from '../views/TrackListRow';
+import { TrackListHeader, TrackListRow } from '../views/TrackListRow';
 
 export interface PlaylistDetailViewProps {
   playlistId: string;
@@ -26,14 +30,29 @@ export interface PlaylistDetailViewProps {
 type PlaylistSort = 'default' | 'title' | 'artist' | 'duration';
 
 export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlistId, onBack }) => {
-  const [detail, setDetail] = useState<PlaylistDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const mountKey = useMemo(() => getMountKey({ kind: 'playlist', playlistId }), [playlistId]);
+  const savedViewState = useNavStore.getState().viewStates[mountKey];
+  const initialSort: PlaylistSort =
+    savedViewState?.sortBy === 'title' ||
+    savedViewState?.sortBy === 'artist' ||
+    savedViewState?.sortBy === 'duration'
+      ? savedViewState.sortBy
+      : 'default';
+
+  const initialCacheEntry = useEntityCacheStore.getState().getPlaylist(playlistId);
+
+  const [detail, setDetail] = useState<PlaylistDetail | null>(
+    () => initialCacheEntry?.data ?? null
+  );
+  const [loading, setLoading] = useState(() => !initialCacheEntry);
   const [error, setError] = useState<IpcError | null>(null);
 
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sourceFilter, setSourceFilter] = useState<string | null>(null);
-  const [sortBy, setSortBy] = useState<PlaylistSort>('default');
+  const [searchOpen, setSearchOpen] = useState(() => Boolean(savedViewState?.searchOpen));
+  const [searchQuery, setSearchQuery] = useState(() => savedViewState?.searchQuery ?? '');
+  const [sourceFilter, setSourceFilter] = useState<string | null>(
+    () => (savedViewState?.sourceFilter !== undefined ? savedViewState.sourceFilter : null)
+  );
+  const [sortBy, setSortBy] = useState<PlaylistSort>(initialSort);
 
   // Rename / Edit description modal
   const [editOpen, setEditOpen] = useState(false);
@@ -47,6 +66,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
   const [deleteBusy, setDeleteBusy] = useState(false);
 
   const refreshNonce = useNavStore((s) => s.refreshNonce);
+  const saveViewState = useNavStore((s) => s.saveViewState);
   const enterMultiSelect = useNavStore((s) => s.enterMultiSelect);
   const exitMultiSelect = useNavStore((s) => s.exitMultiSelect);
 
@@ -59,39 +79,63 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
   const deletePlaylist = usePlaylistStore((s) => s.deletePlaylist);
   const removeTracksFromPlaylist = usePlaylistStore((s) => s.removeTracksFromPlaylist);
 
+  const prevRefreshNonceRef = useRef(refreshNonce);
+
   const isFavoritesPlaylist =
     detail?.kind === 'favorite' || (Boolean(favoritePlaylistId) && playlistId === favoritePlaylistId);
 
-  const fetchPlaylist = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await apiGetPlaylist({ id: playlistId });
-      setDetail(res.playlist);
-    } catch (err) {
-      setError(normalizeIpcError(err));
-    } finally {
+  useEffect(() => {
+    saveViewState(mountKey, { sortBy, sourceFilter, searchQuery, searchOpen });
+  }, [mountKey, sortBy, sourceFilter, searchQuery, searchOpen, saveViewState]);
+
+  const fetchPlaylist = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!opts?.silent) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const res = await apiGetPlaylist({ id: playlistId });
+        useEntityCacheStore.getState().setPlaylist(playlistId, res.playlist);
+        setDetail(res.playlist);
+        setError(null);
+      } catch (err) {
+        if (!opts?.silent) {
+          setError(normalizeIpcError(err));
+        }
+      } finally {
+        if (!opts?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [playlistId]
+  );
+
+  useEffect(() => {
+    const cached = useEntityCacheStore.getState().getPlaylist(playlistId);
+    if (cached) {
+      setDetail(cached.data);
       setLoading(false);
+      setError(null);
+      if (!isCacheFresh(cached)) {
+        void fetchPlaylist({ silent: true });
+      }
+      return;
     }
-  }, [playlistId]);
-
-  useEffect(() => {
-    setSearchOpen(false);
-    setSearchQuery('');
-    setSourceFilter(null);
-    setSortBy('default');
     void fetchPlaylist();
-  }, [fetchPlaylist]);
+  }, [playlistId, fetchPlaylist]);
 
   useEffect(() => {
-    if (refreshNonce > 0) {
-      void fetchPlaylist();
-    }
+    if (refreshNonce === prevRefreshNonceRef.current) return;
+    prevRefreshNonceRef.current = refreshNonce;
+    void fetchPlaylist();
   }, [refreshNonce, fetchPlaylist]);
 
   // Keep favorite playlist in sync when star buttons are toggled
   useEffect(() => {
     if (isFavoritesPlaylist && favoritePlaylist && favoritePlaylist.id === playlistId) {
+      useEntityCacheStore.getState().setPlaylist(playlistId, favoritePlaylist);
       setDetail(favoritePlaylist);
     }
   }, [isFavoritesPlaylist, favoritePlaylist, playlistId]);
@@ -104,7 +148,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
     return Array.from(set);
   }, [detail?.tracks]);
 
-  const showSourceBadge = !sourceFilter && availableSources.length > 1;
+  const showSourceBadgesPref = useShowSourceBadges();
+  const showSourceBadge = showSourceBadgesPref && !sourceFilter && availableSources.length > 1;
 
   const visibleTracks = useMemo(() => {
     let list = detail?.tracks ?? [];
@@ -134,6 +179,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
     return copy;
   }, [detail?.tracks, sourceFilter, searchQuery, sortBy]);
 
+  useSelectableTracks(visibleTracks);
+
   const playableTracks = useMemo(
     () => visibleTracks.filter((t) => isTrackPlayable(t)),
     [visibleTracks]
@@ -149,11 +196,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
 
   const handleShufflePlay = useCallback(() => {
     if (playableTracks.length === 0) return;
-    const shuffled = [...playableTracks];
-    for (let i = shuffled.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-    }
+    const shuffled = shuffleTracks(playableTracks);
     void playTrack(shuffled[0], shuffled, {
       mode: 'manual',
       origin: { kind: 'playlist', id: detail?.id || playlistId },
@@ -403,26 +446,40 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                 : '没有匹配的歌曲'}
             </div>
           ) : (
-            <div className="divide-y divide-ft-border" role="list">
-              {visibleTracks.map((track, idx) => (
-                <TrackListRow
-                  key={track.id}
-                  track={track}
-                  index={idx}
-                  showIndex
-                  showFavoriteStar
-                  contextQueue={playableTracks}
-                  origin={{ kind: 'playlist', id: detail.id }}
-                  showSourceBadge={showSourceBadge}
-                  multiSelectContext={{
-                    source: isFavoritesPlaylist ? 'favorites' : 'playlist',
-                    playlistId: detail.id,
-                  }}
-                  onRemove={(t) => void handleRemoveSingle(t)}
-                  removeLabel={isFavoritesPlaylist ? '从收藏中移出' : '移出歌单'}
-                />
-              ))}
-            </div>
+            <>
+              <TrackListHeader
+                showIndex
+                showFavoriteStar
+                activeSort={
+                  sortBy === 'title' ? 'title' : sortBy === 'duration' ? 'duration' : null
+                }
+                onSortTitle={() => setSortBy((s) => (s === 'title' ? 'default' : 'title'))}
+                onSortDuration={() =>
+                  setSortBy((s) => (s === 'duration' ? 'default' : 'duration'))
+                }
+              />
+              <div className="space-y-0.5" role="list">
+                {visibleTracks.map((track, idx) => (
+                  <TrackListRow
+                    key={track.id}
+                    track={track}
+                    layout="table"
+                    index={idx}
+                    showIndex
+                    showFavoriteStar
+                    contextQueue={playableTracks}
+                    origin={{ kind: 'playlist', id: detail.id }}
+                    showSourceBadge={showSourceBadge}
+                    multiSelectContext={{
+                      source: isFavoritesPlaylist ? 'favorites' : 'playlist',
+                      playlistId: detail.id,
+                    }}
+                    onRemove={(t) => void handleRemoveSingle(t)}
+                    removeLabel={isFavoritesPlaylist ? '从收藏中移出' : '移出歌单'}
+                  />
+                ))}
+              </div>
+            </>
           )}
         </SplitCollectionLayout>
       ) : null}

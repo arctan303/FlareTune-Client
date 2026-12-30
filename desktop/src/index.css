@@ -21,6 +21,7 @@
   --ft-bg-base: #131316;
   --ft-bg-base-mica: rgba(19, 19, 22, 0.78);
   --ft-bg-sidebar: #101013;
+  --ft-bg-sidebar-mica: rgba(16, 16, 19, 0.72);
   --ft-bg-surface: #1b1b20;
   --ft-bg-elevated: #232329;
   --ft-bg-popover: rgba(27, 27, 32, 0.95);
@@ -45,6 +46,17 @@
   --ft-slider-thumb-bg: #f4f4f5;
   --ft-slider-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
   --ft-shadow-popover: 0 16px 44px rgba(0, 0, 0, 0.58);
+  --ft-danger: #f87171;
+  --ft-danger-bg: rgba(248, 113, 113, 0.14);
+  --ft-danger-hover: #fca5a5;
+  --ft-danger-fg: #1b1b20;
+  --ft-warning: #fbbf24;
+  --ft-warning-bg: rgba(251, 191, 36, 0.14);
+  --ft-success: #4ade80;
+  --ft-success-bg: rgba(74, 222, 128, 0.14);
+  --ft-like: #fb7185;
+  --ft-focus-ring: rgba(244, 244, 245, 0.6);
+  --ft-overlay: rgba(0, 0, 0, 0.5);
 }
 
 [data-theme='light'] {
@@ -52,8 +64,9 @@
   --ft-bg-base: #f5f5f7;
   --ft-bg-base-mica: rgba(245, 245, 247, 0.8);
   --ft-bg-sidebar: #efeff2;
-  --ft-bg-surface: #ffffff;
-  --ft-bg-elevated: #e9e9ee;
+  --ft-bg-sidebar-mica: rgba(239, 239, 242, 0.72);
+  --ft-bg-surface: #fcfcfd;
+  --ft-bg-elevated: #ffffff;
   --ft-bg-popover: rgba(255, 255, 255, 0.96);
   --ft-bg-bar: rgba(247, 247, 249, 0.92);
   --ft-bg-titlebar: rgba(245, 245, 247, 0.86);
@@ -76,6 +89,24 @@
   --ft-slider-thumb-bg: #18181b;
   --ft-slider-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
   --ft-shadow-popover: 0 14px 36px rgba(15, 23, 42, 0.14);
+  --ft-danger: #dc2626;
+  --ft-danger-bg: rgba(220, 38, 38, 0.08);
+  --ft-danger-hover: #b91c1c;
+  --ft-danger-fg: #ffffff;
+  --ft-warning: #b45309;
+  --ft-warning-bg: rgba(180, 83, 9, 0.1);
+  --ft-success: #15803d;
+  --ft-success-bg: rgba(21, 128, 61, 0.1);
+  --ft-like: #e11d48;
+  --ft-focus-ring: rgba(24, 24, 27, 0.55);
+  --ft-overlay: rgba(0, 0, 0, 0.32);
+}
+
+/* When Windows Mica is active, route the shell surfaces through translucent tokens
+   so the backdrop is not covered by opaque child backgrounds. */
+[data-mica='true'] {
+  --ft-bg-base: var(--ft-bg-base-mica);
+  --ft-bg-sidebar: var(--ft-bg-sidebar-mica);
 }
 
 @layer base {
@@ -87,7 +118,8 @@
     margin: 0;
     padding: 0;
     background: transparent;
-    font-family: 'Segoe UI Variable', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Noto Sans SC', system-ui, sans-serif;
+    color: var(--ft-text-primary);
+    font-family: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'Noto Sans SC', system-ui, sans-serif;
     -webkit-font-smoothing: antialiased;
     text-rendering: optimizeLegibility;
   }
@@ -189,6 +221,9 @@ input[type='range'].ft-slider:hover::-webkit-slider-thumb {
 :root {
   --ft-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ft-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --ft-dur-fast: 120ms;
+  --ft-dur-normal: 180ms;
+  --ft-dur-exit: 140ms;
 }
 
 /* Directional route & tab view transitions */
@@ -754,12 +789,137 @@ input[type='range'].ft-slider:hover::-webkit-slider-thumb {
   animation: ft-eq-bar 1.15s ease-in-out -0.78s infinite;
 }
 
+/* ==========================================================================
+   Login Portal (Editorial Typography Aesthetic)
+   ========================================================================== */
+.ft-login-ambient-top {
+  background: color-mix(in srgb, var(--ft-accent-bg) 4.5%, transparent);
+}
+
+.ft-login-ambient-bottom {
+  background: color-mix(in srgb, var(--ft-accent-bg) 3%, transparent);
+}
+
+.ft-login-backdrop-text {
+  color: transparent;
+  -webkit-text-stroke: 1.5px rgba(255, 255, 255, 0.038);
+  font-weight: 900;
+  letter-spacing: -0.06em;
+  line-height: 0.82;
+  user-select: none;
+  pointer-events: none;
+}
+
+[data-theme='light'] .ft-login-backdrop-text {
+  -webkit-text-stroke: 1.5px rgba(24, 24, 27, 0.032);
+}
+
+.ft-login-card {
+  background: color-mix(in srgb, var(--ft-bg-surface) 95%, transparent);
+  box-shadow:
+    0 24px 56px -12px rgba(0, 0, 0, 0.52),
+    0 2px 8px rgba(0, 0, 0, 0.28);
+}
+
+[data-theme='light'] .ft-login-card {
+  box-shadow:
+    0 20px 48px -12px rgba(15, 23, 42, 0.1),
+    0 2px 6px -1px rgba(15, 23, 42, 0.04);
+}
+
+.ft-login-elevated {
+  background: color-mix(in srgb, var(--ft-bg-elevated) 70%, transparent);
+}
+
+.ft-login-inset {
+  background: var(--ft-bg-input);
+}
+
+.ft-login-input {
+  border-color: color-mix(in srgb, var(--ft-border-strong) 80%, transparent);
+}
+
+.ft-login-input:hover:not(:disabled) {
+  border-color: var(--ft-border-strong);
+  background: color-mix(in srgb, var(--ft-bg-input-focus) 60%, transparent);
+}
+
+.ft-login-input:focus {
+  border-color: var(--ft-focus-ring);
+  background: var(--ft-bg-input-focus);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ft-focus-ring) 15%, transparent);
+}
+
+.ft-login-notice-danger {
+  border-color: color-mix(in srgb, var(--ft-danger) 25%, transparent);
+}
+
+.ft-login-notice-warning {
+  border-color: color-mix(in srgb, var(--ft-warning) 35%, transparent);
+}
+
+.ft-login-rule-accent {
+  background: color-mix(in srgb, var(--ft-accent-bg) 80%, transparent);
+}
+
+.ft-login-rule-warning {
+  background: color-mix(in srgb, var(--ft-warning) 80%, transparent);
+}
+
+@keyframes ft-login-step-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.ft-login-step-enter {
+  animation: ft-login-step-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Smooth right-edge fade for compact track row text when the 3-button hover bar appears */
+.group:hover .ft-compact-text-fade,
+.group:focus-within .ft-compact-text-fade,
+.group[data-menu-open='true'] .ft-compact-text-fade {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - 88px),
+    transparent calc(100% - 56px)
+  );
+  mask-image: linear-gradient(to right, #000 calc(100% - 88px), transparent calc(100% - 56px));
+}
+
+/* Smooth right-edge fade for queue drawer rows when the [⋮][×] pill appears */
+.group:hover .ft-queue-text-fade,
+.group:focus-within .ft-queue-text-fade {
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 calc(100% - 52px),
+    transparent calc(100% - 22px)
+  );
+  mask-image: linear-gradient(to right, #000 calc(100% - 52px), transparent calc(100% - 22px));
+}
+
 /* Restrained reduced-motion handling: preserve subtle opacity crossfades (aligned with Web) */
 @media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
   .ft-eq-bar-1,
   .ft-eq-bar-2,
   .ft-eq-bar-3,
-  .ft-interlude-dots {
+  .ft-interlude-dots,
+  .ft-login-step-enter {
     animation: none !important;
   }
 

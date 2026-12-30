@@ -19,10 +19,12 @@
         "minWidth": 960,
         "minHeight": 640,
         "center": true,
+        "visible": false,
         "decorations": false,
         "transparent": true,
         "resizable": true,
-        "shadow": true
+        "shadow": true,
+        "browserAcceleratorKeys": false
       },
       {
         "label": "lyrics",
@@ -38,7 +40,8 @@
         "skipTaskbar": true,
         "resizable": true,
         "shadow": false,
-        "visible": false
+        "visible": false,
+        "browserAcceleratorKeys": false
       },
       {
         "label": "mini",
@@ -52,7 +55,8 @@
         "skipTaskbar": true,
         "resizable": false,
         "shadow": false,
-        "visible": false
+        "visible": false,
+        "browserAcceleratorKeys": false
       }
     ],
     "security": {

@@ -452,9 +452,12 @@ export interface LyricsWorkspaceResponse {
 export interface LyricsCandidate {
   source: string;
   providerLyricId: string;
-  title: string;
+  title?: string;
   artist?: string | null;
   album?: string | null;
+  matchedTitle?: string | null;
+  matchedArtist?: string | null;
+  matchedAlbum?: string | null;
   durationSec?: number | null;
   score?: number | null;
   hasWordSync?: boolean;
@@ -470,13 +473,117 @@ export interface LyricsCandidatesResponse {
 export interface LyricsPreviewResult {
   source: string;
   providerLyricId: string;
-  ranking?: number;
-  syncMode: LyricSyncMode;
+  ranking?:
+    | number
+    | {
+        total?: number;
+        score?: number;
+        version?: number;
+        sync?: number;
+        translation?: number;
+        durationDelta?: number | null;
+        versionEvidence?: string;
+      };
+  syncMode?: LyricSyncMode;
   format?: string | null;
-  lines: LyricLine[];
+  lines?: LyricLine[];
   interludes?: LyricInterlude[];
   translation?: LyricTranslation | null;
+  lyrics?: {
+    syncMode?: LyricSyncMode;
+    format?: string | null;
+    lines?: LyricLine[];
+    interludes?: LyricInterlude[];
+    translation?: LyricTranslation | null;
+  } | null;
   error?: string | null;
+}
+
+// --- Catalog Edit & Artist Photos ---
+
+export interface CatalogArtistCredit {
+  id?: string;
+  keepIndex?: number;
+}
+
+export interface CatalogEntityCandidate {
+  id: string;
+  name: string;
+  subtitle?: string | null;
+  source?: string;
+  keepIndex?: number;
+}
+
+export interface CatalogTrackDetail {
+  id: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  language?: string | null;
+  updatedAt: string;
+  source?: string | null;
+  cataloged?: boolean;
+  coverUrl?: string | null;
+  customCover?: boolean;
+  artists?: Array<{ id?: string | null; name: string; source?: string | null }>;
+  artistId?: string | null;
+  albumId?: string | null;
+}
+
+export interface CatalogArtistDetail {
+  id: string;
+  originalName: string;
+  displayName?: string | null;
+  updatedAt: string;
+  source?: string | null;
+}
+
+export interface ArtistPhotoAttribution {
+  credit?: string | null;
+  license?: string | null;
+  licenseUrl?: string | null;
+  pageUrl?: string | null;
+  source?: string | null;
+}
+
+export interface ArtistPhoto {
+  url: string;
+  source?: string | null;
+  credit?: string | null;
+  license?: string | null;
+  licenseUrl?: string | null;
+  pageUrl?: string | null;
+  width?: number | null;
+  height?: number | null;
+  attribution?: ArtistPhotoAttribution | null;
+}
+
+export interface ArtistPhotoWorkspace {
+  revision: number;
+  managed: boolean;
+  photo: ArtistPhoto | null;
+  mode?: 'manual' | 'automatic' | null;
+}
+
+export interface ArtistPhotoCandidate {
+  id?: string;
+  url: string;
+  source?: string | null;
+  width?: number | null;
+  height?: number | null;
+  credit?: string | null;
+  license?: string | null;
+  licenseUrl?: string | null;
+  pageUrl?: string | null;
+  albumTitle?: string | null;
+  entityId?: string | null;
+  entityName?: string | null;
+  albumRef?: string | null;
+  attribution?: ArtistPhotoAttribution | null;
+}
+
+export interface ArtistPhotoAutomaticResult extends ArtistPhotoWorkspace {
+  outcome: 'updated' | 'unchanged' | 'no_match';
 }
 
 export interface LyricsPreviewResponse {
@@ -537,6 +644,8 @@ export interface LyricsSyncEvent {
   lineEndSec?: number | null;
   interludeStartSec?: number | null;
   interludeEndSec?: number | null;
+  lyricsStatus?: 'ready' | 'not_found' | 'not_needed' | 'loading' | 'error';
+  lyricsReason?: string | null;
 }
 
 export interface LyricsWindowState {
@@ -569,4 +678,37 @@ export interface AudioCacheStats {
   totalBytes: number;
   entryCount: number;
   limitBytes: number;
+}
+
+export interface PersistedPlaybackPrefs {
+  playMode?: string | null;
+  volume?: number | null;
+  muted?: boolean | null;
+  prevVolume?: number | null;
+  quality?: string | null;
+  crossfadeMs?: number | null;
+  replayGainEnabled?: boolean | null;
+}
+
+export interface PersistedCheckpointReceipt {
+  revision: number;
+  fingerprint?: string | null;
+  locallyClaimed: boolean;
+}
+
+export interface PersistedAccountPlayback {
+  queue: UnifiedTrack[];
+  queueIndex: number;
+  trackId?: string | null;
+  positionSec: number;
+  updatedAt: number;
+  appliedCheckpoint?: PersistedCheckpointReceipt | null;
+}
+
+export interface PersistedPlaybackStore {
+  version: number;
+  deviceId?: string | null;
+  activeAccountKey?: string | null;
+  prefs: PersistedPlaybackPrefs;
+  accounts: Record<string, PersistedAccountPlayback>;
 }

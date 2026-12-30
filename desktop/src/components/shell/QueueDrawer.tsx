@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ListMusic, MoreVertical, Music, Play, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { GripVertical, ListMusic, ListPlus, MoreVertical, Play, Trash2, X } from 'lucide-react';
 import { usePresence } from '../../hooks/usePresence';
 import { EqualizerBars } from '../common/EqualizerBars';
+import { CoverImage } from '../common/CoverImage';
 import {
   formatTime,
   getSourceBadge,
@@ -16,10 +17,22 @@ import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { Modal, ConfirmDialog } from '../common/Modal';
+import { usePlaylistStore } from '../../stores/playlistStore';
+import { showToast } from '../../stores/toastStore';
 
 const ROW_HEIGHT = 56;
 const ROW_STRIDE = 58;
 const OVERSCAN = 6;
+const EDGE_SCROLL_THRESHOLD = 48;
+const EDGE_SCROLL_MAX_SPEED = 16;
+
+interface DragState {
+  fromIndex: number;
+  targetIndex: number;
+  trackId: string;
+  currentY: number;
+}
 
 export function QueueDrawer() {
   const open = useNavStore((s) => s.queueDrawerOpen);
@@ -38,10 +51,28 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
   const stageOpen = usePlayerStore((s) => s.stageOpen);
   const playTrack = usePlayerStore((s) => s.playTrack);
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
+  const moveQueueItem = usePlayerStore((s) => s.moveQueueItem);
   const clearQueue = usePlayerStore((s) => s.clearQueue);
+  const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
   const sourcesCount = useLibraryStore((s) => s.sources.length);
   const showSourceBadgesPref = useShowSourceBadges();
 
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+  const [saveOpen, setSaveOpen] = useState(false);
+  const [saveName, setSaveName] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [dragState, setDragState] = useState<DragState | null>(null);
+  const dragStateRef = useRef<DragState | null>(null);
+  const dragSessionRef = useRef<{
+    startClientY: number;
+    startScrollTop: number;
+    lastClientY: number;
+    pointerId: number;
+    cleanup: () => void;
+  } | null>(null);
+  const autoScrollRafRef = useRef<number | null>(null);
+  const queueLengthRef = useRef(queue.length);
+  queueLengthRef.current = queue.length;
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -128,18 +159,186 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
     return undefined;
   }, [open]);
 
+  const clearDrag = useCallback(() => {
+    if (autoScrollRafRef.current !== null) {
+      cancelAnimationFrame(autoScrollRafRef.current);
+      autoScrollRafRef.current = null;
+    }
+    const session = dragSessionRef.current;
+    dragSessionRef.current = null;
+    if (session) {
+      session.cleanup();
+    }
+    dragStateRef.current = null;
+    setDragState(null);
+  }, []);
+
+  const updateDragPosition = useCallback((clientY: number) => {
+    const active = dragStateRef.current;
+    const session = dragSessionRef.current;
+    const scroller = scrollContainerRef.current;
+    if (!active || !session || !scroller) return;
+
+    const totalCount = queueLengthRef.current;
+    if (totalCount <= 1 || active.fromIndex >= totalCount) {
+      clearDrag();
+      return;
+    }
+
+    const deltaY = clientY - session.startClientY + (scroller.scrollTop - session.startScrollTop);
+    const maxOffset = Math.max(0, (totalCount - 1) * ROW_STRIDE);
+    const nextY = Math.max(0, Math.min(maxOffset, active.fromIndex * ROW_STRIDE + deltaY));
+    const nextTarget = Math.max(0, Math.min(totalCount - 1, Math.round(nextY / ROW_STRIDE)));
+
+    if (nextY === active.currentY && nextTarget === active.targetIndex) return;
+    const nextState: DragState = {
+      ...active,
+      currentY: nextY,
+      targetIndex: nextTarget,
+    };
+    dragStateRef.current = nextState;
+    setDragState(nextState);
+  }, [clearDrag]);
+
+  const beginPointerDrag = useCallback(
+    (trackId: string, fromIndex: number, e: React.PointerEvent<HTMLButtonElement>) => {
+      if (e.button !== 0 || queueLengthRef.current <= 1) return;
+      const scroller = scrollContainerRef.current;
+      if (!scroller) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      clearDrag();
+
+      const startY = fromIndex * ROW_STRIDE;
+      const initial: DragState = {
+        fromIndex,
+        targetIndex: fromIndex,
+        trackId,
+        currentY: startY,
+      };
+      dragStateRef.current = initial;
+      setDragState(initial);
+
+      const pointerId = e.pointerId;
+      const onMove = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId || !dragSessionRef.current) return;
+        dragSessionRef.current.lastClientY = ev.clientY;
+        updateDragPosition(ev.clientY);
+      };
+
+      const finish = (commit: boolean) => {
+        const latest = dragStateRef.current;
+        clearDrag();
+        if (commit && latest && latest.targetIndex !== latest.fromIndex) {
+          moveQueueItem(latest.fromIndex, latest.targetIndex);
+        }
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        finish(true);
+      };
+
+      const onCancel = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        finish(false);
+      };
+
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          finish(false);
+        }
+      };
+
+      window.addEventListener('pointermove', onMove, { passive: true });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+      window.addEventListener('keydown', onKeyDown, true);
+
+      dragSessionRef.current = {
+        startClientY: e.clientY,
+        startScrollTop: scroller.scrollTop,
+        lastClientY: e.clientY,
+        pointerId,
+        cleanup: () => {
+          window.removeEventListener('pointermove', onMove);
+          window.removeEventListener('pointerup', onUp);
+          window.removeEventListener('pointercancel', onCancel);
+          window.removeEventListener('keydown', onKeyDown, true);
+        },
+      };
+
+      const tickAutoScroll = () => {
+        const session = dragSessionRef.current;
+        const container = scrollContainerRef.current;
+        if (!session || !container) {
+          autoScrollRafRef.current = null;
+          return;
+        }
+        const rect = container.getBoundingClientRect();
+        const distTop = session.lastClientY - rect.top;
+        const distBottom = rect.bottom - session.lastClientY;
+        let speed = 0;
+
+        if (distTop < EDGE_SCROLL_THRESHOLD) {
+          const factor = Math.max(0, Math.min(1, (EDGE_SCROLL_THRESHOLD - distTop) / EDGE_SCROLL_THRESHOLD));
+          speed = -EDGE_SCROLL_MAX_SPEED * factor;
+        } else if (distBottom < EDGE_SCROLL_THRESHOLD) {
+          const factor = Math.max(0, Math.min(1, (EDGE_SCROLL_THRESHOLD - distBottom) / EDGE_SCROLL_THRESHOLD));
+          speed = EDGE_SCROLL_MAX_SPEED * factor;
+        }
+
+        if (speed !== 0) {
+          const prevScroll = container.scrollTop;
+          container.scrollTop = prevScroll + speed;
+          if (container.scrollTop !== prevScroll) {
+            updateDragPosition(session.lastClientY);
+          }
+        }
+        autoScrollRafRef.current = requestAnimationFrame(tickAutoScroll);
+      };
+      autoScrollRafRef.current = requestAnimationFrame(tickAutoScroll);
+    },
+    [clearDrag, moveQueueItem, updateDragPosition]
+  );
+
+  // Clean up any active drag when drawer closes or unmounts
+  useEffect(() => {
+    if (!open) {
+      clearDrag();
+    }
+  }, [open, clearDrag]);
+
+  useEffect(() => {
+    return () => clearDrag();
+  }, [clearDrag]);
+
+  useEffect(() => {
+    if (dragState && (dragState.fromIndex >= queue.length || queue[dragState.fromIndex]?.id !== dragState.trackId)) {
+      clearDrag();
+    }
+  }, [dragState, queue, clearDrag]);
+
   // Close on Escape when drawer is open (capture phase so underlying views/stage do not also close)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (dragStateRef.current) {
+          e.stopPropagation();
+          clearDrag();
+          return;
+        }
         e.stopPropagation();
         setQueueDrawerOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, setQueueDrawerOpen]);
+  }, [open, setQueueDrawerOpen, clearDrag]);
 
   useLayoutEffect(() => {
     const maxScrollTop = Math.max(0, queue.length * ROW_STRIDE - viewport.height);
@@ -161,6 +360,22 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
     queue.length - 1,
     Math.ceil((effectiveScrollTop + viewport.height) / ROW_STRIDE) + OVERSCAN
   );
+
+  const visibleIndices = useMemo(() => {
+    const indices: number[] = [];
+    for (let i = startIdx; i <= endIdx; i += 1) {
+      indices.push(i);
+    }
+    if (
+      dragState &&
+      dragState.fromIndex >= 0 &&
+      dragState.fromIndex < queue.length &&
+      (dragState.fromIndex < startIdx || dragState.fromIndex > endIdx)
+    ) {
+      indices.push(dragState.fromIndex);
+    }
+    return indices;
+  }, [startIdx, endIdx, dragState, queue.length]);
 
   return (
     <div
@@ -202,10 +417,24 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {queue.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSaveName(`播放队列 ${new Date().toLocaleDateString('zh-CN')}`);
+                  setSaveOpen(true);
+                }}
+                title="保存为歌单"
+                aria-label="保存为歌单"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-ft-secondary transition-all duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.94]"
+              >
+                <ListPlus className="h-3.5 w-3.5" />
+              </button>
+            )}
             {queue.length > 1 && (
               <button
                 type="button"
-                onClick={clearQueue}
+                onClick={() => setConfirmClearOpen(true)}
                 title="清空待播队列"
                 aria-label="清空待播队列"
                 className="flex h-8 w-8 items-center justify-center rounded-full text-ft-secondary transition-all duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.94]"
@@ -239,8 +468,9 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
             </div>
           ) : (
             <div className="relative w-full" style={{ height: totalHeight }} role="list">
-              {queue.slice(startIdx, endIdx + 1).map((track, sliceOffset) => {
-                const idx = startIdx + sliceOffset;
+              {visibleIndices.map((idx) => {
+                const track = queue[idx];
+                if (!track) return null;
                 const playable = isTrackPlayable(track);
                 const isCurrent =
                   idx === queueIndex || (queueIndex < 0 && track.id === currentTrackId);
@@ -250,17 +480,30 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                 const badge = showSourceBadge ? getSourceBadge(track.source) : null;
                 const unavailableReason = playable ? undefined : getTrackUnavailableReason(track);
 
+                const isDragging = dragState !== null;
+                const isDraggedRow = dragState !== null && dragState.fromIndex === idx;
+                let visualIndex = idx;
+                if (dragState && !isDraggedRow) {
+                  const { fromIndex, targetIndex } = dragState;
+                  if (fromIndex < targetIndex && idx > fromIndex && idx <= targetIndex) {
+                    visualIndex = idx - 1;
+                  } else if (fromIndex > targetIndex && idx >= targetIndex && idx < fromIndex) {
+                    visualIndex = idx + 1;
+                  }
+                }
+                const translateY = isDraggedRow && dragState ? dragState.currentY : visualIndex * ROW_STRIDE;
+
                 return (
                   <div
-                    key={`${track.id}_${idx}`}
+                    key={track.id}
                     role="listitem"
                     title={unavailableReason}
                     style={{
                       height: ROW_HEIGHT,
-                      transform: `translate3d(0, ${idx * ROW_STRIDE}px, 0)`,
+                      transform: `translate3d(0, ${translateY}px, 0)`,
                     }}
                     onClick={() => {
-                      if (!playable) return;
+                      if (dragStateRef.current || !playable) return;
                       void playTrack(track, queue);
                     }}
                     onContextMenu={(e) => {
@@ -273,9 +516,15 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                         { ariaLabel: `${displayTitle} 队列选项` }
                       );
                     }}
-                    className={`group absolute left-0 right-0 top-0 flex items-center gap-2.5 rounded-xl px-2.5 transition-colors duration-150 ${
-                      playable ? 'cursor-pointer active:scale-[0.99]' : 'cursor-default'
-                    } ${isCurrent ? 'bg-ft-active' : 'hover:bg-ft-hover'}`}
+                    className={`group absolute left-0 right-0 top-0 flex items-center gap-2 rounded-xl px-2.5 ${
+                      isDraggedRow
+                        ? 'z-20 cursor-grabbing border border-ft-border-strong bg-ft-surface shadow-ft-popover'
+                        : isDragging
+                          ? 'transition-transform duration-150 ease-out'
+                          : 'transition-colors duration-150'
+                    } ${
+                      !isDraggedRow && playable ? 'cursor-pointer active:scale-[0.99]' : !isDraggedRow ? 'cursor-default' : ''
+                    } ${!isDraggedRow && isCurrent ? 'bg-ft-active' : !isDraggedRow ? 'hover:bg-ft-hover' : ''}`}
                   >
                     {/* Active state 3px bar */}
                     <span
@@ -293,21 +542,14 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                         !playable ? 'opacity-55' : ''
                       }`}
                     >
-                      {coverUrl ? (
-                        <img
-                          src={coverUrl}
-                          alt={displayTitle}
-                          loading="lazy"
-                          decoding="async"
-                          className={`h-full w-full object-cover ${
-                            playable ? 'transition-transform duration-200 group-hover:scale-105' : ''
-                          }`}
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                          <Music className="h-4 w-4" />
-                        </div>
-                      )}
+                      <CoverImage
+                        src={coverUrl}
+                        alt={displayTitle}
+                        loading="lazy"
+                        className={`h-full w-full object-cover ${
+                          playable ? 'transition-transform duration-200 group-hover:scale-105' : ''
+                        }`}
+                      />
 
                       {isCurrent ? (
                         <div className="absolute inset-0 bg-gradient-to-tr from-black/75 via-black/25 to-transparent">
@@ -325,7 +567,11 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                     </div>
 
                     {/* Title & Artist */}
-                    <div className={`min-w-0 flex-1 ${!playable ? 'opacity-55' : ''}`}>
+                    <div
+                      className={`min-w-0 flex-1 ${!isDraggedRow ? 'ft-queue-text-fade' : ''} ${
+                        !playable ? 'opacity-55' : ''
+                      }`}
+                    >
                       <div className="flex items-center gap-1.5">
                         <span
                           className={`truncate text-ft-body leading-snug ${
@@ -347,48 +593,81 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                       </p>
                     </div>
 
-                    {/* Duration, lazy ⋮ menu button & Remove button */}
+                    {/* Duration at rest, hover-replaced by frosted [⋮][×] pill; drag handle stays at far right */}
                     <div
-                      className="flex shrink-0 items-center gap-0.5"
+                      className="flex shrink-0 items-center gap-1"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <span
-                        className={`w-10 text-right tabular-nums text-ft-meta text-ft-muted ${
-                          !playable ? 'opacity-55' : ''
-                        }`}
-                      >
-                        {formatTime(track.duration)}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`${displayTitle} 更多操作`}
-                        title="更多操作"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const rect = e.currentTarget.getBoundingClientRect();
-                          openContextMenu(
-                            rect.right,
-                            rect.bottom + 4,
-                            buildQueueItemMenuItems(track, idx, { isCurrent, queue }),
-                            { ariaLabel: `${displayTitle} 更多操作` }
-                          );
-                        }}
-                        className="flex h-7 w-7 items-center justify-center rounded-md text-ft-secondary opacity-0 transition-all duration-150 hover:bg-ft-hover hover:text-ft-primary group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
-                      >
-                        <MoreVertical className="h-3.5 w-3.5" />
-                      </button>
-                      {!isCurrent ? (
+                      <div className="relative flex h-7 w-10 shrink-0 items-center justify-end">
+                        <span
+                          className={`text-right tabular-nums text-ft-meta text-ft-muted transition-opacity duration-150 ${
+                            !playable ? 'opacity-55' : ''
+                          } ${
+                            !isDraggedRow
+                              ? 'group-hover:pointer-events-none group-hover:opacity-0 group-focus-within:pointer-events-none group-focus-within:opacity-0'
+                              : ''
+                          }`}
+                        >
+                          {formatTime(track.duration)}
+                        </span>
+                        {!isDraggedRow && (
+                          <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
+                            <button
+                              type="button"
+                              aria-label={`${displayTitle} 更多操作`}
+                              title="更多操作"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                openContextMenu(
+                                  rect.right,
+                                  rect.bottom + 4,
+                                  buildQueueItemMenuItems(track, idx, { isCurrent, queue }),
+                                  { ariaLabel: `${displayTitle} 更多操作` }
+                                );
+                              }}
+                              className="flex h-6 w-6 items-center justify-center rounded-full text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
+                            >
+                              <MoreVertical className="h-3.5 w-3.5" />
+                            </button>
+                            {!isCurrent && (
+                              <button
+                                type="button"
+                                onClick={() => removeFromQueue(idx)}
+                                title="从队列移出"
+                                aria-label={`从队列移出 ${displayTitle}`}
+                                className="flex h-6 w-6 items-center justify-center rounded-full text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.92]"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      {queue.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => removeFromQueue(idx)}
-                          title="从队列移出"
-                          aria-label={`从队列移出 ${displayTitle}`}
-                          className="flex h-7 w-7 items-center justify-center rounded-md text-ft-secondary opacity-0 transition-all duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.92] group-hover:opacity-100 focus:opacity-100"
+                          onPointerDown={(e) => beginPointerDrag(track.id, idx, e)}
+                          onKeyDown={(e) => {
+                            const destination =
+                              e.key === 'ArrowUp'
+                                ? idx - 1
+                                : e.key === 'ArrowDown'
+                                  ? idx + 1
+                                  : null;
+                            if (destination === null) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (destination >= 0 && destination < queue.length) {
+                              moveQueueItem(idx, destination);
+                            }
+                          }}
+                          title="拖拽或用上下方向键调整排序"
+                          aria-label={`调整 ${displayTitle} 排序，使用上下方向键移动`}
+                          className="flex h-7 w-6 shrink-0 cursor-grab touch-none select-none items-center justify-center rounded-md text-ft-muted/70 transition-colors hover:bg-ft-hover hover:text-ft-primary active:cursor-grabbing group-hover:text-ft-secondary focus-visible:text-ft-primary"
                         >
-                          <X className="h-3.5 w-3.5" />
+                          <GripVertical className="h-3.5 w-3.5" />
                         </button>
-                      ) : (
-                        <span className="w-7" aria-hidden="true" />
                       )}
                     </div>
                   </div>
@@ -398,6 +677,74 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
           )}
         </div>
       </aside>
+
+      <ConfirmDialog
+        open={confirmClearOpen}
+        onClose={() => setConfirmClearOpen(false)}
+        onConfirm={() => {
+          clearQueue();
+          setConfirmClearOpen(false);
+        }}
+        title="清空待播队列？"
+        description="将移除队列中除当前播放曲目以外的所有歌曲，此操作无法撤销。"
+        confirmLabel="清空队列"
+        danger
+      />
+
+      <Modal
+        open={saveOpen}
+        onClose={() => setSaveOpen(false)}
+        title="保存为歌单"
+        description={`将当前队列中的 ${queue.length} 首歌曲保存为新歌单。`}
+        maxWidthClassName="max-w-sm"
+        busy={saving}
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => setSaveOpen(false)}
+              className="rounded-xl bg-ft-elevated px-4 py-2 text-ft-nav font-medium text-ft-primary transition-colors hover:bg-ft-active disabled:opacity-50"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={saving || !saveName.trim() || queue.length === 0}
+              onClick={() => {
+                const name = saveName.trim();
+                if (!name) return;
+                setSaving(true);
+                void createPlaylist(
+                  name,
+                  undefined,
+                  queue.map((t) => t.id)
+                )
+                  .then((created) => {
+                    if (created) {
+                      showToast('success', `已保存为歌单「${name}」`);
+                      setSaveOpen(false);
+                    }
+                  })
+                  .finally(() => setSaving(false));
+              }}
+              className="rounded-xl bg-ft-accent px-4 py-2 text-ft-nav font-medium text-ft-accent-fg transition-colors hover:bg-ft-accent-hover disabled:opacity-50"
+            >
+              {saving ? '保存中…' : '保存'}
+            </button>
+          </>
+        }
+      >
+        <input
+          type="text"
+          value={saveName}
+          onChange={(e) => setSaveName(e.target.value)}
+          maxLength={60}
+          placeholder="歌单名称"
+          aria-label="歌单名称"
+          className="w-full rounded-xl border border-ft-border bg-ft-input px-3 py-2 text-ft-body text-ft-primary outline-none transition-colors focus:border-ft-border-strong focus:bg-ft-input-focus"
+        />
+      </Modal>
     </div>
   );
 }
