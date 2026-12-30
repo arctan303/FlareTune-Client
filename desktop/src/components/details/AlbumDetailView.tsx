@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Disc3, Play, RefreshCw, Shuffle } from 'lucide-react';
+import { Disc3, RefreshCw } from 'lucide-react';
 import { apiGetAlbum, normalizeIpcError } from '../../lib/ipc';
 import { formatTime, isTrackPlayable, resolveMediaUrl } from '../../lib/media';
 import { buildAlbumMenuItems } from '../../lib/menuBuilders';
@@ -222,30 +222,10 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
               {totalDurationSec > 0 ? ` · ${formatTime(totalDurationSec)}` : ''}
             </>
           }
-          actions={
-            <>
-              <button
-                type="button"
-                disabled={playableTracks.length === 0}
-                onClick={handlePlayAll}
-                title="播放全部"
-                aria-label="播放全部"
-                className="flex h-[52px] w-[52px] items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-md transition-transform duration-150 hover:scale-105 hover:bg-ft-accent-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Play className="ml-0.5 h-5 w-5 fill-current" />
-              </button>
-              <button
-                type="button"
-                disabled={playableTracks.length === 0}
-                onClick={handleShufflePlay}
-                title="随机播放"
-                aria-label="随机播放"
-                className="flex h-[42px] w-[42px] items-center justify-center rounded-full border border-ft-border bg-ft-elevated text-ft-primary transition-transform duration-150 hover:scale-105 hover:bg-ft-active active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
-              >
-                <Shuffle className="h-[18px] w-[18px]" />
-              </button>
-            </>
-          }
+          onPlay={handlePlayAll}
+          playDisabled={playableTracks.length === 0}
+          onShuffle={handleShufflePlay}
+          shuffleDisabled={playableTracks.length === 0}
           moreMenuItems={topbarMenuItems}
           moreMenuAriaLabel="专辑更多操作"
         >

@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ChevronLeft,
   Disc3,
   Loader2,
   MoreVertical,
@@ -43,16 +42,11 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   const [sourceFilter, setSourceFilter] = useState<string | null>(initialSource ?? null);
   const [sortBy, setSortBy] = useState<ArtistTrackSort>('default');
   const [songOverflow, setSongOverflow] = useState(false);
-  const [barSolid, setBarSolid] = useState(false);
-
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   const subView = useNavStore((s) =>
     s.route.kind === 'artist' ? s.route.subView ?? 'overview' : 'overview'
   );
   const setArtistSubView = useNavStore((s) => s.setArtistSubView);
-  const canGoBack = useNavStore((s) => s.canGoBack);
-  const goBack = useNavStore((s) => s.goBack);
   const refreshNonce = useNavStore((s) => s.refreshNonce);
   const openAlbum = useNavStore((s) => s.openAlbum);
   const openArtistManage = useNavStore((s) => s.openArtistManage);
@@ -111,12 +105,6 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
       void fetchArtist();
     }
   }, [refreshNonce, fetchArtist]);
-
-  // Scroll listener for subtle sticky bar transition past hero
-  const handleScroll = useCallback(() => {
-    const top = scrollContainerRef.current?.scrollTop ?? 0;
-    setBarSolid((prev) => (prev ? top >= 320 : top > 380));
-  }, []);
 
   const isGroup = useMemo(() => {
     if (!detail) return artistId.startsWith('art_grp_');
@@ -270,17 +258,10 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
       <div className="flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary">
         <div className="flex-1 overflow-y-auto px-6 py-5">
           <div className="mx-auto max-w-[960px] pb-16">
-            {/* Top row: lightweight breadcrumb back to overview + max 2 actions */}
-            <div className="mb-5 flex items-center justify-between gap-3">
+            {/* Clean header (reuses global TitleBar ← for back) + concise scene actions */}
+            <div className="mb-5 flex items-end justify-between gap-3">
               <div className="min-w-0">
-                <button
-                  type="button"
-                  onClick={() => (canGoBack ? goBack() : setArtistSubView('overview'))}
-                  className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  <span className="truncate">{detail.name}</span>
-                </button>
+                <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">{detail.name}</p>
                 <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
                   全部歌曲
                 </h1>
@@ -346,16 +327,9 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
       <div className="flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary">
         <div className="flex-1 overflow-y-auto px-6 py-5">
           <div className="mx-auto max-w-6xl pb-16">
-            <div className="mb-5 flex items-center justify-between gap-3">
+            <div className="mb-5 flex items-end justify-between gap-3">
               <div className="min-w-0">
-                <button
-                  type="button"
-                  onClick={() => (canGoBack ? goBack() : setArtistSubView('overview'))}
-                  className="mb-1 inline-flex items-center gap-1 text-ft-meta text-ft-secondary transition-colors hover:text-ft-primary"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  <span className="truncate">{detail.name}</span>
-                </button>
+                <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">{detail.name}</p>
                 <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
                   全部专辑
                 </h1>
@@ -437,50 +411,12 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   }
 
   // =========================================================================
-  // Main Overview View: Full-bleed Immersive Hero + 4-row Shelf + 2-row Albums
+  // Main Overview View: Clean Full-bleed Hero (no sticky bar) + Symmetric `[⋮] [▶] [🔀]`
   // =========================================================================
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary transition-colors duration-200">
-      {/* Transparent floating top-right action overlay (no duplicate back button, no white bar) */}
-      <div
-        className={`pointer-events-none absolute inset-x-0 top-0 z-20 flex h-14 items-center justify-between px-6 transition-all duration-200 ${
-          barSolid
-            ? 'border-b border-ft-border bg-ft-base/85 backdrop-blur-xl'
-            : 'bg-transparent'
-        }`}
-      >
-        <div className="min-w-0">
-          {barSolid && detail && (
-            <p className="truncate text-ft-body font-semibold text-ft-primary">{detail.name}</p>
-          )}
-        </div>
-        <div className="pointer-events-auto flex items-center gap-2">
-          <SourceFilterButton
-            sources={availableSources}
-            value={sourceFilter}
-            onChange={setSourceFilter}
-            onHero={!barSolid}
-            ariaLabel="按音源筛选"
-          />
-          <CascadeMenu
-            items={topbarMenuItems}
-            ariaLabel="歌手更多操作"
-            align="right"
-            triggerClassName={
-              !barSolid
-                ? 'flex h-[34px] w-[34px] items-center justify-center rounded-full bg-black/35 text-white backdrop-blur-md transition-colors hover:bg-black/55'
-                : 'flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary'
-            }
-          />
-        </div>
-      </div>
-
       {/* Scrollable Body */}
-      <div
-        ref={scrollContainerRef}
-        onScroll={handleScroll}
-        className="flex-1 overflow-y-auto"
-      >
+      <div className="flex-1 overflow-y-auto">
         {loading && !detail ? (
           <div className="animate-pulse space-y-6 p-6">
             <div className="h-[380px] rounded-2xl bg-ft-elevated" />
@@ -548,12 +484,6 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                 </div>
               )}
 
-              {/* Top dark vignette so floating buttons stay legible */}
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/60 via-black/25 to-transparent"
-              />
-
               {/* Bottom soft scrim + natural theme dissolve into --ft-bg-base */}
               <div
                 aria-hidden="true"
@@ -568,7 +498,7 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                 }}
               />
 
-              {/* Centered Artist Title, Aliases & Pure-Icon Play / Shuffle Circles */}
+              {/* Centered Artist Title, Aliases & Symmetric Trio `[⋮] [▶ C-position] [🔀]` */}
               <div className="absolute inset-x-0 bottom-7 z-10 flex flex-col items-center justify-center px-6 text-center">
                 <h1 className="max-w-full truncate font-display text-4xl font-black tracking-tight text-white [text-shadow:0_2px_18px_rgba(0,0,0,0.72)] md:text-5xl">
                   {detail.name}
@@ -580,8 +510,25 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                   </p>
                 )}
 
-                {/* Cover CTA: ONLY pure-icon Big Play + Small Shuffle */}
+                {/* Symmetric Hero CTA Trio: `[⋮ 44px] [▶ 56px C-position] [🔀 44px]` */}
                 <div className="mt-5 flex items-center gap-3.5">
+                  <CascadeMenu
+                    items={topbarMenuItems}
+                    ariaLabel="歌手更多操作"
+                    align="left"
+                    triggerClassName="relative flex h-11 w-11 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white backdrop-blur-md shadow-md transition-transform duration-150 hover:scale-105 hover:bg-black/65 active:scale-95"
+                    trigger={
+                      <span className="relative flex items-center justify-center">
+                        <MoreVertical className="h-[18px] w-[18px]" />
+                        {sourceFilter && (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -right-2.5 -top-2.5 h-1.5 w-1.5 rounded-full bg-amber-400 ring-2 ring-black/60"
+                          />
+                        )}
+                      </span>
+                    }
+                  />
                   <button
                     type="button"
                     disabled={playableTracks.length === 0}

@@ -253,18 +253,10 @@ export function HistoryView() {
         }
         title="最近播放"
         meta={`共 ${currentTabCount} 项`}
-        actions={
-          activeTab === 'songs' && playableTracks.length > 0 ? (
-            <button
-              type="button"
-              onClick={() => void playTrack(playableTracks[0], playableTracks)}
-              title="播放全部"
-              aria-label="播放全部"
-              className="flex h-[52px] w-[52px] items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-md transition-transform duration-150 hover:scale-105 hover:bg-ft-accent-hover active:scale-95"
-            >
-              <Play className="ml-0.5 h-5 w-5 fill-current" />
-            </button>
-          ) : undefined
+        onPlay={
+          activeTab === 'songs' && playableTracks.length > 0
+            ? () => void playTrack(playableTracks[0], playableTracks)
+            : undefined
         }
         moreMenuItems={topbarMenuItems}
         moreMenuAriaLabel="收听历史更多操作"

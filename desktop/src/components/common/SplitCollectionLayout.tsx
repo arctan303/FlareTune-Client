@@ -1,4 +1,5 @@
 import React from 'react';
+import { MoreVertical, Play, Shuffle } from 'lucide-react';
 import { CascadeMenu, type CascadeMenuItem } from './CascadeMenu';
 
 export interface SplitCollectionLayoutProps {
@@ -8,11 +9,19 @@ export interface SplitCollectionLayoutProps {
   description?: React.ReactNode;
   meta?: React.ReactNode;
   extraMeta?: React.ReactNode;
-  /** Primary action buttons (Play / Shuffle) rendered centered next to the `⋮` button */
-  actions?: React.ReactNode;
-  /** Complete scene menu items placed directly beside the left cover actions */
+  /** Primary Play action (larger C-position circle button) */
+  onPlay?: () => void;
+  playDisabled?: boolean;
+  playTitle?: string;
+  /** Optional Shuffle action — when provided, renders symmetric trio `[⋮] [▶] [🔀]`; otherwise `[▶] [⋮]` */
+  onShuffle?: () => void;
+  shuffleDisabled?: boolean;
+  shuffleTitle?: string;
+  /** Complete scene menu items placed inline beside the cover actions */
   moreMenuItems?: CascadeMenuItem[];
   moreMenuAriaLabel?: string;
+  /** Subtle 6px indicator dot on top-right of `⋮` when a filter is active or warning exists */
+  moreMenuBadge?: 'active' | 'warning' | null;
   /** Right column content (starts cleanly at the top, scrolls independently on lg+) */
   children: React.ReactNode;
 }
@@ -22,7 +31,9 @@ export interface SplitCollectionLayoutProps {
  * - Wide screens (lg+): Left cover/meta/action column is 100% physically fixed (`lg:overflow-hidden` outer),
  *   while the right list pane scrolls independently (`lg:h-full lg:overflow-y-auto`).
  * - Narrow screens (<lg): Gracefully falls back to single vertical page scroll.
- * - No top-right action bar cluttering the right pane: `⋮` full menu lives right beside Play/Shuffle under the cover.
+ * - Symmetric action layout under cover:
+ *   - 3 buttons (has Shuffle): `[⋮ 42px] [▶ 52px C-position] [🔀 42px]`
+ *   - 2 buttons (no Shuffle):  `[▶ 52px] [⋮ 42px]`
  */
 export const SplitCollectionLayout: React.FC<SplitCollectionLayoutProps> = ({
   cover,
@@ -31,12 +42,68 @@ export const SplitCollectionLayout: React.FC<SplitCollectionLayoutProps> = ({
   description,
   meta,
   extraMeta,
-  actions,
+  onPlay,
+  playDisabled = false,
+  playTitle = '播放全部',
+  onShuffle,
+  shuffleDisabled = false,
+  shuffleTitle = '随机播放',
   moreMenuItems,
   moreMenuAriaLabel = '更多操作',
+  moreMenuBadge = null,
   children,
 }) => {
   const hasMoreMenu = Boolean(moreMenuItems && moreMenuItems.length > 0);
+  const hasAnyAction = Boolean(onPlay || onShuffle || hasMoreMenu);
+
+  const playButton = onPlay ? (
+    <button
+      type="button"
+      disabled={playDisabled}
+      onClick={onPlay}
+      title={playTitle}
+      aria-label={playTitle}
+      className="flex h-[52px] w-[52px] items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-md transition-transform duration-150 hover:scale-105 hover:bg-ft-accent-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      <Play className="ml-0.5 h-5 w-5 fill-current" />
+    </button>
+  ) : null;
+
+  const shuffleButton = onShuffle ? (
+    <button
+      type="button"
+      disabled={shuffleDisabled}
+      onClick={onShuffle}
+      title={shuffleTitle}
+      aria-label={shuffleTitle}
+      className="flex h-[42px] w-[42px] items-center justify-center rounded-full border border-ft-border bg-ft-elevated text-ft-primary transition-transform duration-150 hover:scale-105 hover:bg-ft-active active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      <Shuffle className="h-[18px] w-[18px]" />
+    </button>
+  ) : null;
+
+  const moreButton =
+    hasMoreMenu && moreMenuItems ? (
+      <CascadeMenu
+        items={moreMenuItems}
+        ariaLabel={moreMenuAriaLabel}
+        align="left"
+        triggerClassName="relative flex h-[42px] w-[42px] items-center justify-center rounded-full border border-ft-border bg-ft-elevated text-ft-primary transition-transform duration-150 hover:scale-105 hover:bg-ft-active active:scale-95"
+        trigger={
+          <span className="relative flex items-center justify-center">
+            <MoreVertical className="h-[18px] w-[18px]" />
+            {moreMenuBadge && (
+              <span
+                aria-hidden="true"
+                className={`absolute -right-2.5 -top-2.5 h-1.5 w-1.5 rounded-full ring-2 ring-ft-base ${
+                  moreMenuBadge === 'warning' ? 'bg-amber-400' : 'bg-ft-primary'
+                }`}
+              />
+            )}
+          </span>
+        }
+      />
+    ) : null;
 
   return (
     <div className="ft-content-fade flex h-full min-h-0 w-full flex-1 flex-col overflow-y-auto bg-ft-base text-ft-primary transition-colors duration-200 lg:overflow-hidden">
@@ -65,16 +132,19 @@ export const SplitCollectionLayout: React.FC<SplitCollectionLayoutProps> = ({
 
           {extraMeta ? <div className="mt-2 flex justify-center">{extraMeta}</div> : null}
 
-          {(actions || hasMoreMenu) && (
-            <div className="mt-5 flex w-full items-center justify-center gap-3">
-              {actions}
-              {hasMoreMenu && moreMenuItems && (
-                <CascadeMenu
-                  items={moreMenuItems}
-                  ariaLabel={moreMenuAriaLabel}
-                  align="left"
-                  triggerClassName="flex h-[42px] w-[42px] items-center justify-center rounded-full border border-ft-border bg-ft-elevated text-ft-primary transition-transform duration-150 hover:scale-105 hover:bg-ft-active active:scale-95"
-                />
+          {hasAnyAction && (
+            <div className="mt-5 flex w-full items-center justify-center gap-3.5">
+              {onShuffle ? (
+                <>
+                  {moreButton}
+                  {playButton}
+                  {shuffleButton}
+                </>
+              ) : (
+                <>
+                  {playButton}
+                  {moreButton}
+                </>
               )}
             </div>
           )}
