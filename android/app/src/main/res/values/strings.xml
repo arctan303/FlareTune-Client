@@ -416,4 +416,9 @@
     <string name="ft_song_info_audio">Audio</string>
     <string name="ft_choose_artist">Choose artist</string>
     <string name="ft_artists_count_summary">%1$s &amp; %2$d artists</string>
+    <string name="ft_drawer_group_listening">Listening</string>
+    <string name="ft_drawer_group_accounts">Accounts</string>
+    <string name="ft_settings_group_appearance">Appearance &amp; display</string>
+    <string name="ft_settings_group_playback_audio">Playback &amp; audio</string>
+    <string name="ft_settings_group_lyrics_display">Lyrics &amp; display</string>
 </resources>

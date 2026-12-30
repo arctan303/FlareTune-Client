@@ -31,6 +31,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -115,6 +116,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -139,7 +141,6 @@ import com.arcinks.flaretune.data.AppThemeMode
 import com.arcinks.flaretune.data.AppUpdateError
 import com.arcinks.flaretune.data.BluetoothLyricsMode
 import com.arcinks.flaretune.data.ListeningPreferenceChange
-import com.arcinks.flaretune.data.SongClickAction
 import com.arcinks.flaretune.data.SavedAccountSummary
 import com.arcinks.flaretune.playback.SleepTimerMode
 import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
@@ -265,8 +266,9 @@ internal fun rememberLiveSleepTimerSubtitle(): String? {
 }
 
 /**
- * Spotify-style left drawer paired with push-aside shell translation:
- * direct multi-account switching + Add account + clean action rows.
+ * Airy Muse-inspired left drawer paired with push-aside shell translation:
+ * clean identity header, grouped listening & account rows, and an anchored
+ * 3-control bottom pill bar (Settings · Sleep timer · Refresh).
  */
 @Composable
 internal fun SpotifyAccountDrawer(
@@ -276,6 +278,8 @@ internal fun SpotifyAccountDrawer(
     topInset: Dp,
     bottomInset: Dp,
     onClose: () -> Unit,
+    onOpenFavorites: () -> Unit = {},
+    onOpenQueue: () -> Unit = {},
     onOpenStats: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSleepTimer: () -> Unit,
@@ -283,8 +287,9 @@ internal fun SpotifyAccountDrawer(
     modifier: Modifier = Modifier,
 ) {
     val dark = isFlareDarkTheme()
-    val containerColor = MaterialTheme.colorScheme.surfaceContainer
+    val containerColor = if (tabletMode) MaterialTheme.colorScheme.surfaceContainer else MaterialTheme.colorScheme.background
     val dividerColor = FlareTokens.dividerColor()
+    val pillColor = if (dark || tabletMode) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer
     val drawerShape = if (tabletMode) RoundedCornerShape(18.dp) else RoundedCornerShape(0.dp)
 
     val accountName = state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
@@ -300,80 +305,121 @@ internal fun SpotifyAccountDrawer(
     val otherAccounts = remember(state.savedAccounts) {
         state.savedAccounts.filter { !it.active }
     }
+    val sleepSubtitle = rememberLiveSleepTimerSubtitle()
+    val hasUpdate = state.appUpdate.availableRelease != null
 
     Surface(
         modifier = modifier
             .fillMaxHeight()
-            .then(
-                if (!tabletMode) {
-                    Modifier.border(
-                        width = 0.6.dp,
-                        color = dividerColor,
-                        shape = drawerShape,
-                    )
-                } else {
-                    Modifier
-                },
-            )
             .testTag("account_drawer"),
         shape = drawerShape,
         color = containerColor,
-        tonalElevation = if (dark) 0.dp else 4.dp,
+        tonalElevation = if (dark || !tabletMode) 0.dp else 4.dp,
         shadowElevation = if (tabletMode) 12.dp else 0.dp,
     ) {
         Column(
             Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
                 .padding(
-                    top = if (tabletMode) 16.dp else maxOf(topInset, 18.dp),
-                    bottom = if (tabletMode) 16.dp else maxOf(bottomInset, 18.dp),
+                    top = if (tabletMode) 16.dp else maxOf(topInset, 16.dp),
+                    bottom = if (tabletMode) 16.dp else maxOf(bottomInset, 16.dp),
                 ),
         ) {
-            Row(
+            Column(
                 Modifier
-                    .fillMaxWidth()
-                    .clickable {
-                        onClose()
-                        onOpenSettings()
-                    }
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
-                    .testTag("drawer_header"),
-                verticalAlignment = Alignment.CenterVertically,
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
             ) {
-                AccountAvatarBadge(
-                    label = accountName,
-                    avatarUrl = state.avatarUrl,
-                    size = 40.dp,
-                    filled = true,
-                    textStyle = MaterialTheme.typography.titleMedium,
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        accountName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable {
+                            onClose()
+                            onOpenSettings()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 14.dp)
+                        .testTag("drawer_header"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AccountAvatarBadge(
+                        label = accountName,
+                        avatarUrl = state.avatarUrl,
+                        size = 48.dp,
+                        filled = true,
+                        textStyle = MaterialTheme.typography.titleMedium,
                     )
-                    if (accountMeta.isNotBlank()) {
-                        Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            accountMeta,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            accountName,
+                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (accountMeta.isNotBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                accountMeta,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
-            }
 
-            HorizontalDivider(color = dividerColor, thickness = 0.8.dp)
+                Spacer(Modifier.height(12.dp))
+                DrawerGroupLabel(stringResource(R.string.ft_drawer_group_listening))
 
-            if (otherAccounts.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
+                DrawerMenuItem(
+                    icon = ClientIcons.StarFilled,
+                    label = stringResource(R.string.ft_liked_songs),
+                    tag = "drawer_favorites",
+                    onClick = {
+                        onClose()
+                        onOpenFavorites()
+                    },
+                )
+                DrawerMenuItem(
+                    icon = ClientIcons.Queue,
+                    label = stringResource(R.string.ft_queue),
+                    tag = "drawer_queue",
+                    onClick = {
+                        onClose()
+                        onOpenQueue()
+                    },
+                )
+                DrawerMenuItem(
+                    icon = ClientIcons.History,
+                    label = stringResource(R.string.ft_drawer_recent_plays),
+                    tag = "drawer_history",
+                    onClick = {
+                        onClose()
+                        onOpenHistory()
+                    },
+                )
+                DrawerMenuItem(
+                    icon = ClientIcons.Stats,
+                    label = stringResource(R.string.ft_drawer_statistics),
+                    tag = "drawer_stats",
+                    onClick = {
+                        onClose()
+                        onOpenStats()
+                    },
+                )
+
+                HorizontalDivider(
+                    color = dividerColor,
+                    thickness = 0.6.dp,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 14.dp),
+                )
+
+                DrawerGroupLabel(stringResource(R.string.ft_drawer_group_accounts))
+
                 otherAccounts.forEach { account ->
                     DrawerSavedAccountRow(
                         account = account,
@@ -384,107 +430,158 @@ internal fun SpotifyAccountDrawer(
                         },
                     )
                 }
-            }
 
-            val addAccountEnabled = !state.busy
-            val addAccountAlpha = if (addAccountEnabled) 1f else 0.42f
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .clickable(enabled = addAccountEnabled, role = Role.Button) {
-                        onClose()
-                        actions.beginAddAccount()
-                    }
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
-                    .testTag("drawer_add_account"),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
+                val addAccountEnabled = !state.busy
+                val addAccountAlpha = if (addAccountEnabled) 0.80f else 0.38f
+                Row(
                     Modifier
-                        .size(32.dp)
-                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f * addAccountAlpha), CircleShape),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 2.dp)
+                        .heightIn(min = 52.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(enabled = addAccountEnabled, role = Role.Button) {
+                            onClose()
+                            actions.beginAddAccount()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 11.dp)
+                        .testTag("drawer_add_account"),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         ClientIcons.Plus,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = addAccountAlpha),
+                        modifier = Modifier.size(21.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = addAccountAlpha),
+                    )
+                    Spacer(Modifier.width(15.dp))
+                    Text(
+                        stringResource(R.string.ft_add_account),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = addAccountAlpha),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.width(14.dp))
-                Text(
-                    stringResource(R.string.ft_add_account),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = addAccountAlpha),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
             }
 
-            HorizontalDivider(color = dividerColor, thickness = 0.8.dp)
-            Spacer(Modifier.height(6.dp))
+            // Anchored 3-control bottom pill bar (Settings · Sleep timer · Refresh)
+            val settingsDesc = stringResource(R.string.ft_drawer_settings)
+            val refreshDesc = stringResource(if (state.libraryRefreshing) R.string.ft_library_refresh_running else R.string.ft_refresh)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(pillColor)
+                        .clickable(role = Role.Button) {
+                            onClose()
+                            onOpenSettings()
+                        }
+                        .semantics { contentDescription = settingsDesc }
+                        .testTag("drawer_settings"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        ClientIcons.Settings,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (hasUpdate) {
+                        Box(
+                            Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(11.dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                }
 
-            DrawerMenuItem(
-                icon = ClientIcons.Stats,
-                label = stringResource(R.string.ft_drawer_statistics),
-                tag = "drawer_stats",
-                onClick = {
-                    onClose()
-                    onOpenStats()
-                },
-            )
-            DrawerMenuItem(
-                icon = ClientIcons.History,
-                label = stringResource(R.string.ft_drawer_recent_plays),
-                tag = "drawer_history",
-                onClick = {
-                    onClose()
-                    onOpenHistory()
-                },
-            )
-            DrawerSleepTimerMenuItem(
-                onClick = {
-                    onClose()
-                    onOpenSleepTimer()
-                },
-            )
-            DrawerMenuItem(
-                icon = ClientIcons.Refresh,
-                label = stringResource(if (state.libraryRefreshing) R.string.ft_library_refresh_running else R.string.ft_refresh),
-                tag = "account_refresh",
-                enabled = !state.libraryRefreshing,
-                onClick = {
-                    onClose()
-                    actions.refresh()
-                },
-            )
-            DrawerMenuItem(
-                icon = ClientIcons.Settings,
-                label = stringResource(R.string.ft_drawer_settings),
-                tag = "drawer_settings",
-                onClick = {
-                    onClose()
-                    onOpenSettings()
-                },
-            )
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(CircleShape)
+                        .background(pillColor)
+                        .clickable(role = Role.Button) {
+                            onClose()
+                            onOpenSleepTimer()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("drawer_sleep_timer"),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        ClientIcons.SleepTimer,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = if (sleepSubtitle != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        sleepSubtitle ?: stringResource(R.string.ft_drawer_sleep_timer),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                        fontWeight = FontWeight.Medium,
+                        color = if (sleepSubtitle != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                val refreshEnabled = !state.libraryRefreshing
+                Box(
+                    Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(pillColor)
+                        .clickable(enabled = refreshEnabled, role = Role.Button) {
+                            onClose()
+                            actions.refresh()
+                        }
+                        .semantics { contentDescription = refreshDesc }
+                        .testTag("account_refresh"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (state.libraryRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    } else {
+                        Icon(
+                            ClientIcons.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun DrawerSleepTimerMenuItem(
-    onClick: () -> Unit,
-) {
-    val sleepSubtitle = rememberLiveSleepTimerSubtitle()
-    DrawerMenuItem(
-        icon = ClientIcons.SleepTimer,
-        label = stringResource(R.string.ft_drawer_sleep_timer),
-        subtitle = sleepSubtitle,
-        tag = "drawer_sleep_timer",
-        onClick = onClick,
+private fun DrawerGroupLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.padding(start = 22.dp, end = 20.dp, top = 6.dp, bottom = 8.dp),
     )
 }
 
@@ -517,16 +614,18 @@ private fun DrawerSavedAccountRow(
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
+            .padding(horizontal = 10.dp, vertical = 2.dp)
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
             .testTag("drawer_account_${account.accountKey}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         AccountAvatarBadge(
             label = label,
             avatarUrl = null,
-            size = 32.dp,
+            size = 34.dp,
             filled = false,
             textStyle = MaterialTheme.typography.labelLarge,
             modifier = Modifier.graphicsLayer { alpha = rowAlpha },
@@ -570,18 +669,17 @@ private fun DrawerSavedAccountRow(
 private fun DrawerMenuItem(
     icon: ImageVector,
     label: String,
-    subtitle: String? = null,
     tag: String,
-    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val rowAlpha = if (enabled) 1f else 0.42f
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 52.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .padding(horizontal = 10.dp, vertical = 2.dp)
+            .heightIn(min = 54.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -589,29 +687,18 @@ private fun DrawerMenuItem(
             icon,
             contentDescription = null,
             modifier = Modifier.size(22.dp),
-            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
+            tint = MaterialTheme.colorScheme.onSurface,
         )
-        Spacer(Modifier.width(16.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                label,
-                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = rowAlpha),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!subtitle.isNullOrBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = rowAlpha),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Spacer(Modifier.width(15.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp),
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 
@@ -1797,18 +1884,28 @@ internal fun SettingsSectionCard(
     tag: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val dark = isFlareDarkTheme()
+    val borderColor = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
     Column(
         modifier = (if (tag != null) Modifier.testTag(tag) else Modifier).fillMaxWidth(),
     ) {
         if (!title.isNullOrBlank()) {
             Text(
                 title,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
             )
         }
-        Column(Modifier.fillMaxWidth(), content = content)
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(0.75.dp, borderColor),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.fillMaxWidth(), content = content)
+        }
     }
 }
 
@@ -1830,13 +1927,161 @@ private fun SettingsDirectoryPane(
     unauthenticated: Boolean = false,
     onSelectCategory: (SettingsCategory) -> Unit,
 ) {
+    if (showChevrons) {
+        // Compact phone Settings home: grouped inset cards (Scheme A).
+        val displayName = state.accountName.ifBlank { state.username.ifBlank { stringResource(R.string.app_name) } }
+        val meta = remember(state.username, state.instanceUrl) {
+            listOfNotNull(
+                state.username.takeIf { it.isNotBlank() }?.let { "@$it" },
+                formatAccountOriginHost(state.instanceUrl).takeIf { it.isNotBlank() },
+            ).joinToString(" · ")
+        }
+        val themeLabel = when (state.themeMode) {
+            AppThemeMode.LIGHT -> stringResource(R.string.ft_settings_theme_light)
+            AppThemeMode.DARK -> stringResource(R.string.ft_settings_theme_dark)
+            AppThemeMode.SYSTEM -> stringResource(R.string.ft_settings_theme_system)
+        }
+        val surfaceLabel = when (state.surfaceStyle) {
+            AppSurfaceStyle.FROSTED -> stringResource(R.string.ft_settings_surface_frosted)
+            AppSurfaceStyle.CLEAR -> stringResource(R.string.ft_settings_surface_clear)
+        }
+        val versionSummary = state.appUpdate.currentVersion.ifBlank { BuildConfig.VERSION_NAME.ifBlank { "FlareTune" } }
+        val aboutTrailing = when {
+            versionSummary == "FlareTune" -> null
+            versionSummary.startsWith("v", ignoreCase = true) -> versionSummary
+            else -> "v$versionSummary"
+        }
+
+        Column(Modifier.fillMaxWidth()) {
+            if (!unauthenticated) {
+                SettingsSectionCard {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(role = Role.Button) { onSelectCategory(SettingsCategory.PROFILE_ACCOUNTS) }
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
+                            .testTag("settings_category_profile_accounts"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AccountAvatarBadge(
+                            label = displayName,
+                            avatarUrl = state.avatarUrl,
+                            size = 50.dp,
+                            filled = true,
+                            textStyle = MaterialTheme.typography.titleMedium,
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                displayName,
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (meta.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            ClientIcons.ChevronRight,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+            }
+
+            SettingsSectionCard {
+                var needsDivider = false
+                if (unauthenticated && state.savedAccounts.isNotEmpty()) {
+                    SettingsCategoryRow(
+                        icon = ClientIcons.Artist,
+                        title = stringResource(R.string.ft_saved_accounts),
+                        showChevron = true,
+                        tag = "settings_category_profile_accounts",
+                        onClick = { onSelectCategory(SettingsCategory.PROFILE_ACCOUNTS) },
+                    )
+                    needsDivider = true
+                }
+                if (needsDivider) SettingsDivider()
+                SettingsCategoryRow(
+                    icon = ClientIcons.Lyrics,
+                    title = stringResource(R.string.ft_settings_section_playback),
+                    trailingSummary = "$themeLabel · $surfaceLabel",
+                    showChevron = true,
+                    tag = "settings_category_playback",
+                    onClick = { onSelectCategory(SettingsCategory.PLAYBACK) },
+                )
+                SettingsDivider()
+                SettingsCategoryRow(
+                    icon = ClientIcons.Trash,
+                    title = stringResource(R.string.ft_settings_section_storage),
+                    showChevron = true,
+                    tag = "settings_category_storage",
+                    onClick = { onSelectCategory(SettingsCategory.STORAGE) },
+                )
+                SettingsDivider()
+                SettingsCategoryRow(
+                    icon = ClientIcons.Settings,
+                    title = stringResource(R.string.ft_settings_section_about),
+                    trailingSummary = aboutTrailing,
+                    showChevron = true,
+                    tag = "settings_category_about",
+                    onClick = { onSelectCategory(SettingsCategory.ABOUT) },
+                )
+            }
+
+            if (!unauthenticated && selectedCategory == null) {
+                state.profileNotice?.let { notice ->
+                    Notice(notice, Modifier.padding(horizontal = 4.dp, vertical = 10.dp))
+                }
+            }
+
+            if (!unauthenticated) {
+                Spacer(Modifier.height(18.dp))
+                SettingsSectionCard {
+                    val alpha = if (!state.busy) 1f else 0.45f
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clickable(enabled = !state.busy, role = Role.Button, onClick = actions::logout)
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .testTag("sign_out"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            stringResource(R.string.ft_sign_out),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error.copy(alpha = alpha),
+                        )
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Wide split-pane left directory column
     Column(Modifier.fillMaxWidth()) {
         if (!unauthenticated || state.savedAccounts.isNotEmpty()) {
             SettingsCategoryRow(
                 icon = ClientIcons.Artist,
                 title = stringResource(if (unauthenticated) R.string.ft_saved_accounts else R.string.ft_settings_section_accounts),
                 selected = selectedCategory == SettingsCategory.PROFILE_ACCOUNTS,
-                showChevron = showChevrons,
+                showChevron = false,
                 tag = "settings_category_profile_accounts",
                 onClick = { onSelectCategory(SettingsCategory.PROFILE_ACCOUNTS) },
             )
@@ -1845,7 +2090,7 @@ private fun SettingsDirectoryPane(
             icon = ClientIcons.Lyrics,
             title = stringResource(R.string.ft_settings_section_playback),
             selected = selectedCategory == SettingsCategory.PLAYBACK,
-            showChevron = showChevrons,
+            showChevron = false,
             tag = "settings_category_playback",
             onClick = { onSelectCategory(SettingsCategory.PLAYBACK) },
         )
@@ -1853,7 +2098,7 @@ private fun SettingsDirectoryPane(
             icon = ClientIcons.Trash,
             title = stringResource(R.string.ft_settings_section_storage),
             selected = selectedCategory == SettingsCategory.STORAGE,
-            showChevron = showChevrons,
+            showChevron = false,
             tag = "settings_category_storage",
             onClick = { onSelectCategory(SettingsCategory.STORAGE) },
         )
@@ -1861,7 +2106,7 @@ private fun SettingsDirectoryPane(
             icon = ClientIcons.Settings,
             title = stringResource(R.string.ft_settings_section_about),
             selected = selectedCategory == SettingsCategory.ABOUT,
-            showChevron = showChevrons,
+            showChevron = false,
             tag = "settings_category_about",
             onClick = { onSelectCategory(SettingsCategory.ABOUT) },
         )
@@ -1991,8 +2236,6 @@ private fun SettingsDetailPane(
                         onClick = onChangePassword,
                     )
                 }
-
-                SettingsDivider()
             }
             SettingsSectionCard(title = stringResource(if (unauthenticated) R.string.ft_saved_accounts else R.string.ft_settings_section_accounts)) {
                 val accounts = state.savedAccounts
@@ -2131,32 +2374,27 @@ private fun SettingsDetailPane(
         }
 
         SettingsCategory.PLAYBACK -> {
-            SettingsSectionCard(tag = "ft_settings_section_playback") {
-                SettingsLanguageSelectorRow(
-                    selected = state.appLanguage,
-                    onSelect = actions::setAppLanguage,
-                )
-                SettingsDivider()
-                SettingsThemeSelectorRow(
-                    selected = state.themeMode,
-                    onSelect = actions::setThemeMode,
-                )
-                SettingsDivider()
-                SettingsSurfaceStyleSelectorRow(
-                    selected = state.surfaceStyle,
-                    onSelect = actions::setSurfaceStyle,
-                )
-                if (!unauthenticated) {
-                    SettingsDivider()
-                    ListeningPreferenceRows(state, actions)
-                    SettingsDivider()
-                    AudioPlaybackSettingsRows(
-                        state.audioSettings,
-                        actions,
-                        showOnlineQuality = state.musicSources.any { it.isExternal },
+            val prefsEnabled = !state.listeningPreferencesBusy
+            Column(
+                modifier = Modifier.fillMaxWidth().testTag("ft_settings_section_playback"),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                SettingsSectionCard(title = stringResource(R.string.ft_settings_group_appearance)) {
+                    SettingsLanguageSelectorRow(
+                        selected = state.appLanguage,
+                        onSelect = actions::setAppLanguage,
                     )
-                    state.audioSettingsNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-                    if (state.musicSources.count { it.status != "disabled" } >= 2) {
+                    SettingsDivider()
+                    SettingsThemeSelectorRow(
+                        selected = state.themeMode,
+                        onSelect = actions::setThemeMode,
+                    )
+                    SettingsDivider()
+                    SettingsSurfaceStyleSelectorRow(
+                        selected = state.surfaceStyle,
+                        onSelect = actions::setSurfaceStyle,
+                    )
+                    if (!unauthenticated && state.musicSources.count { it.status != "disabled" } >= 2) {
                         SettingsDivider()
                         SettingsSwitchRow(
                             icon = ClientIcons.Filter,
@@ -2167,31 +2405,64 @@ private fun SettingsDetailPane(
                             tag = "settings_show_source_badges_switch",
                         )
                     }
-                    SettingsDivider()
-                    SettingsSwitchRow(
-                        icon = ClientIcons.Translate,
-                        title = stringResource(R.string.ft_settings_translation_title),
-                        subtitle = null,
-                        checked = state.translationEnabled,
-                        onCheckedChange = actions::setTranslationEnabled,
-                        tag = "settings_translation_switch",
-                    )
-                    SettingsDivider()
-                    SettingsBluetoothLyricsSelectorRow(
-                        selected = state.bluetoothLyricsMode,
-                        onSelect = actions::setBluetoothLyricsMode,
-                    )
-                    SettingsDivider()
-                    SettingsSwitchRow(
-                        icon = ClientIcons.Sun,
-                        title = stringResource(R.string.ft_settings_keep_screen_on_title),
-                        subtitle = null,
-                        checked = state.keepScreenOnEnabled,
-                        onCheckedChange = actions::setKeepScreenOnEnabled,
-                        tag = "settings_keep_screen_on_switch",
-                    )
-                    SettingsDivider()
-                    SettingsSleepTimerRow(onClick = onOpenSleepTimer)
+                }
+
+                if (!unauthenticated) {
+                    SettingsSectionCard(title = stringResource(R.string.ft_settings_group_playback_audio)) {
+                        AudioPlaybackSettingsRows(
+                            state.audioSettings,
+                            actions,
+                            showOnlineQuality = state.musicSources.any { it.isExternal },
+                        )
+                        state.audioSettingsNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                        SettingsDivider()
+                        SettingsSleepTimerRow(onClick = onOpenSleepTimer)
+                    }
+
+                    if (state.listeningPreferencesLocal) {
+                        Text(
+                            stringResource(R.string.ft_settings_listening_preferences_local),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        )
+                    }
+                    state.listeningPreferencesNotice?.let { Notice(it, Modifier.padding(horizontal = 6.dp)) }
+
+                    SettingsSectionCard(title = stringResource(R.string.ft_settings_group_lyrics_display)) {
+                        SettingsSwitchRow(
+                            icon = ClientIcons.Lyrics,
+                            title = stringResource(R.string.ft_settings_lyric_interludes),
+                            subtitle = null,
+                            checked = state.listeningPreferences.showLyricInterludes,
+                            onCheckedChange = { actions.setListeningPreference(ListeningPreferenceChange.LyricInterludes(it)) },
+                            tag = "settings_lyric_interludes_switch",
+                            enabled = prefsEnabled,
+                        )
+                        SettingsDivider()
+                        SettingsSwitchRow(
+                            icon = ClientIcons.Translate,
+                            title = stringResource(R.string.ft_settings_translation_title),
+                            subtitle = null,
+                            checked = state.translationEnabled,
+                            onCheckedChange = actions::setTranslationEnabled,
+                            tag = "settings_translation_switch",
+                        )
+                        SettingsDivider()
+                        SettingsBluetoothLyricsSelectorRow(
+                            selected = state.bluetoothLyricsMode,
+                            onSelect = actions::setBluetoothLyricsMode,
+                        )
+                        SettingsDivider()
+                        SettingsSwitchRow(
+                            icon = ClientIcons.Sun,
+                            title = stringResource(R.string.ft_settings_keep_screen_on_title),
+                            subtitle = null,
+                            checked = state.keepScreenOnEnabled,
+                            onCheckedChange = actions::setKeepScreenOnEnabled,
+                            tag = "settings_keep_screen_on_switch",
+                        )
+                    }
                 }
             }
         }
@@ -2316,6 +2587,7 @@ private fun SettingsCategoryRow(
     icon: ImageVector,
     title: String,
     tag: String,
+    trailingSummary: String? = null,
     selected: Boolean = false,
     showChevron: Boolean = true,
     onClick: () -> Unit,
@@ -2334,11 +2606,11 @@ private fun SettingsCategoryRow(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(if (showChevron) 0.dp else 10.dp))
             .background(rowBg)
             .semantics { if (!showChevron) this.selected = selected }
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp)
+            .padding(horizontal = if (showChevron) 16.dp else 12.dp, vertical = 12.dp)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2358,13 +2630,24 @@ private fun SettingsCategoryRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (showChevron) {
+        if (!trailingSummary.isNullOrBlank()) {
             Spacer(Modifier.width(8.dp))
+            Text(
+                trailingSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 132.dp),
+            )
+        }
+        if (showChevron) {
+            Spacer(Modifier.width(6.dp))
             Icon(
                 ClientIcons.ChevronRight,
                 contentDescription = null,
                 modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
             )
         }
     }
@@ -2690,43 +2973,6 @@ private fun SettingsBluetoothLyricsSelectorRow(
         triggerTag = "settings_bluetooth_lyrics_trigger",
         onSelect = onSelect,
     )
-}
-
-@Composable
-private fun ListeningPreferenceRows(state: ClientUiState, actions: ClientActions) {
-    val enabled = !state.listeningPreferencesBusy
-    SettingsDropdownRow(
-        icon = ClientIcons.Play,
-        title = stringResource(R.string.ft_settings_song_tap),
-        selected = state.listeningPreferences.songClickAction,
-        options = listOf(
-            SettingsDropdownOption(SongClickAction.INSERT, stringResource(R.string.ft_settings_song_tap_insert), "settings_song_tap_insert"),
-            SettingsDropdownOption(SongClickAction.REPLACE, stringResource(R.string.ft_settings_song_tap_replace), "settings_song_tap_replace"),
-        ),
-        rowTag = "settings_song_tap",
-        triggerTag = "settings_song_tap_trigger",
-        enabled = enabled,
-        onSelect = { actions.setListeningPreference(ListeningPreferenceChange.SongClick(it)) },
-    )
-    SettingsDivider()
-    SettingsSwitchRow(
-        icon = ClientIcons.Lyrics,
-        title = stringResource(R.string.ft_settings_lyric_interludes),
-        subtitle = null,
-        checked = state.listeningPreferences.showLyricInterludes,
-        onCheckedChange = { actions.setListeningPreference(ListeningPreferenceChange.LyricInterludes(it)) },
-        tag = "settings_lyric_interludes_switch",
-        enabled = enabled,
-    )
-    if (state.listeningPreferencesLocal) {
-        Text(
-            stringResource(R.string.ft_settings_listening_preferences_local),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-        )
-    }
-    state.listeningPreferencesNotice?.let { Notice(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
 }
 
 @Composable

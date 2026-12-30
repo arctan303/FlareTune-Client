@@ -412,4 +412,9 @@
     <string name="ft_song_info_audio">音频</string>
     <string name="ft_choose_artist">选择歌手</string>
     <string name="ft_artists_count_summary">%1$s 等 %2$d 位</string>
+    <string name="ft_drawer_group_listening">收听</string>
+    <string name="ft_drawer_group_accounts">账号</string>
+    <string name="ft_settings_group_appearance">外观与界面</string>
+    <string name="ft_settings_group_playback_audio">播放与音质</string>
+    <string name="ft_settings_group_lyrics_display">歌词与屏幕</string>
 </resources>

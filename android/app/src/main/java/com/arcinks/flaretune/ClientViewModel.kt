@@ -3926,10 +3926,6 @@ class ClientViewModel(
         val connection = current() ?: return
         val entries = historyEntries.toList()
         val clickedIndex = entries.indexOfFirst { it.id == song.id }.takeIf { it >= 0 } ?: return
-        if (mutable.value.listeningPreferences.songClickAction == SongClickAction.REPLACE) {
-            playSongsInternal(entries.map { it.toSong() }, clickedIndex, recordSearchEntity = false)
-            return
-        }
         val stored = entries[clickedIndex].toSong()
         val ticket = identity
         val revision = beginPlaybackCommand()
@@ -5128,13 +5124,8 @@ class ClientViewModel(
         playSingleAsNextInternal(song, recordSearchEntity = fromSearch && isSearchRootActive(mutable.value))
 
     override fun playFromDiscovery(song: Song, songs: List<Song>, fromSearch: Boolean) {
-        val index = songs.indexOfFirst { it.id == song.id }
         val recordSearch = fromSearch && isSearchRootActive(mutable.value)
-        if (mutable.value.listeningPreferences.songClickAction == SongClickAction.REPLACE && index >= 0) {
-            playSongsInternal(songs, index, recordSearchEntity = recordSearch)
-        } else {
-            playSingleAsNextInternal(song, recordSearchEntity = recordSearch)
-        }
+        playSingleAsNextInternal(song, recordSearchEntity = recordSearch)
     }
 
     private fun playSingleAsNextInternal(song: Song, recordSearchEntity: Boolean) {

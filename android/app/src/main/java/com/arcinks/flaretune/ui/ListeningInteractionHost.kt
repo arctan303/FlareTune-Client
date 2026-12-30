@@ -409,13 +409,22 @@ internal fun ListeningInteractionHost(
             if (isFavorite) R.string.ft_feedback_unfavorited else R.string.ft_feedback_favorited,
         )
         val playNextFeedback = stringResource(R.string.ft_feedback_play_next)
-        val enqueuedFeedback = stringResource(R.string.ft_feedback_enqueued)
         val context = LocalContext.current
         val copiedFeedback = stringResource(R.string.ft_feedback_song_info_copied)
         val copiedIdFeedback = stringResource(R.string.ft_song_action_id_copied)
         SongActionsSheet(
             song = selected, favorite = isFavorite,
             busy = state.libraryMutationBusy, notice = state.libraryMutationNotice,
+            onPlay = {
+                playable?.let { item ->
+                    when (val source = target.source) {
+                        is SongMenuSource.Queue -> actions.playSongs(source.orderedSongs, source.index)
+                        is SongMenuSource.Playlist -> actions.playPlaylistSong(source.id, item)
+                        else -> actions.playSingleAsNext(item)
+                    }
+                    songActionsDismiss.dismiss { song = null }
+                }
+            },
             onToggleFavorite = {
                 submit(keepSheetOpen = true, feedback = favoriteFeedback) { actions.toggleFavorite(selected) }
             },
@@ -425,16 +434,6 @@ internal fun ListeningInteractionHost(
                     else {
                         actions.playNext(item)
                         onFeedback(playNextFeedback)
-                    }
-                    songActionsDismiss.dismiss { song = null }
-                }
-            },
-            onEnqueue = {
-                playable?.let { item ->
-                    if (playlistId != null) actions.enqueuePlaylistSongs(playlistId, listOf(item))
-                    else {
-                        actions.enqueue(listOf(item))
-                        onFeedback(enqueuedFeedback)
                     }
                     songActionsDismiss.dismiss { song = null }
                 }

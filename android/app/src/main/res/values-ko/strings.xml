@@ -412,4 +412,9 @@
     <string name="ft_song_info_audio">오디오</string>
     <string name="ft_choose_artist">아티스트 선택</string>
     <string name="ft_artists_count_summary">%1$s 외 %2$d명</string>
+    <string name="ft_drawer_group_listening">감상</string>
+    <string name="ft_drawer_group_accounts">계정</string>
+    <string name="ft_settings_group_appearance">화면 및 모양</string>
+    <string name="ft_settings_group_playback_audio">재생 및 음질</string>
+    <string name="ft_settings_group_lyrics_display">가사 및 화면</string>
 </resources>

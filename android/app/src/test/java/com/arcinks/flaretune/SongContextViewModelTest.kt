@@ -109,7 +109,7 @@ class SongContextViewModelTest {
             assertEquals(listOf(selected.id), f.player.state.value.queue.map { it.id })
             f.model.playFromDiscovery(selected, list)
             advanceUntilIdle()
-            assertEquals(list.map { it.id }, f.player.state.value.queue.map { it.id })
+            assertEquals(listOf(selected.id), f.player.state.value.queue.map { it.id })
             assertEquals(selected.id, f.player.state.value.current?.id)
         } finally { f.close() }
     }

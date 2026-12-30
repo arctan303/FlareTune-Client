@@ -1622,6 +1622,7 @@ internal fun ListeningSearchPage(
     bottomInset: Dp,
     scrollToTopNonce: Int = 0,
     isActiveTab: Boolean = true,
+    backdropActive: Boolean = state.destination == MainDestination.SEARCH,
 ) {
     var query by rememberSaveable { mutableStateOf(state.query) }
     var submittedQuery by rememberSaveable { mutableStateOf(state.query.trim()) }
@@ -1767,7 +1768,7 @@ internal fun ListeningSearchPage(
         topInset = topInset,
         modifier = Modifier.fillMaxSize().testTag("search_page"),
         glassHeader = true,
-        backdropActive = state.destination == MainDestination.SEARCH,
+        backdropActive = backdropActive,
         headerContent = {
             val topBarMode = when {
                 multiSelect.active -> "multiselect"

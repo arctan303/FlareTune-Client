@@ -200,9 +200,9 @@ class ListeningFeaturesUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("song_actions_sheet").assertExists()
 
-        rule.onNodeWithTag("song_action_enqueue").performClick()
+        rule.onNodeWithTag("song_action_enqueue").assertDoesNotExist()
+        rule.onNodeWithTag("song_action_play").performClick()
         rule.waitForIdle()
-        rule.runOnIdle { assertEquals(listOf("first"), controller.enqueued) }
         rule.onNodeWithTag("song_actions_sheet").assertDoesNotExist()
     }
 
@@ -366,7 +366,7 @@ class ListeningFeaturesUiTest {
         )
         rule.onNodeWithTag("song_more_first").performClick()
         rule.onNodeWithTag("song_action_lyric_tools").assertDoesNotExist()
-        rule.onNodeWithTag("song_action_enqueue").performClick()
+        rule.onNodeWithTag("song_action_play").performClick()
         rule.onNodeWithTag("nav_search").performClick()
 
         fun openLyricTools() {
@@ -909,7 +909,7 @@ class ListeningFeaturesUiTest {
         val col3Row0 = rule.onNodeWithTag("home_song_song-8").fetchSemanticsNode().boundsInRoot
         val density = rule.density.density
         assertTrue("Shortcut row order should place History and Stats after Favorites", favBounds.right < historyBounds.left && historyBounds.right < statsBounds.left)
-        assertTrue("Wide hero card should be full-bleed (>=280dp wide, >=140dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp", favBounds.width / density >= 280f && favBounds.height / density >= 140f)
+        assertTrue("Wide hero card should be compact two-column (>=280dp wide, 112..136dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp", favBounds.width / density >= 280f && favBounds.height / density in 112f..136f)
         assertTrue("Continue listening card should be 1:1 square tile (>=140dp wide on 1280dp), got ${continueCardBounds.width / density}x${continueCardBounds.height / density}dp", continueCardBounds.width / density >= 140f && kotlin.math.abs(continueCardBounds.width - continueCardBounds.height) / density <= 2f)
         assertTrue("Wide dock should be refined floating glass (70..78dp tall, 880..960dp wide on 1280dp), got ${dockBounds.width / density}x${dockBounds.height / density}dp", dockBounds.height / density in 70f..78f && dockBounds.width / density in 880f..960f)
         val navWidth = navLibBounds.right - navHomeBounds.left
@@ -959,8 +959,8 @@ class ListeningFeaturesUiTest {
         val density = rule.density.density
         val favBounds = rule.onNodeWithTag("home_favorites").fetchSemanticsNode().boundsInRoot
         assertTrue(
-            "Phone hero card should be full-bleed (>=290dp wide, >=140dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp",
-            favBounds.width / density >= 290f && favBounds.height / density >= 140f,
+            "Phone hero card should be compact two-column (>=290dp wide, 112..136dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp",
+            favBounds.width / density >= 290f && favBounds.height / density in 112f..136f,
         )
         rule.onNodeWithTag("home_featured_dots").assertIsDisplayed()
         rule.onNodeWithTag("home_featured_dot_0").assertIsDisplayed()

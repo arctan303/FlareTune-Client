@@ -116,7 +116,6 @@ internal fun SongActionsSheet(
     notice: ClientNotice?,
     onToggleFavorite: () -> Unit,
     onPlayNext: () -> Unit,
-    onEnqueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onArtist: () -> Unit,
     onAlbum: () -> Unit,
@@ -133,6 +132,7 @@ internal fun SongActionsSheet(
     lyricTools: SongLyricTools? = null,
     onCopyId: (() -> Unit)? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
+    onPlay: (() -> Unit)? = null,
     onEditSongInfo: (() -> Unit)? = null,
     onSelectArtist: ((Artist) -> Unit)? = null,
 ) {
@@ -394,7 +394,9 @@ internal fun SongActionsSheet(
                 modifier = Modifier.weight(1f),
             )
         }
-        LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && localPlayable, "song_action_enqueue", onEnqueue)
+        onPlay?.let { playNow ->
+            LibraryActionRow(R.string.ft_play, ClientIcons.Play, !busy && localPlayable, "song_action_play", playNow)
+        }
         LibraryActionRow(R.string.ft_library_quick_playlist, ClientIcons.PlaylistAdd, !busy && online, "song_action_playlist", onAddToPlaylist)
         LibraryActionRow(
             R.string.ft_song_action_information, ClientIcons.Disc, !busy, "song_action_information",
