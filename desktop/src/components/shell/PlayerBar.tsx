@@ -129,10 +129,32 @@ export function PlayerBar() {
     void seek(clamped);
   };
 
+  const handleFooterClick = (e: React.MouseEvent<HTMLElement>) => {
+    if (!track) return;
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, input, a, [role="slider"], [role="dialog"], [role="menu"], [data-no-stage-open]'
+      )
+    ) {
+      return;
+    }
+    setStageOpen(true);
+  };
+
   return (
-    <footer className="relative z-20 shrink-0 border-t border-ft-border bg-ft-bar backdrop-blur-xl transition-colors duration-200">
+    <footer
+      onClick={handleFooterClick}
+      className={`relative z-20 shrink-0 border-t border-ft-border bg-ft-bar backdrop-blur-xl transition-colors duration-200 ${
+        track ? 'cursor-pointer' : ''
+      }`}
+    >
       {/* Full-width top boundary scrub bar */}
-      <div className="absolute inset-x-0 -top-[5px] z-20">
+      <div
+        data-no-stage-open
+        onClick={(e) => e.stopPropagation()}
+        className="absolute inset-x-0 -top-[5px] z-20 cursor-default"
+      >
         <ScrubBar
           variant="edge"
           value={effectivePos}
@@ -151,9 +173,12 @@ export function PlayerBar() {
       <div className="flex min-w-0 items-center gap-3">
         <button
           type="button"
-          onClick={() => setStageOpen(true)}
+          onClick={(e) => {
+            e.stopPropagation();
+            setStageOpen(true);
+          }}
           disabled={!track}
-          title={track ? '进入沉浸舞台' : undefined}
+          title={track ? '进入全屏播放器' : undefined}
           className="group relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-ft-elevated disabled:cursor-default"
         >
           <CrossfadeCover
@@ -179,7 +204,10 @@ export function PlayerBar() {
               key={track?.id ?? 'idle-title'}
               type="button"
               disabled={!track}
-              onClick={() => setStageOpen(true)}
+              onClick={(e) => {
+                e.stopPropagation();
+                setStageOpen(true);
+              }}
               className="ft-text-enter truncate text-left text-ft-body font-medium text-ft-primary hover:underline disabled:no-underline"
             >
               {displayTitle}
@@ -187,7 +215,8 @@ export function PlayerBar() {
             {track && (
               <button
                 type="button"
-                onClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
                   if (!isFav) setStarPopNonce((n) => n + 1);
                   void toggleFavorite(track.id);
                 }}
@@ -223,7 +252,10 @@ export function PlayerBar() {
                 ) : track.artistId ? (
                   <button
                     type="button"
-                    onClick={() => openArtist(track.artistId!, track.source)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openArtist(track.artistId!, track.source);
+                    }}
                     className="max-w-full truncate hover:text-ft-primary hover:underline"
                   >
                     {track.artist || '未知歌手'}
@@ -249,7 +281,11 @@ export function PlayerBar() {
       </div>
 
       {/* Center: Symmetric pure-icon playback controls */}
-      <div className="flex items-center justify-center gap-4 px-4">
+      <div
+        data-no-stage-open
+        onClick={(e) => e.stopPropagation()}
+        className="flex cursor-default items-center justify-center gap-4 px-4"
+      >
         <button
           type="button"
           onClick={handleToggleShuffle}
@@ -327,7 +363,11 @@ export function PlayerBar() {
       </div>
 
       {/* Right: 4 minimalist icons only (VolumePopover, Desktop Lyrics, Quality+Effects, Queue) */}
-      <div className="relative flex min-w-0 items-center justify-end gap-1.5">
+      <div
+        data-no-stage-open
+        onClick={(e) => e.stopPropagation()}
+        className="relative flex min-w-0 cursor-default items-center justify-end gap-1.5"
+      >
         {/* 1. Volume Popover */}
         <VolumePopover
           volume={volume}

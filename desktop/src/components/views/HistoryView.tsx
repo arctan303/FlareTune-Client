@@ -270,9 +270,9 @@ export function HistoryView() {
             />
           </div>
 
-          {/* Wide-screen 2-column layout (Left cover + primary Play CTA, Right 4-tab content) */}
-          <div className="flex flex-col gap-8 lg:flex-row">
-            <aside className="flex shrink-0 flex-col items-center text-center lg:w-64 lg:items-start lg:text-left">
+          {/* Wide-screen 2-column layout (Left sticky centered cover + CTA, Right 4-tab content) */}
+          <div className="flex flex-col gap-8 lg:flex-row lg:items-start">
+            <aside className="flex shrink-0 flex-col items-center text-center lg:sticky lg:top-6 lg:w-64 lg:self-start">
               <div className="h-52 w-52 overflow-hidden rounded-2xl border border-ft-border bg-ft-elevated shadow-[0_20px_50px_rgba(0,0,0,0.22)] lg:h-64 lg:w-64">
                 {leadCover ? (
                   <img src={leadCover} alt="最近播放" className="h-full w-full object-cover" />
@@ -292,7 +292,7 @@ export function HistoryView() {
               </p>
 
               {activeTab === 'songs' && playableTracks.length > 0 && (
-                <div className="mt-5 flex items-center gap-3">
+                <div className="mt-5 flex w-full items-center justify-center gap-3">
                   <button
                     type="button"
                     onClick={() => void playTrack(playableTracks[0], playableTracks)}

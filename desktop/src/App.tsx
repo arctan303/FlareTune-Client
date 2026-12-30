@@ -67,7 +67,7 @@ function MainWindowApp() {
   const stageUnmountTimerRef = useRef<number | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
 
-  // Interruptible A4 mount/unmount lifecycle for ImmersiveStage (280ms enter / 220ms exit, releases GPU when closed)
+  // Interruptible Android Pad wide-sheet mount/unmount lifecycle (420ms slide-up / 340ms slide-down, releases GPU when closed)
   useEffect(() => {
     if (stageUnmountTimerRef.current !== null) {
       window.clearTimeout(stageUnmountTimerRef.current);
@@ -90,7 +90,7 @@ function MainWindowApp() {
     stageUnmountTimerRef.current = window.setTimeout(() => {
       setStageMounted(false);
       stageUnmountTimerRef.current = null;
-    }, 240);
+    }, 370);
 
     return () => {
       if (stageUnmountTimerRef.current !== null) {
@@ -249,10 +249,8 @@ function MainWindowApp() {
       <div
         ref={shellRef}
         aria-hidden={stageVisible || undefined}
-        className={`flex h-full w-full flex-col overflow-hidden transition-[transform,opacity] ${
-          stageVisible
-            ? 'pointer-events-none duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] scale-[0.98] opacity-55 will-change-[transform,opacity]'
-            : 'duration-[220ms] ease-[cubic-bezier(0.4,0,1,1)] scale-100 opacity-100'
+        className={`flex h-full w-full flex-col overflow-hidden ${
+          stageVisible ? 'pointer-events-none' : ''
         }`}
       >
         {initializing ? (
@@ -274,6 +272,18 @@ function MainWindowApp() {
           </>
         )}
       </div>
+
+      {/* Android Pad-style black dim scrim behind the rising full-screen player sheet (alpha 0 -> 0.36) */}
+      {authenticated && stageMounted && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none fixed inset-0 z-[39] bg-black/35 transition-opacity will-change-[opacity] ${
+            stageVisible
+              ? 'duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] opacity-100'
+              : 'duration-[340ms] ease-[cubic-bezier(0.32,0.72,0,1)] opacity-0'
+          }`}
+        />
+      )}
 
       {authenticated && stageMounted && (
         <ImmersiveStage isActive={isStageActive} visible={stageVisible} />

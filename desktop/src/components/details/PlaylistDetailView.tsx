@@ -343,9 +343,9 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
               />
             </div>
 
-            <div className="flex flex-col gap-8 lg:flex-row">
-              {/* Left Column: Cover + Meta + Pure-Icon Play / Shuffle */}
-              <aside className="flex shrink-0 flex-col items-center text-center lg:w-64 lg:items-start lg:text-left">
+            <div className="flex flex-col gap-8 lg:flex-row lg:items-start">
+              {/* Left Column: Sticky Centered Cover + Meta + Pure-Icon Play / Shuffle */}
+              <aside className="flex shrink-0 flex-col items-center text-center lg:sticky lg:top-6 lg:w-64 lg:self-start">
                 <div className="h-52 w-52 overflow-hidden rounded-2xl border border-ft-border shadow-[0_20px_50px_rgba(0,0,0,0.28)] lg:h-64 lg:w-64">
                   {isFavoritesPlaylist ? (
                     <div className="flex h-full w-full items-center justify-center bg-zinc-50">
@@ -391,7 +391,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                 )}
 
                 {/* Cover CTA: ONLY Pure-Icon Big Play + Small Shuffle */}
-                <div className="mt-5 flex w-full items-center justify-center gap-3 lg:justify-start">
+                <div className="mt-5 flex w-full items-center justify-center gap-3">
                   <button
                     type="button"
                     disabled={playableTracks.length === 0}

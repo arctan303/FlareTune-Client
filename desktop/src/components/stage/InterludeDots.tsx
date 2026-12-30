@@ -14,11 +14,18 @@ const DOT_LABELS = [
   '跳转到间奏结尾（100% 进度）',
 ];
 
+function easeOutCubic(x: number): number {
+  const t = Math.max(0, Math.min(1, x));
+  return 1 - (1 - t) ** 3;
+}
+
 /**
  * FlareTune unified 3-dot interlude indicator (`interludes[]`).
- * Aligned with Web/Android: progressive full-circle luminance fill (0.08 -> 1.0),
- * border glow (0.30 -> 0.96), soft white halo (0 -> 10px), 4s gentle breathing,
- * and optional click-to-seek for 1/3, 2/3, and end of interlude.
+ * Strictly aligned with Android (`ClassicPlayerLyrics.kt`):
+ * - 14px dot diameter (`lg`), 26px gap, 4s smooth cosine breathing (`scale 1.0 -> 1.05`)
+ * - Eased progressive full-circle luminance fill (`0.08 -> 1.0`), border (`0.30 -> 0.96`),
+ *   and expanding soft white halo (`0 -> 0.32`)
+ * - Clickable 1/3, 2/3, and end-of-interlude jump targets with generous hit area.
  */
 export function InterludeDots({
   progress,
@@ -31,9 +38,9 @@ export function InterludeDots({
 }: InterludeDotsProps) {
   const clamped = Math.max(0, Math.min(1, progress));
   const dotSizeClass =
-    size === 'lg' ? 'h-4 w-4' : size === 'sm' ? 'h-2 w-2' : 'h-3 w-3';
+    size === 'lg' ? 'h-3.5 w-3.5' : size === 'sm' ? 'h-2 w-2' : 'h-3 w-3';
   const gapClass =
-    size === 'lg' ? 'gap-[22px]' : size === 'sm' ? 'gap-2' : 'gap-3.5';
+    size === 'lg' ? 'gap-[26px]' : size === 'sm' ? 'gap-2' : 'gap-4';
 
   const canSeek =
     typeof onSeekDot === 'function' &&
@@ -53,17 +60,18 @@ export function InterludeDots({
   return (
     <div
       data-playing={playing ? 'true' : 'false'}
-      className={`ft-interlude-dots inline-flex items-center select-none py-1.5 ${gapClass} ${className}`}
+      className={`ft-interlude-dots ft-content-fade inline-flex items-center select-none py-1.5 ${gapClass} ${className}`}
       aria-label="间奏中"
       role="status"
     >
       {[0, 1, 2].map((idx) => {
         const start = idx / 3;
         const local = Math.max(0, Math.min(1, (clamped - start) * 3));
-        const borderAlpha = 0.3 + 0.66 * local;
-        const fillOpacity = 0.08 + 0.92 * local;
-        const glowBlur = (size === 'sm' ? 6 : 10) * local;
-        const glowAlpha = 0.32 * local;
+        const eased = easeOutCubic(local);
+        const borderAlpha = 0.3 + 0.66 * eased;
+        const fillOpacity = 0.08 + 0.92 * eased;
+        const glowBlur = (size === 'sm' ? 6 : 12) * eased;
+        const glowAlpha = 0.32 * eased;
 
         const dotEl = (
           <span
@@ -103,7 +111,7 @@ export function InterludeDots({
               e.stopPropagation();
               handleDotClick(idx);
             }}
-            className="group/dot relative inline-flex cursor-pointer items-center justify-center rounded-full p-1 -m-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            className="group/dot relative inline-flex cursor-pointer items-center justify-center rounded-full p-2 -m-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
           >
             {dotEl}
           </button>

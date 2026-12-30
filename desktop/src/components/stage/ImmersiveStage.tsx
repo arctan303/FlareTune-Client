@@ -301,10 +301,10 @@ export function ImmersiveStage({ isActive, visible = true }: ImmersiveStageProps
     <div
       onMouseMove={!isClassic ? revealControls : undefined}
       onMouseDown={!isClassic ? revealControls : undefined}
-      className={`fixed inset-0 z-40 flex flex-col bg-zinc-950 transition-[opacity,transform] will-change-[opacity,transform] ${
+      className={`fixed inset-0 z-40 flex flex-col bg-zinc-950 text-white shadow-[0_-16px_48px_rgba(0,0,0,0.45)] transition-transform will-change-transform ${
         visible
-          ? 'pointer-events-auto duration-[280ms] ease-[cubic-bezier(0.22,1,0.36,1)] translate-y-0 scale-100 opacity-100'
-          : 'pointer-events-none duration-[220ms] ease-[cubic-bezier(0.4,0,1,1)] translate-y-12 scale-[0.98] opacity-0'
+          ? 'pointer-events-auto duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] translate-y-0'
+          : 'pointer-events-none duration-[340ms] ease-[cubic-bezier(0.32,0.72,0,1)] translate-y-full'
       }`}
     >
       {/* Persistent Classic Layer + Crossfaded 3D Vinyl Layer (eliminates black flash on mode switch) */}
