@@ -434,9 +434,14 @@ private fun ClientAppContent(
         (panel == PlayerPanel.PLAYER || (panel == PlayerPanel.QUEUE && queueReturnPanel == PlayerPanel.PLAYER))
     var manualLandscapeLocked by rememberSaveable { mutableStateOf(false) }
     val configuration = LocalConfiguration.current
-    val isPhoneDevice = isPhoneConfig(configuration)
-    val isPhoneLandscape = isPhoneLandscapeConfig(configuration)
-    LaunchedEffect(state.screen, state.playback.current?.id, playerOverlayVisible, lyricWorkbenchSongKey != null, isPhoneDevice) {
+    val orientationContext = LocalContext.current
+    val isPhoneDevice = isPhoneDisplay(orientationContext, configuration)
+    val isPhoneLandscape = isPhoneLandscapeDisplay(orientationContext, configuration)
+    LaunchedEffect(state.screen, state.playback.current?.id, playerOverlayVisible, lyricWorkbenchSongKey != null, isPhoneDevice, isPhoneLandscape) {
+        if (isPhoneLandscape) {
+            lyricTimelineSongKey = null
+            lyricWorkbenchSongKey = null
+        }
         if (manualLandscapeLocked && (
                 !isPhoneDevice ||
                 state.screen != ClientScreen.LIBRARY ||
@@ -451,8 +456,9 @@ private fun ClientAppContent(
     val orientationHostView = LocalView.current
     LaunchedEffect(manualLandscapeLocked, isPhoneDevice, orientationHostView) {
         val activity = orientationHostView.context as? ComponentActivity ?: return@LaunchedEffect
+        val inMultiWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInMultiWindowMode
         val desired = when {
-            !isPhoneDevice -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            !isPhoneDevice || inMultiWindow -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             manualLandscapeLocked -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
@@ -661,13 +667,13 @@ private fun ClientAppContent(
                 panel = PlayerPanel.NONE
             }
         },
-        onOpenLyricTimeline = { target ->
+        onOpenLyricTimeline = if (isPhoneLandscape) null else { target ->
             lyricWorkbenchSongKey = null
             lyricTimelineSongKey = "${target.id}|${target.recordingVersion.orEmpty()}"
             panel = PlayerPanel.PLAYER
             playerMobileLyricsMode = true
         },
-        onOpenLyricWorkbench = { target ->
+        onOpenLyricWorkbench = if (isPhoneLandscape) null else { target ->
             lyricTimelineSongKey = null
             lyricWorkbenchSongKey = "${target.id}|${target.recordingVersion.orEmpty()}"
             panel = PlayerPanel.PLAYER
@@ -1669,7 +1675,7 @@ internal fun QueuePanel(
         }
     }
 
-    val isPhoneLandscape = isPhoneLandscapeConfig(LocalConfiguration.current)
+    val isPhoneLandscape = isPhoneLandscapeDisplay(LocalContext.current, LocalConfiguration.current)
     Column(
         Modifier.fillMaxWidth()
             .then(

@@ -93,6 +93,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -513,7 +514,9 @@ internal fun NowPlayingScreen(
             val screenMaxHeight = (maxHeight - insetPadding.calculateTopPadding() - insetPadding.calculateBottomPadding())
                 .coerceAtLeast(0.dp)
             val shortSide = minOf(maxWidth, maxHeight)
-            val isPhoneLandscape = shortSide < 600.dp && maxWidth > maxHeight
+            val isPhoneLandscape = isPhoneDisplay(LocalContext.current, LocalConfiguration.current) &&
+                shortSide < 600.dp &&
+                maxWidth > maxHeight
             val twoColumns = !isPhoneLandscape && (screenMaxWidth >= 1000.dp || (screenMaxWidth >= 600.dp && screenMaxWidth > screenMaxHeight * 1.1f))
             val toolBandHeight = (maxHeight * 0.56f).coerceAtLeast(360.dp)
             val toolBackdropSourceModifier = Modifier.fillMaxSize().flareBackdropSource(
@@ -875,20 +878,8 @@ internal fun NowPlayingScreen(
                 val isPhoneLandscapeExpanded by remember(unifiedMode, expandProgress) {
                     derivedStateOf { !unifiedMode || expandProgress() >= 0.999f }
                 }
-                val landscapeBottomMode = when {
-                    lyricWorkbenchActive -> PlayerBottomMode.LYRIC_WORKBENCH
-                    lyricTimelineActive -> PlayerBottomMode.LYRIC_TIMELINE
-                    else -> PlayerBottomMode.TRANSPORT
-                }
-                Box(toolBackdropSourceModifier) {
-                    ClassicPlayerBackdrop(
-                        song = song,
-                        imageLoader = imageLoader,
-                        atmospheric = atmospheric,
-                        animateBreath = isSheetSettled,
-                        landscapeFlameActive = true,
-                        playing = state.playing && isSheetSettled,
-                    )
+                Box(Modifier.fillMaxSize()) {
+                    ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isSheetSettled)
                     Box(
                         Modifier.fillMaxSize()
                             .windowInsetsPadding(safeInsets)
@@ -1029,69 +1020,16 @@ internal fun NowPlayingScreen(
                                     computeActiveFromPosition = isPreviewingCandidate,
                                     modifier = Modifier.weight(1f).fillMaxWidth().then(lyricsRevealModifier),
                                 )
-                                // Fixed bottom controls / lyric tool bar.
-                                AnimatedContent(
-                                    targetState = landscapeBottomMode,
-                                    transitionSpec = {
-                                        if (!landscapeAnimatorsEnabled) {
-                                            fadeIn(snap()) togetherWith fadeOut(snap())
-                                        } else {
-                                            (fadeIn(tween(180, easing = FlareMotion.StandardDecelerate)) +
-                                                slideInVertically(tween(220, easing = FlareMotion.StandardDecelerate)) { it / 3 }) togetherWith
-                                                (fadeOut(tween(140)) +
-                                                    slideOutVertically(tween(160, easing = FlareMotion.StandardDecelerate)) { it / 3 })
-                                        }
-                                    },
-                                    label = "landscape_bottom_slot",
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .then(if (lyricWorkbenchActive) Modifier.imePadding() else Modifier)
-                                        .then(revealModifier),
-                                ) { mode ->
-                                    when (mode) {
-                                        PlayerBottomMode.LYRIC_WORKBENCH -> {
-                                            CompositionLocalProvider(LocalFlareBackdropState provides playerToolBackdrop) {
-                                                LyricWorkbenchBar(
-                                                    song = song,
-                                                    online = online,
-                                                    playing = state.playing || state.buffering,
-                                                    onTogglePlay = actions::togglePlay,
-                                                    actions = actions,
-                                                    onPreviewStateChange = { workbenchPreview = it },
-                                                    onDismiss = onDismissLyricWorkbench,
-                                                    onSaved = onSavedLyricWorkbench,
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
-                                            }
-                                        }
-                                        PlayerBottomMode.LYRIC_TIMELINE -> {
-                                            CompositionLocalProvider(LocalFlareBackdropState provides playerToolBackdrop) {
-                                                LyricTimelineBar(
-                                                    song = song,
-                                                    playing = state.playing || state.buffering,
-                                                    onTogglePlay = actions::togglePlay,
-                                                    load = { actions.loadLyricTimeline(song) },
-                                                    save = { delta, etag -> actions.saveLyricTimeline(song, delta, etag) },
-                                                    onPreviewDeltaChange = { lyricPreviewOffsetMs = it },
-                                                    onDismiss = onDismissLyricTimeline,
-                                                    onSaved = onSavedLyricTimeline,
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                )
-                                            }
-                                        }
-                                        PlayerBottomMode.TRANSPORT -> {
-                                            ClassicPlayerTransportPanel(
-                                                state = state,
-                                                actions = actions,
-                                                onQueue = onQueue,
-                                                compactVertical = true,
-                                                controlScale = landscapeControlScale,
-                                                onTrackDirectionHint = directionTracker::notifyDirection,
-                                                modifier = Modifier.fillMaxWidth(),
-                                            )
-                                        }
-                                    }
-                                }
+                                // Fixed bottom controls (lyric workbench & timeline calibration are disabled in phone landscape).
+                                ClassicPlayerTransportPanel(
+                                    state = state,
+                                    actions = actions,
+                                    onQueue = onQueue,
+                                    compactVertical = true,
+                                    controlScale = landscapeControlScale,
+                                    onTrackDirectionHint = directionTracker::notifyDirection,
+                                    modifier = Modifier.fillMaxWidth().then(revealModifier),
+                                )
                             }
                         }
                         ClassicGlyphButton(

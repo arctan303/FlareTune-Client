@@ -552,6 +552,25 @@ internal fun isPhoneConfig(config: android.content.res.Configuration): Boolean =
 internal fun isPhoneLandscapeConfig(config: android.content.res.Configuration): Boolean =
     isPhoneConfig(config) && config.screenWidthDp > config.screenHeightDp
 
+internal fun isPhoneDisplay(context: android.content.Context, config: android.content.res.Configuration): Boolean {
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+        val wm = context.getSystemService(WindowManager::class.java)
+        val bounds = wm?.maximumWindowMetrics?.bounds
+        val density = context.resources.displayMetrics.density.takeIf { it > 0f }
+            ?: (config.densityDpi.takeIf { it > 0 }?.div(160f) ?: 1f)
+        if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+            val shortSideDp = minOf(bounds.width(), bounds.height()) / density
+            return shortSideDp < 600f
+        }
+    }
+    return isPhoneConfig(config)
+}
+
+internal fun isPhoneLandscapeDisplay(context: android.content.Context, config: android.content.res.Configuration): Boolean =
+    isPhoneDisplay(context, config) &&
+        config.screenWidthDp > config.screenHeightDp &&
+        minOf(config.screenWidthDp, config.screenHeightDp) < 600
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun FlareModalSheet(
@@ -564,7 +583,8 @@ internal fun FlareModalSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val configuration = LocalConfiguration.current
-    if (isPhoneLandscapeConfig(configuration)) {
+    val sheetContext = LocalContext.current
+    if (isPhoneLandscapeDisplay(sheetContext, configuration)) {
         val context = LocalContext.current
         val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
         val isRtl = LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
