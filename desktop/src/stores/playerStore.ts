@@ -47,7 +47,7 @@ import type {
   UnifiedTrack,
 } from '../types/ipc';
 import { useAuthStore } from './authStore';
-import { showToast } from './toastStore';
+import { showToast, toastError } from './toastStore';
 import { useSleepTimerStore } from './sleepTimerStore';
 import { useLyricsSettingsStore } from './lyricsSettingsStore';
 import {
@@ -636,7 +636,6 @@ interface PlayerStoreState {
   setLyricsClickThrough: (enabled: boolean) => Promise<void>;
   setMiniWindowState: (visible: boolean, expanded: boolean) => void;
   setWindowActive: (active: boolean) => void;
-  syncFftPowerState: () => Promise<void>;
   loadLyricsForTrack: (trackId: string, force?: boolean) => Promise<void>;
   applyLyricsUpdate: (trackId: string, lyrics: LyricsResponse) => void;
   setLyricsPreview: (trackId: string, lyrics: LyricsResponse) => void;
@@ -755,6 +754,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     checkpointHint: null,
     pendingCheckpoint: null,
     preferences: {
+      // `songClickAction` is retired (no desktop consumer; clicking a song always uses
+      // the shared queue insertion flow). Kept only to stay wire-compatible with the
+      // persisted preference structure returned by `/api` preferences.
       songClickAction: 'insert',
       showLyricInterludes: true,
     },
@@ -885,7 +887,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
 
       get().tickPlaybackTracking();
-      void get().syncFftPowerState();
 
       if (endedNow) {
         void get().playNext(false);
@@ -1136,7 +1137,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const { status, track, queue, needsAudioLoad, positionSec } = get();
       if (status === 'playing') {
         const pos = get().getInterpolatedPositionSec();
-        await audioPause();
+        try {
+          await audioPause();
+        } catch (err) {
+          toastError(err, '暂停播放失败');
+          return;
+        }
         writePlaybackClock(pos);
         set({
           status: 'paused',
@@ -1144,7 +1150,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           localPerfTimestampMs: playbackClock.localPerfTimestampMs,
         });
         listenTracker.lastTickMs = null;
-        void get().syncFftPowerState();
         claimLocalControl({ syncNow: true });
       } else if (status === 'paused') {
         if (needsAudioLoad && track) {
@@ -1154,11 +1159,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           });
           return;
         }
-        await audioResume();
+        try {
+          await audioResume();
+        } catch (err) {
+          toastError(err, '继续播放失败');
+          return;
+        }
         writePlaybackClock(playbackClock.positionSec);
         set({ status: 'playing', localPerfTimestampMs: playbackClock.localPerfTimestampMs });
         listenTracker.lastTickMs = playbackClock.localPerfTimestampMs;
-        void get().syncFftPowerState();
         claimLocalControl();
       } else if (track) {
         await get().playTrack(track, queue, {
@@ -1206,7 +1215,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     seek: async (positionSec) => {
-      const clamped = Math.max(0, Math.min(get().durationSec || positionSec, positionSec));
+      const prevState = get();
+      const prevPositionSec =
+        prevState.status === 'playing'
+          ? prevState.getInterpolatedPositionSec()
+          : Math.max(0, prevState.positionSec);
+      const clamped = Math.max(0, Math.min(prevState.durationSec || positionSec, positionSec));
       const nowPerf = performance.now();
       seekGuard.targetSec = clamped;
       seekGuard.expiresAtPerfMs = nowPerf + 300;
@@ -1216,7 +1230,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         localPerfTimestampMs: nowPerf,
       });
       // Seeking does not add to accumulated listen time
-      listenTracker.lastTickMs = get().status === 'playing' ? nowPerf : null;
+      listenTracker.lastTickMs = prevState.status === 'playing' ? nowPerf : null;
       claimLocalControl();
 
       if (get().needsAudioLoad) {
@@ -1225,12 +1239,29 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
       try {
         await audioSeek({ positionSec: clamped });
-      } catch {
-        // Rust state event will reconcile
+      } catch (err) {
+        // Roll back the optimistic position so paused/playing UI never sticks at a
+        // target the engine rejected, and drop the stale-position guard window.
+        seekGuard.expiresAtPerfMs = 0;
+        writePlaybackClock(prevPositionSec);
+        set({
+          positionSec: prevPositionSec,
+          localPerfTimestampMs: performance.now(),
+        });
+        if (get().status === 'playing') {
+          listenTracker.lastTickMs = performance.now();
+        }
+        toastError(err, '跳转播放进度失败');
       }
     },
 
     setVolume: async (volume) => {
+      const prev = get();
+      const prevVolumeState = {
+        volume: prev.volume,
+        muted: prev.muted,
+        prevVolume: prev.prevVolume,
+      };
       const clamped = Math.max(0, Math.min(1, volume));
       set({
         volume: clamped,
@@ -1238,7 +1269,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         ...(clamped > 0 ? { prevVolume: clamped } : {}),
       });
       get().persistLocalPlaybackNow();
-      await audioSetVolume({ volume: clamped });
+      try {
+        await audioSetVolume({ volume: clamped });
+      } catch (err) {
+        set(prevVolumeState);
+        get().persistLocalPlaybackNow();
+        toastError(err, '设置音量失败');
+      }
     },
 
     toggleMute: async () => {
@@ -1247,9 +1284,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         const target = prevVolume > 0.02 ? prevVolume : 0.7;
         await get().setVolume(target);
       } else {
+        const prevVolumeState = { volume, muted, prevVolume };
         set({ prevVolume: volume, muted: true, volume: 0 });
         get().persistLocalPlaybackNow();
-        await audioSetVolume({ volume: 0 });
+        try {
+          await audioSetVolume({ volume: 0 });
+        } catch (err) {
+          set(prevVolumeState);
+          get().persistLocalPlaybackNow();
+          toastError(err, '设置音量失败');
+        }
       }
     },
 
@@ -1264,16 +1308,30 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     setCrossfade: async (durationMs) => {
+      const prevCrossfadeMs = get().crossfadeMs;
       const clamped = Math.max(0, Math.min(12000, Math.round(durationMs)));
       set({ crossfadeMs: clamped });
       get().persistLocalPlaybackNow();
-      await audioSetCrossfade({ durationMs: clamped });
+      try {
+        await audioSetCrossfade({ durationMs: clamped });
+      } catch (err) {
+        set({ crossfadeMs: prevCrossfadeMs });
+        get().persistLocalPlaybackNow();
+        toastError(err, '设置交叉淡入淡出失败');
+      }
     },
 
     setReplayGain: async (enabled) => {
+      const prevEnabled = get().replayGainEnabled;
       set({ replayGainEnabled: enabled });
       get().persistLocalPlaybackNow();
-      await audioSetReplayGain({ enabled, preampDb: 0 });
+      try {
+        await audioSetReplayGain({ enabled, preampDb: 0 });
+      } catch (err) {
+        set({ replayGainEnabled: prevEnabled });
+        get().persistLocalPlaybackNow();
+        toastError(err, '设置音量均衡失败');
+      }
     },
 
     cyclePlayMode: () => {
@@ -1285,7 +1343,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     setStageOpen: (open) => {
       set({ stageOpen: open });
-      void get().syncFftPowerState();
     },
 
     toggleShowTranslation: () => {
@@ -1335,19 +1392,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     setWindowActive: (active) => {
       if (get().windowActive === active) return;
       set({ windowActive: active });
-      void get().syncFftPowerState();
-    },
-
-    syncFftPowerState: async () => {
-      // 3D Vinyl mode is archived on `wip/desktop-vinyl-3d` for v1; keep Rust FFT off.
-      if (!get().fftEnabled) return;
-      set({ fftEnabled: false });
-      resetFftBuffer();
-      try {
-        await audioSetFftEnabled({ enabled: false });
-      } catch {
-        // ignore
-      }
     },
 
     loadLyricsForTrack: async (trackId, force = false) => {
@@ -1875,6 +1919,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const prev = get().preferences;
       set({ preferences: { ...prev, [key]: value } });
       try {
+        // `songClickAction` has no UI consumer anymore; keep forwarding it so existing
+        // persisted preferences round-trip without changing the storage shape.
         const payload =
           key === 'songClickAction'
             ? { songClickAction: value as SongClickAction }

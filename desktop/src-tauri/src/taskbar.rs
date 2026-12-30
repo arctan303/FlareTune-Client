@@ -5,10 +5,11 @@
 //! (e.g. after Explorer restarts). Zero Shell injection, fully Win10 / Win11 24H2 safe.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use tauri::AppHandle;
 
 pub struct TaskbarController {
-    is_playing: AtomicBool,
+    is_playing: Arc<AtomicBool>,
     #[cfg(target_os = "windows")]
     initialized: AtomicBool,
 }
@@ -16,7 +17,7 @@ pub struct TaskbarController {
 impl TaskbarController {
     pub fn new() -> Self {
         Self {
-            is_playing: AtomicBool::new(false),
+            is_playing: Arc::new(AtomicBool::new(false)),
             #[cfg(target_os = "windows")]
             initialized: AtomicBool::new(false),
         }
@@ -30,14 +31,14 @@ impl TaskbarController {
                 return;
             }
             let app_clone = app.clone();
-            let initial_playing = self.is_playing.load(Ordering::Acquire);
+            let is_playing = Arc::clone(&self.is_playing);
             let _ = app.run_on_main_thread(move || {
-                win_impl::install_taskbar_toolbar(&app_clone, initial_playing);
+                win_impl::install_taskbar_toolbar(&app_clone, is_playing);
             });
         }
         #[cfg(not(target_os = "windows"))]
         {
-            let _ = app;
+            let _ = (app, &self.is_playing);
         }
     }
 
@@ -98,28 +99,32 @@ mod win_impl {
 
     const ICON_SIZE: i32 = 16;
 
-    /// Holds Win32 resources owned by the main window subclass on the UI thread.
-    struct ToolbarIcons {
+    /// Copyable raw HICON handles derived from the owning `ToolbarIcons`.
+    #[derive(Clone, Copy)]
+    struct IconSet {
         prev: HICON,
         play: HICON,
         pause: HICON,
         next: HICON,
     }
 
+    /// Holds Win32 resources owned by the main window subclass on the UI thread.
+    struct ToolbarIcons {
+        set: IconSet,
+    }
+
     impl Drop for ToolbarIcons {
         fn drop(&mut self) {
             unsafe {
-                if !self.prev.is_invalid() {
-                    let _ = DestroyIcon(self.prev);
-                }
-                if !self.play.is_invalid() {
-                    let _ = DestroyIcon(self.play);
-                }
-                if !self.pause.is_invalid() {
-                    let _ = DestroyIcon(self.pause);
-                }
-                if !self.next.is_invalid() {
-                    let _ = DestroyIcon(self.next);
+                for icon in [
+                    self.set.prev,
+                    self.set.play,
+                    self.set.pause,
+                    self.set.next,
+                ] {
+                    if !icon.is_invalid() {
+                        let _ = DestroyIcon(icon);
+                    }
                 }
             }
         }
@@ -133,20 +138,26 @@ mod win_impl {
     }
 
     // Store a thread-local handle to the active main-thread toolbar state so
-    // `update_play_pause_button` (always dispatched via `run_on_main_thread`) can update directly.
+    // `update_play_pause_button` and the resync watchdog (always dispatched via
+    // `run_on_main_thread`) can update directly.
     std::thread_local! {
         static MAIN_TOOLBAR: std::cell::RefCell<Option<MainThreadToolbar>> = const { std::cell::RefCell::new(None) };
     }
 
     struct MainThreadToolbar {
         hwnd: HWND,
-        taskbar: ITaskbarList3,
+        taskbar: Option<ITaskbarList3>,
         is_playing: Arc<AtomicBool>,
-        play_icon: HICON,
-        pause_icon: HICON,
+        icons: IconSet,
     }
 
-    pub fn install_taskbar_toolbar(app: &AppHandle, initial_playing: bool) {
+    /// Set whenever the COM taskbar object could not be created or buttons could not be
+    /// (re-)registered (e.g. Explorer not ready yet, or restarted). A lightweight watchdog
+    /// retries on the UI thread until the toolbar is in sync again.
+    static RESYNC_NEEDED: AtomicBool = AtomicBool::new(false);
+    static WATCHDOG_STARTED: AtomicBool = AtomicBool::new(false);
+
+    pub fn install_taskbar_toolbar(app: &AppHandle, is_playing: Arc<AtomicBool>) {
         let Some(main_win) = app.get_webview_window("main") else {
             return;
         };
@@ -167,24 +178,45 @@ mod win_impl {
             }
         };
 
-        let is_playing = Arc::new(AtomicBool::new(initial_playing));
         let taskbar_created_msg = unsafe { RegisterWindowMessageW(w!("TaskbarButtonCreated")) };
 
-        // Attempt immediate attachment (if taskbar button already exists)
-        if let Some(taskbar) = create_taskbar_list3() {
-            let _ = add_buttons(&taskbar, hwnd, &icons, initial_playing);
-            let play_icon = icons.play;
-            let pause_icon = icons.pause;
-            let playing_ref = Arc::clone(&is_playing);
-            MAIN_TOOLBAR.with(|slot| {
-                *slot.borrow_mut() = Some(MainThreadToolbar {
-                    hwnd,
-                    taskbar,
-                    is_playing: playing_ref,
-                    play_icon,
-                    pause_icon,
-                });
+        // Attempt immediate attachment (if taskbar button already exists). If COM is not
+        // available yet, keep thread-local state so the watchdog can synchronize later.
+        let initial_playing = is_playing.load(Ordering::Acquire);
+        let taskbar = create_taskbar_list3().and_then(|taskbar| {
+            match add_buttons(&taskbar, hwnd, icons.set, initial_playing) {
+                Ok(()) => Some(taskbar),
+                Err(_) => {
+                    RESYNC_NEEDED.store(true, Ordering::Release);
+                    None
+                }
+            }
+        });
+        if taskbar.is_none() {
+            RESYNC_NEEDED.store(true, Ordering::Release);
+        }
+
+        MAIN_TOOLBAR.with(|slot| {
+            *slot.borrow_mut() = Some(MainThreadToolbar {
+                hwnd,
+                taskbar,
+                is_playing: Arc::clone(&is_playing),
+                icons: icons.set,
             });
+        });
+
+        // Watchdog thread: retries taskbar COM creation / button registration after failures
+        // or Explorer restarts without hammering the UI thread on the happy path.
+        if !WATCHDOG_STARTED.swap(true, Ordering::AcqRel) {
+            let app_watch = app.clone();
+            let _ = std::thread::Builder::new()
+                .name("flaretune-taskbar-watch".into())
+                .spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    if RESYNC_NEEDED.load(Ordering::Acquire) {
+                        let _ = app_watch.run_on_main_thread(resync_taskbar);
+                    }
+                });
         }
 
         let ctx = Box::new(SubclassContext {
@@ -201,17 +233,56 @@ mod win_impl {
             unsafe {
                 let _ = Box::from_raw(ctx_ptr as *mut SubclassContext);
             }
+            MAIN_TOOLBAR.with(|slot| {
+                *slot.borrow_mut() = None;
+            });
             eprintln!("[flaretune] SetWindowSubclass failed for taskbar toolbar");
         }
     }
 
+    /// Re-create (or update) the thumbnail toolbar from the current thread-local state.
+    /// Runs on the UI thread; safe to call repeatedly.
+    fn resync_taskbar() {
+        MAIN_TOOLBAR.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            let Some(tb) = borrow.as_mut() else {
+                return;
+            };
+            let playing = tb.is_playing.load(Ordering::Acquire);
+            if let Some(taskbar) = tb.taskbar.as_ref() {
+                let btn = make_play_pause_button(tb.icons.play, tb.icons.pause, playing);
+                if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]) }.is_ok() {
+                    RESYNC_NEEDED.store(false, Ordering::Release);
+                    return;
+                }
+                // Existing taskbar object is stale (e.g. Explorer restarted): recreate below.
+                tb.taskbar = None;
+            }
+            let Some(taskbar) = create_taskbar_list3() else {
+                RESYNC_NEEDED.store(true, Ordering::Release);
+                return;
+            };
+            if add_buttons(&taskbar, tb.hwnd, tb.icons, playing).is_ok() {
+                tb.taskbar = Some(taskbar);
+                RESYNC_NEEDED.store(false, Ordering::Release);
+            } else {
+                RESYNC_NEEDED.store(true, Ordering::Release);
+            }
+        });
+    }
+
     pub fn update_play_pause_button(_app: &AppHandle, playing: bool) {
         MAIN_TOOLBAR.with(|slot| {
-            if let Some(tb) = slot.borrow().as_ref() {
+            if let Some(tb) = slot.borrow_mut().as_mut() {
                 tb.is_playing.store(playing, Ordering::Release);
-                let btn = make_play_pause_button(tb.play_icon, tb.pause_icon, playing);
-                unsafe {
-                    let _ = tb.taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]);
+                if let Some(taskbar) = tb.taskbar.as_ref() {
+                    let btn = make_play_pause_button(tb.icons.play, tb.icons.pause, playing);
+                    if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]) }.is_err() {
+                        // The taskbar may have been recreated by Explorer; force a full resync.
+                        RESYNC_NEEDED.store(true, Ordering::Release);
+                    }
+                } else {
+                    RESYNC_NEEDED.store(true, Ordering::Release);
                 }
             }
         });
@@ -250,26 +321,31 @@ mod win_impl {
                 }
             } else if ctx.taskbar_created_msg != 0 && msg == ctx.taskbar_created_msg {
                 // Explorer restarted or taskbar button was just created: (re-)register buttons
-                if let Some(taskbar) = create_taskbar_list3() {
-                    let playing = ctx.is_playing.load(Ordering::Acquire);
-                    let _ = add_buttons(&taskbar, hwnd, &ctx.icons, playing);
-                    let play_icon = ctx.icons.play;
-                    let pause_icon = ctx.icons.pause;
-                    let playing_ref = Arc::clone(&ctx.is_playing);
-                    MAIN_TOOLBAR.with(|slot| {
-                        *slot.borrow_mut() = Some(MainThreadToolbar {
-                            hwnd,
-                            taskbar,
-                            is_playing: playing_ref,
-                            play_icon,
-                            pause_icon,
+                // with the latest playback state and retry later if creation failed.
+                let playing = ctx.is_playing.load(Ordering::Acquire);
+                let created = create_taskbar_list3().and_then(|taskbar| {
+                    match add_buttons(&taskbar, hwnd, ctx.icons.set, playing) {
+                        Ok(()) => Some(taskbar),
+                        Err(_) => None,
+                    }
+                });
+                match created {
+                    Some(taskbar) => {
+                        MAIN_TOOLBAR.with(|slot| {
+                            if let Some(tb) = slot.borrow_mut().as_mut() {
+                                tb.taskbar = Some(taskbar);
+                                tb.is_playing.store(playing, Ordering::Release);
+                            }
                         });
-                    });
+                        RESYNC_NEEDED.store(false, Ordering::Release);
+                    }
+                    None => RESYNC_NEEDED.store(true, Ordering::Release),
                 }
             } else if msg == WM_NCDESTROY {
                 MAIN_TOOLBAR.with(|slot| {
                     *slot.borrow_mut() = None;
                 });
+                RESYNC_NEEDED.store(false, Ordering::Release);
                 let _ = RemoveWindowSubclass(hwnd, Some(taskbar_subclass_proc), uid_subclass);
                 let _ = Box::from_raw(dw_ref_data as *mut SubclassContext);
                 return DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -319,7 +395,7 @@ mod win_impl {
     fn add_buttons(
         taskbar: &ITaskbarList3,
         hwnd: HWND,
-        icons: &ToolbarIcons,
+        icons: IconSet,
         playing: bool,
     ) -> windows::core::Result<()> {
         let buttons = [
@@ -336,10 +412,12 @@ mod win_impl {
         let pause = create_rgba_icon(&render_pause_glyph())?;
         let next = create_rgba_icon(&render_next_glyph())?;
         Some(ToolbarIcons {
-            prev,
-            play,
-            pause,
-            next,
+            set: IconSet {
+                prev,
+                play,
+                pause,
+                next,
+            },
         })
     }
 

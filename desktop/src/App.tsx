@@ -232,35 +232,32 @@ function MainWindowApp() {
       if (!useAuthStore.getState().authenticated) return;
       const player = usePlayerStore.getState();
       switch (action) {
+        // Playback transport actions have obvious on-screen landing (player bar, lyrics,
+        // now-playing state), so they stay silent; only feedback without a visual anchor
+        // (volume percentage, favorite toggle) raises a toast.
         case 'toggle-play': {
           e.preventDefault();
-          const wasPlaying = player.status === 'playing';
           void player.togglePlayPause();
-          showToast('info', wasPlaying ? '已暂停' : '继续播放', { durationMs: 1500 });
           break;
         }
         case 'next':
           e.preventDefault();
           void player.playNext(true);
-          showToast('info', '⏭ 下一首', { durationMs: 1500 });
           break;
         case 'prev':
           e.preventDefault();
           void player.playPrev();
-          showToast('info', '⏮ 上一首', { durationMs: 1500 });
           break;
         case 'seek-backward': {
           e.preventDefault();
           const target = Math.max(0, player.getInterpolatedPositionSec() - SEEK_STEP_SECONDS);
           void player.seek(target);
-          showToast('info', `快退 ${SEEK_STEP_SECONDS} 秒`, { durationMs: 1200 });
           break;
         }
         case 'seek-forward': {
           e.preventDefault();
           const target = player.getInterpolatedPositionSec() + SEEK_STEP_SECONDS;
           void player.seek(target);
-          showToast('info', `快进 ${SEEK_STEP_SECONDS} 秒`, { durationMs: 1200 });
           break;
         }
         case 'volume-up': {
@@ -404,8 +401,8 @@ function MainWindowApp() {
         const player = usePlayerStore.getState();
         if (player.status === 'playing') {
           void player.togglePlayPause();
+          showToast('info', '定时关闭已暂停播放');
         }
-        showToast('info', '定时关闭已暂停播放');
       }
     }, 1000);
     return () => window.clearInterval(timer);

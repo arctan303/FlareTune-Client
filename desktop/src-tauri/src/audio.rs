@@ -1,13 +1,13 @@
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use futures_util::StreamExt;
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 use reqwest::header::{HeaderMap, CONTENT_RANGE, CONTENT_TYPE, COOKIE, LOCATION};
 use ringbuf::traits::{Consumer, Observer, Producer, Split};
 use ringbuf::{HeapCons, HeapProd, HeapRb};
@@ -40,7 +40,15 @@ const FFT_SIZE: usize = 2048;
 const FFT_BINS: usize = 64;
 const FFT_RING_CAPACITY: usize = 16384;
 const TRACK_RING_SECONDS: usize = 3;
-const MAX_CROSSFADE_MS: u32 = 12_000;
+pub(crate) const MAX_CROSSFADE_MS: u32 = 12_000;
+/// Fixed internal mixing/decoding sample rate. Output devices may run at any rate; the CPAL
+/// callback resamples from this fixed rate to the device rate so device switches never require
+/// rebuilding decoder state or reallocating ringbuffers.
+const OUTPUT_SAMPLE_RATE: u32 = 48_000;
+const STREAM_RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
+const STREAM_READ_IDLE_TIMEOUT: Duration = Duration::from_secs(20);
+const OUTPUT_RETRY_INTERVAL: Duration = Duration::from_secs(2);
+const AUDIO_OUTPUT_UNAVAILABLE_CODE: &str = "AUDIO_OUTPUT_UNAVAILABLE";
 
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -359,14 +367,14 @@ struct StreamBufferInner {
 }
 
 struct StreamBuffer {
-    inner: StdMutex<StreamBufferInner>,
+    inner: Mutex<StreamBufferInner>,
     condvar: Condvar,
 }
 
 impl StreamBuffer {
     fn new(total_len: Option<u64>) -> Arc<Self> {
         Arc::new(Self {
-            inner: StdMutex::new(StreamBufferInner {
+            inner: Mutex::new(StreamBufferInner {
                 data: Vec::with_capacity(256 * 1024),
                 total_len,
                 eof: false,
@@ -378,7 +386,7 @@ impl StreamBuffer {
     }
 
     fn push_chunk(&self, chunk: &[u8]) -> bool {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock();
         if g.cancelled {
             return false;
         }
@@ -388,7 +396,7 @@ impl StreamBuffer {
     }
 
     fn finish(&self) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock();
         g.eof = true;
         if g.total_len.is_none() {
             g.total_len = Some(g.data.len() as u64);
@@ -397,14 +405,14 @@ impl StreamBuffer {
     }
 
     fn fail(&self, msg: String) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock();
         g.error = Some(msg);
         g.eof = true;
         self.condvar.notify_all();
     }
 
     fn cancel(&self) {
-        let mut g = self.inner.lock().unwrap();
+        let mut g = self.inner.lock();
         g.cancelled = true;
         g.eof = true;
         self.condvar.notify_all();
@@ -412,23 +420,23 @@ impl StreamBuffer {
 
     fn set_total_len(&self, total_len: Option<u64>) {
         if let Some(len) = total_len {
-            let mut g = self.inner.lock().unwrap();
+            let mut g = self.inner.lock();
             g.total_len = Some(len);
             self.condvar.notify_all();
         }
     }
 
     fn error_message(&self) -> Option<String> {
-        self.inner.lock().unwrap().error.clone()
+        self.inner.lock().error.clone()
     }
 
     fn progress(&self) -> (usize, Option<u64>) {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock();
         (g.data.len(), g.total_len)
     }
 
     fn is_complete_ok(&self) -> bool {
-        let g = self.inner.lock().unwrap();
+        let g = self.inner.lock();
         g.eof && g.error.is_none() && !g.cancelled && !g.data.is_empty()
     }
 }
@@ -446,7 +454,7 @@ impl HttpMediaSource {
 
 impl Read for HttpMediaSource {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let mut g = self.buf.inner.lock().unwrap();
+        let mut g = self.buf.inner.lock();
         loop {
             if g.cancelled {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "stream cancelled"));
@@ -465,14 +473,14 @@ impl Read for HttpMediaSource {
             if g.eof {
                 return Ok(0);
             }
-            g = self.buf.condvar.wait(g).unwrap();
+            self.buf.condvar.wait(&mut g);
         }
     }
 }
 
 impl Seek for HttpMediaSource {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
-        let g = self.buf.inner.lock().unwrap();
+        let g = self.buf.inner.lock();
         let len = g.total_len.unwrap_or(g.data.len() as u64) as i64;
         let next = match pos {
             SeekFrom::Start(offset) => offset as i64,
@@ -492,12 +500,12 @@ impl Seek for HttpMediaSource {
 
 impl MediaSource for HttpMediaSource {
     fn is_seekable(&self) -> bool {
-        let g = self.buf.inner.lock().unwrap();
+        let g = self.buf.inner.lock();
         g.total_len.is_some() || g.eof
     }
 
     fn byte_len(&self) -> Option<u64> {
-        let g = self.buf.inner.lock().unwrap();
+        let g = self.buf.inner.lock();
         g.total_len
     }
 }
@@ -683,10 +691,17 @@ struct MemCachedTrack {
     final_url: String,
 }
 
+struct SeekOutcome {
+    generation: u64,
+    target_sec: f64,
+    applied: bool,
+}
+
 struct ActivePlaybackHandle {
     generation: u64,
     cancel: Arc<AtomicBool>,
     seek_tx: std::sync::mpsc::Sender<f64>,
+    seek_result_rx: std::sync::mpsc::Receiver<SeekOutcome>,
     stream_buf: Option<Arc<StreamBuffer>>,
     played_frames: Arc<AtomicU64>,
     base_position_sec: Arc<Mutex<f64>>,
@@ -783,20 +798,6 @@ impl AudioState {
         self.cache.stats()
     }
 
-    pub fn clear_cache(&self) -> AudioCacheStats {
-        self.cache.clear()
-    }
-
-    pub fn set_cache_limit(&self, limit_bytes: u64) -> AudioCacheStats {
-        let stats = self.cache.set_limit(limit_bytes);
-        let updated = {
-            let mut g = self.prefs.write();
-            g.audio_cache_limit_bytes = stats.limit_bytes;
-            g.clone()
-        };
-        persist_audio_prefs(&self.prefs_file, &updated);
-        stats
-    }
 }
 
 /// Identity of the current default output device + format; used to detect hot-plug / device switches.
@@ -813,16 +814,109 @@ fn current_output_signature() -> Option<String> {
     ))
 }
 
+/// Adapts the fixed 48 kHz mixer pipeline to whatever sample rate the active output device uses.
+/// Keeps the decoder/ringbuffer independent from the device rate so hot-plugging a device with a
+/// different default sample rate never requires restarting playback.
+struct OutputResampler {
+    step: f64,
+    phase: f64,
+    prev: Option<(f32, f32)>,
+    next: Option<(f32, f32)>,
+}
+
+impl OutputResampler {
+    fn new(device_rate: u32) -> Self {
+        let rate = if device_rate == 0 {
+            OUTPUT_SAMPLE_RATE
+        } else {
+            device_rate
+        };
+        Self {
+            step: OUTPUT_SAMPLE_RATE as f64 / rate as f64,
+            phase: 0.0,
+            prev: None,
+            next: None,
+        }
+    }
+
+    fn next_frame<F: FnMut() -> (f32, f32)>(&mut self, mut pull: F) -> (f32, f32) {
+        if (self.step - 1.0).abs() < 1e-9 {
+            return pull();
+        }
+        let mut prev = match self.prev {
+            Some(v) => v,
+            None => {
+                let v = pull();
+                self.prev = Some(v);
+                v
+            }
+        };
+        let mut next = match self.next {
+            Some(v) => v,
+            None => {
+                let v = pull();
+                self.next = Some(v);
+                v
+            }
+        };
+        let out = (
+            prev.0 + (next.0 - prev.0) * self.phase as f32,
+            prev.1 + (next.1 - prev.1) * self.phase as f32,
+        );
+        self.phase += self.step;
+        while self.phase >= 1.0 {
+            self.phase -= 1.0;
+            prev = next;
+            next = pull();
+        }
+        self.prev = Some(prev);
+        self.next = Some(next);
+        out
+    }
+}
+
+struct OutputMixState {
+    resampler: OutputResampler,
+}
+
+impl OutputMixState {
+    fn new(device_rate: u32) -> Self {
+        Self {
+            resampler: OutputResampler::new(device_rate),
+        }
+    }
+
+    fn next_frame(&mut self, mixer: &mut MixerInner, finished: &AtomicBool) -> (f32, f32) {
+        let mut ended = false;
+        let resampler = &mut self.resampler;
+        let (l, r) = resampler.next_frame(|| {
+            let (l, r, e) = mixer.mix_frame();
+            if e {
+                ended = true;
+            }
+            (l, r)
+        });
+        if ended {
+            finished.store(true, Ordering::Release);
+        }
+        (l, r)
+    }
+}
+
 fn build_cpal_output(
     mixer: Arc<Mutex<MixerInner>>,
     finished_flag: Arc<AtomicBool>,
     stream_failed: Arc<AtomicBool>,
-) -> Option<(cpal::Stream, u32)> {
+) -> Result<cpal::Stream, String> {
     let host = cpal::default_host();
-    let device = host.default_output_device()?;
-    let supported = device.default_output_config().ok()?;
-    let sample_rate = supported.sample_rate().0;
-    let channels = supported.channels() as usize;
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| "no default output device".to_string())?;
+    let supported = device
+        .default_output_config()
+        .map_err(|e| format!("no default output config: {e}"))?;
+    let device_sample_rate = supported.sample_rate().0;
+    let channels = (supported.channels() as usize).max(1);
     let sample_format = supported.sample_format();
     let config: StreamConfig = supported.into();
 
@@ -833,94 +927,169 @@ fn build_cpal_output(
             failed.store(true, Ordering::Release);
         }
     };
-    let err_fn = make_err();
 
     let stream = match sample_format {
-        SampleFormat::F32 => device
-            .build_output_stream(
-                &config,
-                move |data: &mut [f32], _| {
-                    let mut m = mixer.lock();
-                    for frame in data.chunks_mut(channels.max(1)) {
-                        let (l, r, ended) = m.mix_frame();
-                        if ended {
-                            finished_flag.store(true, Ordering::Release);
-                        }
-                        if channels == 1 {
-                            frame[0] = (l + r) * 0.5;
-                        } else {
-                            frame[0] = l;
-                            frame[1] = r;
-                            for ch in frame.iter_mut().skip(2) {
-                                *ch = 0.0;
+        SampleFormat::F32 => {
+            let mut state = OutputMixState::new(device_sample_rate);
+            let err_fn = make_err();
+            device
+                .build_output_stream(
+                    &config,
+                    move |data: &mut [f32], _| {
+                        let mut m = mixer.lock();
+                        for frame in data.chunks_mut(channels) {
+                            let (l, r) = state.next_frame(&mut m, &finished_flag);
+                            if channels == 1 {
+                                frame[0] = (l + r) * 0.5;
+                            } else {
+                                frame[0] = l;
+                                frame[1] = r;
+                                for ch in frame.iter_mut().skip(2) {
+                                    *ch = 0.0;
+                                }
                             }
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
-            .ok()?,
-        SampleFormat::I16 => device
-            .build_output_stream(
-                &config,
-                move |data: &mut [i16], _| {
-                    let mut m = mixer.lock();
-                    for frame in data.chunks_mut(channels.max(1)) {
-                        let (l, r, ended) = m.mix_frame();
-                        if ended {
-                            finished_flag.store(true, Ordering::Release);
-                        }
-                        let li = (l * i16::MAX as f32) as i16;
-                        let ri = (r * i16::MAX as f32) as i16;
-                        if channels == 1 {
-                            frame[0] = (((l + r) * 0.5) * i16::MAX as f32) as i16;
-                        } else {
-                            frame[0] = li;
-                            frame[1] = ri;
-                            for ch in frame.iter_mut().skip(2) {
-                                *ch = 0;
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| format!("failed to build f32 output stream: {e}"))?
+        }
+        SampleFormat::I16 => {
+            let mut state = OutputMixState::new(device_sample_rate);
+            let err_fn = make_err();
+            device
+                .build_output_stream(
+                    &config,
+                    move |data: &mut [i16], _| {
+                        let mut m = mixer.lock();
+                        for frame in data.chunks_mut(channels) {
+                            let (l, r) = state.next_frame(&mut m, &finished_flag);
+                            let li = (l * i16::MAX as f32) as i16;
+                            let ri = (r * i16::MAX as f32) as i16;
+                            if channels == 1 {
+                                frame[0] = (((l + r) * 0.5) * i16::MAX as f32) as i16;
+                            } else {
+                                frame[0] = li;
+                                frame[1] = ri;
+                                for ch in frame.iter_mut().skip(2) {
+                                    *ch = 0;
+                                }
                             }
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
-            .ok()?,
-        SampleFormat::U16 => device
-            .build_output_stream(
-                &config,
-                move |data: &mut [u16], _| {
-                    let mut m = mixer.lock();
-                    for frame in data.chunks_mut(channels.max(1)) {
-                        let (l, r, ended) = m.mix_frame();
-                        if ended {
-                            finished_flag.store(true, Ordering::Release);
-                        }
-                        let lu = ((l * 0.5 + 0.5).clamp(0.0, 1.0) * u16::MAX as f32) as u16;
-                        let ru = ((r * 0.5 + 0.5).clamp(0.0, 1.0) * u16::MAX as f32) as u16;
-                        if channels == 1 {
-                            let mu = (((l + r) * 0.25 + 0.5).clamp(0.0, 1.0) * u16::MAX as f32) as u16;
-                            frame[0] = mu;
-                        } else {
-                            frame[0] = lu;
-                            frame[1] = ru;
-                            for ch in frame.iter_mut().skip(2) {
-                                *ch = u16::MAX / 2;
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| format!("failed to build i16 output stream: {e}"))?
+        }
+        SampleFormat::U16 => {
+            let mut state = OutputMixState::new(device_sample_rate);
+            let err_fn = make_err();
+            device
+                .build_output_stream(
+                    &config,
+                    move |data: &mut [u16], _| {
+                        let mut m = mixer.lock();
+                        for frame in data.chunks_mut(channels) {
+                            let (l, r) = state.next_frame(&mut m, &finished_flag);
+                            let lu = ((l * 0.5 + 0.5).clamp(0.0, 1.0) * u16::MAX as f32) as u16;
+                            let ru = ((r * 0.5 + 0.5).clamp(0.0, 1.0) * u16::MAX as f32) as u16;
+                            if channels == 1 {
+                                let mu = (((l + r) * 0.25 + 0.5).clamp(0.0, 1.0) * u16::MAX as f32)
+                                    as u16;
+                                frame[0] = mu;
+                            } else {
+                                frame[0] = lu;
+                                frame[1] = ru;
+                                for ch in frame.iter_mut().skip(2) {
+                                    *ch = u16::MAX / 2;
+                                }
                             }
                         }
-                    }
-                },
-                err_fn,
-                None,
-            )
-            .ok()?,
-        _ => return None,
+                    },
+                    err_fn,
+                    None,
+                )
+                .map_err(|e| format!("failed to build u16 output stream: {e}"))?
+        }
+        other => return Err(format!("unsupported output sample format: {other:?}")),
     };
 
-    let _ = stream.play();
-    Some((stream, sample_rate))
+    stream
+        .play()
+        .map_err(|e| format!("failed to start output stream: {e}"))?;
+    Ok(stream)
+}
+
+/// Records a decoder error only when `generation` is still the active playback generation.
+/// The first error of a generation wins so older/duplicate failures cannot mask the root cause.
+fn record_decoder_error(
+    slot: &Mutex<Option<(u64, IpcError)>>,
+    active_gen: &AtomicU64,
+    generation: u64,
+    cancel: &AtomicBool,
+    err: IpcError,
+) {
+    if cancel.load(Ordering::Relaxed) || active_gen.load(Ordering::Acquire) != generation {
+        return;
+    }
+    let mut guard = slot.lock();
+    if active_gen.load(Ordering::Acquire) != generation {
+        return;
+    }
+    match guard.as_ref() {
+        Some((existing_gen, _)) if *existing_gen == generation => {}
+        _ => *guard = Some((generation, err)),
+    }
+}
+
+/// Takes the pending error only if it belongs to the current engine generation; stale entries
+/// from a superseded playback session are discarded.
+fn take_decoder_error(
+    slot: &Mutex<Option<(u64, IpcError)>>,
+    generation: u64,
+) -> Option<IpcError> {
+    let mut guard = slot.lock();
+    match guard.as_ref() {
+        Some((err_gen, _)) if *err_gen == generation => guard.take().map(|(_, e)| e),
+        Some(_) => {
+            *guard = None;
+            None
+        }
+        None => None,
+    }
+}
+
+#[derive(Default)]
+struct DetectedDuration {
+    generation: u64,
+    bits: u64,
+}
+
+fn set_detected_duration(
+    slot: &Mutex<DetectedDuration>,
+    active_gen: &AtomicU64,
+    generation: u64,
+    seconds: f64,
+) {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return;
+    }
+    let mut guard = slot.lock();
+    if active_gen.load(Ordering::Acquire) == generation {
+        guard.generation = generation;
+        guard.bits = seconds.to_bits();
+    }
+}
+
+fn duration_for_generation(slot: &Mutex<DetectedDuration>, generation: u64) -> f64 {
+    let guard = slot.lock();
+    if guard.generation == generation {
+        f64::from_bits(guard.bits)
+    } else {
+        0.0
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -958,14 +1127,25 @@ fn run_audio_engine(
 
     let active_finished_flag = Arc::new(AtomicBool::new(false));
     let stream_failed_flag = Arc::new(AtomicBool::new(false));
-    let mut output_stream = build_cpal_output(
+    let mut output_stream = match build_cpal_output(
         Arc::clone(&mixer),
         Arc::clone(&active_finished_flag),
         Arc::clone(&stream_failed_flag),
-    );
-    let output_sample_rate = output_stream.as_ref().map(|(_, sr)| *sr).unwrap_or(48_000);
+    ) {
+        Ok(stream) => Some(stream),
+        Err(err) => {
+            eprintln!("[flaretune] audio output unavailable at startup: {err}");
+            None
+        }
+    };
     let mut output_device_sig = current_output_signature();
-    let mut last_device_check = std::time::Instant::now();
+    let mut last_device_check = Instant::now();
+    let mut output_retry_at: Option<Instant> = if output_stream.is_none() {
+        Some(Instant::now() + OUTPUT_RETRY_INTERVAL)
+    } else {
+        None
+    };
+    let mut output_error_active = false;
 
     // Spawn dedicated 60fps FFT analyzer thread with strict power saving
     let fft_playing_flag = Arc::new(AtomicBool::new(false));
@@ -976,7 +1156,7 @@ fn run_audio_engine(
         std::thread::Builder::new()
             .name("flaretune-fft".into())
             .spawn(move || {
-                let mut analyzer = FftAnalyzer::new(output_sample_rate);
+                let mut analyzer = FftAnalyzer::new(OUTPUT_SAMPLE_RATE);
                 let mut scratch = vec![0.0_f32; 2048];
                 let frame_interval = Duration::from_micros(16_667); // ~60fps
 
@@ -1017,11 +1197,13 @@ fn run_audio_engine(
     let mut preamp_db: f32 = 0.0;
     let mut last_state_emit = Instant::now();
     let active_gen = Arc::new(AtomicU64::new(0));
-    let detected_duration_bits = Arc::new(AtomicU64::new(0.0_f64.to_bits()));
+    let detected_duration: Arc<Mutex<DetectedDuration>> =
+        Arc::new(Mutex::new(DetectedDuration::default()));
     let decoder_error: Arc<Mutex<Option<(u64, IpcError)>>> = Arc::new(Mutex::new(None));
     let stream_http_client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(15))
+        .read_timeout(STREAM_READ_IDLE_TIMEOUT)
         .pool_idle_timeout(Duration::from_secs(90))
         .user_agent("FlareTune-Desktop/0.1.0")
         .build()
@@ -1049,18 +1231,97 @@ fn run_audio_engine(
                 device_changed = true;
             }
         }
-        if stream_error || device_changed {
-            drop(output_stream.take());
-            output_stream = build_cpal_output(
+        let retry_due = output_stream.is_none()
+            && output_retry_at.map(|at| Instant::now() >= at).unwrap_or(true);
+        if stream_error || device_changed || retry_due {
+            if output_stream.is_some() {
+                drop(output_stream.take());
+            }
+            let was_output_error = output_error_active;
+            match build_cpal_output(
                 Arc::clone(&mixer),
                 Arc::clone(&active_finished_flag),
                 Arc::clone(&stream_failed_flag),
-            );
-            if output_stream.is_some() {
-                eprintln!(
-                    "[flaretune] audio output stream rebuilt ({})",
-                    if device_changed { "device changed" } else { "stream error" }
-                );
+            ) {
+                Ok(stream) => {
+                    output_stream = Some(stream);
+                    output_retry_at = None;
+                    output_error_active = false;
+                    eprintln!(
+                        "[flaretune] audio output stream ready ({})",
+                        if device_changed {
+                            "device changed"
+                        } else if stream_error {
+                            "stream error recovered"
+                        } else {
+                            "retry"
+                        }
+                    );
+                    if was_output_error {
+                        let (has_active, paused) = {
+                            let m = mixer.lock();
+                            (m.active.is_some(), m.paused)
+                        };
+                        let mut recovered = false;
+                        {
+                            let mut s = snapshot.write();
+                            if matches!(s.status, PlaybackStatus::Error)
+                                && s.error.as_ref().map(|e| e.code.as_str())
+                                    == Some(AUDIO_OUTPUT_UNAVAILABLE_CODE)
+                            {
+                                s.error = None;
+                                s.status = if has_active {
+                                    if paused {
+                                        PlaybackStatus::Paused
+                                    } else {
+                                        PlaybackStatus::Playing
+                                    }
+                                } else {
+                                    PlaybackStatus::Idle
+                                };
+                                recovered = true;
+                            }
+                        }
+                        if recovered {
+                            let is_playing =
+                                matches!(snapshot.read().status, PlaybackStatus::Playing);
+                            fft_playing_flag.store(is_playing, Ordering::Release);
+                            emit_state(&snapshot, &app, &native);
+                        }
+                    }
+                }
+                Err(err) => {
+                    output_stream = None;
+                    output_retry_at = Some(Instant::now() + OUTPUT_RETRY_INTERVAL);
+                    let current_status = snapshot.read().status;
+                    let is_output_error = matches!(current_status, PlaybackStatus::Error)
+                        && snapshot.read().error.as_ref().map(|e| e.code.as_str())
+                            == Some(AUDIO_OUTPUT_UNAVAILABLE_CODE);
+                    if is_output_error {
+                        output_error_active = true;
+                    } else if matches!(
+                        current_status,
+                        PlaybackStatus::Loading | PlaybackStatus::Playing
+                    ) {
+                        {
+                            let mut s = snapshot.write();
+                            s.status = PlaybackStatus::Error;
+                            s.error = Some(IpcError::new(
+                                AUDIO_OUTPUT_UNAVAILABLE_CODE,
+                                format!("音频输出设备不可用：{err}"),
+                            ));
+                        }
+                        output_error_active = true;
+                        fft_playing_flag.store(false, Ordering::Release);
+                        eprintln!("[flaretune] audio output unavailable: {err}");
+                        emit_state(&snapshot, &app, &native);
+                    } else {
+                        output_error_active = false;
+                        if !matches!(current_status, PlaybackStatus::Idle) {
+                            eprintln!("[flaretune] audio output unavailable: {err}");
+                        }
+                    }
+                }
             }
         }
 
@@ -1093,6 +1354,10 @@ fn run_audio_engine(
                     active_gen.store(this_gen, Ordering::Release);
                     active_finished_flag.store(false, Ordering::Release);
                     *decoder_error.lock() = None;
+                    output_error_active = false;
+                    if output_stream.is_none() {
+                        output_retry_at = Some(Instant::now());
+                    }
 
                     let crossfade_ms = snapshot.read().crossfade_ms;
                     let rg_enabled = snapshot.read().replay_gain_enabled;
@@ -1116,7 +1381,7 @@ fn run_audio_engine(
 
                     // Move currently playing slot to fading_out if crossfade is enabled
                     let fade_frames =
-                        ((crossfade_ms as u64) * (output_sample_rate as u64)) / 1000;
+                        ((crossfade_ms as u64) * (OUTPUT_SAMPLE_RATE as u64)) / 1000;
                     {
                         let mut m = mixer.lock();
                         if fade_frames > 0 && !m.paused {
@@ -1133,8 +1398,14 @@ fn run_audio_engine(
                         m.paused = false;
                     }
 
-                    let initial_dur = track.duration.unwrap_or(0.0).max(0.0);
-                    detected_duration_bits.store(initial_dur.to_bits(), Ordering::Release);
+                    let initial_dur = track
+                        .duration
+                        .filter(|d| d.is_finite() && *d > 0.0)
+                        .unwrap_or(0.0);
+                    *detected_duration.lock() = DetectedDuration {
+                        generation: this_gen,
+                        bits: initial_dur.to_bits(),
+                    };
 
                     {
                         let mut s = snapshot.write();
@@ -1166,7 +1437,7 @@ fn run_audio_engine(
                     emit_state(&snapshot, &app, &native);
 
                     // Prepare ringbuffer for the new track
-                    let rb_capacity = (output_sample_rate as usize) * 2 * TRACK_RING_SECONDS;
+                    let rb_capacity = (OUTPUT_SAMPLE_RATE as usize) * 2 * TRACK_RING_SECONDS;
                     let rb = HeapRb::<f32>::new(rb_capacity);
                     let (prod, cons) = rb.split();
 
@@ -1175,6 +1446,8 @@ fn run_audio_engine(
                     let played_frames = Arc::new(AtomicU64::new(0));
                     let base_position_sec = Arc::new(Mutex::new(start_position_sec.max(0.0)));
                     let (seek_tx, seek_rx) = std::sync::mpsc::channel::<f64>();
+                    let (seek_result_tx, seek_result_rx) =
+                        std::sync::mpsc::channel::<SeekOutcome>();
 
                     {
                         let mut m = mixer.lock();
@@ -1219,6 +1492,7 @@ fn run_audio_engine(
                             generation: this_gen,
                             cancel: Arc::clone(&cancel),
                             seek_tx,
+                            seek_result_rx,
                             stream_buf: None,
                             played_frames: Arc::clone(&played_frames),
                             base_position_sec: Arc::clone(&base_position_sec),
@@ -1235,7 +1509,7 @@ fn run_audio_engine(
                         let dec_err = Arc::clone(&decoder_error);
                         let dec_played = Arc::clone(&played_frames);
                         let dec_base_pos = Arc::clone(&base_position_sec);
-                        let dec_dur_bits = Arc::clone(&detected_duration_bits);
+                        let dec_dur_bits = Arc::clone(&detected_duration);
                         let dec_snap = Arc::clone(&snapshot);
                         let dec_fft_playing = Arc::clone(&fft_playing_flag);
                         let dec_app = app.clone();
@@ -1250,10 +1524,11 @@ fn run_audio_engine(
                                     Box::new(file),
                                     None,
                                     hint,
-                                    output_sample_rate,
+                                    OUTPUT_SAMPLE_RATE,
                                     start_position_sec,
                                     prod,
                                     seek_rx,
+                                    seek_result_tx.clone(),
                                     dec_cancel,
                                     dec_eof,
                                     dec_err,
@@ -1297,6 +1572,7 @@ fn run_audio_engine(
                             generation: this_gen,
                             cancel: Arc::clone(&cancel),
                             seek_tx,
+                            seek_result_rx,
                             stream_buf: Some(Arc::clone(&mem_cached.stream_buf)),
                             played_frames: Arc::clone(&played_frames),
                             base_position_sec: Arc::clone(&base_position_sec),
@@ -1313,7 +1589,7 @@ fn run_audio_engine(
                         let dec_err = Arc::clone(&decoder_error);
                         let dec_played = Arc::clone(&played_frames);
                         let dec_base_pos = Arc::clone(&base_position_sec);
-                        let dec_dur_bits = Arc::clone(&detected_duration_bits);
+                        let dec_dur_bits = Arc::clone(&detected_duration);
                         let dec_snap = Arc::clone(&snapshot);
                         let dec_fft_playing = Arc::clone(&fft_playing_flag);
                         let dec_app = app.clone();
@@ -1329,10 +1605,11 @@ fn run_audio_engine(
                                     Box::new(source),
                                     Some(mem_cached.stream_buf),
                                     hint,
-                                    output_sample_rate,
+                                    OUTPUT_SAMPLE_RATE,
                                     start_position_sec,
                                     prod,
                                     seek_rx,
+                                    seek_result_tx.clone(),
                                     dec_cancel,
                                     dec_eof,
                                     dec_err,
@@ -1365,6 +1642,7 @@ fn run_audio_engine(
                         generation: this_gen,
                         cancel: Arc::clone(&cancel),
                         seek_tx,
+                        seek_result_rx,
                         stream_buf: Some(Arc::clone(&stream_buf)),
                         played_frames: Arc::clone(&played_frames),
                         base_position_sec: Arc::clone(&base_position_sec),
@@ -1385,7 +1663,7 @@ fn run_audio_engine(
                             let dl_err = Arc::clone(&decoder_error);
                             let dec_played = Arc::clone(&played_frames);
                             let dec_base_pos = Arc::clone(&base_position_sec);
-                            let dec_dur_bits = Arc::clone(&detected_duration_bits);
+                            let dec_dur_bits = Arc::clone(&detected_duration);
                             let dec_snap = Arc::clone(&snapshot);
                             let dec_fft_playing = Arc::clone(&fft_playing_flag);
                             let dec_app = app.clone();
@@ -1395,6 +1673,7 @@ fn run_audio_engine(
                             let track_id_for_cache = track.id.clone();
                             let cache_for_dl = Arc::clone(&cache);
                             let mem_cache_for_dl = Arc::clone(&last_mem_cache);
+                            let dec_seek_result_tx = seek_result_tx.clone();
 
                             rt.spawn(async move {
                                 let (resp, final_url) =
@@ -1403,7 +1682,13 @@ fn run_audio_engine(
                                         Err(err) => {
                                             if !dl_cancel.load(Ordering::Relaxed) {
                                                 let msg = err.message.clone();
-                                                *dl_err.lock() = Some((this_gen, err));
+                                                record_decoder_error(
+                                                    &dl_err,
+                                                    &dec_active_gen,
+                                                    this_gen,
+                                                    &dl_cancel,
+                                                    err,
+                                                );
                                                 dl_buf.fail(msg);
                                             }
                                             dl_eof.store(true, Ordering::Release);
@@ -1420,10 +1705,23 @@ fn run_audio_engine(
 
                                 if !resp.status().is_success() {
                                     let status = resp.status().as_u16();
-                                    let body_text = resp.text().await.unwrap_or_default();
+                                    let body_text = tokio::time::timeout(
+                                        STREAM_RESPONSE_TIMEOUT,
+                                        resp.text(),
+                                    )
+                                    .await
+                                    .ok()
+                                    .and_then(|r| r.ok())
+                                    .unwrap_or_default();
                                     let err = parse_stream_http_error(status, &body_text);
                                     let msg = err.message.clone();
-                                    *dl_err.lock() = Some((this_gen, err));
+                                    record_decoder_error(
+                                        &dl_err,
+                                        &dec_active_gen,
+                                        this_gen,
+                                        &dl_cancel,
+                                        err,
+                                    );
                                     dl_buf.fail(msg);
                                     dl_eof.store(true, Ordering::Release);
                                     return;
@@ -1454,20 +1752,22 @@ fn run_audio_engine(
                                 let dec_cancel = Arc::clone(&dl_cancel);
                                 let dec_eof = Arc::clone(&dl_eof);
                                 let dec_err = Arc::clone(&dl_err);
+                                let dec_thread_gen = Arc::clone(&dec_active_gen);
                                 if std::thread::Builder::new()
                                     .name(format!("flaretune-dec-{this_gen}"))
                                     .spawn(move || {
                                         let source = HttpMediaSource::new(Arc::clone(&dec_buf));
                                         run_decoder_thread(
                                             this_gen,
-                                            dec_active_gen,
+                                            dec_thread_gen,
                                             Box::new(source),
                                             Some(dec_buf),
                                             hint,
-                                            output_sample_rate,
+                                            OUTPUT_SAMPLE_RATE,
                                             start_position_sec,
                                             prod,
                                             seek_rx,
+                                            dec_seek_result_tx,
                                             dec_cancel,
                                             dec_eof,
                                             dec_err,
@@ -1482,13 +1782,16 @@ fn run_audio_engine(
                                     })
                                     .is_err()
                                 {
-                                    *dl_err.lock() = Some((
+                                    record_decoder_error(
+                                        &dl_err,
+                                        &dec_active_gen,
                                         this_gen,
+                                        &dl_cancel,
                                         IpcError::new(
                                             "AUDIO_DECODE_ERROR",
                                             "Failed to spawn audio decoder thread",
                                         ),
-                                    ));
+                                    );
                                     dl_eof.store(true, Ordering::Release);
                                     return;
                                 }
@@ -1507,7 +1810,7 @@ fn run_audio_engine(
                                 let mut received_bytes: u64 = 0;
 
                                 let mut byte_stream = resp.bytes_stream();
-                                while let Some(chunk_res) = byte_stream.next().await {
+                                loop {
                                     if dl_cancel.load(Ordering::Relaxed) {
                                         drop(part_file);
                                         if let Some(ref p) = part_path {
@@ -1515,6 +1818,42 @@ fn run_audio_engine(
                                         }
                                         return;
                                     }
+                                    let next_chunk = match tokio::time::timeout(
+                                        STREAM_READ_IDLE_TIMEOUT,
+                                        byte_stream.next(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(chunk) => chunk,
+                                        Err(_) => {
+                                            drop(part_file);
+                                            if let Some(ref p) = part_path {
+                                                cache_for_dl.abort_part(p);
+                                            }
+                                            if dl_cancel.load(Ordering::Relaxed)
+                                                || dec_active_gen.load(Ordering::Acquire) != this_gen
+                                            {
+                                                return;
+                                            }
+                                            let msg = format!(
+                                                "Audio stream timed out: no data received for {}s",
+                                                STREAM_READ_IDLE_TIMEOUT.as_secs()
+                                            );
+                                            record_decoder_error(
+                                                &dl_err,
+                                                &dec_active_gen,
+                                                this_gen,
+                                                &dl_cancel,
+                                                IpcError::new("NETWORK_ERROR", msg.clone()),
+                                            );
+                                            dl_buf.fail(msg);
+                                            dl_eof.store(true, Ordering::Release);
+                                            return;
+                                        }
+                                    };
+                                    let Some(chunk_res) = next_chunk else {
+                                        break;
+                                    };
                                     match chunk_res {
                                         Ok(bytes) => {
                                             received_bytes =
@@ -1540,7 +1879,15 @@ fn run_audio_engine(
                                                 cache_for_dl.abort_part(p);
                                             }
                                             let msg = format!("Stream interrupted: {e}");
+                                            record_decoder_error(
+                                                &dl_err,
+                                                &dec_active_gen,
+                                                this_gen,
+                                                &dl_cancel,
+                                                IpcError::new("NETWORK_ERROR", msg.clone()),
+                                            );
                                             dl_buf.fail(msg);
+                                            dl_eof.store(true, Ordering::Release);
                                             return;
                                         }
                                     }
@@ -1610,18 +1957,18 @@ fn run_audio_engine(
                 EngineCommand::Seek(pos_sec) => {
                     let clamped = pos_sec.max(0.0);
                     if let Some(ref handle) = current_handle {
-                        let _ = handle.seek_tx.send(clamped);
-                        *handle.base_position_sec.lock() = clamped;
-                        handle.played_frames.store(0, Ordering::Release);
-                        // Flush active ringbuffer so seek is instantaneous
-                        if let Some(slot) = mixer.lock().active.as_mut() {
-                            let avail = slot.cons.occupied_len();
-                            if avail > 0 {
-                                slot.cons.skip(avail);
+                        // The decoder thread applies base_position_sec / played_frames only after
+                        // `format.seek` succeeds and reports a SeekOutcome. Pre-writing progress
+                        // here would leave the UI permanently ahead of the audio on seek failure.
+                        if handle.seek_tx.send(clamped).is_ok() {
+                            // Flush active ringbuffer so seek is instantaneous
+                            if let Some(slot) = mixer.lock().active.as_mut() {
+                                let avail = slot.cons.occupied_len();
+                                if avail > 0 {
+                                    slot.cons.skip(avail);
+                                }
                             }
                         }
-                        snapshot.write().position_sec = clamped;
-                        emit_state(&snapshot, &app, &native);
                     }
                 }
                 EngineCommand::SetVolume(vol) => {
@@ -1691,20 +2038,37 @@ fn run_audio_engine(
             }
         }
 
-        // Check for decoder errors on current generation
-        let maybe_err = {
-            let mut g = decoder_error.lock();
-            if let Some((err_gen, _)) = g.as_ref() {
-                if *err_gen == generation {
-                    g.take().map(|(_, e)| e)
-                } else {
-                    *g = None;
-                    None
+        // Apply seek confirmations from the decoder thread; rejected seeks roll the
+        // snapshot back to the real (still playing) position.
+        let mut seek_position_update: Option<(f64, bool)> = None;
+        if let Some(ref handle) = current_handle {
+            if handle.generation == generation {
+                while let Ok(outcome) = handle.seek_result_rx.try_recv() {
+                    if outcome.generation != generation {
+                        continue;
+                    }
+                    if outcome.applied {
+                        seek_position_update = Some((outcome.target_sec.max(0.0), true));
+                    } else {
+                        let frames = handle.played_frames.load(Ordering::Relaxed);
+                        let base = *handle.base_position_sec.lock();
+                        let pos = (base + (frames as f64) / (OUTPUT_SAMPLE_RATE as f64)).max(0.0);
+                        eprintln!(
+                            "[flaretune-audio] seek to {:.2}s rejected; keeping {:.2}s",
+                            outcome.target_sec, pos
+                        );
+                        seek_position_update = Some((pos, false));
+                    }
                 }
-            } else {
-                None
             }
-        };
+        }
+        if let Some((pos, _applied)) = seek_position_update {
+            snapshot.write().position_sec = pos;
+            emit_state(&snapshot, &app, &native);
+        }
+
+        // Check for decoder errors on current generation
+        let maybe_err = take_decoder_error(&decoder_error, generation);
         if let Some(err) = maybe_err {
             eprintln!("[flaretune-audio] playback error ({}): {}", err.code, err.message);
             fft_playing_flag.store(false, Ordering::Release);
@@ -1749,8 +2113,8 @@ fn run_audio_engine(
                     if handle.generation == generation {
                         let frames = handle.played_frames.load(Ordering::Relaxed);
                         let base = *handle.base_position_sec.lock();
-                        let pos = base + (frames as f64) / (output_sample_rate as f64);
-                        let dur = f64::from_bits(detected_duration_bits.load(Ordering::Relaxed));
+                        let pos = base + (frames as f64) / (OUTPUT_SAMPLE_RATE as f64);
+                        let dur = duration_for_generation(&detected_duration, generation);
                         let buffered = match &handle.stream_buf {
                             Some(sb) => {
                                 let (downloaded, total) = sb.progress();
@@ -1884,14 +2248,24 @@ async fn send_audio_stream_request(
     let mut current_headers = initial_headers;
 
     for hop in 0..=MAX_STREAM_REDIRECTS {
-        let resp = client
-            .get(current_url.clone())
-            .headers(current_headers.clone())
-            .send()
-            .await
-            .map_err(|e| {
-                IpcError::new("NETWORK_ERROR", format!("Audio stream fetch failed: {e}"))
-            })?;
+        let resp = tokio::time::timeout(
+            STREAM_RESPONSE_TIMEOUT,
+            client
+                .get(current_url.clone())
+                .headers(current_headers.clone())
+                .send(),
+        )
+        .await
+        .map_err(|_| {
+            IpcError::new(
+                "NETWORK_ERROR",
+                format!(
+                    "Audio stream request timed out after {}s waiting for response headers",
+                    STREAM_RESPONSE_TIMEOUT.as_secs()
+                ),
+            )
+        })?
+        .map_err(|e| IpcError::new("NETWORK_ERROR", format!("Audio stream fetch failed: {e}")))?;
 
         let status = resp.status();
         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
@@ -2057,12 +2431,13 @@ fn run_decoder_thread(
     start_position_sec: f64,
     mut prod: HeapProd<f32>,
     seek_rx: std::sync::mpsc::Receiver<f64>,
+    seek_result_tx: std::sync::mpsc::Sender<SeekOutcome>,
     cancel: Arc<AtomicBool>,
     eof_reached: Arc<AtomicBool>,
     decoder_error: Arc<Mutex<Option<(u64, IpcError)>>>,
     played_frames: Arc<AtomicU64>,
     base_position_sec: Arc<Mutex<f64>>,
-    detected_duration_bits: Arc<AtomicU64>,
+    detected_duration: Arc<Mutex<DetectedDuration>>,
     snapshot: Arc<RwLock<AudioStateEvent>>,
     fft_playing_flag: Arc<AtomicBool>,
     app: AppHandle,
@@ -2081,18 +2456,16 @@ fn run_decoder_thread(
     ) {
         Ok(p) => p,
         Err(e) => {
-            if !cancel.load(Ordering::Relaxed) {
-                let mut err_guard = decoder_error.lock();
-                if err_guard.as_ref().map(|(g, _)| *g) != Some(this_gen) {
-                    *err_guard = Some((
-                        this_gen,
-                        IpcError::new(
-                            "AUDIO_DECODE_ERROR",
-                            format!("Failed probing audio format: {e}"),
-                        ),
-                    ));
-                }
-            }
+            record_decoder_error(
+                &decoder_error,
+                &active_gen,
+                this_gen,
+                &cancel,
+                IpcError::new(
+                    "AUDIO_DECODE_ERROR",
+                    format!("Failed probing audio format: {e}"),
+                ),
+            );
             eof_reached.store(true, Ordering::Release);
             return;
         }
@@ -2107,10 +2480,13 @@ fn run_decoder_thread(
     {
         Some(t) => t.clone(),
         None => {
-            *decoder_error.lock() = Some((
+            record_decoder_error(
+                &decoder_error,
+                &active_gen,
                 this_gen,
+                &cancel,
                 IpcError::new("AUDIO_DECODE_ERROR", "No audio track found in media stream"),
-            ));
+            );
             eof_reached.store(true, Ordering::Release);
             return;
         }
@@ -2123,9 +2499,7 @@ fn run_decoder_thread(
     if let (Some(n_frames), Some(tb)) = (track.codec_params.n_frames, track.codec_params.time_base) {
         let time = tb.calc_time(n_frames);
         let dur = time.seconds as f64 + time.frac;
-        if dur.is_finite() && dur > 0.0 {
-            detected_duration_bits.store(dur.to_bits(), Ordering::Release);
-        }
+        set_detected_duration(&detected_duration, &active_gen, this_gen, dur);
     }
 
     let mut decoder = match symphonia::default::get_codecs()
@@ -2133,10 +2507,13 @@ fn run_decoder_thread(
     {
         Ok(d) => d,
         Err(e) => {
-            *decoder_error.lock() = Some((
+            record_decoder_error(
+                &decoder_error,
+                &active_gen,
                 this_gen,
+                &cancel,
                 IpcError::new("AUDIO_DECODE_ERROR", format!("Unsupported audio codec: {e}")),
-            ));
+            );
             eof_reached.store(true, Ordering::Release);
             return;
         }
@@ -2145,13 +2522,26 @@ fn run_decoder_thread(
     if start_position_sec > 0.1 {
         let secs = start_position_sec.floor() as u64;
         let frac = start_position_sec - secs as f64;
-        let _ = format.seek(
-            SeekMode::Accurate,
-            SeekTo::Time {
-                time: Time::new(secs, frac),
-                track_id: Some(track_id),
-            },
-        );
+        if format
+            .seek(
+                SeekMode::Accurate,
+                SeekTo::Time {
+                    time: Time::new(secs, frac),
+                    track_id: Some(track_id),
+                },
+            )
+            .is_err()
+        {
+            // The stream cannot start at the requested offset; roll the reported position
+            // back to 0 and let the engine surface the rejected seek.
+            *base_position_sec.lock() = 0.0;
+            played_frames.store(0, Ordering::Release);
+            let _ = seek_result_tx.send(SeekOutcome {
+                generation: this_gen,
+                target_sec: start_position_sec,
+                applied: false,
+            });
+        }
     }
 
     let mut resampler = StereoResampler::new(src_sample_rate, output_sample_rate);
@@ -2171,9 +2561,10 @@ fn run_decoder_thread(
             pending_seek = Some(target);
         }
         if let Some(target_sec) = pending_seek {
-            let secs = target_sec.max(0.0).floor() as u64;
-            let frac = (target_sec.max(0.0) - secs as f64).clamp(0.0, 0.999999);
-            if format
+            let clamped_target = target_sec.max(0.0);
+            let secs = clamped_target.floor() as u64;
+            let frac = (clamped_target - secs as f64).clamp(0.0, 0.999999);
+            let applied = format
                 .seek(
                     SeekMode::Accurate,
                     SeekTo::Time {
@@ -2181,13 +2572,20 @@ fn run_decoder_thread(
                         track_id: Some(track_id),
                     },
                 )
-                .is_ok()
-            {
+                .is_ok();
+            if applied {
                 decoder.reset();
                 resampler.reset();
-                *base_position_sec.lock() = target_sec.max(0.0);
+                *base_position_sec.lock() = clamped_target;
                 played_frames.store(0, Ordering::Release);
             }
+            // Never advance base_position_sec/played_frames on failure: the engine restores
+            // the snapshot position from the untouched playback counters.
+            let _ = seek_result_tx.send(SeekOutcome {
+                generation: this_gen,
+                target_sec: clamped_target,
+                applied,
+            });
         }
 
         let packet = match format.next_packet() {
@@ -2202,17 +2600,17 @@ fn run_decoder_thread(
                 continue;
             }
             Err(_) => {
-                if !cancel.load(Ordering::Relaxed) {
-                    if let Some(stream_err) = stream_buf_for_err
-                        .as_ref()
-                        .and_then(|sb| sb.error_message())
-                    {
-                        let mut err_guard = decoder_error.lock();
-                        if err_guard.as_ref().map(|(g, _)| *g) != Some(this_gen) {
-                            *err_guard =
-                                Some((this_gen, IpcError::new("NETWORK_ERROR", stream_err)));
-                        }
-                    }
+                if let Some(stream_err) = stream_buf_for_err
+                    .as_ref()
+                    .and_then(|sb| sb.error_message())
+                {
+                    record_decoder_error(
+                        &decoder_error,
+                        &active_gen,
+                        this_gen,
+                        &cancel,
+                        IpcError::new("NETWORK_ERROR", stream_err),
+                    );
                 }
                 break;
             }
@@ -2279,7 +2677,11 @@ fn run_decoder_thread(
             let mut should_emit = false;
             {
                 let mut s = snapshot.write();
-                if s.status == PlaybackStatus::Loading {
+                // Re-check generation under the snapshot lock so a superseded decoder thread
+                // can never flip a newly started track's `Loading` state to `Playing`.
+                if active_gen.load(Ordering::Acquire) == this_gen
+                    && s.status == PlaybackStatus::Loading
+                {
                     s.status = PlaybackStatus::Playing;
                     s.timestamp_ms = now_epoch_ms();
                     should_emit = true;
@@ -2385,16 +2787,38 @@ pub fn audio_get_cache_stats(state: State<'_, AudioState>) -> AudioCacheStats {
 }
 
 #[tauri::command]
-pub fn audio_clear_cache(state: State<'_, AudioState>) -> AudioCacheStats {
-    state.clear_cache()
+pub async fn audio_clear_cache(state: State<'_, AudioState>) -> Result<AudioCacheStats, IpcError> {
+    let cache = Arc::clone(&state.cache);
+    tauri::async_runtime::spawn_blocking(move || cache.clear())
+        .await
+        .map_err(|err| IpcError::new("AUDIO_CACHE_ERROR", format!("Failed to clear audio cache: {err}")))
 }
 
 #[tauri::command]
-pub fn audio_set_cache_limit(
+pub async fn audio_set_cache_limit(
     state: State<'_, AudioState>,
     limit_bytes: u64,
-) -> AudioCacheStats {
-    state.set_cache_limit(limit_bytes)
+) -> Result<AudioCacheStats, IpcError> {
+    let cache = Arc::clone(&state.cache);
+    let prefs = Arc::clone(&state.prefs);
+    let prefs_file = state.prefs_file.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let stats = cache.set_limit(limit_bytes);
+        let updated = {
+            let mut guard = prefs.write();
+            guard.audio_cache_limit_bytes = stats.limit_bytes;
+            guard.clone()
+        };
+        persist_audio_prefs(&prefs_file, &updated);
+        stats
+    })
+    .await
+    .map_err(|err| {
+        IpcError::new(
+            "AUDIO_CACHE_ERROR",
+            format!("Failed to update audio cache limit: {err}"),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -2607,6 +3031,59 @@ mod tests {
             buf.extend_from_slice(&sample.to_le_bytes());
         }
         buf
+    }
+
+    #[test]
+    fn output_resampler_adapts_fixed_48k_pipeline_to_device_rate() {
+        // 48k -> 24k: step 2, emits every second internal frame.
+        let mut rs = OutputResampler::new(24_000);
+        let mut src = 0.0_f32;
+        let mut pull = || {
+            let v = src;
+            src += 1.0;
+            (v, v)
+        };
+        assert_eq!(rs.next_frame(&mut pull).0, 0.0);
+        assert_eq!(rs.next_frame(&mut pull).0, 2.0);
+        assert_eq!(rs.next_frame(&mut pull).0, 4.0);
+
+        // 48k -> 96k: step 0.5, linearly interpolates between internal frames.
+        let mut rs = OutputResampler::new(96_000);
+        let mut src = 0.0_f32;
+        let mut pull = || {
+            let v = src;
+            src += 1.0;
+            (v, v)
+        };
+        assert_eq!(rs.next_frame(&mut pull).0, 0.0);
+        assert!((rs.next_frame(&mut pull).0 - 0.5).abs() < 1e-6);
+        assert!((rs.next_frame(&mut pull).0 - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn stale_decoder_writes_are_ignored_and_first_error_wins() {
+        let active = AtomicU64::new(2);
+        let cancel = AtomicBool::new(false);
+        let errors: Mutex<Option<(u64, IpcError)>> = Mutex::new(None);
+
+        record_decoder_error(&errors, &active, 1, &cancel, IpcError::new("STALE", "stale"));
+        assert!(errors.lock().is_none());
+        record_decoder_error(&errors, &active, 2, &cancel, IpcError::new("FIRST", "first"));
+        record_decoder_error(&errors, &active, 2, &cancel, IpcError::new("SECOND", "second"));
+        let taken = take_decoder_error(&errors, 2).expect("current generation error");
+        assert_eq!(taken.code, "FIRST");
+        assert!(take_decoder_error(&errors, 2).is_none());
+
+        record_decoder_error(&errors, &active, 2, &cancel, IpcError::new("LATE", "late"));
+        assert!(take_decoder_error(&errors, 3).is_none());
+        assert!(errors.lock().is_none());
+
+        let durations: Mutex<DetectedDuration> = Mutex::new(DetectedDuration::default());
+        set_detected_duration(&durations, &active, 1, 99.0);
+        assert_eq!(duration_for_generation(&durations, 1), 0.0);
+        set_detected_duration(&durations, &active, 2, 123.5);
+        assert!((duration_for_generation(&durations, 2) - 123.5).abs() < 1e-9);
+        assert_eq!(duration_for_generation(&durations, 1), 0.0);
     }
 
     #[test]

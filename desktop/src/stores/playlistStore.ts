@@ -62,6 +62,86 @@ function normalizePlaylistDetail(playlist: PlaylistDetail): PlaylistDetail {
   return playlist;
 }
 
+type StoreSet = (partial: Partial<PlaylistStoreState> | ((s: PlaylistStoreState) => Partial<PlaylistStoreState>)) => void;
+type StoreGet = () => PlaylistStoreState;
+
+async function refreshPlaylistsImpl(
+  set: StoreSet,
+  get: StoreGet,
+  notify: boolean
+): Promise<IpcError | null> {
+  try {
+    const res = await apiListPlaylists();
+    const sorted = [...(res.playlists ?? [])]
+      .map(normalizePlaylistSummary)
+      .sort((a, b) => {
+        if (a.kind === 'favorite' && b.kind !== 'favorite') return -1;
+        if (b.kind === 'favorite' && a.kind !== 'favorite') return 1;
+        return 0;
+      });
+    const fav = sorted.find((p) => p.kind === 'favorite');
+    set({
+      playlists: sorted,
+      favoritePlaylistId: fav?.id ?? get().favoritePlaylistId,
+      error: null,
+    });
+    return null;
+  } catch (err) {
+    const error = normalizeIpcError(err);
+    set({ error });
+    if (notify) toastError(error, '加载歌单失败，请重试');
+    return error;
+  }
+}
+
+async function refreshFavoritesImpl(
+  set: StoreSet,
+  _get: StoreGet,
+  notify: boolean
+): Promise<IpcError | null> {
+  try {
+    const res = await apiListFavorites();
+    const playlist = normalizePlaylistDetail(res.playlist);
+    const ids = new Set<string>((playlist.tracks ?? []).map((t) => t.id));
+    set({
+      favoritePlaylistId: playlist.id,
+      favoritePlaylist: playlist,
+      favoriteIds: ids,
+      error: null,
+    });
+    return null;
+  } catch (err) {
+    // Distinguish a real failure from an empty favorites list: keep any previously
+    // loaded data, record the error and let the view offer a retry.
+    const error = normalizeIpcError(err);
+    set({ error });
+    if (notify) toastError(error, '加载收藏失败，请重试');
+    return error;
+  }
+}
+
+async function refreshLibraryPinsImpl(
+  set: StoreSet,
+  _get: StoreGet,
+  notify: boolean
+): Promise<IpcError | null> {
+  try {
+    const res = await apiGetLibrary();
+    const pins = (res.items ?? []).filter((it) => it.kind === 'artist' || it.kind === 'album');
+    set({
+      pinnedItems: pins,
+      libraryRevision: res.revision ?? 0,
+      error: null,
+    });
+    return null;
+  } catch (err) {
+    const error = normalizeIpcError(err);
+    set({ error });
+    if (notify) toastError(error, '加载曲库固定项失败，请重试');
+    return error;
+  }
+}
+
 export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
   playlists: [],
   favoritePlaylistId: null,
@@ -74,60 +154,30 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
 
   loadAll: async () => {
     set({ loading: true, error: null });
-    await Promise.allSettled([
-      get().refreshPlaylists(),
-      get().refreshFavorites(),
-      get().refreshLibraryPins(),
+    // Child refreshes run quietly; loadAll aggregates and reports a single toast.
+    const results = await Promise.all([
+      refreshPlaylistsImpl(set, get, false),
+      refreshFavoritesImpl(set, get, false),
+      refreshLibraryPinsImpl(set, get, false),
     ]);
+    const firstError = results.find((err): err is IpcError => err !== null) ?? null;
+    if (firstError) {
+      set({ error: firstError });
+      toastError(firstError, '加载歌单数据失败，请重试');
+    }
     set({ loading: false });
   },
 
   refreshPlaylists: async () => {
-    try {
-      const res = await apiListPlaylists();
-      const sorted = [...(res.playlists ?? [])]
-        .map(normalizePlaylistSummary)
-        .sort((a, b) => {
-          if (a.kind === 'favorite' && b.kind !== 'favorite') return -1;
-          if (b.kind === 'favorite' && a.kind !== 'favorite') return 1;
-          return 0;
-        });
-      const fav = sorted.find((p) => p.kind === 'favorite');
-      set({
-        playlists: sorted,
-        favoritePlaylistId: fav?.id ?? get().favoritePlaylistId,
-      });
-    } catch (err) {
-      set({ error: normalizeIpcError(err) });
-    }
+    await refreshPlaylistsImpl(set, get, true);
   },
 
   refreshFavorites: async () => {
-    try {
-      const res = await apiListFavorites();
-      const playlist = normalizePlaylistDetail(res.playlist);
-      const ids = new Set<string>((playlist.tracks ?? []).map((t) => t.id));
-      set({
-        favoritePlaylistId: playlist.id,
-        favoritePlaylist: playlist,
-        favoriteIds: ids,
-      });
-    } catch {
-      // ignore if favorites not yet initialized
-    }
+    await refreshFavoritesImpl(set, get, true);
   },
 
   refreshLibraryPins: async () => {
-    try {
-      const res = await apiGetLibrary();
-      const pins = (res.items ?? []).filter((it) => it.kind === 'artist' || it.kind === 'album');
-      set({
-        pinnedItems: pins,
-        libraryRevision: res.revision ?? 0,
-      });
-    } catch {
-      // ignore
-    }
+    await refreshLibraryPinsImpl(set, get, true);
   },
 
   isFavorite: (trackId) => {

@@ -15,6 +15,8 @@ import {
   buildWordSweepGradient,
   computeLyricsFrame,
   getLineTranslation,
+  hasReliableWordSync,
+  type InterludeWindow,
 } from '../../lib/lyricsEngine';
 import { formatTime, resolveMediaUrl } from '../../lib/media';
 import { useNavStore } from '../../stores/navStore';
@@ -176,67 +178,145 @@ const ClassicPlaybackTimeline = React.memo(function ClassicPlaybackTimeline({
 });
 
 /**
- * Isolated live interlude dots component.
- * Animates its own progress during an active interlude so the parent lyrics list
- * experiences ZERO per-frame React re-renders.
+ * In-place smooth crossfade interlude host aligned with Web `InterludeHost.jsx`
+ * and Android `ClassicPlayerLyrics.kt`:
+ * - Crossfades the lyric line and 3-dot indicator in place (zero vertical layout shift)
+ * - Natural exit keeps all 3 dots bright while softly dissolving back into lyrics
+ * - Interrupted exit (user scrolling / seeking) fades swiftly so lyrics appear immediately
+ * - No `overflow-hidden` wrapper so the leftmost dot halo and breathing scale never clip.
  */
-const LiveInterludeDots = React.memo(function LiveInterludeDots({
-  isActive,
+const StageInterludeHost = React.memo(function StageInterludeHost({
+  active,
+  stageActive,
   playing,
-  startSec,
-  endSec,
+  interludeWindow,
+  isUserScrolling,
   onSeekDot,
+  children,
 }: {
-  isActive: boolean;
+  active: boolean;
+  stageActive: boolean;
   playing: boolean;
-  startSec: number;
-  endSec: number;
+  interludeWindow: InterludeWindow | null;
+  isUserScrolling: boolean;
   onSeekDot: (timeSec: number) => void;
+  children: React.ReactNode;
 }) {
-  const getInterpolatedPositionSec = usePlayerStore((s) => s.getInterpolatedPositionSec);
-  const offsetMs = usePlayerStore((s) => selectStageLyrics(s)?.offsetMs ?? 0);
+  const [retainedWindow, setRetainedWindow] = useState<InterludeWindow | null>(
+    active ? interludeWindow : null
+  );
+  const [naturalExit, setNaturalExit] = useState(false);
+  const clearTimerRef = useRef<number | null>(null);
+  const prevActiveRef = useRef(active);
+  const lastWindowRef = useRef<InterludeWindow | null>(interludeWindow);
 
-  const computeProgress = useCallback(() => {
-    const duration = endSec - startSec;
-    if (duration <= 0) return 0;
-    const t = getInterpolatedPositionSec() + offsetMs / 1000;
-    return Math.max(0, Math.min(1, (t - startSec) / duration));
-  }, [endSec, getInterpolatedPositionSec, offsetMs, startSec]);
-
-  const [progress, setProgress] = useState(computeProgress);
+  if (active && interludeWindow) {
+    lastWindowRef.current = interludeWindow;
+  }
 
   useEffect(() => {
-    setProgress(computeProgress());
-    if (!isActive || !playing) return;
+    if (clearTimerRef.current !== null) {
+      window.clearTimeout(clearTimerRef.current);
+      clearTimerRef.current = null;
+    }
 
-    let rafId: number | null = null;
-    const tick = () => {
-      setProgress(computeProgress());
-      rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
+    if (active && interludeWindow) {
+      setRetainedWindow(interludeWindow);
+      setNaturalExit(false);
+      prevActiveRef.current = true;
+      return;
+    }
+
+    if (prevActiveRef.current && lastWindowRef.current) {
+      const state = usePlayerStore.getState();
+      const stageLyrics = selectStageLyrics(state);
+      const effectivePos = state.getInterpolatedPositionSec() + (stageLyrics?.offsetMs ?? 0) / 1000;
+      const win = lastWindowRef.current;
+      const isNatural =
+        !isUserScrolling &&
+        playing &&
+        effectivePos >= win.endSec - 0.08 &&
+        effectivePos <= win.endSec + 1.2;
+      setNaturalExit(isNatural);
+      const durationMs = isNatural ? 500 : 180;
+      clearTimerRef.current = window.setTimeout(() => {
+        setRetainedWindow(null);
+        setNaturalExit(false);
+        clearTimerRef.current = null;
+      }, durationMs);
+    } else if (!active) {
+      setRetainedWindow(null);
+      setNaturalExit(false);
+    }
+    prevActiveRef.current = active;
+
     return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (clearTimerRef.current !== null) {
+        window.clearTimeout(clearTimerRef.current);
+        clearTimerRef.current = null;
+      }
     };
-  }, [isActive, playing, computeProgress]);
+  }, [active, interludeWindow, isUserScrolling, playing]);
+
+  const getCurrentTimeSec = useCallback(() => {
+    const state = usePlayerStore.getState();
+    const stageLyrics = selectStageLyrics(state);
+    return state.getInterpolatedPositionSec() + (stageLyrics?.offsetMs ?? 0) / 1000;
+  }, []);
+
+  const displayWindow = active ? interludeWindow : retainedWindow;
+  const showOverlay = Boolean(displayWindow);
+  const animMs = active ? 460 : naturalExit ? 480 : 160;
+  const transition = `opacity ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1), filter ${animMs}ms cubic-bezier(0.22, 1, 0.36, 1)`;
 
   return (
-    <InterludeDots
-      progress={progress}
-      size="lg"
-      playing={playing}
-      interludeStartSec={startSec}
-      interludeEndSec={endSec}
-      onSeekDot={onSeekDot}
-    />
+    <div className="relative w-full">
+      <div
+        className="origin-left"
+        style={{
+          transition,
+          opacity: active ? 0 : 1,
+          transform: active ? 'scale(0.97)' : 'scale(1)',
+          filter: active ? 'blur(6px)' : 'blur(0px)',
+          pointerEvents: active ? 'none' : 'auto',
+        }}
+      >
+        {children}
+      </div>
+
+      {showOverlay && displayWindow && (
+        <div
+          aria-hidden={!active}
+          className={`absolute inset-0 z-10 flex items-center justify-start origin-left ${
+            active ? 'pointer-events-auto' : 'pointer-events-none'
+          }`}
+          style={{
+            transition,
+            opacity: active ? 1 : 0,
+            transform: active ? 'scale(1)' : 'scale(0.96)',
+            filter: active ? 'blur(0px)' : 'blur(5px)',
+          }}
+        >
+          <InterludeDots
+            interludeWindow={displayWindow}
+            getCurrentTimeSec={getCurrentTimeSec}
+            holdComplete={!active && naturalExit}
+            active={stageActive && active}
+            playing={playing}
+            size="lg"
+            align="left"
+            onSeekDot={active ? onSeekDot : undefined}
+          />
+        </div>
+      )}
+    </div>
   );
 });
 
 interface ActiveLineSnapshot {
   lineIndex: number;
   isInterlude: boolean;
-  interludeStartSec: number | null;
-  interludeEndSec: number | null;
+  interludeWindow: InterludeWindow | null;
 }
 
 const BLUR_CACHE_MAX = 32;
@@ -397,7 +477,7 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
 
   // Lyrics scroll & active line state (ONLY updates on discrete line/interlude boundary transitions!)
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const lineRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const lineRefs = useRef<Array<HTMLDivElement | null>>([]);
   const wordSpanRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const scrollAnimRef = useRef<number | null>(null);
   const hasPositionedOnEnterRef = useRef(false);
@@ -409,8 +489,7 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
     return {
       lineIndex: f.lineIndex,
       isInterlude: f.isInterlude,
-      interludeStartSec: f.interludeStartSec,
-      interludeEndSec: f.interludeEndSec,
+      interludeWindow: f.interludeWindow,
     };
   });
 
@@ -433,8 +512,7 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
     setSnap({
       lineIndex: f.lineIndex,
       isInterlude: f.isInterlude,
-      interludeStartSec: f.interludeStartSec,
-      interludeEndSec: f.interludeEndSec,
+      interludeWindow: f.interludeWindow,
     });
   }, [track?.id, lyrics, getInterpolatedPositionSec]);
 
@@ -469,27 +547,27 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
 
     const tick = () => {
       const state = usePlayerStore.getState();
+      const stageLyrics = selectStageLyrics(state);
       const posSec = state.getInterpolatedPositionSec();
-      const nextFrame = computeLyricsFrame(state.lyrics, posSec);
+      const nextFrame = computeLyricsFrame(stageLyrics, posSec);
 
       // Direct DOM update for active line's word-by-word feathered sweep (zero React re-render, flat baseline)
-      if (nextFrame.activeLine?.words && nextFrame.activeLine.words.length > 0) {
+      if (nextFrame.words && nextFrame.words.length > 0) {
         applyWordSweepToDom(
           nextFrame.activeWordIndex,
           nextFrame.wordProgress,
-          nextFrame.activeLine.words.length
+          nextFrame.words.length
         );
       }
 
       // Only commit React state on discrete line index or interlude window change!
-      const sig = `${nextFrame.lineIndex}|${nextFrame.isInterlude ? 1 : 0}|${nextFrame.interludeStartSec ?? -1}`;
+      const sig = `${nextFrame.lineIndex}|${nextFrame.isInterlude ? 1 : 0}|${nextFrame.interludeStartSec ?? -1}|${nextFrame.interludeEndSec ?? -1}`;
       if (sig !== lastSnapSig) {
         lastSnapSig = sig;
         setSnap({
           lineIndex: nextFrame.lineIndex,
           isInterlude: nextFrame.isInterlude,
-          interludeStartSec: nextFrame.interludeStartSec,
-          interludeEndSec: nextFrame.interludeEndSec,
+          interludeWindow: nextFrame.interludeWindow,
         });
       }
 
@@ -516,7 +594,14 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
       return;
     }
 
-    if (snap.lineIndex < 0) {
+    const scrollTargetIndex =
+      snap.lineIndex >= 0
+        ? snap.lineIndex
+        : snap.isInterlude && lyrics.lines.length > 0
+          ? 0
+          : -1;
+
+    if (scrollTargetIndex < 0) {
       if (!hasPositionedOnEnterRef.current) {
         container.scrollTop = 0;
         hasPositionedOnEnterRef.current = true;
@@ -524,13 +609,18 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
       return;
     }
 
-    const activeEl = lineRefs.current[snap.lineIndex];
+    const activeEl = lineRefs.current[scrollTargetIndex];
     if (!activeEl) return;
 
-    // Single layout read before animation starts (aligns active line at 43% height, balanced with left cover)
+    // Single layout read before animation starts (aligns active line at 43% height, balanced with left cover).
+    // Compute relative to `container` via bounding rects so intermediate `position: relative` wrappers
+    // (such as `StageInterludeHost`) can never reset `offsetTop` to 0.
+    const containerRect = container.getBoundingClientRect();
+    const activeRect = activeEl.getBoundingClientRect();
+    const activeTopInScroll = activeRect.top - containerRect.top + container.scrollTop;
     const targetTop = Math.max(
       0,
-      activeEl.offsetTop - container.clientHeight * 0.43 + activeEl.offsetHeight * 0.5
+      activeTopInScroll - container.clientHeight * 0.43 + activeRect.height * 0.5
     );
 
     // First positioning on stage enter: jump immediately (no slow slide from top)
@@ -567,23 +657,27 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
         scrollAnimRef.current = null;
       }
     };
-  }, [snap.lineIndex, lyrics, showTranslation, isUserScrolling]);
+  }, [snap.lineIndex, snap.isInterlude, lyrics, showTranslation, isUserScrolling]);
 
   // Keep active lyric centered on window resize / maximize / restore without jitter
   useEffect(() => {
     const onResize = () => {
-      if (isUserScrolling || snap.lineIndex < 0) return;
+      const targetIdx = snap.lineIndex >= 0 ? snap.lineIndex : snap.isInterlude ? 0 : -1;
+      if (isUserScrolling || targetIdx < 0) return;
       const container = scrollContainerRef.current;
-      const activeEl = lineRefs.current[snap.lineIndex];
+      const activeEl = lineRefs.current[targetIdx];
       if (!container || !activeEl) return;
+      const containerRect = container.getBoundingClientRect();
+      const activeRect = activeEl.getBoundingClientRect();
+      const activeTopInScroll = activeRect.top - containerRect.top + container.scrollTop;
       container.scrollTop = Math.max(
         0,
-        activeEl.offsetTop - container.clientHeight * 0.4 + activeEl.offsetHeight * 0.5
+        activeTopInScroll - container.clientHeight * 0.43 + activeRect.height * 0.5
       );
     };
     window.addEventListener('resize', onResize, { passive: true });
     return () => window.removeEventListener('resize', onResize);
-  }, [isUserScrolling, snap.lineIndex]);
+  }, [isUserScrolling, snap.lineIndex, snap.isInterlude]);
 
   const handleUserScroll = useCallback(() => {
     if (scrollAnimRef.current !== null) {
@@ -890,7 +984,7 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
             ref={scrollContainerRef}
             onWheel={handleUserScroll}
             onTouchMove={handleUserScroll}
-            className="no-scrollbar relative min-h-0 flex-1 overflow-y-auto pr-2"
+            className="no-scrollbar relative min-h-0 flex-1 overflow-y-auto pl-4 pr-3"
             style={{
               contain: 'layout style',
               maskImage:
@@ -946,52 +1040,40 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
                 className="flex flex-col py-[38vh]"
                 style={{ rowGap: 'calc(22 * var(--classic-unit))' }}
               >
-                {/* Interlude indicator before first line (smooth collapsible height) */}
                 {(() => {
-                  const showIntro =
+                  const isIntroInterlude =
                     showLyricInterludes &&
-                    snap.isInterlude &&
+                    !isUserScrolling &&
                     snap.lineIndex < 0 &&
-                    snap.interludeStartSec != null &&
-                    snap.interludeEndSec != null;
-                  return (
-                    <div
-                      className={`grid transition-[grid-template-rows,opacity] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                        showIntro ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
-                      }`}
-                    >
-                      <div className="overflow-hidden">
-                        {showIntro && (
-                          <div className="py-2">
-                            <LiveInterludeDots
-                              isActive={isActive}
-                              playing={status === 'playing'}
-                              startSec={snap.interludeStartSec!}
-                              endSec={snap.interludeEndSec!}
-                              onSeekDot={handleInterludeSeek}
-                            />
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
+                    snap.isInterlude &&
+                    snap.interludeWindow !== null;
+                  const focusIndex =
+                    snap.lineIndex >= 0 ? snap.lineIndex : isIntroInterlude ? 0 : -1;
 
-                {lyrics.lines.map((line, index) => {
-                  const isLineActive = index === snap.lineIndex;
-                  const diff = snap.lineIndex >= 0 ? index - snap.lineIndex : 0;
+                  return lyrics.lines.map((line, index) => {
+                    const isIntroHost = index === 0 && isIntroInterlude;
+                    const isLineActive = index === snap.lineIndex;
+                    const isInterludeHostLine =
+                      showLyricInterludes &&
+                      !isUserScrolling &&
+                      snap.isInterlude &&
+                      snap.interludeWindow !== null &&
+                      (isLineActive || isIntroHost);
+                    const diff = focusIndex >= 0 ? index - focusIndex : 0;
                   const distance = Math.abs(diff);
                   const isPast = diff < 0;
                   const sign = diff < 0 ? -1 : 1;
                   const translation = showTranslation ? getLineTranslation(lyrics, index) : null;
                   const canSeek = line.time != null && Number.isFinite(line.time);
+                  const wordSynced =
+                    isLineActive && hasReliableWordSync(lyrics.syncMode, line);
 
                   // Android ClassicLyricsMotion 4-tier depth presentation (opacity, scale, verticalOffset)
                   let opacity = 0.72;
                   let scale = 1;
                   let offsetY = 0;
 
-                  if (snap.lineIndex >= 0) {
+                  if (focusIndex >= 0) {
                     if (isUserScrolling) {
                       opacity = isLineActive ? 1 : 0.5;
                       scale = 1;
@@ -1017,128 +1099,116 @@ export const FluidLyricsStage = React.memo(function FluidLyricsStage({
 
                   const staggerDelayMs = isUserScrolling
                     ? 0
-                    : computeStaggerDelayMs(index, snap.lineIndex);
+                    : computeStaggerDelayMs(index, focusIndex);
 
-                  return (
-                    <div key={index} className="space-y-3">
-                      <button
-                        ref={(el) => {
-                          lineRefs.current[index] = el;
-                        }}
-                        type="button"
-                        disabled={!canSeek}
-                        onClick={() => {
-                          if (line.time != null) {
-                            setIsUserScrolling(false);
-                            void seek(line.time);
-                          }
-                        }}
-                        className={`group block w-full text-left transition-[transform,opacity] duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                          distance <= 3 ? 'will-change-[transform,opacity]' : ''
-                        } ${canSeek ? 'cursor-pointer' : 'cursor-default'}`}
+                  const lineButton = (
+                    <button
+                      type="button"
+                      disabled={!canSeek}
+                      onClick={() => {
+                        if (line.time != null) {
+                          setIsUserScrolling(false);
+                          void seek(line.time);
+                        }
+                      }}
+                      className={`group block w-full text-left transition-[transform,opacity] duration-[460ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        distance <= 3 ? 'will-change-[transform,opacity]' : ''
+                      } ${canSeek ? 'cursor-pointer' : 'cursor-default'}`}
+                      style={{
+                        opacity,
+                        transform: `translate3d(0, ${offsetY}px, 0) scale(${scale})`,
+                        transformOrigin: 'left center',
+                        transitionDelay: `${staggerDelayMs}ms`,
+                      }}
+                    >
+                      <div
+                        className="font-display font-semibold tracking-tight text-white"
                         style={{
-                          opacity,
-                          transform: `translate3d(0, ${offsetY}px, 0) scale(${scale})`,
-                          transformOrigin: 'left center',
-                          transitionDelay: `${staggerDelayMs}ms`,
+                          fontSize: 'calc(29 * var(--classic-unit))',
+                          lineHeight: 1.32,
+                          textShadow: isLineActive
+                            ? '0 0 24px rgba(255,255,255,0.28), 0 4px 16px rgba(0,0,0,0.5)'
+                            : undefined,
                         }}
                       >
-                        <div
-                          className="font-display font-semibold tracking-tight text-white"
+                        {wordSynced && line.words ? (
+                          <span className="inline">
+                            {line.words.map((word, wIdx) => {
+                              const initPct =
+                                initialWordFrame && initialWordFrame.lineIndex === index
+                                  ? wIdx < initialWordFrame.activeWordIndex
+                                    ? 100
+                                    : wIdx === initialWordFrame.activeWordIndex
+                                      ? Math.round(initialWordFrame.wordProgress * 100)
+                                      : 0
+                                  : 0;
+                              return (
+                                <span
+                                  key={wIdx}
+                                  ref={(el) => {
+                                    wordSpanRefs.current[wIdx] = el;
+                                  }}
+                                  className="lyric-word-fill inline-block whitespace-pre"
+                                  style={{
+                                    backgroundImage: buildWordSweepGradient(initPct, 0.34, 10),
+                                  }}
+                                >
+                                  {word.text}
+                                </span>
+                              );
+                            })}
+                          </span>
+                        ) : (
+                          <span>{line.text}</span>
+                        )}
+                      </div>
+
+                      {translation && (
+                        <p
+                          className="font-medium leading-relaxed"
                           style={{
-                            fontSize: 'calc(29 * var(--classic-unit))',
-                            lineHeight: 1.32,
+                            marginTop: 'calc(5 * var(--classic-unit))',
+                            fontSize: 'calc(17.5 * var(--classic-unit))',
+                            color: isLineActive
+                              ? 'rgba(255, 255, 255, 0.78)'
+                              : 'rgba(255, 255, 255, 0.40)',
                             textShadow: isLineActive
-                              ? '0 0 24px rgba(255,255,255,0.28), 0 4px 16px rgba(0,0,0,0.5)'
-                              : undefined,
+                              ? '0 0 12px rgba(255,255,255,0.18), 0 2px 6px rgba(0,0,0,0.45)'
+                              : 'none',
                           }}
                         >
-                          {isLineActive && line.words && line.words.length > 0 ? (
-                            <span className="inline">
-                              {line.words.map((word, wIdx) => {
-                                const initPct =
-                                  initialWordFrame && initialWordFrame.lineIndex === index
-                                    ? wIdx < initialWordFrame.activeWordIndex
-                                      ? 100
-                                      : wIdx === initialWordFrame.activeWordIndex
-                                        ? Math.round(initialWordFrame.wordProgress * 100)
-                                        : 0
-                                    : 0;
-                                return (
-                                  <span
-                                    key={wIdx}
-                                    ref={(el) => {
-                                      wordSpanRefs.current[wIdx] = el;
-                                    }}
-                                    className="lyric-word-fill inline-block whitespace-pre"
-                                    style={{
-                                      backgroundImage: buildWordSweepGradient(initPct, 0.34, 10),
-                                    }}
-                                  >
-                                    {word.text}
-                                  </span>
-                                );
-                              })}
-                            </span>
-                          ) : (
-                            <span>{line.text}</span>
-                          )}
-                        </div>
+                          {translation}
+                        </p>
+                      )}
+                    </button>
+                  );
 
-                        {translation && (
-                          <p
-                            className="font-medium leading-relaxed"
-                            style={{
-                              marginTop: 'calc(5 * var(--classic-unit))',
-                              fontSize: 'calc(17.5 * var(--classic-unit))',
-                              color: isLineActive
-                                ? 'rgba(255, 255, 255, 0.78)'
-                                : 'rgba(255, 255, 255, 0.40)',
-                              textShadow: isLineActive
-                                ? '0 0 12px rgba(255,255,255,0.18), 0 2px 6px rgba(0,0,0,0.45)'
-                                : 'none',
-                            }}
-                          >
-                            {translation}
-                          </p>
-                        )}
-                      </button>
-
-                      {/* Interlude indicator after active line (smooth collapsible height) */}
-                      {(() => {
-                        const showAfter =
-                          showLyricInterludes &&
-                          snap.isInterlude &&
-                          isLineActive &&
-                          snap.interludeStartSec != null &&
-                          snap.interludeEndSec != null;
-                        return (
-                          <div
-                            className={`grid transition-[grid-template-rows,opacity] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                              showAfter
-                                ? 'grid-rows-[1fr] opacity-100'
-                                : 'grid-rows-[0fr] opacity-0'
-                            }`}
-                          >
-                            <div className="overflow-hidden">
-                              {showAfter && (
-                                <div className="pt-1">
-                                  <LiveInterludeDots
-                                    isActive={isActive}
-                                    playing={status === 'playing'}
-                                    startSec={snap.interludeStartSec!}
-                                    endSec={snap.interludeEndSec!}
-                                    onSeekDot={handleInterludeSeek}
-                                  />
-                                </div>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })()}
+                  const isInterludeCandidate = isLineActive || index === 0;
+                  return (
+                    <div
+                      key={index}
+                      ref={(el) => {
+                        lineRefs.current[index] = el;
+                      }}
+                    >
+                      {isInterludeCandidate ? (
+                        <StageInterludeHost
+                          active={isInterludeHostLine}
+                          stageActive={isActive}
+                          playing={status === 'playing'}
+                          interludeWindow={isInterludeHostLine ? snap.interludeWindow : null}
+                          isUserScrolling={isUserScrolling}
+                          onSeekDot={handleInterludeSeek}
+                        >
+                          {lineButton}
+                        </StageInterludeHost>
+                      ) : (
+                        lineButton
+                      )}
                     </div>
                   );
-                })}
+                });
+                })()}
               </div>
             )}
           </div>

@@ -42,3 +42,36 @@ describe('toastStore', () => {
     expect(toast.code).toBe('E_NET');
   });
 });
+
+describe('toastStore dedupe and eviction', () => {
+  it('collapses identical kind+message+code within 1.5s and allows a new one afterwards', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-30T00:00:00Z'));
+    const store = useToastStore.getState();
+
+    const first = store.push('error', '网络错误', { code: 'E_NET', durationMs: 0 });
+    const second = store.push('error', '网络错误', { code: 'E_NET', durationMs: 0 });
+    expect(second).toBe(first);
+    expect(useToastStore.getState().toasts).toHaveLength(1);
+
+    // Different code or kind is not considered a duplicate.
+    store.push('error', '网络错误', { code: 'E_OTHER', durationMs: 0 });
+    store.push('info', '网络错误', { code: 'E_NET', durationMs: 0 });
+    expect(useToastStore.getState().toasts).toHaveLength(3);
+
+    vi.advanceTimersByTime(1500);
+    store.push('error', '网络错误', { code: 'E_NET', durationMs: 0 });
+    expect(useToastStore.getState().toasts).toHaveLength(4);
+  });
+
+  it('clears timers of toasts evicted by the visible cap', () => {
+    vi.useFakeTimers();
+    const store = useToastStore.getState();
+    for (let i = 0; i < 5; i += 1) {
+      store.push('info', `msg ${i}`, { durationMs: 1000 });
+    }
+    expect(useToastStore.getState().toasts).toHaveLength(4);
+    // Only the 4 visible toasts still own a timer; the evicted one was cleared.
+    expect(vi.getTimerCount()).toBe(4);
+  });
+});

@@ -130,4 +130,30 @@ describe('entityCacheStore', () => {
     expect(next.albums.alb1.data.tracks[0].title).toBe('New Title');
     expect(next.playlists.pl1.data.tracks[0].title).toBe('New Title');
   });
+
+  it('does not overwrite existing fields with explicit undefined values', () => {
+    const store = useEntityCacheStore.getState();
+    const t1 = makeTrack('t1', 'Old Title');
+    store.setArtist(artistCacheKey('a1', null), makeArtist('a1', [t1]));
+    store.setAlbum('alb1', makeAlbum('alb1', [t1]));
+    store.setPlaylist('pl1', makePlaylist('pl1', [t1]));
+
+    store.syncTrackMetadata({
+      ...t1,
+      title: undefined,
+      displayTitle: 'New Display',
+      duration: undefined,
+    } as unknown as UnifiedTrack);
+
+    const next = useEntityCacheStore.getState();
+    for (const updated of [
+      next.artists[artistCacheKey('a1', null)].data.tracks[0],
+      next.albums.alb1.data.tracks[0],
+      next.playlists.pl1.data.tracks[0],
+    ]) {
+      expect(updated.title).toBe('Old Title');
+      expect(updated.duration).toBe(200);
+      expect(updated.displayTitle).toBe('New Display');
+    }
+  });
 });

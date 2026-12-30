@@ -15,7 +15,11 @@ import {
 import { PLAY_MODE_LABELS } from '../../core/playbackModes';
 import { PlayModeIcon } from '../common/PlayModeIcon';
 import { rescrapeTrackLyrics } from '../../lib/lyricsActions';
-import { computeLyricsFrame, getLineTranslation } from '../../lib/lyricsEngine';
+import {
+  computeLyricsFrame,
+  getLineTranslation,
+  hasReliableWordSync,
+} from '../../lib/lyricsEngine';
 import { formatTime, resolveMediaUrl } from '../../lib/media';
 import { buildPlayerStageMenuItems } from '../../lib/menuBuilders';
 import { useNavStore } from '../../stores/navStore';
@@ -266,7 +270,7 @@ const PlayerBarLyricPreview = React.memo(function PlayerBarLyricPreview({
           setActiveIndex(frame.lineIndex);
         } else if (frame.lineIndex >= 0) {
           const line = lyrics.lines[frame.lineIndex];
-          const words = line?.words;
+          const words = hasReliableWordSync(lyrics.syncMode, line) ? line.words : undefined;
           const container = activeLineWordsRef.current;
           if (words && words.length > 0 && container) {
             for (let wIdx = 0; wIdx < words.length; wIdx += 1) {
@@ -306,45 +310,47 @@ const PlayerBarLyricPreview = React.memo(function PlayerBarLyricPreview({
     };
   }, [hasTrack, hasSyncedLyrics, lyrics, stageOpen, syncedSourceLabel, status, trackId, getInterpolatedPositionSec]);
 
-  const showLyrics =
+  const canShowLyrics =
     hasTrack &&
     !syncedSourceLabel &&
-    !hoveringMeta &&
     status === 'playing' &&
     hasSyncedLyrics &&
     activeIndex >= 0 &&
     Boolean(lyrics?.lines[activeIndex]);
+  const showLyrics = canShowLyrics && !hoveringMeta;
 
-  if (!showLyrics || !lyrics) {
-    return (
-      <div className="min-w-0 flex-1">
-        <div
-          key={trackId ?? 'idle-title'}
-          className="ft-text-enter truncate text-ft-body font-medium text-ft-primary"
-        >
-          {displayTitle}
-        </div>
-        <div
-          key={`${trackId ?? 'idle-artist'}:${syncedSourceLabel ?? ''}`}
-          className="ft-text-enter mt-0.5 truncate text-ft-nav text-ft-secondary"
-        >
-          {hasTrack ? (
-            syncedSourceLabel ? (
-              <span
-                className="truncate text-ft-secondary"
-                title={`${artistText} · 来自你的 ${syncedSourceLabel} 队列`}
-              >
-                来自你的 {syncedSourceLabel} 队列
-              </span>
-            ) : (
-              artistText
-            )
-          ) : (
-            '从曲库选择一首开始播放'
-          )}
-        </div>
+  const metadataBlock = (
+    <div className="flex h-[40px] min-w-0 flex-col justify-center">
+      <div
+        key={trackId ?? 'idle-title'}
+        className="ft-text-enter truncate text-ft-body font-medium leading-[20px] text-ft-primary"
+      >
+        {displayTitle}
       </div>
-    );
+      <div
+        key={`${trackId ?? 'idle-artist'}:${syncedSourceLabel ?? ''}`}
+        className="ft-text-enter truncate text-ft-nav leading-[20px] text-ft-secondary"
+      >
+        {hasTrack ? (
+          syncedSourceLabel ? (
+            <span
+              className="truncate text-ft-secondary"
+              title={`${artistText} · 来自你的 ${syncedSourceLabel} 队列`}
+            >
+              来自你的 {syncedSourceLabel} 队列
+            </span>
+          ) : (
+            artistText
+          )
+        ) : (
+          '从曲库选择一首开始播放'
+        )}
+      </div>
+    </div>
+  );
+
+  if (!canShowLyrics || !lyrics) {
+    return <div className="min-w-0 flex-1">{metadataBlock}</div>;
   }
 
   const lines = lyrics.lines;
@@ -361,7 +367,7 @@ const PlayerBarLyricPreview = React.memo(function PlayerBarLyricPreview({
     const isActive = i === activeIndex;
     const primaryText = line.text || '';
     const tr = layout.translations[i];
-    const hasWords = isActive && Array.isArray(line.words) && line.words.length > 0;
+    const hasWords = isActive && hasReliableWordSync(lyrics.syncMode, line);
 
     const primaryContent = hasWords ? (
       <span ref={activeLineWordsRef}>
@@ -435,15 +441,33 @@ const PlayerBarLyricPreview = React.memo(function PlayerBarLyricPreview({
 
   return (
     <div className="relative h-[40px] min-w-0 flex-1 overflow-hidden">
+      {/* Lyrics roller layer */}
       <div
-        key={trackId ?? 'none'}
-        className="flex w-full flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
-        style={{ transform: `translate3d(0, -${translateY}px, 0)` }}
+        aria-hidden={!showLyrics}
+        className={`absolute inset-0 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          showLyrics ? 'translate-y-0 opacity-100' : 'pointer-events-none -translate-y-1 opacity-0'
+        }`}
       >
-        {windowStart > 0 && spacerHeight > 0 && (
-          <div aria-hidden="true" style={{ height: spacerHeight }} />
-        )}
-        {rows}
+        <div
+          key={trackId ?? 'none'}
+          className="flex w-full flex-col transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform"
+          style={{ transform: `translate3d(0, -${translateY}px, 0)` }}
+        >
+          {windowStart > 0 && spacerHeight > 0 && (
+            <div aria-hidden="true" style={{ height: spacerHeight }} />
+          )}
+          {rows}
+        </div>
+      </div>
+
+      {/* Hovered metadata crossfade layer (no unmount flicker) */}
+      <div
+        aria-hidden={showLyrics}
+        className={`absolute inset-0 transition-[opacity,transform] duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          showLyrics ? 'pointer-events-none translate-y-1 opacity-0' : 'translate-y-0 opacity-100'
+        }`}
+      >
+        {metadataBlock}
       </div>
     </div>
   );

@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::Duration;
 
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow,
 };
@@ -80,7 +80,7 @@ pub struct NativeState {
     last_smtc_playback: Mutex<Option<(PlaybackStatus, f64, std::time::Instant)>>,
     taskbar: TaskbarController,
     tray_handles: Mutex<Option<TrayMenuHandles>>,
-    hover_wake: Arc<(StdMutex<()>, Condvar)>,
+    hover_wake: Arc<(Mutex<()>, Condvar)>,
     failed_shortcuts: Mutex<Vec<String>>,
     #[cfg(target_os = "windows")]
     smtc: Mutex<Option<souvlaki::MediaControls>>,
@@ -112,7 +112,7 @@ impl NativeState {
             last_smtc_playback: Mutex::new(None),
             taskbar: TaskbarController::new(),
             tray_handles: Mutex::new(None),
-            hover_wake: Arc::new((StdMutex::new(()), Condvar::new())),
+            hover_wake: Arc::new((Mutex::new(()), Condvar::new())),
             failed_shortcuts: Mutex::new(Vec::new()),
             #[cfg(target_os = "windows")]
             smtc: Mutex::new(None),
@@ -229,7 +229,10 @@ impl NativeState {
     }
 
     fn wake_hover_watcher(&self) {
-        let (_lock, cvar) = &*self.hover_wake;
+        // Take the same mutex the watcher holds while re-checking its predicate so a
+        // state change can never slip in between that check and the condvar wait.
+        let (lock, cvar) = &*self.hover_wake;
+        let _guard = lock.lock();
         cvar.notify_all();
     }
 
@@ -278,7 +281,7 @@ impl NativeState {
                                 None
                             }
                             MediaControlEvent::Quit => {
-                                app_clone.exit(0);
+                                crate::quit_app(&app_clone);
                                 None
                             }
                             MediaControlEvent::SetPosition(MediaPosition(pos)) => {
@@ -779,9 +782,11 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                             );
                         }
                         let (lock, cvar) = &*native_hover.hover_wake;
-                        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        let mut guard = lock.lock();
                         if !native_hover.should_poll_unlock_hotzone() {
-                            drop(cvar.wait(guard));
+                            // Bounded wait is a safety net in addition to the lock-protected
+                            // wakeup, so a missed notification can never park this thread forever.
+                            let _ = cvar.wait_for(&mut guard, Duration::from_millis(500));
                         }
                         continue;
                     }
@@ -1347,9 +1352,21 @@ pub fn validate_external_url(raw: &str) -> Result<String, IpcError> {
 
 /// Open an http(s) URL in the user's default browser.
 #[tauri::command]
-pub fn open_external_url(url: String) -> Result<(), IpcError> {
+pub async fn open_external_url(url: String) -> Result<(), IpcError> {
     let validated = validate_external_url(&url)?;
-    let trimmed = validated.as_str();
+    // ShellExecuteW can block on slow shell extensions; keep it off the IPC thread.
+    tauri::async_runtime::spawn_blocking(move || open_external_url_blocking(&validated))
+        .await
+        .map_err(|err| {
+            IpcError::new(
+                "OPEN_FAILED",
+                format!("Failed to open the default browser: {err}"),
+            )
+        })?
+}
+
+fn open_external_url_blocking(validated: &str) -> Result<(), IpcError> {
+    let trimmed = validated;
 
     #[cfg(target_os = "windows")]
     {
@@ -1442,6 +1459,40 @@ fn loopback_result_html(success: bool) -> &'static str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoopbackCallbackOutcome {
+    Code,
+    Error,
+}
+
+/// Validate that `target` is a Google OAuth callback carrying a non-empty `code` or `error`
+/// query parameter. Anything else must not complete (or cancel) the pending loopback wait.
+fn parse_loopback_callback_outcome(target: &str) -> Option<LoopbackCallbackOutcome> {
+    let url = reqwest::Url::parse(&format!("http://127.0.0.1{target}")).ok()?;
+    if url.path().trim_end_matches('/') != "/auth/google/callback" {
+        return None;
+    }
+    let mut has_code = false;
+    let mut has_error = false;
+    for (key, value) in url.query_pairs() {
+        if value.trim().is_empty() {
+            continue;
+        }
+        match key.as_ref() {
+            "code" => has_code = true,
+            "error" => has_error = true,
+            _ => {}
+        }
+    }
+    match (has_code, has_error) {
+        // Malformed callback carrying both success and failure parameters: keep waiting.
+        (true, true) => None,
+        (true, false) => Some(LoopbackCallbackOutcome::Code),
+        (false, true) => Some(LoopbackCallbackOutcome::Error),
+        (false, false) => None,
+    }
+}
+
 /// Start a one-shot RFC 8252 loopback HTTP listener on `127.0.0.1:0` to receive
 /// the Google OAuth callback from the system browser without URL scheme registration.
 #[tauri::command]
@@ -1487,7 +1538,14 @@ pub fn start_google_loopback_listener(app: AppHandle) -> Result<u16, IpcError> {
                         write_http_response(&mut stream, "404 Not Found", "text/plain; charset=utf-8", "Not Found");
                         continue;
                     }
-                    let success = target.contains("code=") && !target.contains("error=");
+                    let Some(outcome) = parse_loopback_callback_outcome(&target) else {
+                        // Unrelated local requests (or callbacks missing code/error) get a
+                        // bad-request response and the listener keeps waiting for the real
+                        // browser redirect instead of terminating the login attempt early.
+                        write_http_response(&mut stream, "400 Bad Request", "text/plain; charset=utf-8", "Bad Request");
+                        continue;
+                    };
+                    let success = matches!(outcome, LoopbackCallbackOutcome::Code);
                     write_http_response(
                         &mut stream,
                         "200 OK",
@@ -1857,6 +1915,36 @@ mod tests {
         );
         assert_eq!(
             parse_loopback_request_target(b"GET http://evil.example/callback HTTP/1.1\r\n\r\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn loopback_callback_requires_non_empty_code_or_error() {
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback?code=abc"),
+            Some(LoopbackCallbackOutcome::Code)
+        );
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback/?error=cancelled"),
+            Some(LoopbackCallbackOutcome::Error)
+        );
+        assert_eq!(parse_loopback_callback_outcome("/auth/google/callback"), None);
+        assert_eq!(parse_loopback_callback_outcome("/auth/google/callback?code="), None);
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback?code=%20"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback?state=only"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_callback_outcome("/other/path?code=abc"),
+            None
+        );
+        assert_eq!(
+            parse_loopback_callback_outcome("/auth/google/callback?code=abc&error=denied"),
             None
         );
     }

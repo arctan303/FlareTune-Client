@@ -35,6 +35,7 @@ import {
 import { formatSleepRemaining, useSleepTimerStore } from '../../stores/sleepTimerStore';
 import type { AudioQuality, NativePrefs, StorageInfo } from '../../types/ipc';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
+import { ErrorState } from '../common/ErrorState';
 import { ConfirmDialog } from '../common/Modal';
 import { showToast, toastError } from '../../stores/toastStore';
 import { ToggleSwitch } from '../common/ToggleSwitch';
@@ -169,6 +170,8 @@ export function SettingsView() {
   const resetPlayer = usePlayerStore((s) => s.resetSessionState);
 
   const sources = useLibraryStore((s) => s.sources);
+  const sourcesError = useLibraryStore((s) => s.sourcesError);
+  const fetchSources = useLibraryStore((s) => s.fetchSources);
   const clearHistory = useLibraryStore((s) => s.clearHistory);
   const resetLibrary = useLibraryStore((s) => s.reset);
   const resetNav = useNavStore((s) => s.reset);
@@ -422,7 +425,7 @@ export function SettingsView() {
             <button
               type="button"
               onClick={() => setConfirmLogoutOpen(true)}
-              className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-4 py-1.5 text-ft-nav text-rose-500 transition-colors hover:border-rose-500/40 hover:bg-rose-500/12"
+              className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-4 py-1.5 text-ft-nav text-ft-danger transition-colors hover:border-ft-danger hover:bg-ft-danger-bg"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span>退出登录</span>
@@ -466,6 +469,16 @@ export function SettingsView() {
                   size="sm"
                 />
               </div>
+            )}
+
+            {sourcesError && (
+              <ErrorState
+                inline
+                title="音频源加载失败"
+                description={sourcesError}
+                onRetry={() => void fetchSources()}
+                className="my-3"
+              />
             )}
 
             <div className="flex items-center justify-between gap-3 py-4">
@@ -756,13 +769,13 @@ export function SettingsView() {
 
                 {previewShowNextLine && (
                   <div
-                    className={`w-full truncate leading-snug tracking-normal opacity-[0.88] ${previewNextAlign}`}
+                    className={`w-full truncate leading-tight tracking-normal opacity-[0.9] ${previewNextAlign}`}
                     style={{
                       fontFamily: LYRICS_FONT_FAMILY,
-                      fontSize: `${Math.max(14, Math.round(Math.min(36, lyricsFontSize) * 0.68))}px`,
-                      fontWeight: 600,
+                      fontSize: `${Math.min(36, Math.max(18, lyricsFontSize))}px`,
+                      fontWeight: 700,
                       color: lyricsInactiveColor,
-                      ...previewSecondaryStrokeStyle,
+                      ...previewStrokeStyle,
                     }}
                   >
                     瓶身描绘的牡丹一如你初妆
@@ -901,7 +914,7 @@ export function SettingsView() {
               <button
                 type="button"
                 onClick={() => setConfirmClearHistoryOpen(true)}
-                className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-3.5 py-1.5 text-ft-nav text-rose-500 transition-colors hover:border-rose-500/40 hover:bg-rose-500/12"
+                className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-3.5 py-1.5 text-ft-nav text-ft-danger transition-colors hover:border-ft-danger hover:bg-ft-danger-bg"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>清空历史</span>

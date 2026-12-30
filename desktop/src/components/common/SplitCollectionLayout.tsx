@@ -96,7 +96,7 @@ export const SplitCollectionLayout: React.FC<SplitCollectionLayoutProps> = ({
               <span
                 aria-hidden="true"
                 className={`absolute -right-2.5 -top-2.5 h-1.5 w-1.5 rounded-full ring-2 ring-ft-base ${
-                  moreMenuBadge === 'warning' ? 'bg-amber-400' : 'bg-ft-primary'
+                  moreMenuBadge === 'warning' ? 'bg-ft-warning' : 'bg-ft-primary'
                 }`}
               />
             )}

@@ -4,7 +4,6 @@ import {
   Loader2,
   MoreVertical,
   Play,
-  RefreshCw,
   Shuffle,
   Users,
 } from 'lucide-react';
@@ -25,6 +24,8 @@ import { useSelectableTracks } from '../../hooks/useSelectableTracks';
 import type { ArtistDetailResponse, IpcError } from '../../types/ipc';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { CoverImage } from '../common/CoverImage';
+import { ErrorState } from '../common/ErrorState';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
 import { ResponsiveCardGrid } from '../common/ResponsiveCardGrid';
 import { SectionHeading } from '../common/SectionHeading';
@@ -355,7 +356,6 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
               <>
                 <TrackListHeader
                   showIndex
-                  showFavoriteStar
                   activeSort={
                     sortBy === 'title' ? 'title' : sortBy === 'duration' ? 'duration' : null
                   }
@@ -372,7 +372,6 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                       layout="table"
                       index={idx}
                       showIndex
-                      showFavoriteStar
                       contextQueue={playableTracks}
                       origin={{ kind: 'artist', id: detail.id }}
                       showSourceBadge={showSourceBadge}
@@ -448,10 +447,11 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                   >
                     <div className="relative mb-2.5 aspect-square overflow-hidden rounded-xl bg-ft-elevated">
                       {albumCover ? (
-                        <img
+                        <CoverImage
                           src={albumCover}
                           alt={album.title}
                           loading="lazy"
+                          iconClassName="h-8 w-8"
                           className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                         />
                       ) : (
@@ -506,18 +506,13 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
             </div>
           </div>
         ) : error && !detail ? (
-          <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-            <p className="text-ft-body text-ft-secondary">
-              {error.message || '加载歌手详情失败'}
-            </p>
-            <button
-              type="button"
-              onClick={() => void fetchArtist()}
-              className="flex h-9 items-center gap-2 rounded-full bg-ft-elevated px-4 text-ft-body text-ft-primary transition-colors hover:bg-ft-active"
-            >
-              <RefreshCw className="h-4 w-4" />
-              <span>重试</span>
-            </button>
+          <div className="flex h-full w-full flex-col items-center justify-center p-8">
+            <ErrorState
+              title="加载歌手详情失败"
+              description={error.message || '请稍后重试'}
+              onRetry={() => void fetchArtist()}
+              className="w-full max-w-md"
+            />
           </div>
         ) : detail ? (
           <div className="ft-content-fade pb-16">
@@ -533,16 +528,18 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                     aria-hidden="true"
                     className="relative hidden min-w-0 flex-1 overflow-hidden xl:block"
                   >
-                    <img
+                    <CoverImage
                       src={bannerUrl}
                       alt=""
+                      iconClassName="h-12 w-12"
                       className="h-full w-full -scale-x-100 scale-y-110 object-cover object-top blur-2xl brightness-75"
                     />
                   </div>
                   {/* Main crisp subject (max 1680px, object-top avoids cutting faces) */}
-                  <img
+                  <CoverImage
                     src={bannerUrl}
                     alt={detail.name}
+                    iconClassName="h-12 w-12"
                     className="h-full w-full max-w-[1680px] shrink-0 object-cover object-[50%_22%]"
                   />
                   {/* Right mirrored blurred edge */}
@@ -550,9 +547,10 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                     aria-hidden="true"
                     className="relative hidden min-w-0 flex-1 overflow-hidden xl:block"
                   >
-                    <img
+                    <CoverImage
                       src={bannerUrl}
                       alt=""
+                      iconClassName="h-12 w-12"
                       className="h-full w-full -scale-x-100 scale-y-110 object-cover object-top blur-2xl brightness-75"
                     />
                   </div>
@@ -702,10 +700,11 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
                         >
                           <div className="relative mb-2.5 aspect-square overflow-hidden rounded-xl bg-ft-elevated">
                             {albumCover ? (
-                              <img
+                              <CoverImage
                                 src={albumCover}
                                 alt={album.title}
                                 loading="lazy"
+                                iconClassName="h-8 w-8"
                                 className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                               />
                             ) : (

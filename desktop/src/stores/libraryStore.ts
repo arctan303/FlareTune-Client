@@ -63,6 +63,7 @@ interface LibraryStoreState {
   // Instance sources
   sources: SourceInfo[];
   sourcesLoaded: boolean;
+  sourcesError: string | null;
 
   // Home data
   randomTracks: UnifiedTrack[];
@@ -73,6 +74,7 @@ interface LibraryStoreState {
   historyError: IpcError | null;
   playStats: PlayStatsResponse | null;
   playStatsLoading: boolean;
+  playStatsError: string | null;
 
   // Library Tracks
   tracks: UnifiedTrack[];
@@ -148,10 +150,20 @@ interface LibraryStoreState {
 }
 
 let searchRequestSeq = 0;
+let tracksRequestSeq = 0;
+let artistsRequestSeq = 0;
+let albumsRequestSeq = 0;
+
+function errorMessage(err: unknown, fallback: string): string {
+  const normalized = normalizeIpcError(err);
+  const message = normalized?.message?.trim();
+  return message || fallback;
+}
 
 export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   sources: [],
   sourcesLoaded: false,
+  sourcesError: null,
 
   randomTracks: [],
   randomLoading: false,
@@ -161,6 +173,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   historyError: null,
   playStats: null,
   playStatsLoading: false,
+  playStatsError: null,
 
   tracks: [],
   tracksLoaded: false,
@@ -205,9 +218,13 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   fetchSources: async () => {
     try {
       const res = await apiListSources();
-      set({ sources: res.sources ?? [], sourcesLoaded: true });
-    } catch {
-      set({ sourcesLoaded: true });
+      set({ sources: res.sources ?? [], sourcesLoaded: true, sourcesError: null });
+    } catch (err) {
+      // Keep any previously loaded sources; surface a readable error for retry UI.
+      set({
+        sourcesLoaded: true,
+        sourcesError: errorMessage(err, '加载音源列表失败，请重试'),
+      });
     }
   },
 
@@ -238,12 +255,15 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   },
 
   fetchPlayStats: async (limit = 50) => {
-    set({ playStatsLoading: true });
+    set({ playStatsLoading: true, playStatsError: null });
     try {
       const res = await apiGetPlayStats({ limit });
-      set({ playStats: res, playStatsLoading: false });
-    } catch {
-      set({ playStatsLoading: false });
+      set({ playStats: res, playStatsLoading: false, playStatsError: null });
+    } catch (err) {
+      set({
+        playStatsLoading: false,
+        playStatsError: errorMessage(err, '加载播放统计失败，请重试'),
+      });
     }
   },
 
@@ -291,6 +311,8 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
 
   fetchTracks: async (reset = true) => {
     const { language, source, sort } = get();
+    tracksRequestSeq += 1;
+    const requestSeq = tracksRequestSeq;
     set({
       loading: true,
       error: null,
@@ -303,6 +325,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         source: source === 'all' ? null : source,
         sort,
       });
+      if (requestSeq !== tracksRequestSeq) return;
       set({
         tracks: res.tracks ?? [],
         tracksLoaded: true,
@@ -311,6 +334,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         error: null,
       });
     } catch (err) {
+      if (requestSeq !== tracksRequestSeq) return;
       set({
         tracksLoaded: true,
         loading: false,
@@ -320,8 +344,9 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   },
 
   loadMoreTracks: async () => {
-    const { nextCursor, loadingMore, language, source, sort, tracks } = get();
+    const { nextCursor, loadingMore, language, source, sort } = get();
     if (!nextCursor || loadingMore) return true;
+    const requestSeq = tracksRequestSeq;
     set({ loadingMore: true });
     try {
       const res = await apiFetchTracks({
@@ -331,15 +356,39 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         source: source === 'all' ? null : source,
         sort,
       });
-      const existingIds = new Set(tracks.map((t) => t.id));
-      const merged = [...tracks, ...(res.tracks ?? []).filter((t) => !existingIds.has(t.id))];
+      const latest = get();
+      // Discard stale pages: a newer first-page fetch / reset / filter change superseded us.
+      if (
+        requestSeq !== tracksRequestSeq ||
+        latest.language !== language ||
+        latest.source !== source ||
+        latest.sort !== sort
+      ) {
+        set({ loadingMore: false });
+        return false;
+      }
+      const existingIds = new Set(latest.tracks.map((t) => t.id));
+      const merged = [
+        ...latest.tracks,
+        ...(res.tracks ?? []).filter((t) => !existingIds.has(t.id)),
+      ];
       set({
         tracks: merged,
         nextCursor: res.nextCursor ?? null,
         loadingMore: false,
+        error: null,
       });
       return true;
     } catch (err) {
+      if (
+        requestSeq !== tracksRequestSeq ||
+        get().language !== language ||
+        get().source !== source ||
+        get().sort !== sort
+      ) {
+        set({ loadingMore: false });
+        return false;
+      }
       set({
         loadingMore: false,
         error: normalizeIpcError(err),
@@ -351,6 +400,8 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   fetchArtists: async (opts) => {
     const lang = opts?.language !== undefined ? opts.language : get().language;
     const src = opts?.source !== undefined ? opts.source : get().source;
+    artistsRequestSeq += 1;
+    const requestSeq = artistsRequestSeq;
     set({ artistsLoading: true, artistsError: null });
     try {
       const res = await apiListArtists({
@@ -358,6 +409,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         language: lang || null,
         source: src === 'all' ? null : src,
       });
+      if (requestSeq !== artistsRequestSeq) return;
       set({
         artists: res.artists ?? [],
         artistsLoaded: true,
@@ -366,6 +418,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         artistsLoading: false,
       });
     } catch (err) {
+      if (requestSeq !== artistsRequestSeq) return;
       set({
         artistsLoaded: true,
         artistsError: normalizeIpcError(err),
@@ -375,10 +428,11 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   },
 
   loadMoreArtists: async (opts) => {
-    const { artistsNextCursor, artistsLoadingMore, artists } = get();
+    const { artistsNextCursor, artistsLoadingMore } = get();
     if (!artistsNextCursor || artistsLoadingMore) return true;
     const lang = opts?.language !== undefined ? opts.language : get().language;
     const src = opts?.source !== undefined ? opts.source : get().source;
+    const requestSeq = artistsRequestSeq;
     set({ artistsLoadingMore: true, artistsError: null });
     try {
       const res = await apiListArtists({
@@ -387,15 +441,27 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         language: lang || null,
         source: src === 'all' ? null : src,
       });
-      const existing = new Set(artists.map((a) => a.id));
+      if (requestSeq !== artistsRequestSeq) {
+        set({ artistsLoadingMore: false });
+        return false;
+      }
+      const latest = get();
+      const existing = new Set(latest.artists.map((a) => a.id));
       set({
-        artists: [...artists, ...(res.artists ?? []).filter((a) => !existing.has(a.id))],
+        artists: [
+          ...latest.artists,
+          ...(res.artists ?? []).filter((a) => !existing.has(a.id)),
+        ],
         artistsNextCursor: res.nextCursor ?? null,
         artistsLoadingMore: false,
         artistsError: null,
       });
       return true;
     } catch (err) {
+      if (requestSeq !== artistsRequestSeq) {
+        set({ artistsLoadingMore: false });
+        return false;
+      }
       // Keep the cursor so the user can retry from the same position.
       set({ artistsLoadingMore: false, artistsError: normalizeIpcError(err) });
       return false;
@@ -405,6 +471,8 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   fetchAlbums: async (opts) => {
     const lang = opts?.language !== undefined ? opts.language : get().language;
     const src = opts?.source !== undefined ? opts.source : get().source;
+    albumsRequestSeq += 1;
+    const requestSeq = albumsRequestSeq;
     set({ albumsLoading: true, albumsError: null });
     try {
       const res = await apiListAlbums({
@@ -412,6 +480,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         language: lang || null,
         source: src === 'all' ? null : src,
       });
+      if (requestSeq !== albumsRequestSeq) return;
       set({
         albums: res.albums ?? [],
         albumsLoaded: true,
@@ -420,6 +489,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         albumsError: null,
       });
     } catch (err) {
+      if (requestSeq !== albumsRequestSeq) return;
       set({
         albumsLoaded: true,
         albumsLoading: false,
@@ -429,10 +499,11 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   },
 
   loadMoreAlbums: async (opts) => {
-    const { albumsNextCursor, albumsLoadingMore, albums } = get();
+    const { albumsNextCursor, albumsLoadingMore } = get();
     if (!albumsNextCursor || albumsLoadingMore) return true;
     const lang = opts?.language !== undefined ? opts.language : get().language;
     const src = opts?.source !== undefined ? opts.source : get().source;
+    const requestSeq = albumsRequestSeq;
     set({ albumsLoadingMore: true, albumsError: null });
     try {
       const res = await apiListAlbums({
@@ -441,15 +512,27 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
         language: lang || null,
         source: src === 'all' ? null : src,
       });
-      const existing = new Set(albums.map((a) => a.id));
+      if (requestSeq !== albumsRequestSeq) {
+        set({ albumsLoadingMore: false });
+        return false;
+      }
+      const latest = get();
+      const existing = new Set(latest.albums.map((a) => a.id));
       set({
-        albums: [...albums, ...(res.albums ?? []).filter((a) => !existing.has(a.id))],
+        albums: [
+          ...latest.albums,
+          ...(res.albums ?? []).filter((a) => !existing.has(a.id)),
+        ],
         albumsNextCursor: res.nextCursor ?? null,
         albumsLoadingMore: false,
         albumsError: null,
       });
       return true;
     } catch (err) {
+      if (requestSeq !== albumsRequestSeq) {
+        set({ albumsLoadingMore: false });
+        return false;
+      }
       set({ albumsLoadingMore: false, albumsError: normalizeIpcError(err) });
       return false;
     }
@@ -694,9 +777,13 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
 
   reset: () => {
     searchRequestSeq += 1;
+    tracksRequestSeq += 1;
+    artistsRequestSeq += 1;
+    albumsRequestSeq += 1;
     set({
       sources: [],
       sourcesLoaded: false,
+      sourcesError: null,
       randomTracks: [],
       randomLoading: false,
       randomError: null,
@@ -705,22 +792,32 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       historyError: null,
       playStats: null,
       playStatsLoading: false,
+      playStatsError: null,
       tracks: [],
       tracksLoaded: false,
       nextCursor: null,
       loading: false,
       loadingMore: false,
       error: null,
+      language: '',
+      source: 'all',
+      sort: 'recently_added',
       artists: [],
       artistsLoaded: false,
       artistsError: null,
       artistsNextCursor: null,
+      artistsLoading: false,
+      artistsLoadingMore: false,
       albums: [],
       albumsLoaded: false,
       albumsError: null,
       albumsNextCursor: null,
+      albumsLoading: false,
+      albumsLoadingMore: false,
+      discoverLanguage: '',
       query: '',
       activeQuery: '',
+      searchSource: 'all',
       searchTracks: [],
       searchTracksCursor: null,
       searchArtists: [],

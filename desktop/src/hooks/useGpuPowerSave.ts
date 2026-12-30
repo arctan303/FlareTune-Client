@@ -14,7 +14,6 @@ export function useGpuPowerSave(): boolean {
   const windowActive = usePlayerStore((s) => s.windowActive);
   const stageOpen = usePlayerStore((s) => s.stageOpen);
   const setWindowActive = usePlayerStore((s) => s.setWindowActive);
-  const syncFftPowerState = usePlayerStore((s) => s.syncFftPowerState);
 
   useEffect(() => {
     let disposed = false;
@@ -91,9 +90,8 @@ export function useGpuPowerSave(): boolean {
       unlistenResize?.();
       // Ensure FFT is turned off on unmount
       setWindowActive(false);
-      void syncFftPowerState();
     };
-  }, [setWindowActive, syncFftPowerState]);
+  }, [setWindowActive]);
 
   return windowActive && stageOpen;
 }

@@ -34,7 +34,9 @@ import { usePlaylistStore } from '../../stores/playlistStore';
 import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { CoverImage } from '../common/CoverImage';
 import { EntityCard } from '../common/EntityCard';
+import { ErrorState } from '../common/ErrorState';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
 import { ResponsiveCardGrid } from '../common/ResponsiveCardGrid';
 import { SectionHeading } from '../common/SectionHeading';
@@ -97,6 +99,7 @@ export function DiscoverView() {
   const nextCursor = useLibraryStore((s) => s.nextCursor);
   const tracksLoading = useLibraryStore((s) => s.loading);
   const tracksLoadingMore = useLibraryStore((s) => s.loadingMore);
+  const tracksError = useLibraryStore((s) => s.error);
 
   const fetchArtists = useLibraryStore((s) => s.fetchArtists);
   const loadMoreArtists = useLibraryStore((s) => s.loadMoreArtists);
@@ -265,11 +268,19 @@ export function DiscoverView() {
               ))}
             </div>
           ) : tracks.length === 0 ? (
-            <div className="py-16 text-center text-ft-body text-ft-muted">暂无匹配歌曲</div>
+            tracksError ? (
+              <ErrorState
+                title="歌曲加载失败"
+                description={tracksError.message || '请稍后重试'}
+                onRetry={() => void fetchTracks(true)}
+              />
+            ) : (
+              <div className="py-16 text-center text-ft-body text-ft-muted">暂无匹配歌曲</div>
+            )
           ) : (
             <>
               <div>
-                <TrackListHeader showIndex showFavoriteStar />
+                <TrackListHeader showIndex />
                 <div className="space-y-0.5" role="list">
                   {tracks.map((track, idx) => (
                     <TrackListRow
@@ -278,7 +289,6 @@ export function DiscoverView() {
                       layout="table"
                       index={idx}
                       showIndex
-                      showFavoriteStar
                       contextQueue={tracks}
                       showSourceBadge={showSourceBadge}
                       multiSelectContext={{ source: 'library' }}
@@ -349,16 +359,11 @@ export function DiscoverView() {
               ))}
             </div>
           ) : artistsError && filteredArtists.length === 0 ? (
-            <div className="flex items-center justify-center gap-3 py-16 text-ft-nav text-ft-secondary">
-              <span>歌手加载失败：{artistsError.message || '请稍后重试'}</span>
-              <button
-                type="button"
-                onClick={() => void fetchArtists({ language: discoverLanguage, source })}
-                className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
-              >
-                重试
-              </button>
-            </div>
+            <ErrorState
+              title="歌手加载失败"
+              description={artistsError.message || '请稍后重试'}
+              onRetry={() => void fetchArtists({ language: discoverLanguage, source })}
+            />
           ) : filteredArtists.length === 0 ? (
             <div className="py-16 text-center text-ft-body text-ft-muted">暂无匹配歌手</div>
           ) : (
@@ -441,16 +446,11 @@ export function DiscoverView() {
               ))}
             </div>
           ) : albumsError && albums.length === 0 ? (
-            <div className="flex items-center justify-center gap-3 py-16 text-ft-nav text-ft-secondary">
-              <span>专辑加载失败：{albumsError.message || '请稍后重试'}</span>
-              <button
-                type="button"
-                onClick={() => void fetchAlbums({ language: discoverLanguage, source })}
-                className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
-              >
-                重试
-              </button>
-            </div>
+            <ErrorState
+              title="专辑加载失败"
+              description={albumsError.message || '请稍后重试'}
+              onRetry={() => void fetchAlbums({ language: discoverLanguage, source })}
+            />
           ) : albums.length === 0 ? (
             <div className="py-16 text-center text-ft-body text-ft-muted">暂无匹配专辑</div>
           ) : (
@@ -536,16 +536,12 @@ export function DiscoverView() {
             }
           />
           {artistsError && artists.length === 0 && !artistsLoading ? (
-            <div className="flex items-center gap-3 text-ft-nav text-ft-secondary">
-              <span>歌手加载失败：{artistsError.message || '请稍后重试'}</span>
-              <button
-                type="button"
-                onClick={() => void fetchArtists({ language: discoverLanguage, source })}
-                className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
-              >
-                重试
-              </button>
-            </div>
+            <ErrorState
+              inline
+              title="歌手加载失败"
+              description={artistsError.message || '请稍后重试'}
+              onRetry={() => void fetchArtists({ language: discoverLanguage, source })}
+            />
           ) : artists.length === 0 && !artistsLoading ? (
             <p className="text-ft-nav text-ft-muted">暂无匹配歌手</p>
           ) : (
@@ -596,10 +592,11 @@ export function DiscoverView() {
                     </div>
                     <div className="aspect-square w-full max-w-[128px] overflow-hidden rounded-full bg-ft-elevated">
                       {cover ? (
-                        <img
+                        <CoverImage
                           src={cover}
                           alt={artist.name}
                           loading="lazy"
+                          iconClassName="h-8 w-8"
                           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                         />
                       ) : (
@@ -637,16 +634,12 @@ export function DiscoverView() {
             }
           />
           {albumsError && albums.length === 0 && !albumsLoading ? (
-            <div className="flex items-center gap-3 text-ft-nav text-ft-secondary">
-              <span>专辑加载失败：{albumsError.message || '请稍后重试'}</span>
-              <button
-                type="button"
-                onClick={() => void fetchAlbums({ language: discoverLanguage, source })}
-                className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
-              >
-                重试
-              </button>
-            </div>
+            <ErrorState
+              inline
+              title="专辑加载失败"
+              description={albumsError.message || '请稍后重试'}
+              onRetry={() => void fetchAlbums({ language: discoverLanguage, source })}
+            />
           ) : albums.length === 0 && !albumsLoading ? (
             <p className="text-ft-nav text-ft-muted">暂无匹配专辑</p>
           ) : (
@@ -682,10 +675,11 @@ export function DiscoverView() {
                   >
                     <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-ft-elevated">
                       {cover ? (
-                        <img
+                        <CoverImage
                           src={cover}
                           alt={album.title}
                           loading="lazy"
+                          iconClassName="h-10 w-10"
                           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                         />
                       ) : (
@@ -751,9 +745,18 @@ export function DiscoverView() {
             }
           />
           {overviewTracks.length === 0 ? (
-            <p className="text-ft-nav text-ft-muted">
-              {tracksLoading ? '加载中…' : '暂无匹配歌曲'}
-            </p>
+            tracksError && !tracksLoading ? (
+              <ErrorState
+                inline
+                title="曲库歌曲加载失败"
+                description={tracksError.message || '请稍后重试'}
+                onRetry={() => void fetchTracks(true)}
+              />
+            ) : (
+              <p className="text-ft-nav text-ft-muted">
+                {tracksLoading ? '加载中…' : '暂无匹配歌曲'}
+              </p>
+            )
           ) : (
             <SongColumnShelf
               tracks={overviewTracks}

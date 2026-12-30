@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Volume1, Volume2, VolumeX } from 'lucide-react';
+import { VOLUME_STEP } from '../../core/shortcuts';
 import { usePresence } from '../../hooks/usePresence';
 
 export interface VolumePopoverProps {
@@ -105,7 +106,7 @@ export const VolumePopover: React.FC<VolumePopoverProps> = ({
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    const delta = e.deltaY < 0 ? 0.05 : -0.05;
+    const delta = e.deltaY < 0 ? VOLUME_STEP : -VOLUME_STEP;
     const base = muted ? 0 : volume;
     const next = Math.max(0, Math.min(1, Math.round((base + delta) * 100) / 100));
     onChangeVolume(next);
@@ -115,14 +116,13 @@ export const VolumePopover: React.FC<VolumePopoverProps> = ({
 
   const handleButtonClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    // On touch devices where hover didn't open it first, first click opens the popover
-    if (!open) {
-      openPanel();
-      scheduleClose(2800);
-      return;
-    }
+    // Clicking the icon always toggles mute right away (matching its aria-label);
+    // also open the popover so touch users still get the slider on first tap.
     onToggleMute();
     openPanel();
+    if (!open) {
+      scheduleClose(2800);
+    }
   };
 
   const computeVolFromClientY = useCallback((clientY: number): number => {
@@ -163,10 +163,10 @@ export const VolumePopover: React.FC<VolumePopoverProps> = ({
     const base = muted ? 0 : volume;
     if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
       e.preventDefault();
-      onChangeVolume(Math.min(1, Math.round((base + 0.05) * 100) / 100));
+      onChangeVolume(Math.min(1, Math.round((base + VOLUME_STEP) * 100) / 100));
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
       e.preventDefault();
-      onChangeVolume(Math.max(0, Math.round((base - 0.05) * 100) / 100));
+      onChangeVolume(Math.max(0, Math.round((base - VOLUME_STEP) * 100) / 100));
     }
   };
 
@@ -246,21 +246,24 @@ export const VolumePopover: React.FC<VolumePopoverProps> = ({
                 onKeyDown={handleTrackKeyDown}
                 className="relative flex h-24 w-6 cursor-pointer touch-none items-center justify-center outline-none"
               >
-                {/* Rail */}
+                {/* Rail (GPU scaleY, zero layout-height transition lag during drag) */}
                 <div className="relative h-full w-1.5 overflow-hidden rounded-full bg-ft-track">
                   <div
-                    className="absolute inset-x-0 bottom-0 rounded-full bg-ft-track-fill transition-[height] duration-75"
-                    style={{ height: `${pct}%` }}
+                    className={`h-full w-full origin-bottom rounded-full bg-ft-track-fill will-change-transform ${
+                      dragging ? '' : 'transition-transform duration-75 ease-out'
+                    }`}
+                    style={{ transform: `scaleY(${effectiveVol})` }}
                   />
                 </div>
 
-                {/* Thumb dot */}
+                {/* Thumb dot (pure GPU translate3d along the 96px rail, instant tracking while dragging) */}
                 <div
                   aria-hidden="true"
-                  className="pointer-events-none absolute left-1/2 h-3 w-3 -translate-x-1/2 translate-y-1/2 rounded-full bg-ft-accent shadow-[0_1px_5px_rgba(0,0,0,0.4)] transition-transform duration-150"
+                  className={`pointer-events-none absolute bottom-0 left-1/2 h-3 w-3 rounded-full bg-ft-accent shadow-[0_1px_5px_rgba(0,0,0,0.4)] will-change-transform ${
+                    dragging ? '' : 'transition-transform duration-100 ease-out'
+                  }`}
                   style={{
-                    bottom: `${pct}%`,
-                    transform: `translate(-50%, 50%) scale(${dragging ? 1.2 : 1})`,
+                    transform: `translate3d(-50%, ${-(effectiveVol * 96 - 6)}px, 0) scale(${dragging ? 1.2 : 1})`,
                   }}
                 />
               </div>

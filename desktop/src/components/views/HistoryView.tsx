@@ -30,6 +30,8 @@ import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
 import type { HistoryCollectionItem, UnifiedTrack } from '../../types/ipc';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { CoverImage } from '../common/CoverImage';
+import { ErrorState } from '../common/ErrorState';
 import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { ConfirmDialog } from '../common/Modal';
 import { SlidingTabs } from '../common/SlidingTabs';
@@ -104,8 +106,10 @@ export function HistoryView() {
 
   const history = useLibraryStore((s) => s.history);
   const historyLoading = useLibraryStore((s) => s.historyLoading);
-  const historyError = useLibraryStore((s) => s.historyError);  const playStats = useLibraryStore((s) => s.playStats);
+  const historyError = useLibraryStore((s) => s.historyError);
+  const playStats = useLibraryStore((s) => s.playStats);
   const playStatsLoading = useLibraryStore((s) => s.playStatsLoading);
+  const playStatsError = useLibraryStore((s) => s.playStatsError);
   const sourcesCount = useLibraryStore((s) => s.sources.length);
   const fetchHistory = useLibraryStore((s) => s.fetchHistory);
   const fetchPlayStats = useLibraryStore((s) => s.fetchPlayStats);
@@ -371,7 +375,12 @@ export function HistoryView() {
           leadCollection?.isFavPlaylist ? (
             <FavoriteCoverArt iconClassName="h-16 w-16" />
           ) : leadCover ? (
-            <img src={leadCover} alt="最近播放" className="h-full w-full object-cover" />
+            <CoverImage
+              src={leadCover}
+              alt="最近播放"
+              iconClassName="h-16 w-16"
+              className="h-full w-full object-cover"
+            />
           ) : (
             <div className="flex h-full w-full items-center justify-center text-ft-muted">
               <Clock className="h-16 w-16" />
@@ -420,16 +429,12 @@ export function HistoryView() {
           </div>
 
           {historyError && activeTab !== 'queues' && (
-            <div className="flex items-center gap-3 rounded-xl border border-ft-border bg-ft-surface px-4 py-2.5 text-ft-nav text-ft-secondary">
-              <span>历史记录加载失败：{historyError.message || '请稍后重试'}</span>
-              <button
-                type="button"
-                onClick={() => void fetchHistory()}
-                className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
-              >
-                重试
-              </button>
-            </div>
+            <ErrorState
+              inline
+              title="历史记录加载失败"
+              description={historyError.message || '请稍后重试'}
+              onRetry={() => void fetchHistory()}
+            />
           )}
 
               {((isFrequent ? playStatsLoading && !playStats : historyLoading && !history) &&
@@ -440,12 +445,20 @@ export function HistoryView() {
               ) : activeTab === 'songs' ? (
                 isFrequent ? (
                   frequentTracks.length === 0 ? (
-                    <div className="py-16 text-center text-ft-body text-ft-muted">
-                      暂无常听歌曲记录
-                    </div>
+                    playStatsError ? (
+                      <ErrorState
+                        title="常听榜加载失败"
+                        description={playStatsError}
+                        onRetry={() => void fetchPlayStats(50)}
+                      />
+                    ) : (
+                      <div className="py-16 text-center text-ft-body text-ft-muted">
+                        暂无常听歌曲记录
+                      </div>
+                    )
                   ) : (
                     <>
-                      <TrackListHeader showIndex showFavoriteStar extraColumnLabel="播放次数" />
+                      <TrackListHeader showIndex extraColumnLabel="播放次数" />
                       <div className="space-y-0.5" role="list">
                         {frequentTracks.map((track, idx) => (
                           <TrackListRow
@@ -454,7 +467,6 @@ export function HistoryView() {
                             layout="table"
                             index={idx}
                             showIndex
-                            showFavoriteStar
                             showExtraColumn
                             contextQueue={frequentTracks}
                             showSourceBadge={showSourceBadge}
@@ -475,7 +487,7 @@ export function HistoryView() {
                   </div>
                 ) : (
                   <>
-                    <TrackListHeader showIndex showFavoriteStar />
+                    <TrackListHeader showIndex />
                     <div className="space-y-0.5" role="list">
                       {tracks.map((track, idx) => (
                         <TrackListRow
@@ -484,7 +496,6 @@ export function HistoryView() {
                           layout="table"
                           index={idx}
                           showIndex
-                          showFavoriteStar
                           contextQueue={tracks}
                           showSourceBadge={showSourceBadge}
                           multiSelectContext={{ source: 'history' }}
@@ -498,9 +509,17 @@ export function HistoryView() {
               ) : activeTab === 'artists' ? (
                 isFrequent ? (
                   frequentArtists.length === 0 ? (
-                    <div className="py-16 text-center text-ft-body text-ft-muted">
-                      暂无常听歌手记录
-                    </div>
+                    playStatsError ? (
+                      <ErrorState
+                        title="常听歌手加载失败"
+                        description={playStatsError}
+                        onRetry={() => void fetchPlayStats(50)}
+                      />
+                    ) : (
+                      <div className="py-16 text-center text-ft-body text-ft-muted">
+                        暂无常听歌手记录
+                      </div>
+                    )
                   ) : (
                     <div className="grid grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-4">
                       {frequentArtists.map((artist) => {
@@ -559,10 +578,11 @@ export function HistoryView() {
                             )}
                             <div className="h-24 w-24 overflow-hidden rounded-full bg-ft-elevated">
                               {cover ? (
-                                <img
+                                <CoverImage
                                   src={cover}
                                   alt={artist.name}
                                   loading="lazy"
+                                  iconClassName="h-8 w-8"
                                   className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                                 />
                               ) : (
@@ -645,10 +665,11 @@ export function HistoryView() {
                           </div>
                           <div className="h-24 w-24 overflow-hidden rounded-full bg-ft-elevated">
                             {cover ? (
-                              <img
+                              <CoverImage
                                 src={cover}
                                 alt={artist.name}
                                 loading="lazy"
+                                iconClassName="h-8 w-8"
                                 className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                               />
                             ) : (
@@ -723,10 +744,11 @@ export function HistoryView() {
                             {isFavPlaylist ? (
                               <FavoriteCoverArt iconClassName="h-14 w-14" />
                             ) : cover ? (
-                              <img
+                              <CoverImage
                                 src={cover}
                                 alt={label}
                                 loading="lazy"
+                                iconClassName="h-8 w-8"
                                 className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                               />
                             ) : (
@@ -783,7 +805,12 @@ export function HistoryView() {
                       >
                         <div className="h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-ft-elevated">
                           {cover ? (
-                            <img src={cover} alt="" className="h-full w-full object-cover" />
+                            <CoverImage
+                              src={cover}
+                              alt=""
+                              iconClassName="h-5 w-5"
+                              className="h-full w-full object-cover"
+                            />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center text-ft-muted">
                               <ListMusic className="h-5 w-5" />
@@ -819,7 +846,7 @@ export function HistoryView() {
                             onClick={() => handleRemovePastQueue(snap.id)}
                             title="移除此快照"
                             aria-label="移除此快照"
-                            className="flex h-8 w-8 items-center justify-center rounded-full text-ft-secondary opacity-0 transition-all hover:bg-rose-500/12 hover:text-rose-500 group-hover:opacity-100 focus:opacity-100"
+                            className="flex h-8 w-8 items-center justify-center rounded-full text-ft-secondary opacity-0 transition-all hover:bg-ft-danger-bg hover:text-ft-danger group-hover:opacity-100 focus:opacity-100"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>

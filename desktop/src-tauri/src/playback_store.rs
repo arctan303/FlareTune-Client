@@ -8,14 +8,15 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use tauri::State;
 
-use crate::audio::AudioState;
-use crate::models::IpcError;
+use crate::audio::{AudioState, MAX_CROSSFADE_MS};
+use crate::models::{IpcError, UnifiedTrack};
 
 pub const PLAYBACK_STORE_VERSION: u32 = 1;
 pub const MAX_PERSISTED_QUEUE: usize = 500;
@@ -85,40 +86,141 @@ impl Default for PersistedPlaybackStore {
     }
 }
 
+fn normalize_volume(value: Option<f32>) -> Option<f32> {
+    value.and_then(|v| if v.is_finite() { Some(v.clamp(0.0, 1.0)) } else { None })
+}
+
+fn normalize_quality(value: Option<String>) -> Option<String> {
+    value.and_then(|raw| {
+        let normalized = raw.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "standard" | "high" | "lossless" => Some(normalized),
+            _ => None,
+        }
+    })
+}
+
+fn normalize_play_mode(value: Option<String>) -> Option<String> {
+    value.and_then(|raw| {
+        let normalized = raw.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "sequence" | "loop" | "single" | "random" => Some(normalized),
+            // Legacy value accepted by the frontend normalizer.
+            "shuffle" => Some("random".to_string()),
+            _ => None,
+        }
+    })
+}
+
+fn normalize_prefs(mut prefs: PersistedPlaybackPrefs) -> PersistedPlaybackPrefs {
+    prefs.play_mode = normalize_play_mode(prefs.play_mode);
+    prefs.volume = normalize_volume(prefs.volume);
+    prefs.prev_volume = normalize_volume(prefs.prev_volume);
+    prefs.quality = normalize_quality(prefs.quality);
+    prefs.crossfade_ms = prefs.crossfade_ms.map(|ms| ms.min(MAX_CROSSFADE_MS));
+    prefs
+}
+
+/// A persisted queue entry must be a JSON object that satisfies the same `UnifiedTrack`
+/// contract the frontend expects (non-empty string `id`, correctly-typed optional fields).
+fn is_valid_queue_item(value: &serde_json::Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    let Some(id) = obj.get("id").and_then(|v| v.as_str()) else {
+        return false;
+    };
+    if id.trim().is_empty() {
+        return false;
+    }
+    serde_json::from_value::<UnifiedTrack>(value.clone()).is_ok()
+}
+
+fn normalize_account_queue(account: &mut PersistedAccountPlayback) {
+    let original_len = account.queue.len();
+    let original_index = if account.queue_index >= 0 && (account.queue_index as usize) < original_len
+    {
+        Some(account.queue_index as usize)
+    } else {
+        None
+    };
+    let original_track_id = account.track_id.clone();
+
+    let mut kept = Vec::with_capacity(original_len);
+    let mut anchor_new: Option<usize> = None;
+    let mut track_id_new: Option<usize> = None;
+    for (idx, item) in std::mem::take(&mut account.queue).into_iter().enumerate() {
+        if !is_valid_queue_item(&item) {
+            continue;
+        }
+        let kept_idx = kept.len();
+        if Some(idx) == original_index {
+            anchor_new = Some(kept_idx);
+        }
+        if let (Some(tid), Some(iid)) = (
+            original_track_id.as_deref(),
+            item.get("id").and_then(|v| v.as_str()),
+        ) {
+            if tid == iid && track_id_new.is_none() {
+                track_id_new = Some(kept_idx);
+            }
+        }
+        kept.push(item);
+    }
+    account.queue = kept;
+
+    let len = account.queue.len();
+    if len == 0 {
+        account.queue_index = -1;
+        account.track_id = None;
+        account.position_sec = 0.0;
+        return;
+    }
+
+    let anchor = anchor_new
+        .or(track_id_new)
+        .unwrap_or_else(|| original_index.unwrap_or(0).min(len - 1));
+
+    if len > MAX_PERSISTED_QUEUE {
+        // Keep the window centered on the current item so `queue_index` / `track_id`
+        // still point at the same track after truncation.
+        let start = anchor
+            .saturating_sub(MAX_PERSISTED_QUEUE / 2)
+            .min(len - MAX_PERSISTED_QUEUE);
+        account.queue = account.queue[start..start + MAX_PERSISTED_QUEUE].to_vec();
+        account.queue_index = (anchor - start) as i64;
+    } else {
+        account.queue_index = anchor as i64;
+    }
+
+    // If the stored track id no longer exists after dropping invalid entries, re-point it
+    // at the active queue item instead of keeping a dangling reference.
+    let active_id = account
+        .queue
+        .get(account.queue_index as usize)
+        .and_then(|item| item.get("id"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    if let (Some(active_id), Some(stored_track_id)) = (active_id, account.track_id.as_deref()) {
+        let still_present = account.queue.iter().any(|item| {
+            item.get("id").and_then(|v| v.as_str()) == Some(stored_track_id)
+        });
+        if !still_present {
+            account.track_id = Some(active_id);
+        }
+    }
+    if !account.position_sec.is_finite() || account.position_sec < 0.0 {
+        account.position_sec = 0.0;
+    }
+}
+
 fn normalize_store(mut store: PersistedPlaybackStore) -> PersistedPlaybackStore {
     if store.version == 0 {
         store.version = PLAYBACK_STORE_VERSION;
     }
+    store.prefs = normalize_prefs(store.prefs);
     for account in store.accounts.values_mut() {
-        if account.queue.len() > MAX_PERSISTED_QUEUE {
-            // Keep the window centered on the current item so `queue_index` / `track_id`
-            // still point at the same track after truncation.
-            let len = account.queue.len();
-            let anchor = if account.queue_index >= 0 && (account.queue_index as usize) < len {
-                account.queue_index as usize
-            } else {
-                0
-            };
-            let start = anchor
-                .saturating_sub(MAX_PERSISTED_QUEUE / 2)
-                .min(len - MAX_PERSISTED_QUEUE);
-            account.queue = account.queue[start..start + MAX_PERSISTED_QUEUE].to_vec();
-            account.queue_index = (anchor - start) as i64;
-        }
-        if !account.position_sec.is_finite() || account.position_sec < 0.0 {
-            account.position_sec = 0.0;
-        }
-        if account.queue.is_empty() {
-            account.queue_index = -1;
-            account.track_id = None;
-            account.position_sec = 0.0;
-        } else {
-            if account.queue_index < 0 {
-                account.queue_index = 0;
-            } else if account.queue_index >= account.queue.len() as i64 {
-                account.queue_index = (account.queue.len() as i64) - 1;
-            }
-        }
+        normalize_account_queue(account);
     }
     store
 }
@@ -186,9 +288,10 @@ fn atomic_write_json(path: &Path, store: &PersistedPlaybackStore) -> Result<(), 
     })
 }
 
+#[derive(Clone)]
 pub struct PlaybackStoreState {
-    file_path: PathBuf,
-    data: Mutex<PersistedPlaybackStore>,
+    file_path: Arc<PathBuf>,
+    data: Arc<Mutex<PersistedPlaybackStore>>,
 }
 
 impl PlaybackStoreState {
@@ -196,8 +299,8 @@ impl PlaybackStoreState {
         let file_path = app_data_dir.join("playback_state.json");
         let loaded = load_store_from_path(&file_path);
         Self {
-            file_path,
-            data: Mutex::new(loaded),
+            file_path: Arc::new(file_path),
+            data: Arc::new(Mutex::new(loaded)),
         }
     }
 
@@ -254,11 +357,19 @@ pub fn playback_state_load(
 }
 
 #[tauri::command]
-pub fn playback_state_save(
+pub async fn playback_state_save(
     store: State<'_, PlaybackStoreState>,
     state: PersistedPlaybackStore,
 ) -> Result<(), IpcError> {
-    store.save(state).map_err(|msg| IpcError {
+    let store = store.inner().clone();
+    let result = tauri::async_runtime::spawn_blocking(move || store.save(state))
+        .await
+        .map_err(|err| IpcError {
+            code: "PLAYBACK_STATE_SAVE_FAILED".to_string(),
+            message: format!("Failed to save playback state: {err}"),
+            status: None,
+        })?;
+    result.map_err(|msg| IpcError {
         code: "PLAYBACK_STATE_SAVE_FAILED".to_string(),
         message: msg,
         status: None,
@@ -402,6 +513,114 @@ mod tests {
         assert_eq!(acc.track_id.as_deref(), Some("t600"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_store_drops_invalid_queue_items_and_keeps_anchor() {
+        let mut store = PersistedPlaybackStore::default();
+        let queue = vec![
+            serde_json::json!({ "id": "t1" }),
+            serde_json::json!(42),
+            serde_json::json!({ "title": "missing id" }),
+            serde_json::json!({ "id": "   " }),
+            serde_json::json!({ "id": "t2", "title": 7 }),
+            serde_json::json!({ "id": "t3", "title": "Three" }),
+        ];
+        store.accounts.insert(
+            "acc".to_string(),
+            PersistedAccountPlayback {
+                queue,
+                queue_index: 5,
+                track_id: Some("t3".to_string()),
+                position_sec: 3.0,
+                updated_at: 0,
+                applied_checkpoint: None,
+            },
+        );
+        let normalized = normalize_store(store);
+        let acc = normalized.accounts.get("acc").unwrap();
+        let ids: Vec<&str> = acc
+            .queue
+            .iter()
+            .map(|v| v["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, vec!["t1", "t3"]);
+        assert_eq!(acc.queue_index, 1);
+        assert_eq!(acc.track_id.as_deref(), Some("t3"));
+        assert_eq!(acc.position_sec, 3.0);
+    }
+
+    #[test]
+    fn normalize_store_reanchors_when_current_item_is_dropped() {
+        let mut store = PersistedPlaybackStore::default();
+        store.accounts.insert(
+            "acc".to_string(),
+            PersistedAccountPlayback {
+                queue: vec![
+                    serde_json::json!({ "id": "t1" }),
+                    serde_json::json!({ "id": "t2" }),
+                    serde_json::json!({ "title": "bad" }),
+                ],
+                queue_index: 2,
+                track_id: Some("t2".to_string()),
+                position_sec: 1.0,
+                updated_at: 0,
+                applied_checkpoint: None,
+            },
+        );
+        let normalized = normalize_store(store);
+        let acc = normalized.accounts.get("acc").unwrap();
+        assert_eq!(acc.queue.len(), 2);
+        assert_eq!(acc.queue_index, 1);
+        assert_eq!(acc.track_id.as_deref(), Some("t2"));
+
+        let mut store = PersistedPlaybackStore::default();
+        store.accounts.insert(
+            "acc".to_string(),
+            PersistedAccountPlayback {
+                queue: vec![serde_json::json!({ "id": "t1" })],
+                queue_index: 0,
+                track_id: Some("gone".to_string()),
+                position_sec: 1.0,
+                updated_at: 0,
+                applied_checkpoint: None,
+            },
+        );
+        let normalized = normalize_store(store);
+        let acc = normalized.accounts.get("acc").unwrap();
+        assert_eq!(acc.track_id.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn normalize_store_clamps_prefs_and_rejects_invalid_enums() {
+        let mut store = PersistedPlaybackStore::default();
+        store.prefs = PersistedPlaybackPrefs {
+            play_mode: Some("shuffle".to_string()),
+            volume: Some(2.5),
+            muted: Some(true),
+            prev_volume: Some(-1.0),
+            quality: Some(" ULTRA ".to_string()),
+            crossfade_ms: Some(999_999),
+            replay_gain_enabled: Some(true),
+        };
+        let normalized = normalize_store(store);
+        assert_eq!(normalized.prefs.play_mode.as_deref(), Some("random"));
+        assert_eq!(normalized.prefs.volume, Some(1.0));
+        assert_eq!(normalized.prefs.prev_volume, Some(0.0));
+        assert_eq!(normalized.prefs.quality, None);
+        assert_eq!(
+            normalized.prefs.crossfade_ms,
+            Some(crate::audio::MAX_CROSSFADE_MS)
+        );
+
+        let mut store = PersistedPlaybackStore::default();
+        store.prefs.quality = Some(" Lossless ".to_string());
+        store.prefs.play_mode = Some("not-a-mode".to_string());
+        store.prefs.volume = Some(f32::NAN);
+        let normalized = normalize_store(store);
+        assert_eq!(normalized.prefs.quality.as_deref(), Some("lossless"));
+        assert_eq!(normalized.prefs.play_mode, None);
+        assert_eq!(normalized.prefs.volume, None);
     }
 
     #[test]

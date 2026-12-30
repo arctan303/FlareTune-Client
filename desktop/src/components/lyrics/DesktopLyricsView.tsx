@@ -12,6 +12,7 @@ import {
   Lock,
   Pause,
   Play,
+  RefreshCw,
   Settings,
   SkipBack,
   SkipForward,
@@ -36,6 +37,11 @@ import {
   type WindowResizeDirection,
 } from '../../lib/ipc';
 import {
+  computeInterludeDotFills,
+  easeInterludeDotFill,
+  type InterludeWindow,
+} from '../../lib/lyricsEngine';
+import {
   LYRICS_COLOR_PRESETS,
   LYRICS_FONT_FAMILY,
   LYRICS_PRIMARY_STROKE_COLOR,
@@ -43,8 +49,8 @@ import {
   useLyricsSettingsStore,
   type LyricsColorPresetId,
 } from '../../stores/lyricsSettingsStore';
+import { toastError } from '../../stores/toastStore';
 import type { LyricsSyncEvent, LyricWord } from '../../types/ipc';
-import { InterludeDots } from '../stage/InterludeDots';
 
 const DEFAULT_SYNC: LyricsSyncEvent = {
   trackId: null,
@@ -56,10 +62,12 @@ const DEFAULT_SYNC: LyricsSyncEvent = {
   text: 'FlareTune 桌面歌词',
   translation: null,
   nextText: null,
+  nextNextText: null,
   lineProgress: 0,
   activeWordIndex: -1,
   wordProgress: 0,
   isInterlude: false,
+  interludeKind: null,
   interludeProgress: 0,
   positionSec: 0,
   timestampMs: 0,
@@ -78,12 +86,14 @@ const MIN_LYRICS_FONT_SIZE = 18;
 const MAX_LYRICS_FONT_SIZE = 52;
 
 function computeIdealWindowHeight(fontSize: number, twoRows: boolean): number {
-  const raw = twoRows ? 46 + fontSize * 2.35 : 44 + fontSize * 1.35;
-  return Math.max(88, Math.round(raw));
+  // Top 36px reserved for hover toolbar / dedicated interlude countdown row,
+  // plus comfortable room for 1 or 2 equal-size lyric rows.
+  const raw = twoRows ? 58 + fontSize * 2.52 : 50 + fontSize * 1.35;
+  return Math.max(94, Math.round(raw));
 }
 
 function computeFontSizeFromHeight(height: number, twoRows: boolean): number {
-  const raw = twoRows ? (height - 46) / 2.35 : (height - 44) / 1.35;
+  const raw = twoRows ? (height - 58) / 2.52 : (height - 50) / 1.35;
   return Math.max(MIN_LYRICS_FONT_SIZE, Math.min(MAX_LYRICS_FONT_SIZE, Math.round(raw)));
 }
 
@@ -92,7 +102,7 @@ type HorizontalAlign = 'left' | 'center' | 'right';
 const BASE_PRIMARY_STROKE_STYLE: CSSProperties = {
   WebkitTextStroke: `2.2px ${LYRICS_PRIMARY_STROKE_COLOR}`,
   paintOrder: 'stroke fill',
-  textShadow: '0 1px 2px rgba(0, 0, 0, 0.2)',
+  textShadow: '0 1px 2px rgba(0, 0, 0, 0.22)',
 };
 
 const SECONDARY_STROKE_STYLE: CSSProperties = {
@@ -118,6 +128,17 @@ function buildActiveFillStyle(
     }
   }
   return { color: activeColor };
+}
+
+function resolveDotAccentBackground(
+  colorPreset: LyricsColorPresetId,
+  activeColor: string
+): string {
+  if (colorPreset !== 'custom') {
+    const preset = LYRICS_COLOR_PRESETS[colorPreset];
+    if (preset?.swatch) return preset.swatch;
+  }
+  return activeColor;
 }
 
 const SINGLE_PASS_LEAD_IN = 0.08;
@@ -175,51 +196,61 @@ function useHorizontalOverflow<T extends HTMLElement>(deps: ReadonlyArray<unknow
   return { containerRef, contentRef, overflowPx };
 }
 
-interface KaraokeLineProps {
+interface DesktopLyricRowProps {
   text: string;
+  /** Stable key identifying the lyric line (e.g. `trackId:lineIndex`).
+   *  When a waiting preview row becomes active, its `rowKey` stays unchanged so it
+   *  illuminates/sweeps smoothly in place with zero remount flash or size jump. */
+  rowKey: string;
+  isActive: boolean;
+  /** True ONLY when `syncMode === 'word'` and valid per-word timings are present.
+   *  Line-synced lyrics (`syncMode === 'line'`) NEVER use fake character sweep. */
+  isWordSynced: boolean;
   words?: LyricWord[];
   currentTimeSec: number;
-  lineProgress: number;
-  overallProgress: number;
+  scrollProgress: number;
   fontSize: number;
   colorPreset: LyricsColorPresetId;
   activeColor: string;
   inactiveColor: string;
   align: HorizontalAlign;
-  lineKey: string;
   onTextHover?: () => void;
 }
 
 /**
- * Separated stroke/fill 60fps karaoke renderer:
- * - Bottom layer: full text with soft charcoal stroke drawn ONCE + unplayed fill color.
- * - Top layer: fill-ONLY (no stroke, no shadow) active text clipped by `clip-path`,
- *   preventing double-stroke darkening on the played portion.
- * - Long lines never truncate; they smoothly pan horizontally following vocal progress
- *   (on an inner element separated from `ft-lyric-line-enter` so CSS animation fill never overrides `transform`).
+ * Unified desktop lyric line renderer (Kugou / QQ Music desktop lyrics style):
+ * - True word-synced (`syncMode === 'word'` + valid `words`): 60fps per-word karaoke sweep
+ *   with separated charcoal stroke (drawn once) + fill-only active overlay.
+ * - Line-synced (`syncMode === 'line'`): whole active line illuminated uniformly in the
+ *   active color/gradient (NEVER faking a linear left-to-right sweep!).
+ * - Inactive / upcoming preview row: same fontSize in `inactiveColor`, seamlessly transitioning
+ *   in place when its turn arrives with zero remount flicker.
  */
-function KaraokeLine({
+function DesktopLyricRow({
   text,
+  rowKey,
+  isActive,
+  isWordSynced,
   words,
   currentTimeSec,
-  lineProgress,
-  overallProgress,
+  scrollProgress,
   fontSize,
   colorPreset,
   activeColor,
   inactiveColor,
   align,
-  lineKey,
   onTextHover,
-}: KaraokeLineProps) {
+}: DesktopLyricRowProps) {
   const { containerRef, contentRef, overflowPx } = useHorizontalOverflow<HTMLDivElement>([
     text,
     words,
     fontSize,
-    lineKey,
+    rowKey,
   ]);
 
-  const scrollOffsetPx = computeSinglePassScrollOffsetPx(overallProgress, overflowPx);
+  const scrollOffsetPx = isActive
+    ? computeSinglePassScrollOffsetPx(scrollProgress, overflowPx)
+    : 0;
 
   const activeFillStyle = useMemo(
     () => buildActiveFillStyle(colorPreset, activeColor),
@@ -235,23 +266,27 @@ function KaraokeLine({
           ? 'justify-end'
           : 'justify-center';
 
-  const hasWords = Boolean(words && words.length > 0);
-  const linePct = Math.round(clamp01(lineProgress) * 1000) / 10;
+  const renderWordSweep = isActive && isWordSynced && Boolean(words && words.length > 0);
+  const displayContent = text || '\u00A0';
 
   return (
     <div
       ref={containerRef}
-      className={`relative flex w-full overflow-hidden px-1 py-1 ${justifyClass}`}
+      data-lyric-active={isActive ? 'true' : 'false'}
+      data-lyric-render-mode={renderWordSweep ? 'word' : isActive ? 'line-active' : 'line-inactive'}
+      className={`relative flex w-full overflow-hidden px-1 py-0.5 ${justifyClass}`}
       style={buildEdgeFadeMaskStyle(scrollOffsetPx, overflowPx)}
     >
       <div
-        key={lineKey}
+        key={rowKey}
         className="ft-lyric-line-enter shrink-0 px-3"
         onMouseEnter={onTextHover}
       >
         <div
           ref={contentRef}
-          className="inline-flex shrink-0 whitespace-nowrap leading-[1.24] tracking-normal will-change-transform"
+          className={`inline-flex shrink-0 whitespace-nowrap leading-[1.24] tracking-normal will-change-transform transition-opacity duration-200 ${
+            isActive ? 'opacity-100' : 'opacity-[0.9]'
+          }`}
           style={{
             fontFamily: LYRICS_FONT_FAMILY,
             fontSize: `${fontSize}px`,
@@ -259,7 +294,7 @@ function KaraokeLine({
             transform: overflowPx > 0 ? `translate3d(${-scrollOffsetPx}px, 0, 0)` : undefined,
           }}
         >
-          {hasWords ? (
+          {renderWordSweep ? (
             words!.map((word, idx) => {
               const wordPct =
                 currentTimeSec <= word.startTime
@@ -294,22 +329,104 @@ function KaraokeLine({
             })
           ) : (
             <span className="relative inline-block whitespace-pre">
-              <span style={{ ...BASE_PRIMARY_STROKE_STYLE, color: inactiveColor }}>{text}</span>
-              {linePct > 0 && (
+              <span style={{ ...BASE_PRIMARY_STROKE_STYLE, color: inactiveColor }}>
+                {displayContent}
+              </span>
+              {text && (
                 <span
                   aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 whitespace-pre"
-                  style={{
-                    ...activeFillStyle,
-                    clipPath: `inset(-2px ${Math.max(0, 100 - linePct)}% -2px -2px)`,
-                  }}
+                  className={`pointer-events-none absolute inset-0 whitespace-pre transition-opacity duration-200 ${
+                    isActive ? 'opacity-100' : 'opacity-0'
+                  }`}
+                  style={activeFillStyle}
                 >
-                  {text}
+                  {displayContent}
                 </span>
               )}
             </span>
           )}
         </div>
+      </div>
+    </div>
+  );
+}
+
+interface DesktopInterludeCountdownProps {
+  visible: boolean;
+  playing: boolean;
+  fills: [number, number, number];
+  align: HorizontalAlign;
+  colorPreset: LyricsColorPresetId;
+  activeColor: string;
+  onHover?: () => void;
+}
+
+/**
+ * Dedicated independent-row Kugou-style 3-dot interlude countdown for desktop lyrics:
+ * - Never replaces any lyric line (lives cleanly in its own top row above the lyrics).
+ * - Counts down by smoothly extinguishing dots left-to-right (3 -> 2 -> 1 -> 0) before vocal entry.
+ * - Matches the user's active lyric color with a crisp dark rim & shadow so it stays sharp on
+ *   both light and dark desktop wallpapers.
+ */
+function DesktopInterludeCountdown({
+  visible,
+  playing,
+  fills,
+  align,
+  colorPreset,
+  activeColor,
+  onHover,
+}: DesktopInterludeCountdownProps) {
+  const accentBg = useMemo(
+    () => resolveDotAccentBackground(colorPreset, activeColor),
+    [colorPreset, activeColor]
+  );
+
+  const posClass =
+    align === 'left'
+      ? 'left-10'
+      : align === 'right'
+        ? 'right-10'
+        : 'left-1/2 -translate-x-1/2';
+
+  return (
+    <div
+      data-testid="desktop-interlude-countdown"
+      aria-hidden={!visible}
+      className={`pointer-events-none absolute top-2.5 z-20 transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${posClass} ${
+        visible ? 'scale-100 opacity-100' : 'scale-95 opacity-0'
+      }`}
+    >
+      <div
+        data-playing={visible && playing ? 'true' : 'false'}
+        onMouseEnter={visible ? onHover : undefined}
+        className={`ft-desktop-interlude-dots px-1.5 py-0.5 ${
+          visible ? 'pointer-events-auto' : 'pointer-events-none'
+        }`}
+        aria-label={visible ? '间奏倒计时' : undefined}
+        role={visible ? 'status' : undefined}
+      >
+        {[0, 1, 2].map((idx) => {
+          const consumed = easeInterludeDotFill(fills[idx]);
+          // Kugou countdown: starts lit (1.0) and smoothly extinguishes left-to-right (1 -> 0)
+          const remaining = clamp01(1 - consumed);
+          const dotOpacity = 0.1 + 0.9 * remaining;
+          const dotScale = 0.55 + 0.45 * remaining;
+
+          return (
+            <span
+              key={idx}
+              aria-hidden="true"
+              className="block h-[9px] w-[9px] rounded-full will-change-transform"
+              style={{
+                background: accentBg,
+                opacity: dotOpacity,
+                transform: `scale(${dotScale.toFixed(3)})`,
+                boxShadow: `0 0 0 1.4px rgba(24, 24, 27, ${(0.25 + 0.55 * remaining).toFixed(2)}), 0 1px 3px rgba(0, 0, 0, ${(0.18 + 0.34 * remaining).toFixed(2)})`,
+              }}
+            />
+          );
+        })}
       </div>
     </div>
   );
@@ -405,9 +522,11 @@ export function DesktopLyricsView() {
   const [locked, setLocked] = useState(false);
   const [unlockHovered, setUnlockHovered] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
+  const [retryingLyrics, setRetryingLyrics] = useState(false);
 
   const resizeIdleTimerRef = useRef<number | null>(null);
   const hoverLeaveTimerRef = useRef<number | null>(null);
+  const retryResetTimerRef = useRef<number | null>(null);
   const syncAnchorRef = useRef<{ basePosSec: number; receivedPerfMs: number }>({
     basePosSec: 0,
     receivedPerfMs: typeof performance !== 'undefined' ? performance.now() : 0,
@@ -579,6 +698,39 @@ export function DesktopLyricsView() {
     }, 600);
   }, [cancelHoverLeave]);
 
+  // Ask the main window to re-push lyric state; used by the load-failure retry button.
+  const handleRetryLyrics = async () => {
+    if (retryingLyrics) return;
+    setRetryingLyrics(true);
+    if (retryResetTimerRef.current !== null) {
+      window.clearTimeout(retryResetTimerRef.current);
+    }
+    retryResetTimerRef.current = window.setTimeout(() => {
+      retryResetTimerRef.current = null;
+      setRetryingLyrics(false);
+    }, 1200);
+    try {
+      await requestLyricsSync();
+    } catch (err) {
+      toastError(err, '重试加载歌词失败');
+      if (retryResetTimerRef.current !== null) {
+        window.clearTimeout(retryResetTimerRef.current);
+        retryResetTimerRef.current = null;
+      }
+      setRetryingLyrics(false);
+    }
+  };
+
+  useEffect(
+    () => () => {
+      if (retryResetTimerRef.current !== null) {
+        window.clearTimeout(retryResetTimerRef.current);
+        retryResetTimerRef.current = null;
+      }
+    },
+    []
+  );
+
   const handleSetLocked = async (enabled: boolean) => {
     setLocked(enabled);
     if (enabled) {
@@ -587,10 +739,21 @@ export function DesktopLyricsView() {
     } else {
       setUnlockHovered(false);
     }
-    await lyricsWindowSetClickThrough({ enabled });
+    try {
+      await lyricsWindowSetClickThrough({ enabled });
+    } catch (err) {
+      // Roll the toggle back so the visible lock state never lies about click-through.
+      setLocked(!enabled);
+      if (enabled) {
+        setUnlockHovered(false);
+      } else {
+        setHovered(false);
+      }
+      toastError(err, enabled ? '开启鼠标穿透失败' : '解除鼠标穿透失败');
+    }
   };
 
-  // Keep window height tightly hugging toolbar + lyrics when fontSize or row count changes
+  // Keep window height tightly hugging toolbar/countdown + lyrics when fontSize or row count changes
   useEffect(() => {
     if (visible && !isUserResizingRef.current) {
       syncWindowHeightToIdeal(fontSize, hasTwoRows);
@@ -631,7 +794,8 @@ export function DesktopLyricsView() {
     void windowStartDragging().finally(() => markResizing());
   };
 
-  // Compute interpolated line & interlude progress
+  // Compute interpolated line progress (used ONLY for overflow horizontal scroll & bilingual sync,
+  // NEVER for faking character sweep on line-synced lyrics)
   const interpolatedLineProgress = useMemo(() => {
     if (
       sync.lineStartSec != null &&
@@ -643,9 +807,13 @@ export function DesktopLyricsView() {
     return clamp01(sync.lineProgress);
   }, [sync.lineStartSec, sync.lineEndSec, sync.lineProgress, currentTimeSec]);
 
-  // Shared vocal progress (0..1) driving synchronized scrolling for primary lyric and translation
+  const isTrueWordSynced = Boolean(
+    sync.syncMode === 'word' && sync.words && sync.words.length > 0
+  );
+
+  // Shared vocal progress (0..1) driving synchronized horizontal scroll for long lines & translations
   const overallProgress = useMemo(() => {
-    if (sync.words && sync.words.length > 0) {
+    if (isTrueWordSynced && sync.words && sync.words.length > 0) {
       let totalChars = 0;
       let sungChars = 0;
       for (const w of sync.words) {
@@ -663,21 +831,36 @@ export function DesktopLyricsView() {
       return totalChars > 0 ? clamp01(sungChars / totalChars) : interpolatedLineProgress;
     }
     return interpolatedLineProgress;
-  }, [sync.words, currentTimeSec, interpolatedLineProgress]);
+  }, [isTrueWordSynced, sync.words, currentTimeSec, interpolatedLineProgress]);
 
-  const interpolatedInterludeProgress = useMemo(() => {
+  const interludeWindow = useMemo<InterludeWindow | null>(() => {
     if (
-      sync.interludeStartSec != null &&
-      sync.interludeEndSec != null &&
-      sync.interludeEndSec > sync.interludeStartSec
+      !sync.isInterlude ||
+      sync.interludeStartSec == null ||
+      sync.interludeEndSec == null ||
+      sync.interludeEndSec <= sync.interludeStartSec
     ) {
-      return clamp01(
-        (currentTimeSec - sync.interludeStartSec) /
-          (sync.interludeEndSec - sync.interludeStartSec)
-      );
+      return null;
     }
-    return clamp01(sync.interludeProgress);
-  }, [sync.interludeStartSec, sync.interludeEndSec, sync.interludeProgress, currentTimeSec]);
+    return {
+      kind: sync.interludeKind ?? 'between-lines',
+      basis: 'source',
+      startSec: sync.interludeStartSec,
+      endSec: sync.interludeEndSec,
+      durationSec: sync.interludeEndSec - sync.interludeStartSec,
+    };
+  }, [sync.isInterlude, sync.interludeKind, sync.interludeStartSec, sync.interludeEndSec]);
+
+  const interludeDotFills = useMemo<[number, number, number]>(() => {
+    if (interludeWindow) {
+      return computeInterludeDotFills(currentTimeSec, interludeWindow);
+    }
+    if (sync.isInterlude) {
+      const p = clamp01(sync.interludeProgress);
+      return [clamp01(p * 3), clamp01((p - 1 / 3) * 3), clamp01((p - 2 / 3) * 3)];
+    }
+    return [0, 0, 0];
+  }, [interludeWindow, currentTimeSec, sync.isInterlude, sync.interludeProgress]);
 
   // Reset hover with a 600ms grace delay when cursor briefly crosses the edge,
   // keep the bounding backdrop visible during resize gestures, and auto-scale
@@ -732,6 +915,7 @@ export function DesktopLyricsView() {
 
   const isUnlockedActive = hovered || interacting;
   const showUnlockedChrome = visible && !locked && isUnlockedActive;
+  const showTopChrome = showUnlockedChrome || (locked && unlockHovered);
   const containerSurfaceClass = !visible
     ? 'opacity-0 pointer-events-none bg-transparent border-transparent'
     : !locked && isUnlockedActive
@@ -739,7 +923,7 @@ export function DesktopLyricsView() {
       : 'bg-transparent border-transparent';
 
   const hasEmptyState =
-    Boolean(sync.trackId) && sync.lineIndex < 0 && !sync.isInterlude;
+    Boolean(sync.trackId) && sync.lineIndex < 0 && !sync.nextText && !sync.isInterlude;
   const emptyStatusLabel = !hasEmptyState
     ? null
     : sync.lyricsStatus === 'not_needed' || sync.lyricsReason === 'instrumental'
@@ -753,27 +937,23 @@ export function DesktopLyricsView() {
             : null;
   const hasTranslation = Boolean(showTranslation && sync.translation && !emptyStatusLabel);
 
-  // Double-line alternating mode is disabled whenever bilingual translation is visible
-  // so the window shows at most 2 lines (current lyric + translation).
-  const isAlternatingDouble =
-    layout === 'double' &&
-    !hasTranslation &&
-    !sync.isInterlude &&
-    sync.lineIndex >= 0 &&
-    !emptyStatusLabel;
+  const hasSyncedLyrics =
+    sync.syncMode !== 'none' &&
+    !emptyStatusLabel &&
+    (sync.lineIndex >= 0 || Boolean(sync.nextText));
+
+  // Double-line alternating mode stays active throughout intro, singing, AND interludes
+  // (never collapsing or replacing a lyric row with interlude dots).
+  // Disabled only when bilingual translation occupies the second row or when no synced lyrics exist.
+  const isAlternatingDouble = layout === 'double' && !hasTranslation && hasSyncedLyrics;
   const isStaggered = isAlternatingDouble && align === 'staggered';
   const resolvedAlign: HorizontalAlign = align === 'staggered' ? 'center' : align;
   const topAlign: HorizontalAlign = isStaggered ? 'left' : resolvedAlign;
   const bottomAlign: HorizontalAlign = isStaggered ? 'right' : resolvedAlign;
-  const isEvenLine = sync.lineIndex % 2 === 0;
-  const primaryAlign: HorizontalAlign = isAlternatingDouble
-    ? isEvenLine
-      ? topAlign
-      : bottomAlign
-    : resolvedAlign;
   const alignClassOf = (a: HorizontalAlign) =>
     a === 'left' ? 'text-left' : a === 'right' ? 'text-right' : 'text-center';
   const translationAlignClass = alignClassOf(resolvedAlign);
+
   const displayText = emptyStatusLabel || sync.text || sync.title || 'FlareTune 桌面歌词';
   const trackCaption =
     emptyStatusLabel && sync.trackId
@@ -782,6 +962,41 @@ export function DesktopLyricsView() {
         : sync.title
       : null;
 
+  // Compute stable row slots for equal-size Kugou double-line mode:
+  // - Intro (lineIndex < 0): Top previews line 0 (inactive), Bottom previews line 1 (inactive),
+  //   so line 0 activates smoothly in place with zero row jump when singing begins.
+  // - Active even line (0, 2, 4...): Top = active line, Bottom = next line preview.
+  // - Active odd line (1, 3, 5...): Top = next line preview, Bottom = active line.
+  const trackKey = sync.trackId ?? 'idle';
+  const isIntroPreview = sync.lineIndex < 0;
+  const isEvenLine = !isIntroPreview && sync.lineIndex % 2 === 0;
+
+  const topRowText = isIntroPreview
+    ? sync.nextText || displayText
+    : isEvenLine
+      ? displayText
+      : sync.nextText || '';
+  const topRowKey = isIntroPreview
+    ? `${trackKey}:0`
+    : isEvenLine
+      ? `${trackKey}:${sync.lineIndex}`
+      : `${trackKey}:${sync.lineIndex + 1}`;
+  const topRowActive = !isIntroPreview && isEvenLine;
+
+  const bottomRowText = isIntroPreview
+    ? sync.nextNextText || ''
+    : !isEvenLine
+      ? displayText
+      : sync.nextText || '';
+  const bottomRowKey = isIntroPreview
+    ? `${trackKey}:1`
+    : !isEvenLine
+      ? `${trackKey}:${sync.lineIndex}`
+      : `${trackKey}:${sync.lineIndex + 1}`;
+  const bottomRowActive = !isIntroPreview && !isEvenLine;
+
+  const showDesktopCountdown = visible && sync.isInterlude && !showTopChrome && !emptyStatusLabel;
+
   return (
     <main
       onMouseMove={() => {
@@ -789,7 +1004,7 @@ export function DesktopLyricsView() {
       }}
       onMouseLeave={scheduleHoverLeave}
       onMouseDown={handleBackgroundMouseDown}
-      className={`relative flex h-full w-full select-none flex-col items-center justify-center overflow-visible rounded-xl border px-6 pb-2.5 pt-8 ${
+      className={`relative flex h-full w-full select-none flex-col items-center justify-center overflow-visible rounded-xl border px-6 pb-2.5 pt-9 ${
         visible ? 'transition-colors duration-200' : ''
       } ${containerSurfaceClass}`}
     >
@@ -931,105 +1146,69 @@ export function DesktopLyricsView() {
         </div>
       )}
 
+      {/* Dedicated independent top row: Kugou-style interlude countdown dots (never replaces lyrics) */}
+      <DesktopInterludeCountdown
+        visible={showDesktopCountdown}
+        playing={sync.isPlaying}
+        fills={interludeDotFills}
+        align={resolvedAlign}
+        colorPreset={colorPreset}
+        activeColor={activeColor}
+        onHover={enterHover}
+      />
+
       {/* Main Lyric Content */}
       <div
         className="flex w-full flex-col justify-center gap-1"
         style={{ opacity }}
       >
-        {sync.isInterlude ? (
-          <div className="flex w-full items-center justify-center py-2">
-            <div
-              onMouseEnter={enterHover}
-              className="px-4 py-1 drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
-            >
-              <InterludeDots
-                progress={interpolatedInterludeProgress}
-                size="lg"
-                playing={sync.isPlaying}
-              />
-            </div>
-          </div>
-        ) : isAlternatingDouble ? (
+        {isAlternatingDouble ? (
           <>
-            {/* Top alternating row (even lines sing here, odd lines preview next here) */}
-            {isEvenLine ? (
-              <KaraokeLine
-                text={displayText}
-                words={sync.words}
-                currentTimeSec={currentTimeSec}
-                lineProgress={interpolatedLineProgress}
-                overallProgress={overallProgress}
-                fontSize={fontSize}
-                colorPreset={colorPreset}
-                activeColor={activeColor}
-                inactiveColor={inactiveColor}
-                align={topAlign}
-                lineKey={`${sync.trackId ?? 'idle'}:${sync.lineIndex}`}
-                onTextHover={enterHover}
-              />
-            ) : (
-              <div className={`w-full overflow-hidden ${alignClassOf(topAlign)}`}>
-                <span
-                  onMouseEnter={enterHover}
-                  className="inline-block max-w-full truncate px-3 font-semibold leading-snug tracking-normal opacity-[0.88]"
-                  style={{
-                    fontFamily: LYRICS_FONT_FAMILY,
-                    fontSize: `${Math.max(13, Math.round(fontSize * 0.68))}px`,
-                    color: inactiveColor,
-                    ...SECONDARY_STROKE_STYLE,
-                  }}
-                >
-                  {sync.nextText || '\u00A0'}
-                </span>
-              </div>
-            )}
-
-            {/* Bottom alternating row (odd lines sing here, even lines preview next here) */}
-            {!isEvenLine ? (
-              <KaraokeLine
-                text={displayText}
-                words={sync.words}
-                currentTimeSec={currentTimeSec}
-                lineProgress={interpolatedLineProgress}
-                overallProgress={overallProgress}
-                fontSize={fontSize}
-                colorPreset={colorPreset}
-                activeColor={activeColor}
-                inactiveColor={inactiveColor}
-                align={bottomAlign}
-                lineKey={`${sync.trackId ?? 'idle'}:${sync.lineIndex}`}
-                onTextHover={enterHover}
-              />
-            ) : (
-              <div className={`w-full overflow-hidden ${alignClassOf(bottomAlign)}`}>
-                <span
-                  onMouseEnter={enterHover}
-                  className="inline-block max-w-full truncate px-3 font-semibold leading-snug tracking-normal opacity-[0.88]"
-                  style={{
-                    fontFamily: LYRICS_FONT_FAMILY,
-                    fontSize: `${Math.max(13, Math.round(fontSize * 0.68))}px`,
-                    color: inactiveColor,
-                    ...SECONDARY_STROKE_STYLE,
-                  }}
-                >
-                  {sync.nextText || '\u00A0'}
-                </span>
-              </div>
-            )}
+            <DesktopLyricRow
+              text={topRowText}
+              rowKey={topRowKey}
+              isActive={topRowActive}
+              isWordSynced={topRowActive && isTrueWordSynced}
+              words={topRowActive ? sync.words : undefined}
+              currentTimeSec={currentTimeSec}
+              scrollProgress={overallProgress}
+              fontSize={fontSize}
+              colorPreset={colorPreset}
+              activeColor={activeColor}
+              inactiveColor={inactiveColor}
+              align={topAlign}
+              onTextHover={enterHover}
+            />
+            <DesktopLyricRow
+              text={bottomRowText}
+              rowKey={bottomRowKey}
+              isActive={bottomRowActive}
+              isWordSynced={bottomRowActive && isTrueWordSynced}
+              words={bottomRowActive ? sync.words : undefined}
+              currentTimeSec={currentTimeSec}
+              scrollProgress={overallProgress}
+              fontSize={fontSize}
+              colorPreset={colorPreset}
+              activeColor={activeColor}
+              inactiveColor={inactiveColor}
+              align={bottomAlign}
+              onTextHover={enterHover}
+            />
           </>
         ) : (
-          <KaraokeLine
+          <DesktopLyricRow
             text={displayText}
-            words={sync.words}
+            rowKey={`${trackKey}:${sync.lineIndex}`}
+            isActive={sync.lineIndex >= 0 && !emptyStatusLabel}
+            isWordSynced={sync.lineIndex >= 0 && !emptyStatusLabel && isTrueWordSynced}
+            words={sync.lineIndex >= 0 && !emptyStatusLabel ? sync.words : undefined}
             currentTimeSec={currentTimeSec}
-            lineProgress={interpolatedLineProgress}
-            overallProgress={overallProgress}
+            scrollProgress={overallProgress}
             fontSize={fontSize}
             colorPreset={colorPreset}
             activeColor={activeColor}
             inactiveColor={inactiveColor}
-            align={primaryAlign}
-            lineKey={`${sync.trackId ?? 'idle'}:${sync.lineIndex}`}
+            align={resolvedAlign}
             onTextHover={enterHover}
           />
         )}
@@ -1039,7 +1218,7 @@ export function DesktopLyricsView() {
           <div className="opacity-[0.96]">
             <ProgressSyncedLine
               text={sync.translation!}
-              lineKey={`${sync.trackId ?? 'idle'}:${sync.lineIndex}:tr`}
+              lineKey={`${trackKey}:${sync.lineIndex}:tr`}
               progress={overallProgress}
               fontSize={Math.max(13, Math.round(fontSize * 0.56))}
               color={inactiveColor}
@@ -1047,6 +1226,23 @@ export function DesktopLyricsView() {
               align={resolvedAlign}
               onTextHover={enterHover}
             />
+          </div>
+        )}
+
+        {/* Load-failure retry (minimal addition; asks main window to re-sync lyrics state) */}
+        {hasEmptyState && sync.lyricsStatus === 'error' && (
+          <div className="mt-1 flex w-full justify-center">
+            <button
+              type="button"
+              data-no-drag="true"
+              onClick={() => void handleRetryLyrics()}
+              disabled={retryingLyrics}
+              aria-busy={retryingLyrics || undefined}
+              className="pointer-events-auto flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-zinc-900/88 px-3 text-[11px] font-medium text-zinc-100 shadow-xl backdrop-blur-xl transition-colors hover:border-white/35 hover:bg-zinc-800/95 disabled:opacity-70"
+            >
+              <RefreshCw className={`h-3 w-3 ${retryingLyrics ? 'animate-spin' : ''}`} />
+              <span>{retryingLyrics ? '正在重试…' : '重试加载歌词'}</span>
+            </button>
           </div>
         )}
 

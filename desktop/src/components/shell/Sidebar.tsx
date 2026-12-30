@@ -21,6 +21,8 @@ import { useNavStore, type PrimaryNavTab } from '../../stores/navStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import type { PlaylistSummary } from '../../types/ipc';
 import { BrandMark } from '../common/BrandMark';
+import { CoverImage } from '../common/CoverImage';
+import { ErrorState } from '../common/ErrorState';
 import { openContextMenu } from '../common/ContextMenuHost';
 import { ConfirmDialog, Modal } from '../common/Modal';
 
@@ -68,6 +70,8 @@ export function Sidebar() {
   const playlists = usePlaylistStore((s) => s.playlists);
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
   const pinnedItems = usePlaylistStore((s) => s.pinnedItems);
+  const playlistError = usePlaylistStore((s) => s.error);
+  const refreshPlaylists = usePlaylistStore((s) => s.refreshPlaylists);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
   const updatePlaylist = usePlaylistStore((s) => s.updatePlaylist);
   const deletePlaylist = usePlaylistStore((s) => s.deletePlaylist);
@@ -315,27 +319,25 @@ export function Sidebar() {
                     }}
                     className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                   >
-                    {cover ? (
-                      <img
+                    <div
+                      className={`h-7 w-7 shrink-0 overflow-hidden bg-ft-elevated ${
+                        item.kind === 'artist' ? 'rounded-full' : 'rounded'
+                      }`}
+                    >
+                      <CoverImage
                         src={cover}
                         alt={label}
-                        className={`h-7 w-7 shrink-0 bg-ft-elevated object-cover ${
-                          item.kind === 'artist' ? 'rounded-full' : 'rounded'
-                        }`}
+                        iconClassName="h-3.5 w-3.5"
+                        fallback={
+                          item.kind === 'artist' ? (
+                            <User className="h-3.5 w-3.5" />
+                          ) : (
+                            <Disc className="h-3.5 w-3.5" />
+                          )
+                        }
+                        className="h-full w-full object-cover"
                       />
-                    ) : (
-                      <div
-                        className={`flex h-7 w-7 shrink-0 items-center justify-center bg-ft-elevated text-ft-muted ${
-                          item.kind === 'artist' ? 'rounded-full' : 'rounded'
-                        }`}
-                      >
-                        {item.kind === 'artist' ? (
-                          <User className="h-3.5 w-3.5" />
-                        ) : (
-                          <Disc className="h-3.5 w-3.5" />
-                        )}
-                      </div>
-                    )}
+                    </div>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-ft-nav font-medium text-ft-primary">
                         {label}
@@ -473,7 +475,17 @@ export function Sidebar() {
           </div>
 
           {customPlaylists.length === 0 ? (
-            <p className="px-2 py-2 text-ft-meta text-ft-muted">暂无自建歌单</p>
+            playlistError ? (
+              <ErrorState
+                inline
+                title="歌单加载失败"
+                description={playlistError.message || '请稍后重试'}
+                onRetry={() => void refreshPlaylists()}
+                className="mx-1"
+              />
+            ) : (
+              <p className="px-2 py-2 text-ft-meta text-ft-muted">暂无自建歌单</p>
+            )
           ) : (
             <div className="space-y-0.5">
               {customPlaylists.map((pl) => {

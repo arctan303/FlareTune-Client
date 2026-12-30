@@ -20,12 +20,32 @@ use crate::native::{ManagedWindowKind, NativeState};
 use crate::playback_store::PlaybackStoreState;
 use crate::storage::AppPaths;
 
+/// Best-effort flush of playback preferences/progress before the process exits.
+pub(crate) fn flush_playback_state(app: &tauri::AppHandle) {
+    if let (Some(store), Some(audio)) = (
+        app.try_state::<PlaybackStoreState>(),
+        app.try_state::<AudioState>(),
+    ) {
+        store.flush_from_audio_state(&audio);
+    }
+}
+
+/// Unified quit path for window close, tray quit, and SMTC Quit: mark quitting, flush
+/// playback state, then exit.
+pub(crate) fn quit_app(app: &tauri::AppHandle) {
+    if let Some(native) = app.try_state::<Arc<NativeState>>() {
+        native.set_quitting(true);
+    }
+    flush_playback_state(app);
+    app.exit(0);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Detect portable mode and redirect WEBVIEW2_USER_DATA_FOLDER BEFORE Tauri creates any WebView2 controller.
     let portable_root = storage::init_portable_env_before_builder();
 
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             // Second launch focuses the existing instance instead of starting a duplicate stack.
             if let Some(window) = app.get_webview_window("main") {
@@ -129,14 +149,7 @@ pub fn run() {
                             hidden_for_close.store(true, Ordering::Release);
                             let _ = main_win_clone.hide();
                         } else {
-                            native_for_main_close.set_quitting(true);
-                            if let (Some(store), Some(audio)) = (
-                                app_handle.try_state::<PlaybackStoreState>(),
-                                app_handle.try_state::<AudioState>(),
-                            ) {
-                                store.flush_from_audio_state(&audio);
-                            }
-                            app_handle.exit(0);
+                            quit_app(&app_handle);
                         }
                     }
                 });
@@ -326,6 +339,11 @@ pub fn run() {
             native::mini_window_set_expanded,
             native::mini_window_get_state,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running FlareTune desktop application");
+        .build(tauri::generate_context!())
+        .expect("error while building FlareTune desktop application");
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit = event {
+            flush_playback_state(app_handle);
+        }
+    });
 }

@@ -141,7 +141,7 @@ export interface SourcesResponse {
 }
 
 export interface LibraryPinItem {
-  kind: 'artist' | 'album' | 'playlist';
+  kind: 'artist' | 'album';
   id: string;
   source?: string | null;
   name?: string | null;
@@ -197,7 +197,7 @@ export interface PlaylistMutationResponse {
 
 export interface PlaylistDeleteResponse {
   outcome?: string;
-  deletedPlaylistId: string;
+  deletedPlaylistId: string | null;
 }
 
 export interface FavoriteToggleResponse {
@@ -631,11 +631,13 @@ export interface LyricsSyncEvent {
   text: string;
   translation: string | null;
   nextText: string | null;
+  nextNextText?: string | null;
   lineProgress: number;       // 0.0..1.0
   activeWordIndex: number;    // -1 表示非逐字模式或未命中词
   wordProgress: number;       // 0.0..1.0
   words?: LyricWord[];
   isInterlude: boolean;
+  interludeKind?: 'intro' | 'between-lines' | null;
   interludeProgress: number;  // 0.0..1.0
   // Event-driven 60fps local rAF interpolation metadata
   positionSec?: number;

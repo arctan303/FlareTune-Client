@@ -1,4 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
+import { SEEK_STEP_SECONDS, VOLUME_STEP } from '../../core/shortcuts';
 import { usePresence } from '../../hooks/usePresence';
 
 export interface ScrubBarProps {
@@ -107,7 +108,9 @@ export const ScrubBar: React.FC<ScrubBarProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (disabled) return;
-    const step = variant === 'volume' ? 0.05 : Math.max(1, safeMax * 0.02);
+    // Volume uses the shared 0..1 step; progress/edge bars step by the fixed seek
+    // increment (seconds) instead of a percentage of the total duration.
+    const step = variant === 'volume' ? VOLUME_STEP : SEEK_STEP_SECONDS;
     let next: number | null = null;
     if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
       next = Math.min(safeMax, value + step);

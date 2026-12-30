@@ -55,19 +55,36 @@ function applyWindowVibrancy(
   resolved: ResolvedTheme,
   onResult: (applied: boolean) => void
 ): void {
-  void windowApplyMica({ mode: 'mica', dark: resolved === 'dark' })
-    .then((res) => {
-      if (res.applied) {
-        onResult(true);
-        return;
-      }
-      return windowApplyMica({ mode: 'acrylic', dark: resolved === 'dark' }).then((fallback) =>
-        onResult(fallback.applied)
-      );
-    })
-    .catch(() => {
-      onResult(false);
-    });
+  const dark = resolved === 'dark';
+  void (async () => {
+    try {
+      const res = await windowApplyMica({ mode: 'mica', dark });
+      if (res.applied) return true;
+    } catch {
+      // Mica rejected: fall through to the Acrylic fallback.
+    }
+    try {
+      const fallback = await windowApplyMica({ mode: 'acrylic', dark });
+      return Boolean(fallback.applied);
+    } catch {
+      return false;
+    }
+  })().then(onResult);
+}
+
+/** Monotonic token so only the most recent vibrancy request may update `micaApplied`. */
+let vibrancyRequestSeq = 0;
+
+function requestWindowVibrancy(
+  resolved: ResolvedTheme,
+  set: (partial: Partial<ThemeStoreState>) => void
+): void {
+  vibrancyRequestSeq += 1;
+  const requestSeq = vibrancyRequestSeq;
+  applyWindowVibrancy(resolved, (applied) => {
+    if (requestSeq !== vibrancyRequestSeq) return;
+    set({ micaApplied: applied });
+  });
 }
 
 export const useThemeStore = create<ThemeStoreState>((set, get) => ({
@@ -84,7 +101,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     const resolved = resolveTheme(mode);
     applyThemeToDom(resolved);
     set({ mode, resolved });
-    applyWindowVibrancy(resolved, (applied) => set({ micaApplied: applied }));
+    requestWindowVibrancy(resolved, set);
   },
 
   cycleMode: () => {
@@ -100,7 +117,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
     applyThemeToDom(resolved);
     set({ mode, resolved });
 
-    applyWindowVibrancy(resolved, (applied) => set({ micaApplied: applied }));
+    requestWindowVibrancy(resolved, set);
 
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return () => {};
@@ -113,7 +130,7 @@ export const useThemeStore = create<ThemeStoreState>((set, get) => ({
       const nextResolved: ResolvedTheme = mql.matches ? 'dark' : 'light';
       applyThemeToDom(nextResolved);
       set({ resolved: nextResolved });
-      applyWindowVibrancy(nextResolved, (applied) => set({ micaApplied: applied }));
+      requestWindowVibrancy(nextResolved, set);
     };
 
     mql.addEventListener('change', handleChange);

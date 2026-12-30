@@ -12,13 +12,11 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
-use crate::audio::AudioState;
 use crate::models::MediaKeyEvent;
 use crate::native::{
     set_lyrics_click_through_internal, toggle_lyrics_window_internal, toggle_mini_window_internal,
     NativeState,
 };
-use crate::playback_store::PlaybackStoreState;
 
 const TRAY_ID: &str = "flaretune-tray";
 
@@ -184,14 +182,7 @@ pub fn init_system_tray(
                     );
                 }
                 MENU_QUIT => {
-                    native_for_menu.set_quitting(true);
-                    if let (Some(store), Some(audio)) = (
-                        app_handle.try_state::<PlaybackStoreState>(),
-                        app_handle.try_state::<AudioState>(),
-                    ) {
-                        store.flush_from_audio_state(&audio);
-                    }
-                    app_handle.exit(0);
+                    crate::quit_app(app_handle);
                 }
                 _ => {}
             }

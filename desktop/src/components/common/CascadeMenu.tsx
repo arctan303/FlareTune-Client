@@ -424,7 +424,7 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
             item.disabled
               ? 'opacity-40 cursor-not-allowed text-ft-muted'
               : item.danger
-              ? 'text-rose-500 hover:bg-rose-500/12'
+              ? 'text-ft-danger hover:bg-ft-danger-bg'
               : isChecked
               ? 'bg-ft-active text-ft-primary font-medium'
               : 'text-ft-primary hover:bg-ft-hover'

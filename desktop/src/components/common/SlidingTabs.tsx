@@ -55,6 +55,42 @@ export function SlidingTabs<T extends string>({
     }
   }, [value]);
 
+  // Roving tabindex: only the active tab is in the Tab order; arrow keys / Home / End move
+  // selection and focus together (WAI-ARIA tabs pattern).
+  const handleTabListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (items.length === 0) return;
+    const currentIndex = Math.max(
+      0,
+      items.findIndex((item) => item.id === value)
+    );
+    let nextIndex: number | null = null;
+    switch (e.key) {
+      case 'ArrowRight':
+      case 'ArrowDown':
+        nextIndex = (currentIndex + 1) % items.length;
+        break;
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        nextIndex = (currentIndex - 1 + items.length) % items.length;
+        break;
+      case 'Home':
+        nextIndex = 0;
+        break;
+      case 'End':
+        nextIndex = items.length - 1;
+        break;
+      default:
+        return;
+    }
+    const nextItem = items[nextIndex];
+    if (!nextItem) return;
+    e.preventDefault();
+    if (nextItem.id !== value) {
+      onChange(nextItem.id);
+    }
+    tabRefs.current[nextItem.id]?.focus();
+  };
+
   useLayoutEffect(() => {
     measure();
     const container = containerRef.current;
@@ -69,6 +105,7 @@ export function SlidingTabs<T extends string>({
       ref={containerRef}
       role="tablist"
       aria-label={ariaLabel}
+      onKeyDown={handleTabListKeyDown}
       className={`relative ${className}`}
     >
       {indicator && (
@@ -98,6 +135,7 @@ export function SlidingTabs<T extends string>({
             type="button"
             role="tab"
             aria-selected={isActive}
+            tabIndex={isActive ? 0 : -1}
             onClick={() => onChange(item.id)}
             className={`relative z-10 flex items-center justify-center gap-1.5 transition-colors duration-150 ${tabClassName} ${
               isActive ? activeTabClassName : inactiveTabClassName

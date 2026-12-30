@@ -50,13 +50,11 @@ export function TitleBar() {
   const [accountOpen, setAccountOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
-  const [refreshSpinning, setRefreshSpinning] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const accountPresence = usePresence(accountOpen, 130);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
-  const spinTimerRef = useRef<number | null>(null);
 
   const authenticated = useAuthStore((s) => s.authenticated);
   const user = useAuthStore((s) => s.user);
@@ -104,7 +102,7 @@ export function TitleBar() {
             : route.kind === 'history'
               ? historyLoading || playStatsLoading
               : false;
-  const isRefreshing = refreshSpinning || isRouteLoading;
+  const isRefreshing = isRouteLoading;
 
   const THEME_LABEL: Record<ThemeMode, string> = {
     system: '跟随系统',
@@ -112,14 +110,6 @@ export function TitleBar() {
     dark: '深色',
   };
   const ThemeIcon = themeMode === 'light' ? Sun : themeMode === 'dark' ? Moon : Monitor;
-
-  useEffect(() => {
-    return () => {
-      if (spinTimerRef.current !== null) {
-        window.clearTimeout(spinTimerRef.current);
-      }
-    };
-  }, []);
 
   // Global keyboard shortcuts: Ctrl+K (focus search), Alt+Left / Alt+Right (history back/forward)
   useEffect(() => {
@@ -185,15 +175,9 @@ export function TitleBar() {
   };
 
   const handleRefresh = () => {
+    // Trigger the active view's real reload; the spinner reflects actual store loading
+    // state (`isRefreshing`) instead of a fabricated fixed-duration animation.
     triggerRefresh();
-    setRefreshSpinning(true);
-    if (spinTimerRef.current !== null) {
-      window.clearTimeout(spinTimerRef.current);
-    }
-    spinTimerRef.current = window.setTimeout(() => {
-      setRefreshSpinning(false);
-      spinTimerRef.current = null;
-    }, 520);
   };
 
   const handleSearchSubmit = (e: FormEvent) => {
@@ -476,7 +460,7 @@ export function TitleBar() {
                       setAccountOpen(false);
                       setLogoutConfirmOpen(true);
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-ft-nav text-rose-500 transition-colors hover:bg-rose-500/10"
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-ft-nav text-ft-danger transition-colors hover:bg-ft-danger-bg"
                   >
                     <LogOut className="h-3.5 w-3.5" />
                     <span>退出登录</span>
@@ -538,7 +522,7 @@ export function TitleBar() {
             type="button"
             onClick={() => void windowClose()}
             aria-label="关闭窗口"
-            className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-red-600/90 hover:text-white"
+            className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-danger hover:text-ft-danger-fg"
           >
             <X className="h-3.5 w-3.5" />
           </button>

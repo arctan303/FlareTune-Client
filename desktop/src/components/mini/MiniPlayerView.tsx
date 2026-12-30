@@ -11,7 +11,6 @@ import {
   ChevronDown,
   ChevronUp,
   Maximize2,
-  Music,
   Pause,
   Play,
   SkipBack,
@@ -39,6 +38,8 @@ import {
   windowStartDragging,
 } from '../../lib/ipc';
 import { formatTime, resolveMediaUrl } from '../../lib/media';
+import { SEEK_STEP_SECONDS } from '../../core/shortcuts';
+import { CoverImage } from '../common/CoverImage';
 import { applyThemeToDom, resolveTheme, type ThemeMode } from '../../stores/themeStore';
 import type { AudioStateEvent, LyricsSyncEvent } from '../../types/ipc';
 
@@ -60,8 +61,8 @@ export function MiniPlayerView() {
   const [visible, setVisible] = useState(false);
   const [lyricLine, setLyricLine] = useState<string>('');
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => new Set());
-  const [coverFailed, setCoverFailed] = useState(false);
   const [volume, setVolume] = useState(1);
+  const [ariaNowSec, setAriaNowSec] = useState(0);
 
   const progressFillRef = useRef<HTMLDivElement | null>(null);
   const currentTimeTextRef = useRef<HTMLSpanElement | null>(null);
@@ -202,10 +203,6 @@ export function MiniPlayerView() {
 
   const coverUrl = resolveMediaUrl(track?.coverUrl);
 
-  useEffect(() => {
-    setCoverFailed(false);
-  }, [coverUrl]);
-
   const applyProgressDom = useCallback(
     (pos: number) => {
       const ratio = durationSec > 0 ? Math.max(0, Math.min(1, pos / durationSec)) : 0;
@@ -215,6 +212,8 @@ export function MiniPlayerView() {
       const whole = Math.floor(pos);
       if (whole !== lastWholeSecRef.current) {
         lastWholeSecRef.current = whole;
+        // Coarse (1s) state update keeps aria-valuenow truthful without per-frame re-renders.
+        setAriaNowSec(whole);
         if (currentTimeTextRef.current) {
           currentTimeTextRef.current.textContent = formatTime(whole);
         }
@@ -319,6 +318,53 @@ export function MiniPlayerView() {
     return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   };
 
+  const currentPosSec = durationSec > 0 ? Math.max(0, Math.min(durationSec, ariaNowSec)) : 0;
+
+  const getLivePositionSec = (): number => {
+    const anchor = anchorRef.current;
+    const elapsed = isPlaying ? Math.max(0, (performance.now() - anchor.perfMs) / 1000) : 0;
+    const raw = anchor.posSec + elapsed;
+    return durationSec > 0 ? Math.max(0, Math.min(durationSec, raw)) : Math.max(0, raw);
+  };
+
+  const seekToPosition = (targetSec: number) => {
+    if (durationSec <= 0) return;
+    const clamped = Math.max(0, Math.min(durationSec, targetSec));
+    anchorRef.current = { posSec: clamped, perfMs: performance.now() };
+    applyProgressDom(clamped);
+    void audioSeek({ positionSec: clamped });
+  };
+
+  const handleProgressKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (durationSec <= 0) return;
+    let next: number | null = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      next = getLivePositionSec() + SEEK_STEP_SECONDS;
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      next = getLivePositionSec() - SEEK_STEP_SECONDS;
+    } else if (e.key === 'Home') {
+      next = 0;
+    } else if (e.key === 'End') {
+      next = durationSec;
+    }
+    if (next === null) return;
+    e.preventDefault();
+    e.stopPropagation();
+    seekToPosition(next);
+  };
+
+  const progressSliderProps = {
+    role: 'slider' as const,
+    tabIndex: 0,
+    'aria-label': '播放进度',
+    'aria-valuemin': 0,
+    'aria-valuemax': Math.max(1, Math.round(durationSec)),
+    'aria-valuenow': Math.round(currentPosSec),
+    'aria-valuetext': `${formatTime(currentPosSec)} / ${formatTime(durationSec)}`,
+    'aria-disabled': durationSec <= 0 ? true : undefined,
+    onKeyDown: handleProgressKeyDown,
+  };
+
   const handleSeekPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || durationSec <= 0) return;
     e.preventDefault();
@@ -343,10 +389,7 @@ export function MiniPlayerView() {
     }
     if (durationSec <= 0) return;
     const ratio = computeSeekRatio(e.currentTarget, e.clientX);
-    const targetSec = ratio * durationSec;
-    anchorRef.current = { posSec: targetSec, perfMs: performance.now() };
-    applyProgressDom(targetSec);
-    void audioSeek({ positionSec: targetSec });
+    seekToPosition(ratio * durationSec);
   };
 
   const subtitleText =
@@ -365,18 +408,13 @@ export function MiniPlayerView() {
           <div className="flex flex-1 items-center gap-2.5 px-3 pt-1">
             {/* Cover */}
             <div className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-ft-border bg-ft-elevated">
-              {coverUrl && !coverFailed ? (
-                <img
-                  src={coverUrl}
-                  alt={title}
-                  onError={() => setCoverFailed(true)}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                  <Music className="h-4 w-4" />
-                </div>
-              )}
+              <CoverImage
+                src={coverUrl}
+                alt={title}
+                draggable={false}
+                iconClassName="h-4 w-4"
+                className="h-full w-full object-cover"
+              />
             </div>
 
             {/* Title + Live Lyric / Artist */}
@@ -464,15 +502,16 @@ export function MiniPlayerView() {
             </div>
           </div>
 
-          {/* Bottom Thin Draggable Progress Bar */}
+          {/* Bottom Thin Draggable + Keyboard-Accessible Progress Slider */}
           <div
             data-no-drag="true"
+            {...progressSliderProps}
             onPointerDown={handleSeekPointerDown}
             onPointerMove={handleSeekPointerMove}
             onPointerUp={handleSeekPointerUp}
             onPointerCancel={handleSeekPointerUp}
             title="拖动或点击跳转进度"
-            className="group relative h-2.5 w-full cursor-pointer touch-none px-0.5 pt-1.5"
+            className="group relative h-2.5 w-full cursor-pointer touch-none rounded-full px-0.5 pt-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ft-focus"
           >
             <div className="h-[3px] w-full overflow-hidden bg-ft-track">
               <div
@@ -489,18 +528,13 @@ export function MiniPlayerView() {
           {/* Top Row: Larger Cover + Title/Artist/Lyric + Quick Actions */}
           <div className="flex items-start gap-3">
             <div className="relative h-14 w-14 shrink-0 overflow-hidden rounded-xl border border-ft-border bg-ft-elevated">
-              {coverUrl && !coverFailed ? (
-                <img
-                  src={coverUrl}
-                  alt={title}
-                  onError={() => setCoverFailed(true)}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="flex h-full w-full items-center justify-center text-ft-muted">
-                  <Music className="h-5 w-5" />
-                </div>
-              )}
+              <CoverImage
+                src={coverUrl}
+                alt={title}
+                draggable={false}
+                iconClassName="h-5 w-5"
+                className="h-full w-full object-cover"
+              />
             </div>
 
             <div className="min-w-0 flex-1 pt-0.5">
@@ -562,12 +596,13 @@ export function MiniPlayerView() {
               </span>
               <div
                 data-no-drag="true"
+                {...progressSliderProps}
                 onPointerDown={handleSeekPointerDown}
                 onPointerMove={handleSeekPointerMove}
                 onPointerUp={handleSeekPointerUp}
                 onPointerCancel={handleSeekPointerUp}
                 title="拖动或点击跳转进度"
-                className="group relative flex h-3.5 flex-1 cursor-pointer touch-none items-center"
+                className="group relative flex h-3.5 flex-1 cursor-pointer touch-none items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ft-focus"
               >
                 <div className="h-1 w-full overflow-hidden rounded-full bg-ft-track">
                   <div

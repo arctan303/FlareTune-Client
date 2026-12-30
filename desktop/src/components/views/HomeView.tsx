@@ -30,6 +30,8 @@ import type {
   HistoryTrackItem,
 } from '../../types/ipc';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { CoverImage } from '../common/CoverImage';
+import { ErrorState } from '../common/ErrorState';
 import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { SectionHeading } from '../common/SectionHeading';
 import { SongColumnShelf } from '../common/SongColumnShelf';
@@ -88,6 +90,8 @@ export function HomeView() {
   const randomError = useLibraryStore((s) => s.randomError);
   const history = useLibraryStore((s) => s.history);
   const historyError = useLibraryStore((s) => s.historyError);
+  const libraryError = useLibraryStore((s) => s.error);
+  const tracksLoading = useLibraryStore((s) => s.loading);
   const sourcesCount = useLibraryStore((s) => s.sources.length);
 
   const fetchTracks = useLibraryStore((s) => s.fetchTracks);
@@ -181,16 +185,12 @@ export function HomeView() {
     <div className="flex-1 overflow-y-auto px-7 py-6">
       <div className="w-full space-y-9 pb-10">
         {historyError && continueItems.length === 0 && (
-          <div className="flex items-center gap-3 rounded-xl border border-ft-border bg-ft-surface px-4 py-2.5 text-ft-nav text-ft-secondary">
-            <span>收听记录加载失败：{historyError.message || '请稍后重试'}</span>
-            <button
-              type="button"
-              onClick={() => void fetchHistory()}
-              className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
-            >
-              重试
-            </button>
-          </div>
+          <ErrorState
+            inline
+            title="收听记录加载失败"
+            description={historyError.message || '请稍后重试'}
+            onRetry={() => void fetchHistory()}
+          />
         )}
         {/* Continue Listening: 2-row square cover tile grid (cap 27, clean title only + 6px white dot) */}
         {continueItems.length > 0 && (
@@ -254,10 +254,11 @@ export function HomeView() {
                           }`}
                         >
                           {cover ? (
-                            <img
+                            <CoverImage
                               src={cover}
                               alt={title}
                               loading="lazy"
+                              iconClassName="h-8 w-8"
                               className="h-full w-full object-cover transition-transform duration-300 group-hover/tile:scale-105"
                             />
                           ) : (
@@ -388,10 +389,11 @@ export function HomeView() {
                         {isFavPlaylist ? (
                           <FavoriteCoverArt iconClassName="h-12 w-12" />
                         ) : cover ? (
-                          <img
+                          <CoverImage
                             src={cover}
                             alt={title}
                             loading="lazy"
+                            iconClassName="h-8 w-8"
                             className="h-full w-full object-cover transition-transform duration-300 group-hover/tile:scale-105"
                           />
                         ) : (
@@ -474,16 +476,11 @@ export function HomeView() {
 
           {randomSlice.length === 0 ? (
             randomError && !randomLoading ? (
-              <div className="flex items-center justify-center gap-3 rounded-xl border border-ft-border bg-ft-surface py-10 text-ft-nav text-ft-secondary">
-                <span>推荐加载失败：{randomError.message || '请稍后重试'}</span>
-                <button
-                  type="button"
-                  onClick={() => void fetchRandomTracks(true)}
-                  className="rounded-full border border-ft-border bg-ft-surface px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
-                >
-                  重试
-                </button>
-              </div>
+              <ErrorState
+                title="推荐加载失败"
+                description={randomError.message || '请稍后重试'}
+                onRetry={() => void fetchRandomTracks(true)}
+              />
             ) : (
               <div className="rounded-xl border border-ft-border bg-ft-surface py-10 text-center text-ft-nav text-ft-muted">
                 {randomLoading ? '正在获取推荐曲目…' : '暂无推荐曲目'}
@@ -500,7 +497,16 @@ export function HomeView() {
         </section>
 
         {/* From Your Library: `来自你的曲库 >` + pure-icon Play circle + 4-row SongColumnShelf */}
-        {librarySlice.length > 0 && (
+        {librarySlice.length === 0 && libraryError && !tracksLoading ? (
+          <section className="space-y-3.5">
+            <SectionHeading title="来自你的曲库" />
+            <ErrorState
+              title="曲库加载失败"
+              description={libraryError.message || '请稍后重试'}
+              onRetry={() => void fetchTracks(true)}
+            />
+          </section>
+        ) : librarySlice.length > 0 && (
           <section className="space-y-3.5">
             <SectionHeading
               title="来自你的曲库"

@@ -105,6 +105,14 @@ export function normalizeIpcError(err: unknown): IpcError {
 }
 
 async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isTauriRuntime()) {
+    // Browser preview (`npm run dev`): commands without an explicit preview stub
+    // fail with a readable, localized error instead of a raw Tauri/TypeError crash.
+    throw {
+      code: 'PREVIEW_MODE',
+      message: '当前处于纯浏览器预览模式，该操作仅在 Tauri 桌面端可用。',
+    } satisfies IpcError;
+  }
   try {
     return await invoke<T>(cmd, args);
   } catch (err) {

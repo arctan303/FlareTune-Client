@@ -73,11 +73,16 @@ function pruneLru<T>(
 }
 
 function patchTrackList(tracks: UnifiedTrack[], updated: UnifiedTrack): UnifiedTrack[] {
+  // Never let explicit `undefined` fields on a partial metadata update wipe out existing values.
+  const patch: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(updated)) {
+    if (value !== undefined) patch[key] = value;
+  }
   let changed = false;
   const next = tracks.map((t) => {
     if (t.id !== updated.id) return t;
     changed = true;
-    return { ...t, ...updated };
+    return { ...t, ...patch } as UnifiedTrack;
   });
   return changed ? next : tracks;
 }

@@ -516,16 +516,23 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                         { ariaLabel: `${displayTitle} 队列选项` }
                       );
                     }}
-                    className={`group absolute left-0 right-0 top-0 flex items-center gap-2 rounded-xl px-2.5 ${
+                    className={`group absolute left-0 right-0 top-0 ${
                       isDraggedRow
-                        ? 'z-20 cursor-grabbing border border-ft-border-strong bg-ft-surface shadow-ft-popover'
+                        ? 'z-20 cursor-grabbing'
                         : isDragging
                           ? 'transition-transform duration-150 ease-out'
-                          : 'transition-colors duration-150'
-                    } ${
-                      !isDraggedRow && playable ? 'cursor-pointer active:scale-[0.99]' : !isDraggedRow ? 'cursor-default' : ''
-                    } ${!isDraggedRow && isCurrent ? 'bg-ft-active' : !isDraggedRow ? 'hover:bg-ft-hover' : ''}`}
+                          : ''
+                    }`}
                   >
+                    <div
+                      className={`relative flex h-full w-full items-center gap-2 rounded-xl px-2.5 transition-[background-color,transform] duration-150 ${
+                        isDraggedRow
+                          ? 'border border-ft-border-strong bg-ft-surface shadow-ft-popover'
+                          : playable
+                            ? 'cursor-pointer active:scale-[0.99]'
+                            : 'cursor-default'
+                      } ${!isDraggedRow && isCurrent ? 'bg-ft-active' : !isDraggedRow ? 'hover:bg-ft-hover' : ''}`}
+                    >
                     {/* Active state 3px bar */}
                     <span
                       aria-hidden="true"
@@ -669,6 +676,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                           <GripVertical className="h-3.5 w-3.5" />
                         </button>
                       )}
+                    </div>
                     </div>
                   </div>
                 );

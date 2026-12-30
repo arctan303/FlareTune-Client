@@ -64,11 +64,12 @@ export function MultiSelectBar() {
   };
 
   return (
-    <div
-      className={`sticky bottom-3 z-30 mx-auto mb-2 flex w-fit max-w-[94%] items-center gap-2 rounded-2xl border border-ft-border-strong bg-ft-popover px-4 py-2 shadow-ft-popover backdrop-blur-xl ${
-        exiting ? 'ft-bar-exit pointer-events-none' : 'ft-bar-enter pointer-events-auto'
-      }`}
-    >
+    <div className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4">
+      <div
+        className={`flex w-fit max-w-full items-center gap-2 rounded-2xl border border-ft-border-strong bg-ft-popover px-4 py-2 shadow-ft-popover backdrop-blur-xl ${
+          exiting ? 'ft-bar-exit pointer-events-none' : 'ft-bar-enter pointer-events-auto'
+        }`}
+      >
       <span className="pr-1 text-ft-nav font-medium text-ft-secondary">
         已选 <span className="tabular-nums text-ft-primary">{selectedIds.length}</span> 项
       </span>
@@ -110,7 +111,7 @@ export function MultiSelectBar() {
           type="button"
           disabled={selectedIds.length === 0}
           onClick={() => void handleDestructive()}
-          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-ft-nav text-rose-500 transition-colors hover:bg-rose-500/12 disabled:opacity-40"
+          className="flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-ft-nav text-ft-danger transition-colors hover:bg-ft-danger-bg disabled:opacity-40"
         >
           <Trash2 className="h-3.5 w-3.5" />
           <span>{ctx?.source === 'favorites' ? '取消收藏' : '移出歌单'}</span>
@@ -139,6 +140,7 @@ export function MultiSelectBar() {
       >
         <X className="h-4 w-4" />
       </button>
+      </div>
     </div>
   );
 }

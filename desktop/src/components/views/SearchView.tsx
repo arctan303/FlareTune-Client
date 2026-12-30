@@ -37,7 +37,9 @@ import { usePlaylistStore } from '../../stores/playlistStore';
 import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { CoverImage } from '../common/CoverImage';
 import { EntityCard } from '../common/EntityCard';
+import { ErrorState } from '../common/ErrorState';
 import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
 import { ResponsiveCardGrid } from '../common/ResponsiveCardGrid';
@@ -368,7 +370,7 @@ export function SearchView() {
 
           {renderSearchTypeError('tracks', '歌曲')}
           <div>
-            <TrackListHeader showIndex showFavoriteStar />
+            <TrackListHeader showIndex />
             <div className="space-y-0.5" role="list">
               {searchTracks.map((track, idx) => (
                 <TrackListRow
@@ -377,7 +379,6 @@ export function SearchView() {
                   layout="table"
                   index={idx}
                   showIndex
-                  showFavoriteStar
                   contextQueue={searchTracks}
                   showSourceBadge={showSourceBadge}
                   alwaysShowSourceBadge={showSourceBadge}
@@ -604,16 +605,12 @@ export function SearchView() {
             </div>
           </div>
         ) : searchError && !hasAnyResults ? (
-          <div className="flex h-56 flex-col items-center justify-center gap-3">
-            <p className="text-ft-body text-ft-secondary">{searchError.message}</p>
-            <button
-              type="button"
-              onClick={() => void runSearch(activeQuery)}
-              className="rounded-full border border-ft-border-strong px-4 py-1.5 text-ft-nav text-ft-primary hover:bg-ft-hover"
-            >
-              重试
-            </button>
-          </div>
+          <ErrorState
+            title="搜索失败"
+            description={searchError.message || '请稍后重试'}
+            onRetry={() => void runSearch(activeQuery)}
+            className="my-4"
+          />
         ) : !hasAnyResults ? (
           <div className="flex h-56 items-center justify-center text-ft-body text-ft-muted">
             未找到与「{activeQuery}」相关的结果
@@ -684,7 +681,12 @@ export function SearchView() {
                         </div>
                         <div className="aspect-square w-full max-w-[120px] overflow-hidden rounded-full bg-ft-elevated">
                           {cover ? (
-                            <img src={cover} alt={artist.name} className="h-full w-full object-cover" />
+                            <CoverImage
+                              src={cover}
+                              alt={artist.name}
+                              iconClassName="h-7 w-7"
+                              className="h-full w-full object-cover"
+                            />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center text-ft-muted">
                               <User className="h-7 w-7" />
@@ -745,9 +747,10 @@ export function SearchView() {
                           {isFav ? (
                             <FavoriteCoverArt iconClassName="h-12 w-12" />
                           ) : cover ? (
-                            <img
+                            <CoverImage
                               src={cover}
                               alt={name}
+                              iconClassName="h-8 w-8"
                               className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                             />
                           ) : (
@@ -883,7 +886,12 @@ export function SearchView() {
                       >
                         <div className="relative aspect-square w-full overflow-hidden rounded-lg bg-ft-elevated">
                           {cover ? (
-                            <img src={cover} alt={album.title} className="h-full w-full object-cover" />
+                            <CoverImage
+                              src={cover}
+                              alt={album.title}
+                              iconClassName="h-8 w-8"
+                              className="h-full w-full object-cover"
+                            />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center text-ft-muted">
                               <Disc className="h-8 w-8" />

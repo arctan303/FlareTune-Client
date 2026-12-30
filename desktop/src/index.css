@@ -439,7 +439,7 @@ input[type='range'].ft-slider:hover::-webkit-slider-thumb {
   }
 }
 
-/* Classic interlude dots: 4s gentle breathing */
+/* Classic interlude dots: Web/Android parity (4s smooth breathing + continuous fill/border/halo) */
 @keyframes ft-interlude-breathe {
   0%,
   100% {
@@ -451,12 +451,94 @@ input[type='range'].ft-slider:hover::-webkit-slider-thumb {
 }
 
 .ft-interlude-dots {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  user-select: none;
   transform-origin: left center;
   animation: ft-interlude-breathe 4s ease-in-out infinite;
+  animation-play-state: running;
   will-change: transform;
 }
 
+.ft-interlude-dots[data-align='center'] {
+  transform-origin: center center;
+}
+
+.ft-interlude-dots[data-align='right'] {
+  transform-origin: right center;
+}
+
 .ft-interlude-dots[data-playing='false'] {
+  animation-play-state: paused;
+}
+
+.ft-interlude-dot-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  background: transparent;
+  border-radius: 9999px;
+  cursor: pointer;
+}
+
+/* Generous touch/pointer hit zone without negative margins that clip on left edge */
+.ft-interlude-dot-btn::after {
+  content: '';
+  position: absolute;
+  inset: -12px;
+  border-radius: 9999px;
+}
+
+.ft-interlude-dot-btn:disabled {
+  cursor: default;
+}
+
+.ft-interlude-dot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  border: 1.25px solid rgba(255, 255, 255, calc(0.3 + 0.66 * var(--ft-dot-fill, 0)));
+  background: transparent;
+  box-shadow: 0 0 calc(11px * var(--ft-dot-fill, 0))
+    rgba(255, 255, 255, calc(0.34 * var(--ft-dot-fill, 0)));
+  transition: transform 180ms ease-out;
+  will-change: box-shadow, border-color, transform;
+}
+
+.ft-interlude-dot-btn:not(:disabled):hover .ft-interlude-dot {
+  transform: scale(1.12);
+}
+
+.ft-interlude-dot__fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: #ffffff;
+  opacity: calc(0.08 + 0.92 * var(--ft-dot-fill, 0));
+  will-change: opacity;
+}
+
+/* Desktop lyrics Kugou-style countdown dots (dedicated row, outlined for any wallpaper) */
+.ft-desktop-interlude-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  user-select: none;
+  transform-origin: center center;
+  animation: ft-interlude-breathe 3.6s ease-in-out infinite;
+  animation-play-state: running;
+  will-change: transform;
+}
+
+.ft-desktop-interlude-dots[data-playing='false'] {
   animation-play-state: paused;
 }
 
@@ -919,6 +1001,7 @@ input[type='range'].ft-slider:hover::-webkit-slider-thumb {
   .ft-eq-bar-2,
   .ft-eq-bar-3,
   .ft-interlude-dots,
+  .ft-desktop-interlude-dots,
   .ft-login-step-enter {
     animation: none !important;
   }

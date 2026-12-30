@@ -116,7 +116,6 @@ function PasswordInput({
         />
         <button
           type="button"
-          tabIndex={-1}
           aria-label={visible ? '隐藏密码' : '显示密码'}
           title={visible ? '隐藏密码' : '显示密码'}
           onClick={() => setVisible((v) => !v)}

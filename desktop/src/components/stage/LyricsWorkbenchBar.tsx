@@ -227,7 +227,7 @@ function rankCandidates(
 
 export const LyricsWorkbenchBar: React.FC<LyricsWorkbenchBarProps> = ({ track, onClose }) => {
   const open = track !== null;
-  const { mounted, exiting } = usePresence(open, 180);
+  const { mounted, exiting } = usePresence(open, 145);
   const displayTrack = useRetainedValue(track);
 
   const [activeTab, setActiveTab] = useState<WorkbenchTab>('timeline');

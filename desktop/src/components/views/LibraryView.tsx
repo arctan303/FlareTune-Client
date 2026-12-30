@@ -23,7 +23,9 @@ import type { LibraryPinItem, PlaylistSummary } from '../../types/ipc';
 import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { ConfirmDialog, Modal } from '../common/Modal';
 import { CascadeMenu, type CascadeMenuItem } from '../common/CascadeMenu';
+import { CoverImage } from '../common/CoverImage';
 import { openContextMenu } from '../common/ContextMenuHost';
+import { ErrorState } from '../common/ErrorState';
 import { SlidingTabs } from '../common/SlidingTabs';
 
 type LibraryKindFilter = 'all' | 'playlists' | 'artists' | 'albums';
@@ -63,6 +65,7 @@ export function LibraryView() {
   const playlists = usePlaylistStore((s) => s.playlists);
   const pinnedItems = usePlaylistStore((s) => s.pinnedItems);
   const loading = usePlaylistStore((s) => s.loading);
+  const libraryError = usePlaylistStore((s) => s.error);
   const createPlaylist = usePlaylistStore((s) => s.createPlaylist);
   const deletePlaylist = usePlaylistStore((s) => s.deletePlaylist);
   const loadAll = usePlaylistStore((s) => s.loadAll);
@@ -256,6 +259,12 @@ export function LibraryView() {
               </div>
             ))}
           </div>
+        ) : entries.length === 0 && libraryError ? (
+          <ErrorState
+            title="资料库加载失败"
+            description={libraryError.message || '请稍后重试'}
+            onRetry={() => void loadAll()}
+          />
         ) : entries.length === 0 ? (
           <div className="flex h-56 flex-col items-center justify-center gap-2 text-center text-ft-body text-ft-muted">
             <ListMusic className="h-8 w-8 opacity-40" />
@@ -295,10 +304,11 @@ export function LibraryView() {
                       {isFav ? (
                         <FavoriteCoverArt iconClassName="h-14 w-14" />
                       ) : cover ? (
-                        <img
+                        <CoverImage
                           src={cover}
                           alt={entry.name}
                           loading="lazy"
+                          iconClassName="h-10 w-10"
                           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                         />
                       ) : (
@@ -365,10 +375,11 @@ export function LibraryView() {
                   >
                     <div className="relative aspect-square w-full overflow-hidden rounded-full border border-ft-border bg-ft-elevated">
                       {cover ? (
-                        <img
+                        <CoverImage
                           src={cover}
                           alt={entry.name}
                           loading="lazy"
+                          iconClassName="h-10 w-10"
                           className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                         />
                       ) : (
@@ -431,10 +442,11 @@ export function LibraryView() {
                 >
                   <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-ft-border bg-ft-elevated">
                     {cover ? (
-                      <img
+                      <CoverImage
                         src={cover}
                         alt={entry.name}
                         loading="lazy"
+                        iconClassName="h-10 w-10"
                         className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                       />
                     ) : (

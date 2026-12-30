@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { listenLyricsSyncRequest, lyricsEmitSync, miniEmitLyricsSync } from '../lib/ipc';
-import { buildLyricsSyncPayload } from '../lib/lyricsEngine';
+import {
+  buildLyricsSyncPayload,
+  computeLyricsFrame,
+  resolveCandidateInterludeWindow,
+} from '../lib/lyricsEngine';
 import { subscribePlaybackClock, usePlayerStore } from '../stores/playerStore';
 import type { LyricsResponse, LyricsSyncEvent } from '../types/ipc';
 
@@ -29,6 +33,16 @@ function computeNextBoundaryDelayMs(lyrics: LyricsResponse | null, effectiveTime
         }
       }
     }
+    const frame = computeLyricsFrame(lyrics, effectiveTimeSec - (lyrics.offsetMs ?? 0) / 1000);
+    const candidate = resolveCandidateInterludeWindow(lyrics, effectiveTimeSec, frame.lineIndex);
+    if (candidate) {
+      if (candidate.startSec > effectiveTimeSec + 0.01 && candidate.startSec < nextSec) {
+        nextSec = candidate.startSec;
+      }
+      if (candidate.endSec > effectiveTimeSec + 0.01 && candidate.endSec < nextSec) {
+        nextSec = candidate.endSec;
+      }
+    }
   }
 
   if (!Number.isFinite(nextSec)) {
@@ -55,6 +69,7 @@ export function useLyricsSyncBroadcaster(): void {
   const lyrics = usePlayerStore((s) => s.lyrics);
   const lyricsLoading = usePlayerStore((s) => s.lyricsLoading);
   const lyricsError = usePlayerStore((s) => s.lyricsError);
+  const showLyricInterludes = usePlayerStore((s) => s.preferences.showLyricInterludes !== false);
 
   const anyVisible = lyricsWindowVisible || miniWindowVisible;
   const lastPushRef = useRef<{
@@ -90,7 +105,11 @@ export function useLyricsSyncBroadcaster(): void {
       isPlaying,
       currentPosSec,
       true,
-      { lyricsLoading: state.lyricsLoading, lyricsError: Boolean(state.lyricsError) }
+      {
+        lyricsLoading: state.lyricsLoading,
+        lyricsError: Boolean(state.lyricsError),
+        showLyricInterludes: state.preferences.showLyricInterludes !== false,
+      }
     );
 
     const prev = lastPushRef.current;
@@ -154,11 +173,11 @@ export function useLyricsSyncBroadcaster(): void {
     };
   }, [pushIfNeeded]);
 
-  // Push immediately on discrete state changes (track, lyrics, play/pause, visibility)
+  // Push immediately on discrete state changes (track, lyrics, play/pause, visibility, interlude pref)
   useEffect(() => {
     if (!anyVisible) return;
     pushIfNeeded(false);
-  }, [anyVisible, lyricsWindowVisible, miniWindowVisible, status, trackId, lyrics, lyricsLoading, lyricsError, pushIfNeeded]);
+  }, [anyVisible, lyricsWindowVisible, miniWindowVisible, status, trackId, lyrics, lyricsLoading, lyricsError, showLyricInterludes, pushIfNeeded]);
 
   // Imperatively observe the external playback clock ONLY when a companion window is visible
   useEffect(() => {

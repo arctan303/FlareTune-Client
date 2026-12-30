@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ListMusic, Loader2, RefreshCw, X } from 'lucide-react';
+import { ListMusic, Loader2, X } from 'lucide-react';
 import { apiGetPlaylist, normalizeIpcError } from '../../lib/ipc';
 import { shuffleTracks } from '../../core/playbackModes';
 import {
@@ -17,6 +17,8 @@ import { useSelectableTracks } from '../../hooks/useSelectableTracks';
 import { usePlaylistStore } from '../../stores/playlistStore';
 import type { IpcError, PlaylistDetail, UnifiedTrack } from '../../types/ipc';
 import type { CascadeMenuItem } from '../common/CascadeMenu';
+import { CoverImage } from '../common/CoverImage';
+import { ErrorState } from '../common/ErrorState';
 import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { ConfirmDialog, Modal } from '../common/Modal';
 import { SplitCollectionLayout } from '../common/SplitCollectionLayout';
@@ -74,6 +76,8 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
 
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
   const favoritePlaylist = usePlaylistStore((s) => s.favoritePlaylist);
+  const playlistStoreError = usePlaylistStore((s) => s.error);
+  const refreshPlaylists = usePlaylistStore((s) => s.refreshPlaylists);
   const toggleFavorite = usePlaylistStore((s) => s.toggleFavorite);
   const updatePlaylist = usePlaylistStore((s) => s.updatePlaylist);
   const deletePlaylist = usePlaylistStore((s) => s.deletePlaylist);
@@ -347,16 +351,13 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
           </div>
         </div>
       ) : error && !detail ? (
-        <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-          <p className="text-ft-body text-ft-secondary">{error.message || '加载歌单失败'}</p>
-          <button
-            type="button"
-            onClick={() => void fetchPlaylist()}
-            className="flex h-9 items-center gap-2 rounded-full bg-ft-elevated px-4 text-ft-body text-ft-primary transition-colors hover:bg-ft-active"
-          >
-            <RefreshCw className="h-4 w-4" />
-            <span>重试</span>
-          </button>
+        <div className="flex h-full flex-col items-center justify-center p-8">
+          <ErrorState
+            title="加载歌单失败"
+            description={error.message || '请稍后重试'}
+            onRetry={() => void fetchPlaylist()}
+            className="w-full max-w-md"
+          />
         </div>
       ) : detail ? (
         <SplitCollectionLayout
@@ -364,9 +365,10 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
             isFavoritesPlaylist ? (
               <FavoriteCoverArt iconClassName="h-24 w-24" />
             ) : playlistCoverUrl ? (
-              <img
+              <CoverImage
                 src={playlistCoverUrl}
                 alt={detail.name}
+                iconClassName="h-16 w-16"
                 className="h-full w-full object-cover"
               />
             ) : (
@@ -437,6 +439,16 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
             </div>
           </div>
 
+          {playlistStoreError && (
+            <ErrorState
+              inline
+              title="歌单同步失败"
+              description={playlistStoreError.message || '请稍后重试'}
+              onRetry={() => void refreshPlaylists()}
+              className="mb-4"
+            />
+          )}
+
           {visibleTracks.length === 0 ? (
             <div className="py-16 text-center text-ft-body text-ft-muted">
               {detail.tracks.length === 0
@@ -449,7 +461,6 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
             <>
               <TrackListHeader
                 showIndex
-                showFavoriteStar
                 activeSort={
                   sortBy === 'title' ? 'title' : sortBy === 'duration' ? 'duration' : null
                 }
@@ -466,7 +477,6 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
                     layout="table"
                     index={idx}
                     showIndex
-                    showFavoriteStar
                     contextQueue={playableTracks}
                     origin={{ kind: 'playlist', id: detail.id }}
                     showSourceBadge={showSourceBadge}
@@ -535,7 +545,7 @@ export const PlaylistDetailView: React.FC<PlaylistDetailViewProps> = ({ playlist
               maxLength={300}
             />
           </div>
-          {editError && <p className="text-ft-meta text-rose-500">{editError}</p>}
+          {editError && <p className="text-ft-meta text-ft-danger">{editError}</p>}
         </form>
       </Modal>
 

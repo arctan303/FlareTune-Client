@@ -185,7 +185,7 @@ export const SourceFilterButton: React.FC<SourceFilterButtonProps> = ({
           {hasWarnings && (
             <span
               aria-hidden="true"
-              className="absolute -right-2 -top-2 h-2 w-2 rounded-full bg-amber-400 ring-2 ring-ft-base"
+              className="absolute -right-2 -top-2 h-2 w-2 rounded-full bg-ft-warning ring-2 ring-ft-base"
             />
           )}
         </span>

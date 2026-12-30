@@ -71,8 +71,6 @@ function getTrackTableGridClass({
 export interface TrackListHeaderProps {
   showIndex?: boolean;
   hideAlbum?: boolean;
-  /** @deprecated Favorite toggle is now part of the unified hover-replace right slot. */
-  showFavoriteStar?: boolean;
   extraColumnLabel?: string;
   activeSort?: 'title' | 'duration' | null;
   onSortTitle?: () => void;
@@ -149,7 +147,6 @@ interface TrackListRowProps {
   showIndex?: boolean;
   hideCover?: boolean;
   hideAlbum?: boolean;
-  showFavoriteStar?: boolean;
   /** Use 'table' for wide full-list views with independent album column; 'compact' for shelves. */
   layout?: 'compact' | 'table';
   onRemove?: (track: UnifiedTrack) => void;

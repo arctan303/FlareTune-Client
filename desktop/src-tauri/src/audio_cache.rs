@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -15,6 +15,7 @@ pub const MIN_AUDIO_CACHE_LIMIT_BYTES: u64 = 64 * 1024 * 1024; // 64 MB
 pub const MAX_AUDIO_CACHE_LIMIT_BYTES: u64 = 20 * 1024 * 1024 * 1024; // 20 GB
 
 const INDEX_FILE_NAME: &str = "index.json";
+const INDEX_PERSIST_MIN_INTERVAL_MS: u64 = 15_000;
 
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
@@ -163,6 +164,7 @@ pub struct AudioCacheManager {
     dir: PathBuf,
     index_path: PathBuf,
     limit_bytes: AtomicU64,
+    last_persist_ms: AtomicU64,
     index: Mutex<AudioCacheIndex>,
 }
 
@@ -182,13 +184,16 @@ impl AudioCacheManager {
             }
         }
 
-        let mut loaded: AudioCacheIndex = fs::read_to_string(&index_path)
+        let parsed_index = fs::read_to_string(&index_path)
             .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_else(|| AudioCacheIndex {
-                version: 1,
-                entries: HashMap::new(),
-            });
+            .and_then(|raw| serde_json::from_str::<AudioCacheIndex>(&raw).ok());
+        // Only sweep unindexed `.bin` files when the index was actually readable; if the
+        // index is missing or corrupt, keeping the media files is the conservative choice.
+        let index_loaded = parsed_index.is_some();
+        let mut loaded = parsed_index.unwrap_or_else(|| AudioCacheIndex {
+            version: 1,
+            entries: HashMap::new(),
+        });
 
         // Reconcile index against actual files on disk
         let mut dirty = false;
@@ -206,10 +211,31 @@ impl AudioCacheManager {
             }
         });
 
+        // Conservative orphan cleanup: remove only obviously-derived cache files
+        // (`<sha256>.bin`) that are no longer referenced by a successfully loaded index.
+        if index_loaded {
+            if let Ok(entries) = fs::read_dir(&dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.extension().and_then(|e| e.to_str()) != Some("bin") {
+                        continue;
+                    }
+                    let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                        continue;
+                    };
+                    if !is_cache_key_stem(stem) || loaded.entries.contains_key(stem) {
+                        continue;
+                    }
+                    let _ = fs::remove_file(&path);
+                }
+            }
+        }
+
         let mgr = Self {
             dir,
             index_path,
             limit_bytes: AtomicU64::new(clamped_limit),
+            last_persist_ms: AtomicU64::new(0),
             index: Mutex::new(loaded),
         };
 
@@ -243,7 +269,14 @@ impl AudioCacheManager {
                     content_type: entry.content_type.clone(),
                     byte_len: entry.byte_len,
                 };
-                self.persist_index_locked(&guard);
+                // Cache hits are frequent: keep LRU timestamps in memory and throttle index
+                // disk writes instead of rewriting index.json on every lookup.
+                let now = entry.last_access_ms;
+                if now.saturating_sub(self.last_persist_ms.load(Ordering::Relaxed))
+                    >= INDEX_PERSIST_MIN_INTERVAL_MS
+                {
+                    self.persist_index_locked(&guard);
+                }
                 Some(hit)
             }
             _ => {
@@ -272,8 +305,11 @@ impl AudioCacheManager {
 
         let bin_path = self.bin_path(&key);
         let mut guard = self.index.lock();
-        if bin_path.exists() {
-            let _ = fs::remove_file(&bin_path);
+        if bin_path.exists() && !remove_file_if_exists(&bin_path) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "failed to replace existing cached audio file",
+            ));
         }
         fs::rename(part_path, &bin_path)?;
 
@@ -323,25 +359,39 @@ impl AudioCacheManager {
 
     pub fn clear(&self) -> AudioCacheStats {
         let mut guard = self.index.lock();
-        for key in guard.entries.keys() {
-            let _ = fs::remove_file(self.bin_path(key));
+        let keys: Vec<String> = guard.entries.keys().cloned().collect();
+        for key in keys {
+            // Keep the index entry when the file is locked by the OS so the index and the
+            // files on disk never diverge.
+            if remove_file_if_exists(&self.bin_path(&key)) {
+                guard.entries.remove(&key);
+            }
         }
-        guard.entries.clear();
         if let Ok(entries) = fs::read_dir(&self.dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if matches!(
-                    path.extension().and_then(|e| e.to_str()),
-                    Some("bin") | Some("part")
-                ) {
+                let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                if ext == "part" {
                     let _ = fs::remove_file(&path);
+                } else if ext == "bin" {
+                    let tracked = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(|stem| guard.entries.contains_key(stem))
+                        .unwrap_or(false);
+                    if !tracked {
+                        let _ = fs::remove_file(&path);
+                    }
                 }
             }
         }
         self.persist_index_locked(&guard);
+        let total_bytes: u64 = guard.entries.values().map(|e| e.byte_len).sum();
         AudioCacheStats {
-            total_bytes: 0,
-            entry_count: 0,
+            total_bytes,
+            entry_count: guard.entries.len(),
             limit_bytes: self.limit_bytes.load(Ordering::Acquire),
         }
     }
@@ -366,24 +416,51 @@ impl AudioCacheManager {
             if total <= limit {
                 break;
             }
-            index.entries.remove(&key);
-            let _ = fs::remove_file(self.bin_path(&key));
-            total = total.saturating_sub(size);
+            // If the file cannot be removed (held open on Windows), keep the entry so the
+            // index still accounts for the bytes actually occupied on disk.
+            if remove_file_if_exists(&self.bin_path(&key)) {
+                index.entries.remove(&key);
+                total = total.saturating_sub(size);
+            }
         }
     }
 
     fn persist_index_locked(&self, index: &AudioCacheIndex) {
         let _ = fs::create_dir_all(&self.dir);
-        if let Ok(json) = serde_json::to_string_pretty(index) {
-            let tmp = self.dir.join("index.json.tmp");
-            if fs::write(&tmp, json).is_ok() {
-                if self.index_path.exists() {
-                    let _ = fs::remove_file(&self.index_path);
-                }
-                let _ = fs::rename(&tmp, &self.index_path);
+        let Ok(json) = serde_json::to_vec_pretty(index) else {
+            return;
+        };
+        let tmp = self.dir.join("index.json.tmp");
+        let write_result = (|| -> io::Result<()> {
+            let mut file = fs::File::create(&tmp)?;
+            file.write_all(&json)?;
+            file.sync_all()?;
+            Ok(())
+        })();
+        if write_result.is_ok() {
+            // `fs::rename` replaces existing files atomically on Unix and Windows
+            // (MoveFileExW + MOVEFILE_REPLACE_EXISTING), so index.json is never truncated
+            // in place and a crash leaves either the old or the new complete index.
+            if fs::rename(&tmp, &self.index_path).is_err() {
+                let _ = fs::remove_file(&tmp);
             }
+        } else {
+            let _ = fs::remove_file(&tmp);
         }
+        self.last_persist_ms.store(now_epoch_ms(), Ordering::Relaxed);
     }
+}
+
+fn remove_file_if_exists(path: &Path) -> bool {
+    match fs::remove_file(path) {
+        Ok(()) => true,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+fn is_cache_key_stem(stem: &str) -> bool {
+    stem.len() == 64 && stem.chars().all(|c| c.is_ascii_hexdigit())
 }
 
 pub fn clamp_cache_limit(limit_bytes: u64) -> u64 {
@@ -459,6 +536,123 @@ mod tests {
         assert_eq!(cleared.entry_count, 0);
         assert_eq!(cleared.total_bytes, 0);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn index_write_is_atomic_and_lookup_hits_are_throttled() {
+        let dir = make_cache_test_dir("index_atomic");
+        let mgr = AudioCacheManager::new(dir.clone(), DEFAULT_AUDIO_CACHE_LIMIT_BYTES);
+        let k1 = build_audio_cache_key("acc", "trk_1", "rv", AudioQuality::High);
+        let p1 = mgr.part_path(&k1, 1);
+        fs::write(&p1, vec![1u8; 16]).unwrap();
+        mgr.commit_part(
+            k1.clone(),
+            &p1,
+            "trk_1".into(),
+            AudioQuality::High,
+            None,
+            16,
+        )
+        .unwrap();
+
+        let index_path = dir.join("index.json");
+        assert!(index_path.exists());
+        assert!(!dir.join("index.json.tmp").exists());
+        let before = fs::read_to_string(&index_path).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(mgr.lookup(&k1).is_some());
+        let after = fs::read_to_string(&index_path).unwrap();
+        assert_eq!(
+            before, after,
+            "lookup inside throttle window must not rewrite index.json"
+        );
+
+        // Force the throttle window open; the next hit persists the updated timestamp.
+        mgr.last_persist_ms.store(0, Ordering::Release);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(mgr.lookup(&k1).is_some());
+        let persisted = fs::read_to_string(&index_path).unwrap();
+        assert_ne!(persisted, after);
+        assert!(!dir.join("index.json.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn eviction_keeps_entry_when_file_cannot_be_removed() {
+        let dir = make_cache_test_dir("evict_locked");
+        let mgr = AudioCacheManager::new(dir.clone(), DEFAULT_AUDIO_CACHE_LIMIT_BYTES);
+        let k1 = build_audio_cache_key("acc", "trk_locked", "rv", AudioQuality::High);
+        let k2 = build_audio_cache_key("acc", "trk_gone", "rv", AudioQuality::High);
+        // A directory at the .bin path makes `remove_file` fail on every platform.
+        fs::create_dir(dir.join(format!("{k1}.bin"))).unwrap();
+        {
+            let mut guard = mgr.index.lock();
+            guard.entries.insert(
+                k1.clone(),
+                AudioCacheEntry {
+                    key: k1.clone(),
+                    track_id: "trk_locked".into(),
+                    quality: AudioQuality::High,
+                    content_type: None,
+                    byte_len: 10,
+                    last_access_ms: 1,
+                },
+            );
+            guard.entries.insert(
+                k2.clone(),
+                AudioCacheEntry {
+                    key: k2.clone(),
+                    track_id: "trk_gone".into(),
+                    quality: AudioQuality::High,
+                    content_type: None,
+                    byte_len: 10,
+                    last_access_ms: 2,
+                },
+            );
+            mgr.limit_bytes.store(15, Ordering::Release);
+            mgr.evict_lru_locked(&mut guard, None);
+            assert!(guard.entries.contains_key(&k1), "locked file keeps its index entry");
+            assert!(!guard.entries.contains_key(&k2), "missing file is dropped");
+            assert_eq!(guard.entries.len(), 1);
+        }
+        let stats = mgr.stats();
+        assert_eq!(stats.entry_count, 1);
+        assert_eq!(stats.total_bytes, 10);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_removes_only_unindexed_cache_key_bins_when_index_is_valid() {
+        let dir = make_cache_test_dir("orphan_bin");
+        let mgr = AudioCacheManager::new(dir.clone(), DEFAULT_AUDIO_CACHE_LIMIT_BYTES);
+        let k1 = build_audio_cache_key("acc", "trk_1", "rv", AudioQuality::High);
+        let p1 = mgr.part_path(&k1, 1);
+        fs::write(&p1, vec![1u8; 8]).unwrap();
+        mgr.commit_part(k1.clone(), &p1, "trk_1".into(), AudioQuality::High, None, 8)
+            .unwrap();
+        drop(mgr);
+
+        let orphan = dir.join(format!("{}.bin", "a".repeat(64)));
+        fs::write(&orphan, b"orphan").unwrap();
+        let weird = dir.join("notes.bin");
+        fs::write(&weird, b"notes").unwrap();
+
+        let mgr2 = AudioCacheManager::new(dir.clone(), DEFAULT_AUDIO_CACHE_LIMIT_BYTES);
+        assert!(mgr2.lookup(&k1).is_some());
+        assert!(!orphan.exists(), "unindexed sha-key bin should be swept");
+        assert!(weird.exists(), "non-cache-key bin must be left alone");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn startup_keeps_bins_when_index_is_corrupt() {
+        let dir = make_cache_test_dir("orphan_keep");
+        fs::write(dir.join("index.json"), "{ broken").unwrap();
+        let bin = dir.join(format!("{}.bin", "b".repeat(64)));
+        fs::write(&bin, b"data").unwrap();
+        let _mgr = AudioCacheManager::new(dir.clone(), DEFAULT_AUDIO_CACHE_LIMIT_BYTES);
+        assert!(bin.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

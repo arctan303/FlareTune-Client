@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Disc3, RefreshCw } from 'lucide-react';
+import { Disc3 } from 'lucide-react';
 import { apiGetAlbum, normalizeIpcError } from '../../lib/ipc';
 import { shuffleTracks } from '../../core/playbackModes';
 import {
@@ -18,6 +18,8 @@ import { useShowSourceBadges } from '../../stores/sourceBadgePreference';
 import { useSelectableTracks } from '../../hooks/useSelectableTracks';
 import type { AlbumDetailResponse, IpcError } from '../../types/ipc';
 import type { CascadeMenuItem } from '../common/CascadeMenu';
+import { CoverImage } from '../common/CoverImage';
+import { ErrorState } from '../common/ErrorState';
 import { InfiniteScrollTrigger } from '../common/InfiniteScrollTrigger';
 import { SplitCollectionLayout } from '../common/SplitCollectionLayout';
 import { TrackListHeader, TrackListRow } from '../views/TrackListRow';
@@ -229,24 +231,24 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
           </div>
         </div>
       ) : error && !detail ? (
-        <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
-          <p className="text-ft-body text-ft-secondary">
-            {error.message || '加载专辑详情失败'}
-          </p>
-          <button
-            type="button"
-            onClick={() => void fetchAlbum()}
-            className="flex h-9 items-center gap-2 rounded-full bg-ft-elevated px-4 text-ft-body text-ft-primary transition-colors hover:bg-ft-active"
-          >
-            <RefreshCw className="h-4 w-4" />
-            <span>重试</span>
-          </button>
+        <div className="flex h-full flex-col items-center justify-center p-8">
+          <ErrorState
+            title="加载专辑详情失败"
+            description={error.message || '请稍后重试'}
+            onRetry={() => void fetchAlbum()}
+            className="w-full max-w-md"
+          />
         </div>
       ) : detail ? (
         <SplitCollectionLayout
           cover={
             coverUrl ? (
-              <img src={coverUrl} alt={detail.title} className="h-full w-full object-cover" />
+              <CoverImage
+                src={coverUrl}
+                alt={detail.title}
+                iconClassName="h-16 w-16"
+                className="h-full w-full object-cover"
+              />
             ) : (
               <div className="flex h-full w-full items-center justify-center text-ft-muted">
                 <Disc3 className="h-16 w-16" />
@@ -291,7 +293,6 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
               <TrackListHeader
                 showIndex
                 hideAlbum
-                showFavoriteStar
                 activeSort={
                   sortBy === 'title' ? 'title' : sortBy === 'duration' ? 'duration' : null
                 }
@@ -310,7 +311,6 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
                     showIndex
                     hideCover
                     hideAlbum
-                    showFavoriteStar
                     contextQueue={playableTracks}
                     origin={{ kind: 'album', id: detail.id }}
                     multiSelectContext={{ source: 'album' }}
