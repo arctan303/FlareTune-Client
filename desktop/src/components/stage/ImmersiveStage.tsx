@@ -1,3 +1,4 @@
+import { useLocale, useT } from '../../i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
@@ -34,6 +35,8 @@ interface ImmersiveStageProps {
 }
 
 export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProps) {
+  const locale = useLocale();
+  const translate = useT();
   const setStageOpen = usePlayerStore((s) => s.setStageOpen);
   const track = usePlayerStore((s) => s.track);
   const volume = usePlayerStore((s) => s.volume);
@@ -252,6 +255,7 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
       lyricsWindowVisible,
       lyricBusy,
       handleRefreshLyrics,
+      locale,
     ]
   );
 
@@ -292,8 +296,8 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
         <button
           type="button"
           onClick={() => setStageOpen(false)}
-          title="退出全屏播放器"
-          aria-label="退出全屏播放器"
+          title={translate("退出全屏播放器")}
+          aria-label={translate("退出全屏播放器")}
           className="flex h-10 w-10 items-center justify-center rounded-full text-white/85 transition-colors duration-160 hover:bg-white/[0.1] hover:text-white"
         >
           <ChevronDown className="h-6 w-6" strokeWidth={2.5} />
@@ -330,9 +334,9 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
                       }
                     }}
                     title={
-                      effectiveVol === 0 ? '取消静音' : `音量 ${Math.round(effectiveVol * 100)}%`
+                      effectiveVol === 0 ? translate("取消静音") : translate("音量 {p0}%", { p0: (Math.round(effectiveVol * 100)) })
                     }
-                    aria-label={effectiveVol === 0 ? '取消静音' : '静音'}
+                    aria-label={effectiveVol === 0 ? translate("取消静音") : translate("静音")}
                     className="flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors duration-160 hover:bg-white/[0.1] hover:text-white"
                   >
                     <span
@@ -377,7 +381,7 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
                         variant="volume"
                         value={effectiveVol}
                         max={1}
-                        ariaLabel="音量"
+                        ariaLabel={translate("音量")}
                         formatTooltip={(v) => `${Math.round(v * 100)}%`}
                         tooltipOnDragOnly
                         onChange={(v) => void setVolume(v)}
@@ -403,8 +407,8 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
                 <button
                   type="button"
                   onClick={toggleShowTranslation}
-                  title={showTranslation ? '隐藏歌词译文' : '显示歌词译文'}
-                  aria-label={showTranslation ? '隐藏歌词译文' : '显示歌词译文'}
+                  title={showTranslation ? translate("隐藏歌词译文") : translate("显示歌词译文")}
+                  aria-label={showTranslation ? translate("隐藏歌词译文") : translate("显示歌词译文")}
                   aria-pressed={showTranslation}
                   className={`relative flex h-9 w-9 items-center justify-center rounded-full transition-colors duration-160 hover:bg-white/[0.1] ${
                     showTranslation ? 'text-white' : 'text-white/80 hover:text-white'
@@ -423,8 +427,8 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
               <button
                 type="button"
                 onClick={() => void toggleLyricsWindow()}
-                title={lyricsWindowVisible ? '关闭桌面歌词' : '开启桌面歌词'}
-                aria-label="桌面歌词开关"
+                title={lyricsWindowVisible ? translate("关闭桌面歌词") : translate("开启桌面歌词")}
+                aria-label={translate("桌面歌词开关")}
                 aria-pressed={lyricsWindowVisible}
                 className={`relative flex h-9 w-9 items-center justify-center rounded-full transition-colors duration-160 hover:bg-white/[0.1] ${
                   lyricsWindowVisible ? 'text-white' : 'text-white/80 hover:text-white'
@@ -447,7 +451,7 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
             <button
               type="button"
               onClick={() => void windowMinimize()}
-              aria-label="最小化"
+              aria-label={translate("最小化")}
               className="flex h-8 w-11 items-center justify-center rounded-lg text-white/80 transition-colors duration-160 hover:bg-white/[0.1] hover:text-white"
             >
               <Minus className="h-[17px] w-[17px]" strokeWidth={2.2} />
@@ -455,7 +459,7 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
             <button
               type="button"
               onClick={() => void handleToggleMaximize()}
-              aria-label={maximized ? '还原窗口' : '最大化'}
+              aria-label={maximized ? translate("还原窗口") : translate("最大化")}
               className="flex h-8 w-11 items-center justify-center rounded-lg text-white/80 transition-colors duration-160 hover:bg-white/[0.1] hover:text-white"
             >
               {maximized ? (
@@ -467,7 +471,7 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
             <button
               type="button"
               onClick={() => void windowClose()}
-              aria-label="关闭窗口"
+              aria-label={translate("关闭窗口")}
               className="flex h-8 w-11 items-center justify-center rounded-lg text-white/80 transition-colors duration-160 hover:bg-red-600/90 hover:text-white"
             >
               <X className="h-[17px] w-[17px]" strokeWidth={2.2} />
@@ -487,9 +491,9 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
         open={rescrapeConfirmOpen}
         onClose={() => setRescrapeConfirmOpen(false)}
         onConfirm={() => void handleConfirmRescrape()}
-        title="重新刮削歌词"
-        description="找到合适的歌词后，将替换本站共用的歌词。确定要重新刮削吗？"
-        confirmLabel="确认重新刮削"
+        title={translate("重新刮削歌词")}
+        description={translate("找到合适的歌词后，将替换本站共用的歌词。确定要重新刮削吗？")}
+        confirmLabel={translate("确认重新刮削")}
         busy={lyricBusy}
       />
     </div>

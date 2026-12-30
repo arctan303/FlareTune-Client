@@ -144,21 +144,23 @@ export function routeGlobalShortcut(
   return null;
 }
 
+import type { MessageKey } from '../i18n';
+
 export interface ShortcutHelpItem {
   keys: string[];
-  label: string;
+  labelKey: MessageKey;
 }
 
 export const SHORTCUT_HELP_ITEMS: ShortcutHelpItem[] = [
-  { keys: ['Space'], label: '播放 / 暂停' },
-  { keys: ['J'], label: '下一首' },
-  { keys: ['K'], label: '上一首' },
-  { keys: ['←', '→'], label: '快退 / 快进 5 秒' },
-  { keys: ['↑', '↓'], label: '增大 / 减小音量' },
-  { keys: ['L'], label: '切换全屏播放器' },
-  { keys: ['F'], label: '收藏 / 取消收藏' },
-  { keys: ['/', 'Ctrl+K'], label: '搜索' },
-  { keys: ['?'], label: '显示 / 隐藏快捷键' },
-  { keys: ['Alt+←', 'Alt+→'], label: '后退 / 前进' },
-  { keys: ['Esc'], label: '关闭弹窗' },
+  { keys: ['Space'], labelKey: '播放 / 暂停' },
+  { keys: ['J'], labelKey: '下一首' },
+  { keys: ['K'], labelKey: '上一首' },
+  { keys: ['←', '→'], labelKey: '快退 / 快进 5 秒' },
+  { keys: ['↑', '↓'], labelKey: '增大 / 减小音量' },
+  { keys: ['L'], labelKey: '切换全屏播放器' },
+  { keys: ['F'], labelKey: '收藏 / 取消收藏' },
+  { keys: ['/', 'Ctrl+K'], labelKey: '搜索' },
+  { keys: ['?'], labelKey: '显示 / 隐藏快捷键' },
+  { keys: ['Alt+←', 'Alt+→'], labelKey: '后退 / 前进' },
+  { keys: ['Esc'], labelKey: '关闭弹窗' },
 ];

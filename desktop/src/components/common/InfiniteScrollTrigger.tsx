@@ -1,3 +1,4 @@
+import { useT } from '../../i18n';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw } from 'lucide-react';
 
@@ -23,6 +24,7 @@ export const InfiniteScrollTrigger: React.FC<InfiniteScrollTriggerProps> = ({
   onLoadMore,
   resetKey = '',
 }) => {
+  const translate = useT();
   const sentinelRef = useRef<HTMLDivElement | null>(null);
   const inFlightRef = useRef(false);
   const [failed, setFailed] = useState(false);
@@ -87,7 +89,7 @@ export const InfiniteScrollTrigger: React.FC<InfiniteScrollTriggerProps> = ({
       {loadingMore ? (
         <div className="flex items-center gap-2 text-ft-meta text-ft-muted">
           <Loader2 className="h-4 w-4 animate-spin" />
-          <span>加载中…</span>
+          <span>{translate("加载中…")}</span>
         </div>
       ) : failed ? (
         <button
@@ -96,7 +98,7 @@ export const InfiniteScrollTrigger: React.FC<InfiniteScrollTriggerProps> = ({
           className="flex items-center gap-1.5 rounded-full border border-ft-border-strong bg-ft-surface px-4 py-1.5 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
         >
           <RefreshCw className="h-3.5 w-3.5" />
-          <span>加载失败，点击重试</span>
+          <span>{translate("加载失败，点击重试")}</span>
         </button>
       ) : (
         <div className="h-2 w-full" aria-hidden="true" />

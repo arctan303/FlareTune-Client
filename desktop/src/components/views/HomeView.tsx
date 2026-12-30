@@ -1,3 +1,5 @@
+import { useT } from '../../i18n';
+import { describeError } from '../../i18n/errorMessages';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
@@ -84,6 +86,7 @@ function useHorizontalScroll(depKey: number) {
 }
 
 export function HomeView() {
+  const translate = useT();
   const tracks = useLibraryStore((s) => s.tracks);
   const randomTracks = useLibraryStore((s) => s.randomTracks);
   const randomLoading = useLibraryStore((s) => s.randomLoading);
@@ -187,15 +190,15 @@ export function HomeView() {
         {historyError && continueItems.length === 0 && (
           <ErrorState
             inline
-            title="收听记录加载失败"
-            description={historyError.message || '请稍后重试'}
+            title={translate("收听记录加载失败")}
+            description={describeError(historyError, "请稍后重试")}
             onRetry={() => void fetchHistory()}
           />
         )}
         {/* Continue Listening: 2-row square cover tile grid (cap 27, clean title only + 6px white dot) */}
         {continueItems.length > 0 && (
           <section className="space-y-3.5">
-            <SectionHeading title="继续收听" />
+            <SectionHeading title={translate("继续收听")} />
             <div className="group/continue relative">
               <div
                 ref={continueScroll.ref}
@@ -244,7 +247,7 @@ export function HomeView() {
                                 onPlayNow: (track) =>
                                   void playTrack(track, continueTracks, { mode: 'manual' }),
                               }),
-                              { ariaLabel: `${title} 歌曲选项` }
+                              { ariaLabelKey: "{p0} 歌曲选项", ariaLabelParams: { p0: (title) } }
                             );
                           }}
                           className={`group/tile relative aspect-square w-full overflow-hidden rounded-xl border border-ft-border bg-ft-surface text-left transition-transform duration-150 ${
@@ -308,7 +311,7 @@ export function HomeView() {
                     const title = isArtist
                       ? entry.artist.name
                       : isFavPlaylist
-                        ? '我的收藏'
+                        ? translate("我的收藏")
                         : entry.collection.title || entry.collection.name || entry.collection.id;
                     const cover = isFavPlaylist
                       ? null
@@ -355,7 +358,7 @@ export function HomeView() {
                                 coverUrl: entry.artist.coverUrl,
                                 isGroup,
                               }),
-                              { ariaLabel: `${title} 歌手选项` }
+                              { ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (title) } }
                             );
                           } else if (isAlbum) {
                             openContextMenu(
@@ -366,7 +369,7 @@ export function HomeView() {
                                 title,
                                 artist: entry.collection.artist,
                               }),
-                              { ariaLabel: `${title} 专辑选项` }
+                              { ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (title) } }
                             );
                           } else {
                             openContextMenu(
@@ -375,12 +378,12 @@ export function HomeView() {
                               [
                                 {
                                   id: 'open-playlist',
-                                  label: '查看歌单',
+                                  label: translate("查看歌单"),
                                   icon: <ListMusic className="h-4 w-4" />,
                                   onSelect: () => openPlaylist(entry.collection.id),
                                 },
                               ],
-                              { ariaLabel: `${title} 歌单选项` }
+                              { ariaLabelKey: "{p0} 歌单选项", ariaLabelParams: { p0: (title) } }
                             );
                           }
                         }}
@@ -435,7 +438,7 @@ export function HomeView() {
                 <button
                   type="button"
                   onClick={() => continueScroll.scrollByAmount(-352)}
-                  aria-label="向左滚动继续收听"
+                  aria-label={translate("向左滚动继续收听")}
                   className="absolute left-1 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-ft-border-strong bg-ft-popover text-ft-primary opacity-0 shadow-ft-popover backdrop-blur-md transition-all duration-150 hover:scale-105 group-hover/continue:opacity-100 focus:opacity-100"
                 >
                   <ChevronLeft className="h-5 w-5" />
@@ -446,7 +449,7 @@ export function HomeView() {
                 <button
                   type="button"
                   onClick={() => continueScroll.scrollByAmount(352)}
-                  aria-label="向右滚动继续收听"
+                  aria-label={translate("向右滚动继续收听")}
                   className="absolute right-1 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-ft-border-strong bg-ft-popover text-ft-primary opacity-0 shadow-ft-popover backdrop-blur-md transition-all duration-150 hover:scale-105 group-hover/continue:opacity-100 focus:opacity-100"
                 >
                   <ChevronRight className="h-5 w-5" />
@@ -459,14 +462,14 @@ export function HomeView() {
         {/* Random Recommendations: single pure-icon RefreshCw circle button + 4-row SongColumnShelf */}
         <section className="space-y-3.5">
           <SectionHeading
-            title="随机推荐"
+            title={translate("随机推荐")}
             right={
               <button
                 type="button"
                 disabled={randomLoading}
                 onClick={() => void fetchRandomTracks(true)}
-                title={randomLoading ? '正在更新推荐…' : '换一批'}
-                aria-label={randomLoading ? '正在更新推荐…' : '换一批'}
+                title={randomLoading ? translate("正在更新推荐…") : translate("换一批")}
+                aria-label={randomLoading ? translate("正在更新推荐…") : translate("换一批")}
                 className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary disabled:opacity-50"
               >
                 <RefreshCw className={`h-4 w-4 ${randomLoading ? 'animate-spin' : ''}`} />
@@ -477,13 +480,13 @@ export function HomeView() {
           {randomSlice.length === 0 ? (
             randomError && !randomLoading ? (
               <ErrorState
-                title="推荐加载失败"
-                description={randomError.message || '请稍后重试'}
+                title={translate("推荐加载失败")}
+                description={describeError(randomError, "请稍后重试")}
                 onRetry={() => void fetchRandomTracks(true)}
               />
             ) : (
               <div className="rounded-xl border border-ft-border bg-ft-surface py-10 text-center text-ft-nav text-ft-muted">
-                {randomLoading ? '正在获取推荐曲目…' : '暂无推荐曲目'}
+                {randomLoading ? translate("正在获取推荐曲目…") : translate("暂无推荐曲目")}
               </div>
             )
           ) : (
@@ -491,7 +494,7 @@ export function HomeView() {
               tracks={randomSlice}
               contextQueue={randomTracks}
               showSourceBadge={showRandomSourceBadge}
-              ariaLabel="随机推荐"
+              ariaLabel={translate("随机推荐")}
             />
           )}
         </section>
@@ -499,17 +502,17 @@ export function HomeView() {
         {/* From Your Library: `来自你的曲库 >` + pure-icon Play circle + 4-row SongColumnShelf */}
         {librarySlice.length === 0 && libraryError && !tracksLoading ? (
           <section className="space-y-3.5">
-            <SectionHeading title="来自你的曲库" />
+            <SectionHeading title={translate("来自你的曲库")} />
             <ErrorState
-              title="曲库加载失败"
-              description={libraryError.message || '请稍后重试'}
+              title={translate("曲库加载失败")}
+              description={describeError(libraryError, "请稍后重试")}
               onRetry={() => void fetchTracks(true)}
             />
           </section>
         ) : librarySlice.length > 0 && (
           <section className="space-y-3.5">
             <SectionHeading
-              title="来自你的曲库"
+              title={translate("来自你的曲库")}
               onViewAll={() => setPrimaryTab('discover')}
               right={
                 <button
@@ -518,8 +521,8 @@ export function HomeView() {
                     const playable = librarySlice.filter(isTrackPlayable);
                     if (playable.length > 0) void playTrack(playable[0], playable);
                   }}
-                  title="播放全部"
-                  aria-label="播放曲库全部"
+                  title={translate("播放全部")}
+                  aria-label={translate("播放曲库全部")}
                   className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-primary transition-colors hover:bg-ft-hover"
                 >
                   <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
@@ -531,7 +534,7 @@ export function HomeView() {
               tracks={librarySlice}
               contextQueue={librarySlice}
               showSourceBadge={showLibrarySourceBadge}
-              ariaLabel="来自你的曲库"
+              ariaLabel={translate("来自你的曲库")}
             />
           </section>
         )}

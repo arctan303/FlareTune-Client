@@ -1,3 +1,4 @@
+import { compareByLocale, t as translate, useLocale, type MessageKey } from '../../i18n';
 import { FormEvent, useMemo, useState } from 'react';
 import {
   Disc3,
@@ -31,11 +32,11 @@ import { SlidingTabs } from '../common/SlidingTabs';
 type LibraryKindFilter = 'all' | 'playlists' | 'artists' | 'albums';
 type LibrarySort = 'default' | 'name_asc' | 'name_desc';
 
-const FILTER_TABS: Array<{ id: LibraryKindFilter; label: string }> = [
-  { id: 'all', label: '全部' },
-  { id: 'playlists', label: '歌单' },
-  { id: 'artists', label: '歌手' },
-  { id: 'albums', label: '专辑' },
+const FILTER_TABS: Array<{ id: LibraryKindFilter; label: MessageKey }> = [
+  { id: 'all', label: "全部" },
+  { id: 'playlists', label: "歌单" },
+  { id: 'artists', label: "歌手" },
+  { id: 'albums', label: "专辑" },
 ];
 
 type LibraryCardEntry =
@@ -50,6 +51,13 @@ type LibraryCardEntry =
  * - Top-right max 2 pure-icon buttons: `[+ 新建歌单]` + `[⋮ 完整菜单]`
  */
 export function LibraryView() {
+  const locale = useLocale();
+  // Recompute translated tab labels when the UI language changes.
+  const filterTabs = useMemo(
+    () => FILTER_TABS.map((tab) => ({ ...tab, label: translate(tab.label) })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [locale]
+  );
   const [kindFilter, setKindFilter] = useState<LibraryKindFilter>('all');
   const [sortBy, setSortBy] = useState<LibrarySort>('default');
 
@@ -83,7 +91,7 @@ export function LibraryView() {
         list.push({
           kind: 'playlist',
           key: `pl:${pl.id}`,
-          name: pl.kind === 'favorite' ? '我的收藏' : pl.name,
+          name: pl.kind === 'favorite' ? translate("我的收藏") : pl.name,
           playlist: pl,
         });
       }
@@ -113,11 +121,12 @@ export function LibraryView() {
       // Keep Favorites pinned first in playlist/all views
       if (a.kind === 'playlist' && a.playlist.kind === 'favorite') return -1;
       if (b.kind === 'playlist' && b.playlist.kind === 'favorite') return 1;
-      const cmp = a.name.localeCompare(b.name, 'zh-CN');
+      const cmp = compareByLocale(a.name, b.name);
       return sortBy === 'name_asc' ? cmp : -cmp;
     });
     return copy;
-  }, [playlists, pinnedItems, kindFilter, sortBy]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playlists, pinnedItems, kindFilter, sortBy, locale]);
 
   const handleCreateSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -149,7 +158,7 @@ export function LibraryView() {
     const items: CascadeMenuItem[] = [
       {
         id: 'open-pl',
-        label: '查看歌单',
+        label: translate("查看歌单"),
         icon: <ListMusic className="h-4 w-4" />,
         onSelect: () => openPlaylist(pl.id),
       },
@@ -157,7 +166,7 @@ export function LibraryView() {
     if (!isFav) {
       items.push({
         id: 'delete-pl',
-        label: '删除歌单',
+        label: translate("删除歌单"),
         icon: <Trash2 className="h-4 w-4" />,
         danger: true,
         dividerBefore: true,
@@ -173,7 +182,7 @@ export function LibraryView() {
     () => [
       {
         id: 'new-playlist',
-        label: '新建歌单',
+        label: translate("新建歌单"),
         icon: <Plus className="h-4 w-4" />,
         onSelect: () => setCreateOpen(true),
       },
@@ -181,9 +190,9 @@ export function LibraryView() {
         ...buildSortSubmenu(
           sortBy,
           [
-            { value: 'default', label: '默认顺序' },
-            { value: 'name_asc', label: '名称 (A-Z)' },
-            { value: 'name_desc', label: '名称 (Z-A)' },
+            { value: 'default', label: translate("默认顺序") },
+            { value: 'name_asc', label: translate("名称 (A-Z)") },
+            { value: 'name_desc', label: translate("名称 (Z-A)") },
           ],
           (v) => setSortBy(v as LibrarySort)
         ),
@@ -191,19 +200,21 @@ export function LibraryView() {
       },
       {
         id: 'manage-artists',
-        label: '管理总歌手',
+        label: translate("管理总歌手"),
         icon: <Users className="h-4 w-4" />,
         dividerBefore: true,
         onSelect: () => openArtistManage(),
       },
       {
         id: 'refresh-library',
-        label: '刷新资料库',
+        label: translate("刷新资料库"),
         icon: <RefreshCw className="h-4 w-4" />,
         onSelect: () => void loadAll(),
       },
     ],
-    [sortBy, openArtistManage, loadAll]
+    // locale intentionally retriggers translated menu items
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [sortBy, openArtistManage, loadAll, locale]
   );
 
   return (
@@ -213,22 +224,23 @@ export function LibraryView() {
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3">
             <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
-              资料库
+              
+              {translate("资料库")}
             </h1>
 
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => setCreateOpen(true)}
-                title="新建歌单"
-                aria-label="新建歌单"
+                title={translate("新建歌单")}
+                aria-label={translate("新建歌单")}
                 className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
               >
                 <Plus className="h-4 w-4" />
               </button>
               <CascadeMenu
                 items={topbarMenuItems}
-                ariaLabel="资料库更多操作"
+                ariaLabel={translate("资料库更多操作")}
                 align="right"
                 triggerClassName="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
               />
@@ -236,10 +248,10 @@ export function LibraryView() {
           </div>
 
           <SlidingTabs<LibraryKindFilter>
-            items={FILTER_TABS}
+            items={filterTabs}
             value={kindFilter}
             onChange={setKindFilter}
-            ariaLabel="资料库分类"
+            ariaLabel={translate("资料库分类")}
             className="inline-flex flex-wrap items-center gap-1.5"
             indicatorClassName="rounded-full bg-ft-accent"
             tabClassName="rounded-full px-3.5 py-1 text-ft-meta font-medium"
@@ -261,14 +273,14 @@ export function LibraryView() {
           </div>
         ) : entries.length === 0 && libraryError ? (
           <ErrorState
-            title="资料库加载失败"
-            description={libraryError.message || '请稍后重试'}
+            title={translate("资料库加载失败")}
+            description={libraryError.message || translate("请稍后重试")}
             onRetry={() => void loadAll()}
           />
         ) : entries.length === 0 ? (
           <div className="flex h-56 flex-col items-center justify-center gap-2 text-center text-ft-body text-ft-muted">
             <ListMusic className="h-8 w-8 opacity-40" />
-            <p>资料库中暂无内容</p>
+            <p>{translate("资料库中暂无内容")}</p>
           </div>
         ) : (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
@@ -295,7 +307,7 @@ export function LibraryView() {
                       e.preventDefault();
                       e.stopPropagation();
                       openContextMenu(e.clientX, e.clientY, menu, {
-                        ariaLabel: `${entry.name} 歌单选项`,
+                        ariaLabelKey: "{p0} 歌单选项", ariaLabelParams: { p0: (entry.name) },
                       });
                     }}
                     className="group relative flex cursor-pointer flex-col gap-2 rounded-2xl p-2 text-left transition-colors hover:bg-ft-hover"
@@ -322,7 +334,7 @@ export function LibraryView() {
                       >
                         <CascadeMenu
                           items={menu}
-                          ariaLabel={`${entry.name} 更多操作`}
+                          ariaLabel={translate("{p0} 更多操作", { p0: (entry.name) })}
                           trigger={<MoreVertical className="h-4 w-4" />}
                           triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                         />
@@ -333,7 +345,8 @@ export function LibraryView() {
                         {entry.name}
                       </div>
                       <div className="mt-0.5 truncate text-ft-meta tabular-nums text-ft-secondary">
-                        歌单 · {pl.songCount} 首
+                        
+                        {translate("歌单 · {p0} 首", { p0: pl.songCount, count: pl.songCount })}
                       </div>
                     </div>
                   </div>
@@ -368,7 +381,7 @@ export function LibraryView() {
                       e.preventDefault();
                       e.stopPropagation();
                       openContextMenu(e.clientX, e.clientY, menu, {
-                        ariaLabel: `${entry.name} 歌手选项`,
+                        ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (entry.name) },
                       });
                     }}
                     className="group relative flex cursor-pointer flex-col items-center gap-2 rounded-2xl p-2 text-center transition-colors hover:bg-ft-hover"
@@ -393,7 +406,7 @@ export function LibraryView() {
                       >
                         <CascadeMenu
                           items={menu}
-                          ariaLabel={`${entry.name} 更多操作`}
+                          ariaLabel={translate("{p0} 更多操作", { p0: (entry.name) })}
                           trigger={<MoreVertical className="h-4 w-4" />}
                           triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                         />
@@ -403,7 +416,7 @@ export function LibraryView() {
                       <div className="truncate text-ft-body font-medium text-ft-primary">
                         {entry.name}
                       </div>
-                      <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">歌手</div>
+                      <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">{translate("歌手")}</div>
                     </div>
                   </div>
                 );
@@ -435,7 +448,7 @@ export function LibraryView() {
                     e.preventDefault();
                     e.stopPropagation();
                     openContextMenu(e.clientX, e.clientY, menu, {
-                      ariaLabel: `${entry.name} 专辑选项`,
+                      ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (entry.name) },
                     });
                   }}
                   className="group relative flex cursor-pointer flex-col gap-2 rounded-2xl p-2 text-left transition-colors hover:bg-ft-hover"
@@ -460,7 +473,7 @@ export function LibraryView() {
                     >
                       <CascadeMenu
                         items={menu}
-                        ariaLabel={`${entry.name} 更多操作`}
+                        ariaLabel={translate("{p0} 更多操作", { p0: (entry.name) })}
                         trigger={<MoreVertical className="h-4 w-4" />}
                         triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                       />
@@ -471,7 +484,8 @@ export function LibraryView() {
                       {entry.name}
                     </div>
                     <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">
-                      专辑{pin.artist ? ` · ${pin.artist}` : ''}
+                      
+                      {translate("专辑")}{pin.artist ? ` · ${pin.artist}` : ''}
                     </div>
                   </div>
                 </div>
@@ -485,7 +499,7 @@ export function LibraryView() {
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
-        title="新建歌单"
+        title={translate("新建歌单")}
         maxWidthClassName="max-w-md"
         busy={creating}
         footer={
@@ -496,7 +510,8 @@ export function LibraryView() {
               onClick={() => setCreateOpen(false)}
               className="rounded-xl bg-ft-elevated px-4 py-2 text-ft-nav font-medium text-ft-primary transition-colors hover:bg-ft-active disabled:opacity-50"
             >
-              取消
+              
+              {translate("取消")}
             </button>
             <button
               type="submit"
@@ -505,26 +520,26 @@ export function LibraryView() {
               className="inline-flex items-center gap-1.5 rounded-xl bg-ft-accent px-4 py-2 text-ft-nav font-medium text-ft-accent-fg transition-colors hover:bg-ft-accent-hover disabled:opacity-45"
             >
               {creating && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>创建</span>
+              <span>{translate("创建")}</span>
             </button>
           </>
         }
       >
         <form id="ft-create-playlist-form" onSubmit={handleCreateSubmit} className="space-y-3">
           <div>
-            <label className="mb-1.5 block text-ft-meta text-ft-secondary">歌单名称</label>
+            <label className="mb-1.5 block text-ft-meta text-ft-secondary">{translate("歌单名称")}</label>
             <input
               type="text"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              placeholder="输入歌单名称"
+              placeholder={translate("输入歌单名称")}
               maxLength={80}
               autoFocus
               className="h-10 w-full rounded-xl border border-ft-border-strong bg-ft-input px-3 text-ft-body text-ft-primary placeholder-ft-muted focus:border-ft-primary/40 focus:outline-none"
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-ft-meta text-ft-secondary">简介（可选）</label>
+            <label className="mb-1.5 block text-ft-meta text-ft-secondary">{translate("简介（可选）")}</label>
             <textarea
               value={newDesc}
               onChange={(e) => setNewDesc(e.target.value)}
@@ -541,13 +556,13 @@ export function LibraryView() {
         open={Boolean(pendingDeletePlaylist)}
         onClose={() => setPendingDeletePlaylist(null)}
         onConfirm={() => void handleConfirmDelete()}
-        title="删除歌单"
+        title={translate("删除歌单")}
         description={
           displayDeletePlaylist
-            ? `确定要永久删除歌单「${displayDeletePlaylist.name}」吗？此操作无法撤销，曲库中的原歌曲不会被删除。`
+            ? translate("确定要永久删除歌单「{p0}」吗？此操作无法撤销，曲库中的原歌曲不会被删除。", { p0: (displayDeletePlaylist.name) })
             : ''
         }
-        confirmLabel="删除"
+        confirmLabel={translate("删除")}
         danger
         busy={deleteBusy}
       />

@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 import { useEffect, useState, type ReactNode } from 'react';
 import { Music } from 'lucide-react';
 
@@ -24,6 +25,7 @@ export function CoverImage({
   loading = 'lazy',
   draggable = false,
 }: CoverImageProps) {
+  useLocale();
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {

@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 export interface ToggleSwitchProps {
   checked: boolean;
   onChange: (next: boolean) => void;
@@ -18,6 +19,7 @@ export function ToggleSwitch({
   size = 'md',
   className = '',
 }: ToggleSwitchProps) {
+  useLocale();
   const trackSize = size === 'sm' ? 'h-5 w-9' : 'h-[22px] w-10';
   const thumbSize = size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4';
   const thumbOffset = checked

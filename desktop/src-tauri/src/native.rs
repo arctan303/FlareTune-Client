@@ -13,8 +13,10 @@ use crate::models::{
     MicaResult, MiniWindowState, NativePrefs, PlaybackStatus, UnifiedTrack, WindowBounds,
     WindowBoundsStore,
 };
+use crate::loopback_pages;
 use crate::taskbar::TaskbarController;
 use crate::tray::TrayMenuHandles;
+use crate::ui_strings::UiStrings;
 
 const LYRICS_DEFAULT_WIDTH: u32 = 960;
 const LYRICS_DEFAULT_HEIGHT: u32 = 160;
@@ -1451,14 +1453,6 @@ fn write_http_response(stream: &mut std::net::TcpStream, status: &str, content_t
     let _ = stream.flush();
 }
 
-fn loopback_result_html(success: bool) -> &'static str {
-    if success {
-        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FlareTune</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;background:#f5f5f7;color:#18181b}@media(prefers-color-scheme:dark){body{background:#131316;color:#f4f4f5}.card{background:#1b1b20;border-color:rgba(255,255,255,.08)}.sub{color:#a1a1aa}}.card{padding:32px 36px;border-radius:20px;background:#fff;border:1px solid rgba(0,0,0,.08);text-align:center;max-width:360px;box-shadow:0 16px 40px rgba(0,0,0,.08)}h1{margin:0 0 8px;font-size:20px;font-weight:600}.sub{margin:0;font-size:14px;color:#52525b;line-height:1.5}</style></head><body><div class="card"><h1>登录已完成</h1><p class="sub">你可以关闭此标签页，返回 FlareTune 继续使用。</p></div></body></html>"#
-    } else {
-        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>FlareTune</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font-family:"Segoe UI Variable","Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;background:#f5f5f7;color:#18181b}@media(prefers-color-scheme:dark){body{background:#131316;color:#f4f4f5}.card{background:#1b1b20;border-color:rgba(255,255,255,.08)}.sub{color:#a1a1aa}}.card{padding:32px 36px;border-radius:20px;background:#fff;border:1px solid rgba(0,0,0,.08);text-align:center;max-width:360px;box-shadow:0 16px 40px rgba(0,0,0,.08)}h1{margin:0 0 8px;font-size:20px;font-weight:600}.sub{margin:0;font-size:14px;color:#52525b;line-height:1.5}</style></head><body><div class="card"><h1>授权未完成</h1><p class="sub">请返回 FlareTune 查看详情或重试。</p></div></body></html>"#
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoopbackCallbackOutcome {
     Code,
@@ -1493,10 +1487,24 @@ fn parse_loopback_callback_outcome(target: &str) -> Option<LoopbackCallbackOutco
     }
 }
 
+/// Apply freshly pushed UI labels to all native controls.
+pub fn apply_ui_strings(app: &AppHandle, strings: &UiStrings) {
+    if let Some(state) = app.try_state::<Arc<NativeState>>() {
+        if let Some(handles) = state.tray_handles.lock().as_ref() {
+            handles.apply_strings(strings);
+        }
+        state.taskbar.set_strings(app);
+    }
+}
+
 /// Start a one-shot RFC 8252 loopback HTTP listener on `127.0.0.1:0` to receive
 /// the Google OAuth callback from the system browser without URL scheme registration.
 #[tauri::command]
-pub fn start_google_loopback_listener(app: AppHandle) -> Result<u16, IpcError> {
+pub fn start_google_loopback_listener(
+    app: AppHandle,
+    language: Option<String>,
+) -> Result<u16, IpcError> {
+    let language = language.unwrap_or_else(|| "en".into());
     cancel_active_loopback_listener();
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0")
@@ -1550,7 +1558,7 @@ pub fn start_google_loopback_listener(app: AppHandle) -> Result<u16, IpcError> {
                         &mut stream,
                         "200 OK",
                         "text/html; charset=utf-8",
-                        loopback_result_html(success),
+                        &loopback_pages::result_html(success, &language),
                     );
                     let callback_url = format!("http://127.0.0.1:{port}{target}");
                     set_pending_google_callback(callback_url);

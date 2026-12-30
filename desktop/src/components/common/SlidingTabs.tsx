@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
 export interface SlidingTabItem<T extends string> {
@@ -33,6 +34,7 @@ export function SlidingTabs<T extends string>({
   activeTabClassName = 'text-ft-accent-fg',
   inactiveTabClassName = 'text-ft-secondary hover:text-ft-primary',
 }: SlidingTabsProps<T>) {
+  useLocale();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const tabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const hasMeasuredRef = useRef(false);

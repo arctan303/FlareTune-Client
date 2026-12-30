@@ -63,6 +63,21 @@ impl TaskbarController {
             let _ = app;
         }
     }
+
+    /// Refresh thumbnail button tooltips after a language switch.
+    pub fn set_strings(&self, app: &AppHandle) {
+        #[cfg(target_os = "windows")]
+        {
+            let strings = crate::ui_strings::get();
+            let _ = app.run_on_main_thread(move || {
+                win_impl::update_strings(&strings);
+            });
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (app, crate::ui_strings::get());
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -73,6 +88,8 @@ mod win_impl {
 
     use tauri::{AppHandle, Emitter, Manager};
     use windows::core::w;
+
+    use crate::ui_strings::UiStrings;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, TRUE, WPARAM};
     use windows::Win32::Graphics::Gdi::{
         CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
@@ -149,6 +166,7 @@ mod win_impl {
         taskbar: Option<ITaskbarList3>,
         is_playing: Arc<AtomicBool>,
         icons: IconSet,
+        strings: UiStrings,
     }
 
     /// Set whenever the COM taskbar object could not be created or buttons could not be
@@ -182,9 +200,10 @@ mod win_impl {
 
         // Attempt immediate attachment (if taskbar button already exists). If COM is not
         // available yet, keep thread-local state so the watchdog can synchronize later.
+        let strings = crate::ui_strings::get();
         let initial_playing = is_playing.load(Ordering::Acquire);
         let taskbar = create_taskbar_list3().and_then(|taskbar| {
-            match add_buttons(&taskbar, hwnd, icons.set, initial_playing) {
+            match add_buttons(&taskbar, hwnd, icons.set, &strings, initial_playing) {
                 Ok(()) => Some(taskbar),
                 Err(_) => {
                     RESYNC_NEEDED.store(true, Ordering::Release);
@@ -202,6 +221,7 @@ mod win_impl {
                 taskbar,
                 is_playing: Arc::clone(&is_playing),
                 icons: icons.set,
+                strings,
             });
         });
 
@@ -249,9 +269,9 @@ mod win_impl {
                 return;
             };
             let playing = tb.is_playing.load(Ordering::Acquire);
+            let buttons = build_buttons(tb.icons, &tb.strings, playing);
             if let Some(taskbar) = tb.taskbar.as_ref() {
-                let btn = make_play_pause_button(tb.icons.play, tb.icons.pause, playing);
-                if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]) }.is_ok() {
+                if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &buttons) }.is_ok() {
                     RESYNC_NEEDED.store(false, Ordering::Release);
                     return;
                 }
@@ -262,7 +282,7 @@ mod win_impl {
                 RESYNC_NEEDED.store(true, Ordering::Release);
                 return;
             };
-            if add_buttons(&taskbar, tb.hwnd, tb.icons, playing).is_ok() {
+            if unsafe { taskbar.ThumbBarAddButtons(tb.hwnd, &buttons) }.is_ok() {
                 tb.taskbar = Some(taskbar);
                 RESYNC_NEEDED.store(false, Ordering::Release);
             } else {
@@ -276,9 +296,30 @@ mod win_impl {
             if let Some(tb) = slot.borrow_mut().as_mut() {
                 tb.is_playing.store(playing, Ordering::Release);
                 if let Some(taskbar) = tb.taskbar.as_ref() {
-                    let btn = make_play_pause_button(tb.icons.play, tb.icons.pause, playing);
+                    let btn = make_play_pause_button(
+                        tb.icons.play,
+                        tb.icons.pause,
+                        &tb.strings,
+                        playing,
+                    );
                     if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &[btn]) }.is_err() {
                         // The taskbar may have been recreated by Explorer; force a full resync.
+                        RESYNC_NEEDED.store(true, Ordering::Release);
+                    }
+                } else {
+                    RESYNC_NEEDED.store(true, Ordering::Release);
+                }
+            }
+        });
+    }
+
+    pub fn update_strings(strings: &UiStrings) {
+        MAIN_TOOLBAR.with(|slot| {
+            if let Some(tb) = slot.borrow_mut().as_mut() {
+                tb.strings = strings.clone();
+                let buttons = build_buttons(tb.icons, &tb.strings, tb.is_playing.load(Ordering::Acquire));
+                if let Some(taskbar) = tb.taskbar.as_ref() {
+                    if unsafe { taskbar.ThumbBarUpdateButtons(tb.hwnd, &buttons) }.is_err() {
                         RESYNC_NEEDED.store(true, Ordering::Release);
                     }
                 } else {
@@ -323,8 +364,9 @@ mod win_impl {
                 // Explorer restarted or taskbar button was just created: (re-)register buttons
                 // with the latest playback state and retry later if creation failed.
                 let playing = ctx.is_playing.load(Ordering::Acquire);
+                let strings = crate::ui_strings::get();
                 let created = create_taskbar_list3().and_then(|taskbar| {
-                    match add_buttons(&taskbar, hwnd, ctx.icons.set, playing) {
+                    match add_buttons(&taskbar, hwnd, ctx.icons.set, &strings, playing) {
                         Ok(()) => Some(taskbar),
                         Err(_) => None,
                     }
@@ -334,6 +376,7 @@ mod win_impl {
                         MAIN_TOOLBAR.with(|slot| {
                             if let Some(tb) = slot.borrow_mut().as_mut() {
                                 tb.taskbar = Some(taskbar);
+                                tb.strings = strings;
                                 tb.is_playing.store(playing, Ordering::Release);
                             }
                         });
@@ -384,25 +427,35 @@ mod win_impl {
         }
     }
 
-    fn make_play_pause_button(play_icon: HICON, pause_icon: HICON, playing: bool) -> THUMBBUTTON {
+    fn make_play_pause_button(
+        play_icon: HICON,
+        pause_icon: HICON,
+        strings: &UiStrings,
+        playing: bool,
+    ) -> THUMBBUTTON {
         if playing {
-            make_button(BTN_PLAY_PAUSE, pause_icon, "暂停")
+            make_button(BTN_PLAY_PAUSE, pause_icon, &strings.pause)
         } else {
-            make_button(BTN_PLAY_PAUSE, play_icon, "播放")
+            make_button(BTN_PLAY_PAUSE, play_icon, &strings.play)
         }
+    }
+
+    fn build_buttons(icons: IconSet, strings: &UiStrings, playing: bool) -> [THUMBBUTTON; 3] {
+        [
+            make_button(BTN_PREV, icons.prev, &strings.prev),
+            make_play_pause_button(icons.play, icons.pause, strings, playing),
+            make_button(BTN_NEXT, icons.next, &strings.next),
+        ]
     }
 
     fn add_buttons(
         taskbar: &ITaskbarList3,
         hwnd: HWND,
         icons: IconSet,
+        strings: &UiStrings,
         playing: bool,
     ) -> windows::core::Result<()> {
-        let buttons = [
-            make_button(BTN_PREV, icons.prev, "上一首"),
-            make_play_pause_button(icons.play, icons.pause, playing),
-            make_button(BTN_NEXT, icons.next, "下一首"),
-        ];
+        let buttons = build_buttons(icons, strings, playing);
         unsafe { taskbar.ThumbBarAddButtons(hwnd, &buttons) }
     }
 

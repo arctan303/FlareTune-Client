@@ -1,3 +1,4 @@
+import { useT } from '../../i18n';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
@@ -46,6 +47,7 @@ function formatInstanceHost(baseUrl: string): string {
 }
 
 export function TitleBar() {
+  const translate = useT();
   const [maximized, setMaximized] = useWindowMaximized();
   const [accountOpen, setAccountOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -105,9 +107,9 @@ export function TitleBar() {
   const isRefreshing = isRouteLoading;
 
   const THEME_LABEL: Record<ThemeMode, string> = {
-    system: '跟随系统',
-    light: '浅色',
-    dark: '深色',
+    system: translate("跟随系统"),
+    light: translate("浅色"),
+    dark: translate("深色"),
   };
   const ThemeIcon = themeMode === 'light' ? Sun : themeMode === 'dark' ? Moon : Monitor;
 
@@ -200,11 +202,11 @@ export function TitleBar() {
     await logout();
   };
 
-  const accountName = user?.displayName || user?.username || '已登录账号';
+  const accountName = user?.displayName || user?.username || translate("已登录账号");
   const accountInitial = accountName.slice(0, 1).toUpperCase();
   const avatarUrl = resolveMediaUrl(user?.avatarUrl);
   const showAvatarImg = Boolean(avatarUrl) && !avatarFailed;
-  const instanceHost = baseUrl ? formatInstanceHost(baseUrl) : '未连接实例';
+  const instanceHost = baseUrl ? formatInstanceHost(baseUrl) : translate("未连接实例");
   const isSettingsActive = route.kind === 'settings';
 
   useEffect(() => {
@@ -227,8 +229,8 @@ export function TitleBar() {
               type="button"
               onClick={goBack}
               disabled={!canGoBack}
-              title="后退 (Alt+←)"
-              aria-label="后退"
+              title={translate("后退 (Alt+←)")}
+              aria-label={translate("后退")}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ft-secondary"
             >
               <ArrowLeft className="h-[17px] w-[17px]" strokeWidth={2.15} />
@@ -237,8 +239,8 @@ export function TitleBar() {
               type="button"
               onClick={goForward}
               disabled={!canGoForward}
-              title="前进 (Alt+→)"
-              aria-label="前进"
+              title={translate("前进 (Alt+→)")}
+              aria-label={translate("前进")}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.95] disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-ft-secondary"
             >
               <ArrowRight className="h-[17px] w-[17px]" strokeWidth={2.15} />
@@ -246,8 +248,8 @@ export function TitleBar() {
             <button
               type="button"
               onClick={handleRefresh}
-              title="刷新当前页"
-              aria-label="刷新当前页"
+              title={translate("刷新当前页")}
+              aria-label={translate("刷新当前页")}
               className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.95] ${
                 isRefreshing
                   ? 'bg-ft-hover text-ft-primary'
@@ -287,8 +289,8 @@ export function TitleBar() {
                   setPrimaryTab('search');
                 }
               }}
-              placeholder="搜索歌曲、歌手、专辑"
-              aria-label="全局搜索"
+              placeholder={translate("搜索歌曲、歌手、专辑")}
+              aria-label={translate("全局搜索")}
               className="h-8 min-w-0 flex-1 bg-transparent text-ft-nav text-ft-primary placeholder-ft-muted outline-none"
             />
             {query || activeQuery ? (
@@ -298,8 +300,8 @@ export function TitleBar() {
                   clearSearch();
                   searchInputRef.current?.focus();
                 }}
-                aria-label="清空搜索"
-                title="清空搜索"
+                aria-label={translate("清空搜索")}
+                title={translate("清空搜索")}
                 className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
               >
                 <X className="h-3.5 w-3.5" />
@@ -314,8 +316,8 @@ export function TitleBar() {
             <button
               type="submit"
               disabled={searchLoading || !query.trim()}
-              aria-label="搜索"
-              title="搜索"
+              aria-label={translate("搜索")}
+              title={translate("搜索")}
               className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary disabled:opacity-40 disabled:hover:bg-transparent"
             >
               {searchLoading ? (
@@ -341,8 +343,8 @@ export function TitleBar() {
             <button
               type="button"
               onClick={cycleThemeMode}
-              title={`主题：${THEME_LABEL[themeMode]}`}
-              aria-label={`切换主题，当前：${THEME_LABEL[themeMode]}`}
+              title={translate("主题：{p0}", { p0: (THEME_LABEL[themeMode]) })}
+              aria-label={translate("切换主题，当前：{p0}", { p0: (THEME_LABEL[themeMode]) })}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.95]"
             >
               <ThemeIcon className="h-4 w-4" />
@@ -431,7 +433,7 @@ export function TitleBar() {
                     >
                       <span className="flex items-center gap-2">
                         <ThemeIcon className="h-3.5 w-3.5 text-ft-secondary" />
-                        <span>外观主题</span>
+                        <span>{translate("外观主题")}</span>
                       </span>
                       <span className="text-ft-meta text-ft-muted">{THEME_LABEL[themeMode]}</span>
                     </button>
@@ -445,7 +447,7 @@ export function TitleBar() {
                         role="menuitem"
                         className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover"
                       >
-                        <span>打开管理后台</span>
+                        <span>{translate("打开管理后台")}</span>
                         <ExternalLink className="h-3.5 w-3.5 text-ft-secondary" />
                       </a>
                     )}
@@ -463,7 +465,7 @@ export function TitleBar() {
                     className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-ft-nav text-ft-danger transition-colors hover:bg-ft-danger-bg"
                   >
                     <LogOut className="h-3.5 w-3.5" />
-                    <span>退出登录</span>
+                    <span>{translate("退出登录")}</span>
                   </button>
                 </div>
               )}
@@ -473,8 +475,8 @@ export function TitleBar() {
             <button
               type="button"
               onClick={() => void miniWindowToggle({ visible: true, hideMain: true })}
-              title="迷你模式"
-              aria-label="迷你模式"
+              title={translate("迷你模式")}
+              aria-label={translate("迷你模式")}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.95]"
             >
               <PictureInPicture2 className="h-4 w-4" />
@@ -484,8 +486,8 @@ export function TitleBar() {
             <button
               type="button"
               onClick={() => setPrimaryTab('settings')}
-              title="设置"
-              aria-label="设置"
+              title={translate("设置")}
+              aria-label={translate("设置")}
               aria-current={isSettingsActive ? 'page' : undefined}
               className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.95] ${
                 isSettingsActive
@@ -505,7 +507,7 @@ export function TitleBar() {
           <button
             type="button"
             onClick={() => void windowMinimize()}
-            aria-label="最小化"
+            aria-label={translate("最小化")}
             className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
           >
             <Minus className="h-3.5 w-3.5" />
@@ -513,7 +515,7 @@ export function TitleBar() {
           <button
             type="button"
             onClick={() => void handleToggleMaximize()}
-            aria-label={maximized ? '还原窗口' : '最大化'}
+            aria-label={maximized ? translate("还原窗口") : translate("最大化")}
             className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
           >
             {maximized ? <Minimize2 className="h-3 w-3" /> : <Square className="h-3 w-3" />}
@@ -521,7 +523,7 @@ export function TitleBar() {
           <button
             type="button"
             onClick={() => void windowClose()}
-            aria-label="关闭窗口"
+            aria-label={translate("关闭窗口")}
             className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-danger hover:text-ft-danger-fg"
           >
             <X className="h-3.5 w-3.5" />
@@ -533,9 +535,9 @@ export function TitleBar() {
         open={logoutConfirmOpen}
         onClose={() => setLogoutConfirmOpen(false)}
         onConfirm={() => void handleLogoutAndReturnToLogin()}
-        title="退出登录？"
-        description="将停止当前播放并清除本机内存中的账号数据，重新登录后可恢复云端收藏与歌单。"
-        confirmLabel="退出登录"
+        title={translate("退出登录？")}
+        description={translate("将停止当前播放并清除本机内存中的账号数据，重新登录后可恢复云端收藏与歌单。")}
+        confirmLabel={translate("退出登录")}
         danger
       />
     </header>

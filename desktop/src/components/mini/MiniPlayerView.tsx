@@ -1,3 +1,4 @@
+import { useT } from '../../i18n';
 import {
   useCallback,
   useEffect,
@@ -56,10 +57,14 @@ function readStoredThemeMode(): ThemeMode {
 }
 
 export function MiniPlayerView() {
+  const translate = useT();
   const [audioState, setAudioState] = useState<AudioStateEvent | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [visible, setVisible] = useState(false);
-  const [lyricLine, setLyricLine] = useState<string>('');
+  const [lyricLine, setLyricLine] = useState<{ text: string; interlude: boolean }>({
+    text: '',
+    interlude: false,
+  });
   const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => new Set());
   const [volume, setVolume] = useState(1);
   const [ariaNowSec, setAriaNowSec] = useState(0);
@@ -155,7 +160,7 @@ export function MiniPlayerView() {
 
       const u3 = await listenLyricsSync((ev: LyricsSyncEvent) => {
         if (!active) return;
-        setLyricLine(ev.isInterlude ? '··· 间奏 ···' : ev.text || '');
+        setLyricLine({ text: ev.isInterlude ? '' : ev.text || '', interlude: ev.isInterlude });
       });
       if (!active) {
         u3();
@@ -172,7 +177,7 @@ export function MiniPlayerView() {
       active = false;
       for (const u of unlisteners) u();
     };
-  }, []);
+  }, [ translate ]);
 
   // Refresh favorites & request fresh lyrics sync whenever the mini window becomes visible
   useEffect(() => {
@@ -248,7 +253,7 @@ export function MiniPlayerView() {
   }, [visible, isPlaying, durationSec, track?.id, expanded, audioState, applyProgressDom]);
 
   const title = track?.displayTitle || track?.title || 'FlareTune';
-  const artist = track?.artist || '未在播放';
+  const artist = track?.artist || translate("未在播放");
   const isFavorite = Boolean(track && favoriteIds.has(track.id));
   const isMuted = volume <= 0.001;
 
@@ -356,7 +361,7 @@ export function MiniPlayerView() {
   const progressSliderProps = {
     role: 'slider' as const,
     tabIndex: 0,
-    'aria-label': '播放进度',
+    'aria-label': translate("播放进度"),
     'aria-valuemin': 0,
     'aria-valuemax': Math.max(1, Math.round(durationSec)),
     'aria-valuenow': Math.round(currentPosSec),
@@ -392,9 +397,12 @@ export function MiniPlayerView() {
     seekToPosition(ratio * durationSec);
   };
 
+  const displayedLyricLine = lyricLine.interlude ? translate("··· 间奏 ···") : lyricLine.text;
   const subtitleText =
-    lyricLine && lyricLine !== `${title} — ${artist}` && lyricLine !== title
-      ? lyricLine
+    displayedLyricLine &&
+    displayedLyricLine !== `${title} — ${artist}` &&
+    displayedLyricLine !== title
+      ? displayedLyricLine
       : artist;
 
   return (
@@ -432,8 +440,8 @@ export function MiniPlayerView() {
               <button
                 type="button"
                 onClick={() => void emitMediaKeyAction('prev')}
-                title="上一首"
-                aria-label="上一首"
+                title={translate("上一首")}
+                aria-label={translate("上一首")}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
               >
                 <SkipBack className="h-3.5 w-3.5 fill-current" />
@@ -442,8 +450,8 @@ export function MiniPlayerView() {
               <button
                 type="button"
                 onClick={() => void emitMediaKeyAction('play_pause')}
-                title={isPlaying ? '暂停' : '播放'}
-                aria-label={isPlaying ? '暂停' : '播放'}
+                title={isPlaying ? translate("暂停") : translate("播放")}
+                aria-label={isPlaying ? translate("暂停") : translate("播放")}
                 className="flex h-8 w-8 items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg transition-transform hover:scale-105 active:scale-95"
               >
                 {isPlaying ? (
@@ -456,8 +464,8 @@ export function MiniPlayerView() {
               <button
                 type="button"
                 onClick={() => void emitMediaKeyAction('next')}
-                title="下一首"
-                aria-label="下一首"
+                title={translate("下一首")}
+                aria-label={translate("下一首")}
                 className="flex h-7 w-7 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
               >
                 <SkipForward className="h-3.5 w-3.5 fill-current" />
@@ -469,8 +477,8 @@ export function MiniPlayerView() {
                 type="button"
                 onClick={() => void handleToggleFavorite()}
                 disabled={!track}
-                title={isFavorite ? '取消收藏' : '收藏歌曲'}
-                aria-label={isFavorite ? '取消收藏' : '收藏歌曲'}
+                title={isFavorite ? translate("取消收藏") : translate("收藏歌曲")}
+                aria-label={isFavorite ? translate("取消收藏") : translate("收藏歌曲")}
                 className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors disabled:opacity-35 ${
                   isFavorite
                     ? 'text-rose-500 hover:bg-ft-hover'
@@ -483,8 +491,8 @@ export function MiniPlayerView() {
               <button
                 type="button"
                 onClick={() => void handleToggleExpanded()}
-                title="展开迷你播放器"
-                aria-label="展开迷你播放器"
+                title={translate("展开迷你播放器")}
+                aria-label={translate("展开迷你播放器")}
                 className="flex h-6 w-6 items-center justify-center rounded-md text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
               >
                 <ChevronDown className="h-3.5 w-3.5" />
@@ -493,8 +501,8 @@ export function MiniPlayerView() {
               <button
                 type="button"
                 onClick={() => void handleRestoreMain()}
-                title="还原主窗口"
-                aria-label="还原主窗口"
+                title={translate("还原主窗口")}
+                aria-label={translate("还原主窗口")}
                 className="flex h-6 w-6 items-center justify-center rounded-md text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
               >
                 <Maximize2 className="h-3 w-3" />
@@ -510,7 +518,7 @@ export function MiniPlayerView() {
             onPointerMove={handleSeekPointerMove}
             onPointerUp={handleSeekPointerUp}
             onPointerCancel={handleSeekPointerUp}
-            title="拖动或点击跳转进度"
+            title={translate("拖动或点击跳转进度")}
             className="group relative h-2.5 w-full cursor-pointer touch-none rounded-full px-0.5 pt-1.5 outline-none focus-visible:ring-2 focus-visible:ring-ft-focus"
           >
             <div className="h-[3px] w-full overflow-hidden bg-ft-track">
@@ -543,7 +551,9 @@ export function MiniPlayerView() {
               </div>
               <div className="mt-0.5 truncate text-[11px] text-ft-secondary">{artist}</div>
               <div className="mt-1 truncate text-[11px] font-medium text-ft-primary/90">
-                {lyricLine && lyricLine !== `${title} — ${artist}` ? lyricLine : ' '}
+                {displayedLyricLine && displayedLyricLine !== `${title} — ${artist}`
+                  ? displayedLyricLine
+                  : ' '}
               </div>
             </div>
 
@@ -552,8 +562,8 @@ export function MiniPlayerView() {
                 type="button"
                 onClick={() => void handleToggleFavorite()}
                 disabled={!track}
-                title={isFavorite ? '取消收藏' : '收藏歌曲'}
-                aria-label={isFavorite ? '取消收藏' : '收藏歌曲'}
+                title={isFavorite ? translate("取消收藏") : translate("收藏歌曲")}
+                aria-label={isFavorite ? translate("取消收藏") : translate("收藏歌曲")}
                 className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors disabled:opacity-35 ${
                   isFavorite
                     ? 'text-rose-500 hover:bg-ft-hover'
@@ -566,8 +576,8 @@ export function MiniPlayerView() {
               <button
                 type="button"
                 onClick={() => void handleToggleExpanded()}
-                title="收起迷你播放器"
-                aria-label="收起迷你播放器"
+                title={translate("收起迷你播放器")}
+                aria-label={translate("收起迷你播放器")}
                 className="flex h-6 w-6 items-center justify-center rounded-md text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
               >
                 <ChevronUp className="h-3.5 w-3.5" />
@@ -576,8 +586,8 @@ export function MiniPlayerView() {
               <button
                 type="button"
                 onClick={() => void handleRestoreMain()}
-                title="还原主窗口"
-                aria-label="还原主窗口"
+                title={translate("还原主窗口")}
+                aria-label={translate("还原主窗口")}
                 className="flex h-6 w-6 items-center justify-center rounded-md text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
               >
                 <Maximize2 className="h-3 w-3" />
@@ -601,7 +611,7 @@ export function MiniPlayerView() {
                 onPointerMove={handleSeekPointerMove}
                 onPointerUp={handleSeekPointerUp}
                 onPointerCancel={handleSeekPointerUp}
-                title="拖动或点击跳转进度"
+                title={translate("拖动或点击跳转进度")}
                 className="group relative flex h-3.5 flex-1 cursor-pointer touch-none items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ft-focus"
               >
                 <div className="h-1 w-full overflow-hidden rounded-full bg-ft-track">
@@ -622,8 +632,8 @@ export function MiniPlayerView() {
                 <button
                   type="button"
                   onClick={() => void lyricsWindowToggle({})}
-                  title="显示 / 隐藏桌面歌词"
-                  aria-label="显示或隐藏桌面歌词"
+                  title={translate("显示 / 隐藏桌面歌词")}
+                  aria-label={translate("显示或隐藏桌面歌词")}
                   className="flex h-7 w-7 items-center justify-center rounded-full text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
                 >
                   <Subtitles className="h-3.5 w-3.5" />
@@ -634,8 +644,8 @@ export function MiniPlayerView() {
                 <button
                   type="button"
                   onClick={() => void emitMediaKeyAction('prev')}
-                  title="上一首"
-                  aria-label="上一首"
+                  title={translate("上一首")}
+                  aria-label={translate("上一首")}
                   className="flex h-7 w-7 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
                 >
                   <SkipBack className="h-3.5 w-3.5 fill-current" />
@@ -644,8 +654,8 @@ export function MiniPlayerView() {
                 <button
                   type="button"
                   onClick={() => void emitMediaKeyAction('play_pause')}
-                  title={isPlaying ? '暂停' : '播放'}
-                  aria-label={isPlaying ? '暂停' : '播放'}
+                  title={isPlaying ? translate("暂停") : translate("播放")}
+                  aria-label={isPlaying ? translate("暂停") : translate("播放")}
                   className="flex h-8 w-8 items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg transition-transform hover:scale-105 active:scale-95"
                 >
                   {isPlaying ? (
@@ -658,8 +668,8 @@ export function MiniPlayerView() {
                 <button
                   type="button"
                   onClick={() => void emitMediaKeyAction('next')}
-                  title="下一首"
-                  aria-label="下一首"
+                  title={translate("下一首")}
+                  aria-label={translate("下一首")}
                   className="flex h-7 w-7 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
                 >
                   <SkipForward className="h-3.5 w-3.5 fill-current" />
@@ -671,8 +681,8 @@ export function MiniPlayerView() {
                   type="button"
                   onClick={handleToggleMute}
                   onWheel={handleVolumeWheel}
-                  title={`音量 ${Math.round(volume * 100)}%（点击静音，滚轮调节）`}
-                  aria-label={isMuted ? '取消静音' : '静音'}
+                  title={translate("音量 {p0}%（点击静音，滚轮调节）", { p0: (Math.round(volume * 100)) })}
+                  aria-label={isMuted ? translate("取消静音") : translate("静音")}
                   className="flex h-7 w-7 items-center justify-center rounded-full text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
                 >
                   {isMuted ? (

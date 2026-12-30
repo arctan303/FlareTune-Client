@@ -1,3 +1,7 @@
+import { useLocale, useT } from '../../i18n';
+import { describeError } from '../../i18n/errorMessages';
+import { GENERIC_ERROR_KEY } from '../../i18n/keys';
+import { displayArtistName } from '../../core/unknownValues';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckSquare,
@@ -76,6 +80,8 @@ function saveRecentSearches(accountId: string | null | undefined, list: string[]
 }
 
 export function SearchView() {
+  const locale = useLocale();
+  const translate = useT();
   const [songOverflow, setSongOverflow] = useState(false);
   const [artistVisibleCount, setArtistVisibleCount] = useState(0);
   const [albumVisibleCount, setAlbumVisibleCount] = useState(0);
@@ -154,10 +160,12 @@ export function SearchView() {
     const q = activeQuery.trim().toLowerCase();
     if (!q) return [];
     return playlists.filter((pl) => {
-      const name = (pl.kind === 'favorite' ? '我的收藏' : pl.name).toLowerCase();
+      const name = (pl.kind === 'favorite' ? translate("我的收藏") : pl.name).toLowerCase();
       return name.includes(q);
     });
-  }, [playlists, activeQuery]);
+  // locale intentionally retriggers translated menu items
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playlists, activeQuery, translate, locale]);
 
   const playableSearchTracks = useMemo(
     () => searchTracks.filter(isTrackPlayable),
@@ -191,7 +199,7 @@ export function SearchView() {
     const list: CascadeMenuItem[] = [
       {
         id: 'play-all',
-        label: '播放全部',
+        label: translate("播放全部"),
         icon: <Play className="h-4 w-4" />,
         disabled: playableSearchTracks.length === 0,
         onSelect: () => {
@@ -202,7 +210,7 @@ export function SearchView() {
       },
       {
         id: 'shuffle-all',
-        label: '随机播放',
+        label: translate("随机播放"),
         icon: <Shuffle className="h-4 w-4" />,
         disabled: playableSearchTracks.length === 0,
         onSelect: () => {
@@ -213,14 +221,14 @@ export function SearchView() {
       },
       {
         id: 'add-queue',
-        label: '加入播放队列',
+        label: translate("加入播放队列"),
         icon: <ListEnd className="h-4 w-4" />,
         disabled: playableSearchTracks.length === 0,
         onSelect: () => player.addToQueue(playableSearchTracks),
       },
       {
         id: 'multi-select',
-        label: multiSelectActive ? '退出多选' : '多选',
+        label: multiSelectActive ? translate("退出多选") : translate("多选"),
         icon: <CheckSquare className="h-4 w-4" />,
         dividerBefore: true,
         onSelect: () =>
@@ -242,6 +250,8 @@ export function SearchView() {
     playTrack,
     enterMultiSelect,
     exitMultiSelect,
+    translate,
+    locale,
   ]);
 
   const hasAnyResults =
@@ -261,14 +271,15 @@ export function SearchView() {
         className="flex items-center justify-between gap-3 rounded-xl border border-ft-border bg-ft-surface px-4 py-2.5 text-ft-nav"
       >
         <span className="min-w-0 truncate text-ft-secondary">
-          {label}结果加载失败：{err.message}
+          {label} · {translate("结果加载失败：")}{describeError(err, GENERIC_ERROR_KEY)}
         </span>
         <button
           type="button"
           onClick={() => void runSearch(activeQuery)}
           className="shrink-0 rounded-full border border-ft-border-strong px-3 py-1 text-ft-meta text-ft-primary transition-colors hover:bg-ft-hover"
         >
-          重试
+          
+          {translate("重试")}
         </button>
       </div>
     );
@@ -284,13 +295,13 @@ export function SearchView() {
           {recentQueries.length > 0 ? (
             <section className="space-y-3.5">
               <SectionHeading
-                title="最近搜索"
+                title={translate("最近搜索")}
                 right={
                   <button
                     type="button"
                     onClick={handleClearRecents}
-                    title="清空最近搜索"
-                    aria-label="清空最近搜索"
+                    title={translate("清空最近搜索")}
+                    aria-label={translate("清空最近搜索")}
                     className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
                   >
                     <Trash2 className="h-4 w-4" />
@@ -314,7 +325,7 @@ export function SearchView() {
                     <button
                       type="button"
                       onClick={() => handleRemoveRecent(term)}
-                      aria-label={`删除搜索记录 ${term}`}
+                      aria-label={translate("删除搜索记录 {p0}", { p0: (term) })}
                       className="flex h-5 w-5 items-center justify-center rounded-full text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
                     >
                       <X className="h-3 w-3" />
@@ -328,7 +339,7 @@ export function SearchView() {
               <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-ft-border bg-ft-surface text-ft-muted">
                 <Search className="h-5 w-5" />
               </div>
-              <p className="text-ft-body text-ft-secondary">在顶栏输入关键词开始搜索</p>
+              <p className="text-ft-body text-ft-secondary">{translate("在顶栏输入关键词开始搜索")}</p>
             </div>
           )}
         </div>
@@ -345,9 +356,11 @@ export function SearchView() {
         <div className="mx-auto max-w-[960px] space-y-5 pb-16">
           <div className="flex items-center justify-between gap-3">
             <h1 className="min-w-0 truncate font-display text-ft-page font-bold tracking-tight text-ft-primary">
-              搜索「{activeQuery}」
+              
+              {translate("搜索「{p0}」", { p0: activeQuery })}
               <span className="mx-1.5 font-normal text-ft-muted">·</span>
-              单曲
+              
+              {translate("单曲")}
             </h1>
 
             <div className="flex shrink-0 items-center gap-1.5">
@@ -357,18 +370,18 @@ export function SearchView() {
                 onChange={handleSourceChange}
                 warnings={sourceWarnings}
                 onRetrySource={(src) => void retrySearchSource(src)}
-                ariaLabel="按音源筛选"
+                ariaLabel={translate("按音源筛选")}
               />
               <CascadeMenu
                 items={songsMoreMenuItems}
-                ariaLabel="搜索单曲更多操作"
+                ariaLabel={translate("搜索单曲更多操作")}
                 align="right"
                 triggerClassName="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
               />
             </div>
           </div>
 
-          {renderSearchTypeError('tracks', '歌曲')}
+          {renderSearchTypeError('tracks', translate("歌曲"))}
           <div>
             <TrackListHeader showIndex />
             <div className="space-y-0.5" role="list">
@@ -407,10 +420,12 @@ export function SearchView() {
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">
-                搜索「{activeQuery}」
+                
+                {translate("搜索「{p0}」", { p0: activeQuery })}
               </p>
               <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
-                歌手
+                
+                {translate("歌手")}
               </h1>
             </div>
 
@@ -420,11 +435,11 @@ export function SearchView() {
               onChange={handleSourceChange}
               warnings={sourceWarnings}
               onRetrySource={(src) => void retrySearchSource(src)}
-              ariaLabel="按音源筛选"
+              ariaLabel={translate("按音源筛选")}
             />
           </div>
 
-          {renderSearchTypeError('artists', '歌手')}
+          {renderSearchTypeError('artists', translate("歌手"))}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-4">
             {searchArtists.map((artist) => {
               const cover = resolveMediaUrl(artist.coverUrl || artist.thumbnailUrl);
@@ -450,13 +465,13 @@ export function SearchView() {
                     e.preventDefault();
                     e.stopPropagation();
                     openContextMenu(e.clientX, e.clientY, buildArtistMenuItems(artist), {
-                      ariaLabel: `${artist.name} 歌手选项`,
+                      ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (artist.name) },
                     });
                   }}
                   menu={
                     <CascadeMenu
                       items={buildArtistMenuItems(artist)}
-                      ariaLabel={`${artist.name} 更多操作`}
+                      ariaLabel={translate("{p0} 更多操作", { p0: (artist.name) })}
                       trigger={<MoreVertical className="h-3.5 w-3.5" />}
                       triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                     />
@@ -485,10 +500,12 @@ export function SearchView() {
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="mb-0.5 truncate text-ft-meta text-ft-secondary">
-                搜索「{activeQuery}」
+                
+                {translate("搜索「{p0}」", { p0: activeQuery })}
               </p>
               <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
-                专辑
+                
+                {translate("专辑")}
               </h1>
             </div>
 
@@ -498,11 +515,11 @@ export function SearchView() {
               onChange={handleSourceChange}
               warnings={sourceWarnings}
               onRetrySource={(src) => void retrySearchSource(src)}
-              ariaLabel="按音源筛选"
+              ariaLabel={translate("按音源筛选")}
             />
           </div>
 
-          {renderSearchTypeError('albums', '专辑')}
+          {renderSearchTypeError('albums', translate("专辑"))}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
             {searchAlbums.map((album) => {
               const cover = resolveMediaUrl(album.coverUrl);
@@ -511,7 +528,7 @@ export function SearchView() {
                 <EntityCard
                   key={album.id}
                   title={album.title}
-                  subtitle={[sourceBadge, album.artist || '未知歌手'].filter(Boolean).join(' · ')}
+                  subtitle={[sourceBadge, displayArtistName(album.artist, translate("未知歌手"))].filter(Boolean).join(' · ')}
                   coverSrc={cover}
                   coverAlt={album.title}
                   coverShape="square"
@@ -521,14 +538,14 @@ export function SearchView() {
                     e.preventDefault();
                     e.stopPropagation();
                     openContextMenu(e.clientX, e.clientY, buildAlbumMenuItems(album), {
-                      ariaLabel: `${album.title} 专辑选项`,
+                      ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (album.title) },
                     });
                   }}
                   menuClassName="right-2 top-2"
                   menu={
                     <CascadeMenu
                       items={buildAlbumMenuItems(album)}
-                      ariaLabel={`${album.title} 更多操作`}
+                      ariaLabel={translate("{p0} 更多操作", { p0: (album.title) })}
                       trigger={<MoreVertical className="h-4 w-4" />}
                       triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                     />
@@ -562,7 +579,8 @@ export function SearchView() {
         <div className="flex items-center justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <h1 className="truncate font-display text-ft-page font-bold tracking-tight text-ft-primary">
-              搜索「{activeQuery}」
+              
+              {translate("搜索「{p0}」", { p0: activeQuery })}
             </h1>
             {searchLoading && hasAnyResults && (
               <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ft-secondary" />
@@ -574,13 +592,13 @@ export function SearchView() {
             onChange={handleSourceChange}
             warnings={sourceWarnings}
             onRetrySource={(src) => void retrySearchSource(src)}
-            ariaLabel="按音源筛选"
+            ariaLabel={translate("按音源筛选")}
           />
         </div>
 
-        {renderSearchTypeError('tracks', '歌曲')}
-        {renderSearchTypeError('artists', '歌手')}
-        {renderSearchTypeError('albums', '专辑')}
+        {renderSearchTypeError('tracks', translate("歌曲"))}
+        {renderSearchTypeError('artists', translate("歌手"))}
+        {renderSearchTypeError('albums', translate("专辑"))}
 
         {searchLoading && !hasAnyResults ? (
           <div className="animate-pulse space-y-6">
@@ -606,14 +624,15 @@ export function SearchView() {
           </div>
         ) : searchError && !hasAnyResults ? (
           <ErrorState
-            title="搜索失败"
-            description={searchError.message || '请稍后重试'}
+            title={translate("搜索失败")}
+            description={describeError(searchError, "请稍后重试")}
             onRetry={() => void runSearch(activeQuery)}
             className="my-4"
           />
         ) : !hasAnyResults ? (
           <div className="flex h-56 items-center justify-center text-ft-body text-ft-muted">
-            未找到与「{activeQuery}」相关的结果
+            
+            {translate("未找到与「{p0}」相关的结果", { p0: activeQuery })}
           </div>
         ) : (
           <div
@@ -625,7 +644,7 @@ export function SearchView() {
             {searchArtists.length > 0 && (
               <section className="space-y-3.5">
                 <SectionHeading
-                  title="歌手"
+                  title={translate("歌手")}
                   onViewAll={
                     searchArtists.length > artistVisibleCount || Boolean(searchArtistsCursor)
                       ? () => setSearchSubView('artists')
@@ -663,7 +682,7 @@ export function SearchView() {
                           e.preventDefault();
                           e.stopPropagation();
                           openContextMenu(e.clientX, e.clientY, buildArtistMenuItems(artist), {
-                            ariaLabel: `${artist.name} 歌手选项`,
+                            ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (artist.name) },
                           });
                         }}
                         className="group relative flex w-full cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
@@ -674,7 +693,7 @@ export function SearchView() {
                         >
                           <CascadeMenu
                             items={buildArtistMenuItems(artist)}
-                            ariaLabel={`${artist.name} 更多操作`}
+                            ariaLabel={translate("{p0} 更多操作", { p0: (artist.name) })}
                             trigger={<MoreVertical className="h-3.5 w-3.5" />}
                             triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                           />
@@ -711,7 +730,7 @@ export function SearchView() {
             {/* 2. Matched Personal Playlists */}
             {matchedPlaylists.length > 0 && (
               <section className="space-y-3.5">
-                <SectionHeading title="歌单" />
+                <SectionHeading title={translate("歌单")} />
                 <ResponsiveCardGrid
                   items={matchedPlaylists}
                   minCardWidth={180}
@@ -719,7 +738,7 @@ export function SearchView() {
                   maxRows={1}
                   renderItem={(pl) => {
                     const isFav = pl.kind === 'favorite';
-                    const name = isFav ? '我的收藏' : pl.name;
+                    const name = isFav ? translate("我的收藏") : pl.name;
                     const cover = resolvePlaylistCoverUrl(pl);
                     const menu = buildPlaylistCardMenuItems(pl);
                     return (
@@ -738,7 +757,7 @@ export function SearchView() {
                           e.preventDefault();
                           e.stopPropagation();
                           openContextMenu(e.clientX, e.clientY, menu, {
-                            ariaLabel: `${name} 歌单选项`,
+                            ariaLabelKey: "{p0} 歌单选项", ariaLabelParams: { p0: (name) },
                           });
                         }}
                         className="group relative flex cursor-pointer flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
@@ -764,7 +783,7 @@ export function SearchView() {
                           >
                             <CascadeMenu
                               items={menu}
-                              ariaLabel={`${name} 更多操作`}
+                              ariaLabel={translate("{p0} 更多操作", { p0: (name) })}
                               trigger={<MoreVertical className="h-4 w-4" />}
                               triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 backdrop-blur hover:bg-black/85 hover:text-white"
                             />
@@ -775,7 +794,7 @@ export function SearchView() {
                             {name}
                           </div>
                           <div className="truncate text-ft-meta tabular-nums text-ft-secondary">
-                            {pl.songCount} 首
+                            {translate("{p0} 首", { p0: pl.songCount, count: pl.songCount })}
                           </div>
                         </div>
                       </div>
@@ -789,7 +808,7 @@ export function SearchView() {
             {overviewSongs.length > 0 && (
               <section className="space-y-3.5">
                 <SectionHeading
-                  title="单曲"
+                  title={translate("单曲")}
                   onViewAll={
                     searchTracks.length > 20 || Boolean(searchTracksCursor) || songOverflow
                       ? () => setSearchSubView('songs')
@@ -804,8 +823,8 @@ export function SearchView() {
                             ? exitMultiSelect()
                             : enterMultiSelect({ source: 'search' })
                         }
-                        title={multiSelectActive ? '退出多选' : '多选'}
-                        aria-label={multiSelectActive ? '退出多选' : '多选'}
+                        title={multiSelectActive ? translate("退出多选") : translate("多选")}
+                        aria-label={multiSelectActive ? translate("退出多选") : translate("多选")}
                         className={`flex h-[34px] w-[34px] items-center justify-center rounded-full border transition-colors ${
                           multiSelectActive
                             ? 'border-ft-accent bg-ft-accent text-ft-accent-fg'
@@ -822,8 +841,8 @@ export function SearchView() {
                             void playTrack(playableSearchTracks[0], playableSearchTracks);
                           }
                         }}
-                        title="播放全部"
-                        aria-label="播放全部"
+                        title={translate("播放全部")}
+                        aria-label={translate("播放全部")}
                         className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-40"
                       >
                         <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
@@ -838,7 +857,7 @@ export function SearchView() {
                   alwaysShowSourceBadge={showSourceBadge}
                   multiSelectContext={{ source: 'search' }}
                   onOverflowChange={setSongOverflow}
-                  ariaLabel="搜索单曲"
+                  ariaLabel={translate("搜索单曲")}
                 />
               </section>
             )}
@@ -847,7 +866,7 @@ export function SearchView() {
             {searchAlbums.length > 0 && (
               <section className="space-y-3.5">
                 <SectionHeading
-                  title="专辑"
+                  title={translate("专辑")}
                   onViewAll={
                     searchAlbums.length > albumVisibleCount || Boolean(searchAlbumsCursor)
                       ? () => setSearchSubView('albums')
@@ -879,7 +898,7 @@ export function SearchView() {
                           e.preventDefault();
                           e.stopPropagation();
                           openContextMenu(e.clientX, e.clientY, buildAlbumMenuItems(album), {
-                            ariaLabel: `${album.title} 专辑选项`,
+                            ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (album.title) },
                           });
                         }}
                         className="group relative flex cursor-pointer flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
@@ -903,7 +922,7 @@ export function SearchView() {
                           >
                             <CascadeMenu
                               items={buildAlbumMenuItems(album)}
-                              ariaLabel={`${album.title} 更多操作`}
+                              ariaLabel={translate("{p0} 更多操作", { p0: (album.title) })}
                               trigger={<MoreVertical className="h-4 w-4" />}
                               triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                             />
@@ -914,7 +933,7 @@ export function SearchView() {
                             {album.title}
                           </div>
                           <div className="truncate text-ft-meta text-ft-secondary">
-                            {[sourceBadge, album.artist || '未知歌手'].filter(Boolean).join(' · ')}
+                            {[sourceBadge, displayArtistName(album.artist, translate("未知歌手"))].filter(Boolean).join(' · ')}
                           </div>
                         </div>
                       </div>

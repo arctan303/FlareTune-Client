@@ -1,3 +1,5 @@
+import { formatDate, useLocale, t as translate } from '../../i18n';
+import { displayArtistName } from '../../core/unknownValues';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { GripVertical, ListMusic, ListPlus, MoreVertical, Play, Trash2, X } from 'lucide-react';
 import { usePresence } from '../../hooks/usePresence';
@@ -35,6 +37,7 @@ interface DragState {
 }
 
 export function QueueDrawer() {
+  useLocale();
   const open = useNavStore((s) => s.queueDrawerOpen);
   const { mounted, exiting } = usePresence(open, 220);
   if (!mounted) return null;
@@ -42,6 +45,7 @@ export function QueueDrawer() {
 }
 
 function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean }) {
+  useLocale();
   const setQueueDrawerOpen = useNavStore((s) => s.setQueueDrawerOpen);
 
   const queue = usePlayerStore((s) => s.queue);
@@ -396,7 +400,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
       <aside
         role="dialog"
         aria-modal={open}
-        aria-label="播放队列"
+        aria-label={translate("播放队列")}
         data-theme={stageOpen ? 'dark' : undefined}
         className={`absolute bottom-0 right-0 top-0 flex w-[clamp(320px,30vw,420px)] max-w-[90vw] flex-col border-l backdrop-blur-xl will-change-transform ${
           stageOpen
@@ -409,7 +413,8 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
           <div className="flex min-w-0 items-center gap-2">
             <ListMusic className="h-4 w-4 shrink-0 text-ft-secondary" />
             <h2 className="truncate text-ft-body font-semibold text-ft-primary">
-              播放队列
+              
+              {translate("播放队列")}
               <span className="ml-1.5 font-normal tabular-nums text-ft-secondary">
                 ({queue.length})
               </span>
@@ -421,11 +426,11 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
               <button
                 type="button"
                 onClick={() => {
-                  setSaveName(`播放队列 ${new Date().toLocaleDateString('zh-CN')}`);
+                  setSaveName(translate("播放队列 {p0}", { p0: formatDate(new Date()) }));
                   setSaveOpen(true);
                 }}
-                title="保存为歌单"
-                aria-label="保存为歌单"
+                title={translate("保存为歌单")}
+                aria-label={translate("保存为歌单")}
                 className="flex h-8 w-8 items-center justify-center rounded-full text-ft-secondary transition-all duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.94]"
               >
                 <ListPlus className="h-3.5 w-3.5" />
@@ -435,8 +440,8 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
               <button
                 type="button"
                 onClick={() => setConfirmClearOpen(true)}
-                title="清空待播队列"
-                aria-label="清空待播队列"
+                title={translate("清空待播队列")}
+                aria-label={translate("清空待播队列")}
                 className="flex h-8 w-8 items-center justify-center rounded-full text-ft-secondary transition-all duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.94]"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -446,8 +451,8 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
               ref={closeBtnRef}
               type="button"
               onClick={() => setQueueDrawerOpen(false)}
-              title="关闭播放队列"
-              aria-label="关闭播放队列"
+              title={translate("关闭播放队列")}
+              aria-label={translate("关闭播放队列")}
               className="flex h-8 w-8 items-center justify-center rounded-full text-ft-secondary transition-all duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.94]"
             >
               <X className="h-4 w-4" />
@@ -464,7 +469,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
           {queue.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-ft-muted">
               <ListMusic className="h-8 w-8 opacity-40" />
-              <p className="text-ft-nav">当前播放队列为空</p>
+              <p className="text-ft-nav">{translate("当前播放队列为空")}</p>
             </div>
           ) : (
             <div className="relative w-full" style={{ height: totalHeight }} role="list">
@@ -513,7 +518,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                         e.clientX,
                         e.clientY,
                         buildQueueItemMenuItems(track, idx, { isCurrent, queue }),
-                        { ariaLabel: `${displayTitle} 队列选项` }
+                        { ariaLabelKey: "{p0} 队列选项", ariaLabelParams: { p0: (displayTitle) } }
                       );
                     }}
                     className={`group absolute left-0 right-0 top-0 ${
@@ -596,7 +601,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                         )}
                       </div>
                       <p className="mt-0.5 truncate text-ft-nav text-ft-secondary">
-                        {track.artist || '未知歌手'}
+                        {displayArtistName(track.artist, translate("未知歌手"))}
                       </p>
                     </div>
 
@@ -621,8 +626,8 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                           <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100">
                             <button
                               type="button"
-                              aria-label={`${displayTitle} 更多操作`}
-                              title="更多操作"
+                              aria-label={translate("{p0} 更多操作", { p0: (displayTitle) })}
+                              title={translate("更多操作")}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const rect = e.currentTarget.getBoundingClientRect();
@@ -630,7 +635,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                                   rect.right,
                                   rect.bottom + 4,
                                   buildQueueItemMenuItems(track, idx, { isCurrent, queue }),
-                                  { ariaLabel: `${displayTitle} 更多操作` }
+                                  { ariaLabelKey: "{p0} 更多操作", ariaLabelParams: { p0: (displayTitle) } }
                                 );
                               }}
                               className="flex h-6 w-6 items-center justify-center rounded-full text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
@@ -641,8 +646,8 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                               <button
                                 type="button"
                                 onClick={() => removeFromQueue(idx)}
-                                title="从队列移出"
-                                aria-label={`从队列移出 ${displayTitle}`}
+                                title={translate("从队列移出")}
+                                aria-label={translate("从队列移出 {p0}", { p0: (displayTitle) })}
                                 className="flex h-6 w-6 items-center justify-center rounded-full text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary active:scale-[0.92]"
                               >
                                 <X className="h-3.5 w-3.5" />
@@ -669,8 +674,8 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                               moveQueueItem(idx, destination);
                             }
                           }}
-                          title="拖拽或用上下方向键调整排序"
-                          aria-label={`调整 ${displayTitle} 排序，使用上下方向键移动`}
+                          title={translate("拖拽或用上下方向键调整排序")}
+                          aria-label={translate("调整 {p0} 排序，使用上下方向键移动", { p0: (displayTitle) })}
                           className="flex h-7 w-6 shrink-0 cursor-grab touch-none select-none items-center justify-center rounded-md text-ft-muted/70 transition-colors hover:bg-ft-hover hover:text-ft-primary active:cursor-grabbing group-hover:text-ft-secondary focus-visible:text-ft-primary"
                         >
                           <GripVertical className="h-3.5 w-3.5" />
@@ -693,17 +698,17 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
           clearQueue();
           setConfirmClearOpen(false);
         }}
-        title="清空待播队列？"
-        description="将移除队列中除当前播放曲目以外的所有歌曲，此操作无法撤销。"
-        confirmLabel="清空队列"
+        title={translate("清空待播队列？")}
+        description={translate("将移除队列中除当前播放曲目以外的所有歌曲，此操作无法撤销。")}
+        confirmLabel={translate("清空队列")}
         danger
       />
 
       <Modal
         open={saveOpen}
         onClose={() => setSaveOpen(false)}
-        title="保存为歌单"
-        description={`将当前队列中的 ${queue.length} 首歌曲保存为新歌单。`}
+        title={translate("保存为歌单")}
+        description={translate("将当前队列中的 {p0} 首歌曲保存为新歌单。", { p0: (queue.length) })}
         maxWidthClassName="max-w-sm"
         busy={saving}
         footer={
@@ -714,7 +719,8 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
               onClick={() => setSaveOpen(false)}
               className="rounded-xl bg-ft-elevated px-4 py-2 text-ft-nav font-medium text-ft-primary transition-colors hover:bg-ft-active disabled:opacity-50"
             >
-              取消
+              
+              {translate("取消")}
             </button>
             <button
               type="button"
@@ -730,7 +736,9 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                 )
                   .then((created) => {
                     if (created) {
-                      showToast('success', `已保存为歌单「${name}」`);
+                      showToast('success', "已保存为歌单「{p0}」", {
+                        params: { p0: created.name },
+                      });
                       setSaveOpen(false);
                     }
                   })
@@ -738,7 +746,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
               }}
               className="rounded-xl bg-ft-accent px-4 py-2 text-ft-nav font-medium text-ft-accent-fg transition-colors hover:bg-ft-accent-hover disabled:opacity-50"
             >
-              {saving ? '保存中…' : '保存'}
+              {saving ? translate("保存中…") : translate("保存")}
             </button>
           </>
         }
@@ -748,8 +756,8 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
           value={saveName}
           onChange={(e) => setSaveName(e.target.value)}
           maxLength={60}
-          placeholder="歌单名称"
-          aria-label="歌单名称"
+          placeholder={translate("歌单名称")}
+          aria-label={translate("歌单名称")}
           className="w-full rounded-xl border border-ft-border bg-ft-input px-3 py-2 text-ft-body text-ft-primary outline-none transition-colors focus:border-ft-border-strong focus:bg-ft-input-focus"
         />
       </Modal>

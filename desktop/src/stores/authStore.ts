@@ -23,8 +23,19 @@ import {
   startGoogleLoopbackListener,
   type GoogleLoginStatus,
 } from '../lib/ipc';
-import type { IpcError, SessionUser } from '../types/ipc';
+import { t, type MessageKey } from '../i18n';
+import type { LocalizedError } from '../i18n/errorMessages';
+import { GENERIC_ERROR_KEY } from '../i18n/keys';
+import type { SessionUser } from '../types/ipc';
 import { useEntityCacheStore } from './entityCacheStore';
+
+function authError(
+  code: string,
+  messageKey: MessageKey,
+  params?: Record<string, string | number>
+): LocalizedError {
+  return { code, messageKey, params, message: t(messageKey, params) };
+}
 
 /** Remembered instance address; empty until the user signs in once (no hardcoded default). */
 const LAST_BASE_URL_KEY = 'flaretune.desktop.lastBaseUrl';
@@ -105,14 +116,14 @@ interface AuthStoreState {
   user: SessionUser | null;
   initializing: boolean;
   loading: boolean;
-  error: IpcError | null;
+  error: LocalizedError | null;
   googleStatus: GoogleLoginStatus | null;
   googleProbeFailed: boolean;
   googleLoading: boolean;
   googleAwaiting: boolean;
   pendingGoogleOrigin: string;
   initSession: () => Promise<void>;
-  checkInstance: (baseUrl: string) => Promise<string | null>;
+  checkInstance: (baseUrl: string) => Promise<LocalizedError | null>;
   login: (baseUrl: string, username: string, password: string) => Promise<boolean>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
   logout: () => Promise<void>;
@@ -164,7 +175,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         return;
       } catch (err) {
         const normalized = normalizeIpcError(err);
-        const isUnmanagedRace = normalized.message.includes('state not managed');
+        const isUnmanagedRace = normalized.detail?.includes('state not managed') ?? false;
         if (isUnmanagedRace && attempt < maxAttempts - 1) {
           await new Promise((resolve) => window.setTimeout(resolve, 100));
           continue;
@@ -186,26 +197,29 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
 
   checkInstance: async (baseUrl) => {
     const cleanedUrl = normalizeInstanceOrigin(baseUrl);
-    if (!cleanedUrl) return '请输入实例地址';
+    if (!cleanedUrl) return authError('INVALID_REQUEST', '请输入实例地址');
     try {
       const status = await apiCheckInstance(cleanedUrl);
       if (status.state === 'ready') return null;
-      if (status.state === 'recovery_required') return '实例处于恢复模式，请先完成升级或恢复';
-      if (status.state === 'upgrade_required') return '实例需要先完成数据库升级';
-      return `实例暂不可用（${status.state}）`;
+      if (status.state === 'recovery_required') {
+        return authError('RECOVERY_REQUIRED', '实例处于恢复模式，请先完成升级或恢复');
+      }
+      if (status.state === 'upgrade_required') {
+        return authError('UPGRADE_REQUIRED', '实例需要先完成数据库升级');
+      }
+      return authError('INSTANCE_UNAVAILABLE', '实例暂不可用（{p0}）', { p0: status.state });
     } catch (err) {
       const normalized = normalizeIpcError(err);
-      return normalized.message || '无法连接实例';
+      return normalized.messageKey === GENERIC_ERROR_KEY && normalized.code === 'UNKNOWN_ERROR'
+        ? authError('CONNECTION_FAILED', '无法连接实例')
+        : normalized;
     }
   },
 
   login: async (baseUrl, username, password) => {
     const cleanedUrl = normalizeInstanceOrigin(baseUrl);
     if (!cleanedUrl) {
-      set({
-        loading: false,
-        error: { code: 'INVALID_REQUEST', message: '请输入实例地址' },
-      });
+      set({ loading: false, error: authError('INVALID_REQUEST', '请输入实例地址') });
       return false;
     }
     set({ loading: true, error: null, baseUrl: cleanedUrl });
@@ -344,7 +358,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
       set({
         googleAwaiting: false,
         pendingGoogleOrigin: '',
-        error: { code: 'GOOGLE_SESSION_MISSING', message: '登录会话已失效，请重新发起 Google 登录' },
+        error: authError('GOOGLE_SESSION_MISSING', '登录会话已失效，请重新发起 Google 登录'),
       });
       return;
     }
@@ -388,7 +402,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         googleAwaiting: false,
         googleLoading: false,
         pendingGoogleOrigin: '',
-        error: { code: 'GOOGLE_LOGIN_FAILED', message: 'Google 登录回调参数无效，请重试' },
+        error: authError('GOOGLE_LOGIN_FAILED', 'Google 登录回调参数无效，请重试'),
       });
       return false;
     }
@@ -398,7 +412,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         googleAwaiting: false,
         googleLoading: false,
         pendingGoogleOrigin: '',
-        error: { code: 'GOOGLE_LOGIN_FAILED', message: googleCallbackErrorMessage(parsed.error) },
+        error: authError('GOOGLE_LOGIN_FAILED', googleCallbackErrorMessage(parsed.error)),
       });
       return false;
     }
@@ -409,7 +423,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         googleAwaiting: false,
         googleLoading: false,
         pendingGoogleOrigin: '',
-        error: { code: 'GOOGLE_SESSION_MISSING', message: '登录会话已失效，请重新发起 Google 登录' },
+        error: authError('GOOGLE_SESSION_MISSING', '登录会话已失效，请重新发起 Google 登录'),
       });
       return false;
     }
@@ -452,10 +466,11 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         googleLoading: false,
         googleAwaiting: false,
         pendingGoogleOrigin: '',
-        error: {
-          code: normalized.code,
-          message: googleExchangeErrorMessage(normalized.code, normalized.message),
-        },
+        error: authError(
+          normalized.code,
+          googleExchangeErrorMessage(normalized.code, normalized.messageKey),
+          normalized.params
+        ),
       });
       return false;
     } finally {

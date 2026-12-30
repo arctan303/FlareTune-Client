@@ -1,3 +1,6 @@
+import { t as translate, useLocale, type MessageKey } from '../../i18n';
+import { describeError } from '../../i18n/errorMessages';
+import { FAVORITE_PLAYLIST_NAME } from '../../i18n/keys';
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
@@ -27,6 +30,7 @@ import { openContextMenu } from '../common/ContextMenuHost';
 import { ConfirmDialog, Modal } from '../common/Modal';
 
 function SidebarPlaylistThumb({ cover, name }: { cover: string | null; name: string }) {
+  useLocale();
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
@@ -52,15 +56,16 @@ function SidebarPlaylistThumb({ cover, name }: { cover: string | null; name: str
   );
 }
 
-const EXPLORE_NAV: Array<{ id: PrimaryNavTab; label: string; icon: typeof Home }> = [
-  { id: 'home', label: '首页', icon: Home },
-  { id: 'discover', label: '发现', icon: Compass },
-  { id: 'library', label: '资料库', icon: Library },
+const EXPLORE_NAV: Array<{ id: PrimaryNavTab; label: MessageKey; icon: typeof Home }> = [
+  { id: 'home', label: "首页", icon: Home },
+  { id: 'discover', label: "发现", icon: Compass },
+  { id: 'library', label: "资料库", icon: Library },
 ];
 
 const PINNED_COLLAPSE_LIMIT = 3;
 
 export function Sidebar() {
+  useLocale();
   const route = useNavStore((s) => s.route);
   const setPrimaryTab = useNavStore((s) => s.setPrimaryTab);
   const openArtist = useNavStore((s) => s.openArtist);
@@ -202,7 +207,7 @@ export function Sidebar() {
         }`}
       >
         {/* Section 1: Explore */}
-        <nav className="space-y-0.5" aria-label="探索导航">
+        <nav className="space-y-0.5" aria-label={translate("探索导航")}>
           {EXPLORE_NAV.map((item) => {
             const Icon = item.icon;
             const active = route.kind === item.id;
@@ -224,7 +229,7 @@ export function Sidebar() {
                   }`}
                 />
                 <Icon className="h-[19px] w-[19px] shrink-0" />
-                <span className="truncate">{item.label}</span>
+                <span className="truncate">{translate(item.label)}</span>
               </button>
             );
           })}
@@ -235,7 +240,8 @@ export function Sidebar() {
         {/* Section 2: Personal High-Frequency (Favorites + Recent History + Pinned) */}
         <div className="mb-4 space-y-0.5">
           <div className="mb-1.5 px-2 text-ft-meta font-medium tracking-wider text-ft-muted">
-            我的音乐
+            
+            {translate("我的音乐")}
           </div>
 
           <button
@@ -254,7 +260,7 @@ export function Sidebar() {
               }`}
             />
             <Star className="h-[19px] w-[19px] shrink-0 fill-rose-500 text-rose-500" />
-            <span className="flex-1 truncate text-left">我的收藏</span>
+            <span className="flex-1 truncate text-left">{translate("我的收藏")}</span>
           </button>
 
           <button
@@ -273,7 +279,7 @@ export function Sidebar() {
               }`}
             />
             <Clock className="h-[19px] w-[19px] shrink-0 text-ft-secondary" />
-            <span className="truncate">最近播放</span>
+            <span className="truncate">{translate("最近播放")}</span>
           </button>
 
           {/* Pinned items */}
@@ -359,8 +365,8 @@ export function Sidebar() {
                         source: isGroup ? null : item.source ?? null,
                       })
                     }
-                    title="取消固定"
-                    aria-label={`取消固定 ${label}`}
+                    title={translate("取消固定")}
+                    aria-label={translate("取消固定 {p0}", { p0: (label) })}
                     className="shrink-0 rounded p-1 text-ft-muted opacity-0 transition-opacity hover:bg-ft-hover hover:text-ft-primary focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
                   >
                     <PinOff className="h-3 w-3" />
@@ -373,7 +379,7 @@ export function Sidebar() {
               <div className="pt-2.5">
                 <div className="mb-1 flex items-center gap-1.5 px-2 text-ft-meta font-medium tracking-wider text-ft-muted">
                   <Pin className="h-3 w-3" />
-                  <span>已固定</span>
+                  <span>{translate("已固定")}</span>
                 </div>
                 <div className="space-y-0.5">
                   {visiblePinnedItems.map((item) => renderPinnedItem(item, false))}
@@ -406,7 +412,7 @@ export function Sidebar() {
                         }`}
                       />
                       <span>
-                        {pinnedExpanded ? '收起' : `展开全部 (${pinnedItems.length})`}
+                        {pinnedExpanded ? translate("收起") : translate("展开全部 ({p0})", { p0: (pinnedItems.length) })}
                       </span>
                     </button>
                   </>
@@ -422,13 +428,14 @@ export function Sidebar() {
         <div>
           <div className="mb-1.5 flex items-center justify-between px-2">
             <span className="text-ft-meta font-medium tracking-wider text-ft-muted">
-              自建歌单
+              
+              {translate("自建歌单")}
             </span>
             <button
               type="button"
               onClick={() => setCreating((v) => !v)}
-              title="新建歌单"
-              aria-label="新建歌单"
+              title={translate("新建歌单")}
+              aria-label={translate("新建歌单")}
               className="flex h-6 w-6 items-center justify-center rounded-md text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -447,7 +454,7 @@ export function Sidebar() {
                   tabIndex={creating ? 0 : -1}
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
-                  placeholder="歌单名称"
+                  placeholder={translate("歌单名称")}
                   className="h-7 min-w-0 flex-1 rounded-md border border-ft-border-strong bg-ft-surface px-2 text-ft-meta text-ft-primary placeholder-ft-muted outline-none focus:border-ft-primary/40"
                 />
                 <button
@@ -456,7 +463,8 @@ export function Sidebar() {
                   disabled={submitting || !newName.trim()}
                   className="h-7 shrink-0 rounded-md bg-ft-accent px-2 text-ft-meta font-medium text-ft-accent-fg disabled:opacity-40"
                 >
-                  创建
+                  
+                  {translate("创建")}
                 </button>
                 <button
                   type="button"
@@ -465,7 +473,7 @@ export function Sidebar() {
                     setCreating(false);
                     setNewName('');
                   }}
-                  aria-label="取消新建歌单"
+                  aria-label={translate("取消新建歌单")}
                   className="flex h-7 w-6 shrink-0 items-center justify-center rounded text-ft-secondary hover:text-ft-primary"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -478,13 +486,13 @@ export function Sidebar() {
             playlistError ? (
               <ErrorState
                 inline
-                title="歌单加载失败"
-                description={playlistError.message || '请稍后重试'}
+                title={translate("歌单加载失败")}
+                description={describeError(playlistError, "请稍后重试")}
                 onRetry={() => void refreshPlaylists()}
                 className="mx-1"
               />
             ) : (
-              <p className="px-2 py-2 text-ft-meta text-ft-muted">暂无自建歌单</p>
+              <p className="px-2 py-2 text-ft-meta text-ft-muted">{translate("暂无自建歌单")}</p>
             )
           ) : (
             <div className="space-y-0.5">
@@ -504,13 +512,13 @@ export function Sidebar() {
                         [
                           {
                             id: 'open-playlist',
-                            label: '打开歌单',
+                            label: translate("打开歌单"),
                             icon: <ListMusic className="h-4 w-4" />,
                             onSelect: () => openPlaylist(pl.id),
                           },
                           {
                             id: 'rename-playlist',
-                            label: '重命名歌单',
+                            label: translate("重命名歌单"),
                             icon: <Pencil className="h-4 w-4" />,
                             onSelect: () => {
                               setRenamingPlaylist(pl);
@@ -519,14 +527,14 @@ export function Sidebar() {
                           },
                           {
                             id: 'delete-playlist',
-                            label: '删除歌单',
+                            label: translate("删除歌单"),
                             icon: <Trash2 className="h-4 w-4" />,
                             danger: true,
                             dividerBefore: true,
                             onSelect: () => setDeletingPlaylist(pl),
                           },
                         ],
-                        { ariaLabel: `${pl.name} 歌单选项` }
+                        { ariaLabelKey: "{p0} 歌单选项", ariaLabelParams: { p0: pl.kind === 'favorite' ? translate(FAVORITE_PLAYLIST_NAME) : pl.name } }
                       );
                     }}
                     className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left transition-all duration-150 active:scale-[0.98] ${
@@ -535,13 +543,16 @@ export function Sidebar() {
                         : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
                     }`}
                   >
-                    <SidebarPlaylistThumb cover={resolvePlaylistCoverUrl(pl)} name={pl.name} />
+                    <SidebarPlaylistThumb
+                      cover={resolvePlaylistCoverUrl(pl)}
+                      name={pl.kind === 'favorite' ? translate(FAVORITE_PLAYLIST_NAME) : pl.name}
+                    />
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-ft-nav font-medium text-ft-primary">
-                        {pl.name}
+                        {pl.kind === 'favorite' ? translate(FAVORITE_PLAYLIST_NAME) : pl.name}
                       </div>
                       <div className="text-ft-meta tabular-nums text-ft-muted">
-                        {pl.songCount} 首
+                        {translate("{p0} 首", { p0: pl.songCount, count: pl.songCount })}
                       </div>
                     </div>
                   </button>
@@ -557,7 +568,7 @@ export function Sidebar() {
         onClose={() => {
           if (!renameSubmitting) setRenamingPlaylist(null);
         }}
-        title="重命名歌单"
+        title={translate("重命名歌单")}
         maxWidthClassName="max-w-sm"
         busy={renameSubmitting}
       >
@@ -566,7 +577,7 @@ export function Sidebar() {
             type="text"
             value={renameDraft}
             onChange={(e) => setRenameDraft(e.target.value)}
-            placeholder="歌单名称"
+            placeholder={translate("歌单名称")}
             autoFocus
             className="h-10 w-full rounded-xl border border-ft-border-strong bg-ft-surface px-3 text-ft-body text-ft-primary placeholder-ft-muted outline-none focus:border-ft-primary/40"
           />
@@ -577,14 +588,16 @@ export function Sidebar() {
               onClick={() => setRenamingPlaylist(null)}
               className="rounded-xl px-3.5 py-1.5 text-ft-nav font-medium text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary disabled:opacity-40"
             >
-              取消
+              
+              {translate("取消")}
             </button>
             <button
               type="submit"
               disabled={renameSubmitting || !renameDraft.trim()}
               className="rounded-xl bg-ft-accent px-4 py-1.5 text-ft-nav font-medium text-ft-accent-fg transition-opacity hover:bg-ft-accent-hover disabled:opacity-40"
             >
-              保存
+              
+              {translate("保存")}
             </button>
           </div>
         </form>
@@ -596,13 +609,15 @@ export function Sidebar() {
           if (!deleteSubmitting) setDeletingPlaylist(null);
         }}
         onConfirm={() => void handleConfirmDeletePlaylist()}
-        title="删除歌单"
+        title={translate("删除歌单")}
         description={
           deletingPlaylist
-            ? `确定要永久删除歌单「${deletingPlaylist.name}」吗？此操作无法撤销。`
+            ? translate("确定要永久删除歌单「{p0}」吗？此操作无法撤销。", {
+                p0: deletingPlaylist.kind === 'favorite' ? translate(FAVORITE_PLAYLIST_NAME) : deletingPlaylist.name,
+              })
             : ''
         }
-        confirmLabel="删除"
+        confirmLabel={translate("删除")}
         danger
         busy={deleteSubmitting}
       />

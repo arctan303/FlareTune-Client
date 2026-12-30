@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { LocalizedError } from '../i18n/errorMessages';
 import {
   apiClearHistory,
   apiFetchTracks,
@@ -63,7 +64,7 @@ interface LibraryStoreState {
   // Instance sources
   sources: SourceInfo[];
   sourcesLoaded: boolean;
-  sourcesError: string | null;
+  sourcesError: LocalizedError | null;
 
   // Home data
   randomTracks: UnifiedTrack[];
@@ -74,7 +75,7 @@ interface LibraryStoreState {
   historyError: IpcError | null;
   playStats: PlayStatsResponse | null;
   playStatsLoading: boolean;
-  playStatsError: string | null;
+  playStatsError: LocalizedError | null;
 
   // Library Tracks
   tracks: UnifiedTrack[];
@@ -154,12 +155,6 @@ let tracksRequestSeq = 0;
 let artistsRequestSeq = 0;
 let albumsRequestSeq = 0;
 
-function errorMessage(err: unknown, fallback: string): string {
-  const normalized = normalizeIpcError(err);
-  const message = normalized?.message?.trim();
-  return message || fallback;
-}
-
 export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   sources: [],
   sourcesLoaded: false,
@@ -223,7 +218,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       // Keep any previously loaded sources; surface a readable error for retry UI.
       set({
         sourcesLoaded: true,
-        sourcesError: errorMessage(err, '加载音源列表失败，请重试'),
+        sourcesError: normalizeIpcError(err),
       });
     }
   },
@@ -262,7 +257,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
     } catch (err) {
       set({
         playStatsLoading: false,
-        playStatsError: errorMessage(err, '加载播放统计失败，请重试'),
+        playStatsError: normalizeIpcError(err),
       });
     }
   },

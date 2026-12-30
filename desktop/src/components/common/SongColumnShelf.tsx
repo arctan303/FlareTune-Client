@@ -1,3 +1,4 @@
+import { useT } from '../../i18n';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { MultiSelectContext } from '../../stores/navStore';
@@ -36,6 +37,7 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
   onOverflowChange,
   ariaLabel,
 }) => {
+  const translate = useT();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
@@ -105,7 +107,7 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
         <button
           type="button"
           onClick={() => scrollByAmount(-458)}
-          aria-label="向左滚动"
+          aria-label={translate("向左滚动")}
           className="absolute left-1 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-ft-border-strong bg-ft-popover text-ft-primary opacity-0 shadow-ft-popover backdrop-blur-md transition-all duration-150 hover:scale-105 group-hover/shelf:opacity-100 focus:opacity-100"
         >
           <ChevronLeft className="h-5 w-5" />
@@ -116,7 +118,7 @@ export const SongColumnShelf: React.FC<SongColumnShelfProps> = ({
         <button
           type="button"
           onClick={() => scrollByAmount(458)}
-          aria-label="向右滚动"
+          aria-label={translate("向右滚动")}
           className="absolute right-1 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-ft-border-strong bg-ft-popover text-ft-primary opacity-0 shadow-ft-popover backdrop-blur-md transition-all duration-150 hover:scale-105 group-hover/shelf:opacity-100 focus:opacity-100"
         >
           <ChevronRight className="h-5 w-5" />

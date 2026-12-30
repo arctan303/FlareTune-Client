@@ -1,3 +1,6 @@
+import { t as translate } from '../../i18n';
+import { describeError } from '../../i18n/errorMessages';
+import { SOURCES_ERROR_KEY } from '../../i18n/keys';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ExternalLink, Loader2, LogOut, RotateCcw, Trash2 } from 'lucide-react';
 import {
@@ -12,7 +15,9 @@ import {
   windowSetCloseToTray,
 } from '../../lib/ipc';
 import { formatFileSize, getQualityLabel } from '../../lib/media';
+import { LOCALE_NATIVE_NAMES, useLocale, type MessageKey, type UiLanguage } from '../../i18n';
 import { useAuthStore } from '../../stores/authStore';
+import { useLanguageStore } from '../../stores/languageStore';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
@@ -42,21 +47,21 @@ import { ToggleSwitch } from '../common/ToggleSwitch';
 
 interface SelectOption<T extends string> {
   id: T;
-  label: string;
+  label: MessageKey;
 }
 
 const THEME_OPTIONS: Array<SelectOption<ThemeMode>> = [
-  { id: 'system', label: '跟随系统' },
-  { id: 'light', label: '浅色' },
-  { id: 'dark', label: '深色' },
+  { id: 'system', label: "跟随系统" },
+  { id: 'light', label: "浅色" },
+  { id: 'dark', label: "深色" },
 ];
 
 const SLEEP_TIMER_OPTIONS: Array<SelectOption<string>> = [
-  { id: 'off', label: '关闭' },
-  { id: '15', label: '15 分钟' },
-  { id: '30', label: '30 分钟' },
-  { id: '60', label: '60 分钟' },
-  { id: 'end-of-track', label: '播完当前' },
+  { id: 'off', label: "关闭" },
+  { id: '15', label: "15 分钟" },
+  { id: '30', label: "30 分钟" },
+  { id: '60', label: "60 分钟" },
+  { id: 'end-of-track', label: "播完当前" },
 ];
 
 const QUALITY_OPTIONS: Array<SelectOption<AudioQuality>> = [
@@ -65,7 +70,7 @@ const QUALITY_OPTIONS: Array<SelectOption<AudioQuality>> = [
   { id: 'lossless', label: getQualityLabel('lossless') },
 ];
 
-const CACHE_LIMIT_OPTIONS: Array<{ id: string; bytes: number; label: string }> = [
+const CACHE_LIMIT_OPTIONS: Array<{ id: string; bytes: number; label: MessageKey }> = [
   { id: '512mb', bytes: 512 * 1024 * 1024, label: '512 MB' },
   { id: '1gb', bytes: 1024 * 1024 * 1024, label: '1 GB' },
   { id: '2gb', bytes: 2 * 1024 * 1024 * 1024, label: '2 GB' },
@@ -73,21 +78,21 @@ const CACHE_LIMIT_OPTIONS: Array<{ id: string; bytes: number; label: string }> =
 ];
 
 const LYRICS_LAYOUT_OPTIONS: Array<SelectOption<LyricsLayout>> = [
-  { id: 'single', label: '单行' },
-  { id: 'double', label: '双行' },
+  { id: 'single', label: "单行" },
+  { id: 'double', label: "双行" },
 ];
 
 const LYRICS_ALIGN_OPTIONS_SINGLE: Array<SelectOption<LyricsAlign>> = [
-  { id: 'left', label: '左对齐' },
-  { id: 'center', label: '居中' },
-  { id: 'right', label: '右对齐' },
+  { id: 'left', label: "左对齐" },
+  { id: 'center', label: "居中" },
+  { id: 'right', label: "右对齐" },
 ];
 
 const LYRICS_ALIGN_OPTIONS_DOUBLE: Array<SelectOption<LyricsAlign>> = [
-  { id: 'left', label: '左对齐' },
-  { id: 'center', label: '居中' },
-  { id: 'right', label: '右对齐' },
-  { id: 'staggered', label: '错行' },
+  { id: 'left', label: "左对齐" },
+  { id: 'center', label: "居中" },
+  { id: 'right', label: "右对齐" },
+  { id: 'staggered', label: "错行" },
 ];
 
 const LYRICS_COLOR_IDS: Array<Exclude<LyricsColorPresetId, 'custom'>> = [
@@ -109,10 +114,12 @@ function SettingsSelect<T extends string>({
   onChange: (next: T) => void;
   ariaLabel: string;
 }) {
-  const currentLabel = options.find((o) => o.id === value)?.label ?? value;
+  useLocale();
+  const selected = options.find((o) => o.id === value);
+  const currentLabel = selected ? translate(selected.label) : value;
   const items: CascadeMenuItem[] = options.map((opt) => ({
     id: opt.id,
-    label: opt.label,
+    label: translate(opt.label),
     checked: opt.id === value,
     onSelect: () => onChange(opt.id),
   }));
@@ -179,6 +186,18 @@ export function SettingsView() {
 
   const themeMode = useThemeStore((s) => s.mode);
   const setThemeMode = useThemeStore((s) => s.setMode);
+
+  useLocale();
+  const languageMode = useLanguageStore((s) => s.mode);
+  const setLanguageMode = useLanguageStore((s) => s.setMode);
+  const languageOptions: Array<SelectOption<UiLanguage>> = [
+    { id: 'auto', label: '跟随系统' },
+    { id: 'zh', label: LOCALE_NATIVE_NAMES.zh },
+    { id: 'zh-Hant', label: LOCALE_NATIVE_NAMES['zh-Hant'] },
+    { id: 'en', label: LOCALE_NATIVE_NAMES.en },
+    { id: 'ja', label: LOCALE_NATIVE_NAMES.ja },
+    { id: 'ko', label: LOCALE_NATIVE_NAMES.ko },
+  ];
 
   const sleepMode = useSleepTimerStore((s) => s.mode);
   const sleepDurationMinutes = useSleepTimerStore((s) => s.durationMinutes);
@@ -364,7 +383,7 @@ export function SettingsView() {
       return true;
     } catch (err) {
       await refreshStorageInfo();
-      toastError(err, '清空缓存失败');
+      toastError(err, "清空缓存失败");
       return false;
     } finally {
       setCacheClearing(false);
@@ -378,7 +397,7 @@ export function SettingsView() {
       await clearHistory('all');
       setConfirmClearHistoryOpen(false);
     } catch (err) {
-      toastError(err, '清空收听历史失败');
+      toastError(err, "清空收听历史失败");
     } finally {
       setClearingHistory(false);
     }
@@ -404,19 +423,20 @@ export function SettingsView() {
     <div className="flex-1 overflow-y-auto bg-ft-base px-8 py-7 text-ft-primary">
       <div className="mx-auto max-w-[680px] space-y-10 pb-16">
         <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
-          设置
+          
+          {translate("设置")}
         </h1>
 
         {/* 1. 账号与资料 */}
         <section className="space-y-3">
-          <h2 className="text-ft-meta font-semibold text-ft-muted">账号与资料</h2>
+          <h2 className="text-ft-meta font-semibold text-ft-muted">{translate("账号与资料")}</h2>
           <div className="flex items-center justify-between gap-4 border-t border-ft-border pt-4">
             <div className="min-w-0">
               <div className="text-ft-body font-semibold text-ft-primary">
-                {user?.displayName || user?.username || '当前用户'}
+                {user?.displayName || user?.username || translate("当前用户")}
               </div>
               <div className="mt-0.5 text-ft-meta text-ft-secondary">
-                @{user?.username} · {user?.role === 'admin' ? '管理员' : '成员'}
+                @{user?.username} · {user?.role === 'admin' ? translate("管理员") : translate("成员")}
               </div>
               {baseUrl && (
                 <div className="mt-0.5 truncate text-ft-meta text-ft-muted">{baseUrl}</div>
@@ -428,44 +448,54 @@ export function SettingsView() {
               className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-4 py-1.5 text-ft-nav text-ft-danger transition-colors hover:border-ft-danger hover:bg-ft-danger-bg"
             >
               <LogOut className="h-3.5 w-3.5" />
-              <span>退出登录</span>
+              <span>{translate("退出登录")}</span>
             </button>
           </div>
         </section>
 
         {/* 2. 播放与外观 */}
         <section className="space-y-2">
-          <h2 className="text-ft-meta font-semibold text-ft-muted">播放与外观</h2>
+          <h2 className="text-ft-meta font-semibold text-ft-muted">{translate("播放与外观")}</h2>
           <div className="divide-y divide-ft-border border-t border-ft-border">
             <div className="flex items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">外观主题</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("外观主题")}</span>
               <SettingsSelect
                 options={THEME_OPTIONS}
                 value={themeMode}
                 onChange={setThemeMode}
-                ariaLabel="外观主题"
+                ariaLabel={translate("外观主题")}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 py-4">
+              <span className="text-ft-body font-medium text-ft-primary">{translate('界面语言')}</span>
+              <SettingsSelect
+                options={languageOptions}
+                value={languageMode}
+                onChange={setLanguageMode}
+                ariaLabel={translate('界面语言')}
               />
             </div>
 
             {hasExternalSource && (
               <div className="flex items-center justify-between gap-3 py-4">
-                <span className="text-ft-body font-medium text-ft-primary">在线音源音质</span>
+                <span className="text-ft-body font-medium text-ft-primary">{translate("在线音源音质")}</span>
                 <SettingsSelect
                   options={QUALITY_OPTIONS}
                   value={quality}
                   onChange={(q) => void setQuality(q)}
-                  ariaLabel="在线音源音质"
+                  ariaLabel={translate("在线音源音质")}
                 />
               </div>
             )}
 
             {hasMultipleSources && (
               <div className="flex items-center justify-between gap-3 py-4">
-                <span className="text-ft-body font-medium text-ft-primary">显示音源标识</span>
+                <span className="text-ft-body font-medium text-ft-primary">{translate("显示音源标识")}</span>
                 <ToggleSwitch
                   checked={showSourceBadges}
                   onChange={(next) => writeStoredShowSourceBadges(next)}
-                  ariaLabel="显示音源标识"
+                  ariaLabel={translate("显示音源标识")}
                   size="sm"
                 />
               </div>
@@ -474,19 +504,19 @@ export function SettingsView() {
             {sourcesError && (
               <ErrorState
                 inline
-                title="音频源加载失败"
-                description={sourcesError}
+                title={translate("音频源加载失败")}
+                description={describeError(sourcesError, SOURCES_ERROR_KEY)}
                 onRetry={() => void fetchSources()}
                 className="my-3"
               />
             )}
 
             <div className="flex items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">音量均衡</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("音量均衡")}</span>
               <ToggleSwitch
                 checked={replayGainEnabled}
                 onChange={(next) => void setReplayGain(next)}
-                ariaLabel="音量均衡"
+                ariaLabel={translate("音量均衡")}
                 size="sm"
               />
             </div>
@@ -494,11 +524,11 @@ export function SettingsView() {
             {/* Crossfade: switch first, expandable 1-12s duration slider when enabled */}
             <div className="py-4">
               <div className="flex items-center justify-between gap-3">
-                <span className="text-ft-body font-medium text-ft-primary">切歌淡入淡出</span>
+                <span className="text-ft-body font-medium text-ft-primary">{translate("切歌淡入淡出")}</span>
                 <ToggleSwitch
                   checked={crossfadeEnabled}
                   onChange={(next) => void setCrossfade(next ? lastCrossfadeMsRef.current : 0)}
-                  ariaLabel="切歌淡入淡出"
+                  ariaLabel={translate("切歌淡入淡出")}
                   size="sm"
                 />
               </div>
@@ -509,10 +539,10 @@ export function SettingsView() {
               >
                 <div className="overflow-hidden">
                   <div className="flex items-center justify-between gap-4 pt-3">
-                    <span className="text-ft-nav text-ft-secondary">淡入淡出时长</span>
+                    <span className="text-ft-nav text-ft-secondary">{translate("淡入淡出时长")}</span>
                     <div className="flex items-center gap-3">
                       <span className="w-10 text-right text-ft-meta tabular-nums text-ft-secondary">
-                        {crossfadeEnabled ? `${crossfadeSec} 秒` : ''}
+                        {crossfadeEnabled ? translate("{p0} 秒", { p0: (crossfadeSec) }) : ''}
                       </span>
                       <input
                         type="range"
@@ -524,7 +554,7 @@ export function SettingsView() {
                         }
                         onChange={(e) => void setCrossfade(Number(e.target.value))}
                         disabled={!crossfadeEnabled}
-                        aria-label="淡入淡出时长"
+                        aria-label={translate("淡入淡出时长")}
                         className="ft-slider w-40"
                       />
                     </div>
@@ -535,12 +565,12 @@ export function SettingsView() {
 
             <div className="flex items-center justify-between gap-3 py-4">
               <div>
-                <div className="text-ft-body font-medium text-ft-primary">定时关闭</div>
+                <div className="text-ft-body font-medium text-ft-primary">{translate("定时关闭")}</div>
                 {sleepMode !== 'off' && (
                   <div className="text-ft-meta tabular-nums text-ft-muted">
                     {sleepMode === 'duration'
-                      ? `剩余 ${formatSleepRemaining(sleepRemainingSec)}`
-                      : '播完当前后暂停'}
+                      ? translate("剩余 {p0}", { p0: (formatSleepRemaining(sleepRemainingSec)) })
+                      : translate("播完当前后暂停")}
                   </div>
                 )}
               </div>
@@ -556,16 +586,16 @@ export function SettingsView() {
                     startSleepDuration(Number(value));
                   }
                 }}
-                ariaLabel="定时关闭"
+                ariaLabel={translate("定时关闭")}
               />
             </div>
 
             <div className="flex items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">歌词间奏呼吸点</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("歌词间奏呼吸点")}</span>
               <ToggleSwitch
                 checked={preferences.showLyricInterludes}
                 onChange={(next) => void updatePreference('showLyricInterludes', next)}
-                ariaLabel="歌词间奏呼吸点"
+                ariaLabel={translate("歌词间奏呼吸点")}
                 size="sm"
               />
             </div>
@@ -575,60 +605,60 @@ export function SettingsView() {
         {/* 2.5 桌面歌词与实时预览 */}
         <section id="settings-desktop-lyrics" className="scroll-mt-6 space-y-2">
           <div className="flex items-center justify-between">
-            <h2 className="text-ft-meta font-semibold text-ft-muted">桌面歌词</h2>
+            <h2 className="text-ft-meta font-semibold text-ft-muted">{translate("桌面歌词")}</h2>
             <button
               type="button"
               onClick={resetLyricsDefaults}
               className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-ft-meta text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
             >
               <RotateCcw className="h-3 w-3" />
-              <span>重置</span>
+              <span>{translate("重置")}</span>
             </button>
           </div>
 
           <div className="divide-y divide-ft-border border-t border-ft-border">
             <div className="flex items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">桌面悬浮歌词</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("桌面悬浮歌词")}</span>
               <ToggleSwitch
                 checked={lyricsWindowVisible}
                 onChange={(next) => void toggleLyricsWindow(next)}
-                ariaLabel="桌面悬浮歌词"
+                ariaLabel={translate("桌面悬浮歌词")}
                 size="sm"
               />
             </div>
 
             <div className="flex items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">锁定桌面歌词</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("锁定桌面歌词")}</span>
               <ToggleSwitch
                 checked={lyricsClickThrough}
                 onChange={(next) => void setLyricsClickThrough(next)}
-                ariaLabel="锁定桌面歌词"
+                ariaLabel={translate("锁定桌面歌词")}
                 size="sm"
               />
             </div>
 
             <div className="flex items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">排版</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("排版")}</span>
               <SettingsSelect
                 options={LYRICS_LAYOUT_OPTIONS}
                 value={lyricsLayout}
                 onChange={setLyricsLayout}
-                ariaLabel="桌面歌词排版"
+                ariaLabel={translate("桌面歌词排版")}
               />
             </div>
 
             <div className="flex items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">双语翻译</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("双语翻译")}</span>
               <ToggleSwitch
                 checked={lyricsShowTranslation}
                 onChange={setLyricsShowTranslation}
-                ariaLabel="桌面歌词双语翻译"
+                ariaLabel={translate("桌面歌词双语翻译")}
                 size="sm"
               />
             </div>
 
             <div className="flex items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">对齐</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("对齐")}</span>
               <SettingsSelect
                 options={
                   lyricsLayout === 'double'
@@ -637,12 +667,12 @@ export function SettingsView() {
                 }
                 value={lyricsAlign}
                 onChange={setLyricsAlign}
-                ariaLabel="桌面歌词对齐"
+                ariaLabel={translate("桌面歌词对齐")}
               />
             </div>
 
             <div className="flex items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">字号</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("字号")}</span>
               <div className="flex items-center gap-3">
                 <span className="w-10 text-right text-ft-meta tabular-nums text-ft-secondary">
                   {lyricsFontSize}px
@@ -654,14 +684,14 @@ export function SettingsView() {
                   step={1}
                   value={lyricsFontSize}
                   onChange={(e) => setLyricsFontSize(Number(e.target.value))}
-                  aria-label="桌面歌词字号"
+                  aria-label={translate("桌面歌词字号")}
                   className="ft-slider w-40"
                 />
               </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">配色</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("配色")}</span>
               <div className="flex flex-wrap items-center gap-2">
                 {LYRICS_COLOR_IDS.map((id) => {
                   const p = LYRICS_COLOR_PRESETS[id];
@@ -681,7 +711,7 @@ export function SettingsView() {
                         className="h-3 w-3 shrink-0 rounded-full ring-1 ring-black/15"
                         style={{ background: p.swatch }}
                       />
-                      <span>{p.label}</span>
+                      <span>{translate(p.label)}</span>
                     </button>
                   );
                 })}
@@ -689,27 +719,27 @@ export function SettingsView() {
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">自定义颜色</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("自定义颜色")}</span>
               <div className="flex items-center gap-3">
                 <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-ft-border bg-ft-surface px-2.5 text-ft-meta text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary">
                   <input
                     type="color"
                     value={lyricsActiveColor}
                     onChange={(e) => setLyricsActiveColor(e.target.value)}
-                    aria-label="已播放颜色"
+                    aria-label={translate("已播放颜色")}
                     className="h-4 w-4 cursor-pointer rounded border-0 bg-transparent p-0"
                   />
-                  <span>已播放</span>
+                  <span>{translate("已播放")}</span>
                 </label>
                 <label className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg border border-ft-border bg-ft-surface px-2.5 text-ft-meta text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary">
                   <input
                     type="color"
                     value={lyricsInactiveColor}
                     onChange={(e) => setLyricsInactiveColor(e.target.value)}
-                    aria-label="未播放颜色"
+                    aria-label={translate("未播放颜色")}
                     className="h-4 w-4 cursor-pointer rounded border-0 bg-transparent p-0"
                   />
-                  <span>未播放</span>
+                  <span>{translate("未播放")}</span>
                 </label>
               </div>
             </div>
@@ -737,7 +767,8 @@ export function SettingsView() {
                         ...previewStrokeStyle,
                       }}
                     >
-                      素胚勾勒出青花笔锋浓转淡
+                      
+                      {translate("素胚勾勒出青花笔锋浓转淡")}
                     </span>
                     <span
                       aria-hidden="true"
@@ -747,7 +778,8 @@ export function SettingsView() {
                         clipPath: 'inset(-2px 45% -2px -2px)',
                       }}
                     >
-                      素胚勾勒出青花笔锋浓转淡
+                      
+                      {translate("素胚勾勒出青花笔锋浓转淡")}
                     </span>
                   </span>
                 </div>
@@ -763,7 +795,7 @@ export function SettingsView() {
                       ...previewSecondaryStrokeStyle,
                     }}
                   >
-                    Blue and white porcelain sketches softly
+                    {translate("素胚勾勒出青花笔锋浓转淡")}
                   </div>
                 )}
 
@@ -778,7 +810,8 @@ export function SettingsView() {
                       ...previewStrokeStyle,
                     }}
                   >
-                    瓶身描绘的牡丹一如你初妆
+                    
+                    {translate("瓶身描绘的牡丹一如你初妆")}
                   </div>
                 )}
               </div>
@@ -788,61 +821,63 @@ export function SettingsView() {
 
         {/* 3. 系统与窗口 */}
         <section className="space-y-2">
-          <h2 className="text-ft-meta font-semibold text-ft-muted">系统与窗口</h2>
+          <h2 className="text-ft-meta font-semibold text-ft-muted">{translate("系统与窗口")}</h2>
           <div className="divide-y divide-ft-border border-t border-ft-border">
             <div className="flex items-center justify-between gap-3 py-4">
               <span className="text-ft-body font-medium text-ft-primary">
-                关闭主窗口时最小化到系统托盘
+                
+                {translate("关闭主窗口时最小化到系统托盘")}
               </span>
               <ToggleSwitch
                 checked={nativePrefs.closeToTray}
                 onChange={() => void handleToggleCloseToTray()}
-                ariaLabel="关闭主窗口时最小化到系统托盘"
+                ariaLabel={translate("关闭主窗口时最小化到系统托盘")}
                 size="sm"
               />
             </div>
 
             <div className="flex items-center justify-between gap-3 py-4">
               <span className="text-ft-body font-medium text-ft-primary">
-                全屏 / 游戏时自动隐藏桌面歌词
+                
+                {translate("全屏 / 游戏时自动隐藏桌面歌词")}
               </span>
               <ToggleSwitch
                 checked={nativePrefs.autoHideFullscreen}
                 onChange={() => void handleToggleAutoHideFullscreen()}
-                ariaLabel="全屏或游戏时自动隐藏桌面歌词"
+                ariaLabel={translate("全屏或游戏时自动隐藏桌面歌词")}
                 size="sm"
               />
             </div>
 
             <div className="py-4">
-              <div className="mb-2 text-ft-nav font-medium text-ft-secondary">全局快捷键</div>
+              <div className="mb-2 text-ft-nav font-medium text-ft-secondary">{translate("全局快捷键")}</div>
               <div className="divide-y divide-ft-border">
                 <div className="flex items-center justify-between py-2.5">
-                  <span className="text-ft-nav text-ft-primary">显示 / 隐藏桌面歌词</span>
+                  <span className="text-ft-nav text-ft-primary">{translate("显示 / 隐藏桌面歌词")}</span>
                   <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
                     Ctrl+Alt+D
                   </kbd>
                 </div>
                 <div className="flex items-center justify-between py-2.5">
-                  <span className="text-ft-nav text-ft-primary">锁定 / 解锁歌词穿透</span>
+                  <span className="text-ft-nav text-ft-primary">{translate("锁定 / 解锁歌词穿透")}</span>
                   <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
                     Ctrl+Alt+L
                   </kbd>
                 </div>
                 <div className="flex items-center justify-between py-2.5">
-                  <span className="text-ft-nav text-ft-primary">播放 / 暂停</span>
+                  <span className="text-ft-nav text-ft-primary">{translate("播放 / 暂停")}</span>
                   <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
                     Ctrl+Alt+Space
                   </kbd>
                 </div>
                 <div className="flex items-center justify-between py-2.5">
-                  <span className="text-ft-nav text-ft-primary">下一首</span>
+                  <span className="text-ft-nav text-ft-primary">{translate("下一首")}</span>
                   <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
                     Ctrl+Alt+→
                   </kbd>
                 </div>
                 <div className="flex items-center justify-between py-2.5">
-                  <span className="text-ft-nav text-ft-primary">上一首</span>
+                  <span className="text-ft-nav text-ft-primary">{translate("上一首")}</span>
                   <kbd className="rounded border border-ft-border-strong bg-ft-elevated px-1.5 py-0.5 font-sans text-ft-meta font-medium text-ft-primary">
                     Ctrl+Alt+←
                   </kbd>
@@ -854,18 +889,18 @@ export function SettingsView() {
 
         {/* 4. 存储与缓存 */}
         <section className="space-y-2">
-          <h2 className="text-ft-meta font-semibold text-ft-muted">存储与缓存</h2>
+          <h2 className="text-ft-meta font-semibold text-ft-muted">{translate("存储与缓存")}</h2>
           <div className="divide-y divide-ft-border border-t border-ft-border">
             <div className="space-y-2 py-4">
               <div className="flex items-center justify-between gap-3">
-                <span className="text-ft-body font-medium text-ft-primary">运行模式</span>
+                <span className="text-ft-body font-medium text-ft-primary">{translate("运行模式")}</span>
                 <span className="text-ft-meta font-medium text-ft-secondary">
-                  {storageInfo?.isPortable ? '便携模式' : '标准安装模式'}
+                  {storageInfo?.isPortable ? translate("便携模式") : translate("标准安装模式")}
                 </span>
               </div>
               {storageInfo?.dataDir && (
                 <div className="flex items-start justify-between gap-4 text-ft-meta">
-                  <span className="shrink-0 text-ft-secondary">数据目录</span>
+                  <span className="shrink-0 text-ft-secondary">{translate("数据目录")}</span>
                   <span
                     className="break-all text-right font-mono text-ft-muted"
                     title={storageInfo.dataDir}
@@ -878,10 +913,13 @@ export function SettingsView() {
 
             <div className="flex items-center justify-between gap-4 py-4">
               <div>
-                <div className="text-ft-body font-medium text-ft-primary">本地音频缓存</div>
+                <div className="text-ft-body font-medium text-ft-primary">{translate("本地音频缓存")}</div>
                 <div className="mt-0.5 text-ft-meta tabular-nums text-ft-muted">
-                  已占用 {storageInfo ? formatFileSize(storageInfo.audioCacheBytes) : '0 B'} / 上限{' '}
-                  {storageInfo ? formatFileSize(storageInfo.audioCacheLimitBytes) : '1024.0 MB'}
+                  
+                  {translate("已占用 {p0} / 上限 {p1}", {
+                    p0: storageInfo ? formatFileSize(storageInfo.audioCacheBytes) : '0 B',
+                    p1: storageInfo ? formatFileSize(storageInfo.audioCacheLimitBytes) : '1024.0 MB',
+                  })}
                 </div>
               </div>
               <button
@@ -895,29 +933,29 @@ export function SettingsView() {
                 ) : (
                   <Trash2 className="h-3.5 w-3.5" />
                 )}
-                <span>清空缓存</span>
+                <span>{translate("清空缓存")}</span>
               </button>
             </div>
 
             <div className="flex items-center justify-between gap-3 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">缓存空间上限</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("缓存空间上限")}</span>
               <SettingsSelect
                 options={CACHE_LIMIT_OPTIONS.map((o) => ({ id: o.id, label: o.label }))}
                 value={currentLimitId}
                 onChange={(id) => void handleChangeCacheLimit(id)}
-                ariaLabel="音频缓存上限"
+                ariaLabel={translate("音频缓存上限")}
               />
             </div>
 
             <div className="flex items-center justify-between gap-4 py-4">
-              <span className="text-ft-body font-medium text-ft-primary">清空云端收听历史</span>
+              <span className="text-ft-body font-medium text-ft-primary">{translate("清空云端收听历史")}</span>
               <button
                 type="button"
                 onClick={() => setConfirmClearHistoryOpen(true)}
                 className="flex shrink-0 items-center gap-1.5 rounded-full border border-ft-border-strong px-3.5 py-1.5 text-ft-nav text-ft-danger transition-colors hover:border-ft-danger hover:bg-ft-danger-bg"
               >
                 <Trash2 className="h-3.5 w-3.5" />
-                <span>清空历史</span>
+                <span>{translate("清空历史")}</span>
               </button>
             </div>
           </div>
@@ -925,7 +963,7 @@ export function SettingsView() {
 
         {/* 5. 关于 */}
         <section className="space-y-2">
-          <h2 className="text-ft-meta font-semibold text-ft-muted">关于</h2>
+          <h2 className="text-ft-meta font-semibold text-ft-muted">{translate("关于")}</h2>
           <div className="divide-y divide-ft-border border-t border-ft-border">
             <div className="flex items-center justify-between py-4 text-ft-body">
               <span className="text-ft-primary">FlareTune Desktop</span>
@@ -936,7 +974,7 @@ export function SettingsView() {
 
             {baseUrl && (
               <div className="flex items-center justify-between gap-4 py-4 text-ft-nav">
-                <span className="text-ft-secondary">当前实例</span>
+                <span className="text-ft-secondary">{translate("当前实例")}</span>
                 <span className="truncate font-mono text-ft-meta text-ft-primary">{baseUrl}</span>
               </div>
             )}
@@ -949,7 +987,7 @@ export function SettingsView() {
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-ft-nav text-ft-secondary transition-colors hover:text-ft-primary hover:underline"
                 >
-                  <span>在网页端打开管理后台</span>
+                  <span>{translate("在网页端打开管理后台")}</span>
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               </div>
@@ -963,9 +1001,9 @@ export function SettingsView() {
         open={confirmClearHistoryOpen}
         onClose={() => setConfirmClearHistoryOpen(false)}
         onConfirm={() => void handleConfirmClearHistory()}
-        title="确认清空云端收听历史？"
-        description="这将永久清空同账号云端保存的所有最近播放歌曲、歌手与专辑记录，且无法恢复。"
-        confirmLabel="确认清空"
+        title={translate("确认清空云端收听历史？")}
+        description={translate("这将永久清空同账号云端保存的所有最近播放歌曲、歌手与专辑记录，且无法恢复。")}
+        confirmLabel={translate("确认清空")}
         danger
         busy={clearingHistory}
       />
@@ -976,12 +1014,12 @@ export function SettingsView() {
         onConfirm={() => {
           setConfirmClearCacheOpen(false);
           void handleClearAudioCache().then((ok) => {
-            if (ok) showToast('success', '已清空本地音频缓存');
+            if (ok) showToast('success', "已清空本地音频缓存");
           });
         }}
-        title="清空本地音频缓存？"
-        description="将删除本机已缓存的在线音频文件，下次播放需要重新下载。收藏、歌单与账号数据不受影响。"
-        confirmLabel="清空缓存"
+        title={translate("清空本地音频缓存？")}
+        description={translate("将删除本机已缓存的在线音频文件，下次播放需要重新下载。收藏、歌单与账号数据不受影响。")}
+        confirmLabel={translate("清空缓存")}
         danger
         busy={cacheClearing}
       />
@@ -993,9 +1031,9 @@ export function SettingsView() {
           setConfirmLogoutOpen(false);
           void handleLogout();
         }}
-        title="退出登录？"
-        description="将停止当前播放并清除本机内存中的账号数据，重新登录后可恢复云端收藏与歌单。"
-        confirmLabel="退出登录"
+        title={translate("退出登录？")}
+        description={translate("将停止当前播放并清除本机内存中的账号数据，重新登录后可恢复云端收藏与歌单。")}
+        confirmLabel={translate("退出登录")}
         danger
       />
     </div>

@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { describeError } from '../i18n/errorMessages';
+import { PLAY_STATS_ERROR_KEY, SOURCES_ERROR_KEY } from '../i18n/keys';
 
 const ipc = vi.hoisted(() => ({
   apiClearHistory: vi.fn(),
@@ -153,7 +155,8 @@ describe('libraryStore error fields for play stats and sources', () => {
 
     let s = useLibraryStore.getState();
     expect(s.playStatsLoading).toBe(false);
-    expect(s.playStatsError).toBe('加载播放统计失败，请重试');
+    expect(s.playStatsError?.code).toBe('E_STATS');
+    expect(describeError(s.playStatsError, PLAY_STATS_ERROR_KEY)).toBe('加载播放统计失败，请重试');
 
     ipc.apiGetPlayStats.mockResolvedValueOnce({ tracks: [], totalUniqueSongs: 0, totalPlays: 0 });
     await useLibraryStore.getState().fetchPlayStats();
@@ -166,7 +169,8 @@ describe('libraryStore error fields for play stats and sources', () => {
     ipc.apiListSources.mockRejectedValueOnce({ code: 'E_SRC', message: '音源服务不可用' });
     await useLibraryStore.getState().fetchSources();
     let s = useLibraryStore.getState();
-    expect(s.sourcesError).toBe('音源服务不可用');
+    expect(s.sourcesError?.code).toBe('E_SRC');
+    expect(describeError(s.sourcesError, SOURCES_ERROR_KEY)).toBe('加载音源列表失败，请重试');
     expect(s.sourcesLoaded).toBe(true);
 
     ipc.apiListSources.mockResolvedValueOnce({ sources: [{ id: 'local' }] });
@@ -178,7 +182,8 @@ describe('libraryStore error fields for play stats and sources', () => {
     ipc.apiListSources.mockRejectedValueOnce({ code: 'E_SRC', message: '音源服务不可用' });
     await useLibraryStore.getState().fetchSources();
     s = useLibraryStore.getState();
-    expect(s.sourcesError).toBe('音源服务不可用');
+    expect(s.sourcesError?.code).toBe('E_SRC');
+    expect(describeError(s.sourcesError, SOURCES_ERROR_KEY)).toBe('加载音源列表失败，请重试');
     expect(s.sources).toHaveLength(1);
   });
 });
@@ -293,8 +298,8 @@ describe('libraryStore request sequencing', () => {
       artistsLoadingMore: true,
       albumsLoading: true,
       albumsLoadingMore: true,
-      playStatsError: 'stats failed',
-      sourcesError: 'sources failed',
+      playStatsError: { code: 'E_STATS', message: 'stats failed', messageKey: '操作失败，请重试' },
+      sourcesError: { code: 'E_SRC', message: 'sources failed', messageKey: '操作失败，请重试' },
       artistsError: { code: 'E', message: 'x' },
       albumsError: { code: 'E', message: 'y' },
       error: { code: 'E', message: 'z' },

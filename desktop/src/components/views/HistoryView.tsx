@@ -1,3 +1,7 @@
+import { formatList } from '../../i18n';
+import { formatDateTime, t as translate, useLocale, type MessageKey } from '../../i18n';
+import { describeError } from '../../i18n/errorMessages';
+import { PLAY_STATS_ERROR_KEY } from '../../i18n/keys';
 import { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
@@ -57,18 +61,18 @@ interface FrequentArtistItem {
   playCount: number;
 }
 
-const HISTORY_TABS: Array<{ id: HistoryTab; label: string }> = [
-  { id: 'songs', label: '歌曲' },
-  { id: 'artists', label: '歌手' },
-  { id: 'collections', label: '专辑·歌单' },
-  { id: 'queues', label: '历史队列' },
+const HISTORY_TABS: Array<{ id: HistoryTab; label: MessageKey }> = [
+  { id: 'songs', label: "歌曲" },
+  { id: 'artists', label: "歌手" },
+  { id: 'collections', label: "专辑·歌单" },
+  { id: 'queues', label: "历史队列" },
 ];
 
 const FREQUENT_TABS = HISTORY_TABS.slice(0, 2);
 
-const SORT_MODE_TABS: Array<{ id: HistorySortMode; label: string }> = [
-  { id: 'recent', label: '最近' },
-  { id: 'frequent', label: '常听' },
+const SORT_MODE_TABS: Array<{ id: HistorySortMode; label: MessageKey }> = [
+  { id: 'recent', label: "最近" },
+  { id: 'frequent', label: "常听" },
 ];
 
 function pastQueuesKey(accountId: string | null | undefined): string {
@@ -94,6 +98,7 @@ function savePastQueues(accountId: string | null | undefined, items: LocalQueueS
 }
 
 export function HistoryView() {
+  const locale = useLocale();
   const [activeTab, setActiveTab] = useState<HistoryTab>('songs');
   const [sortMode, setSortMode] = useState<HistorySortMode>('recent');
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
@@ -221,7 +226,21 @@ export function HistoryView() {
   }, [frequentTracks]);
 
   const isFrequent = sortMode === 'frequent';
-  const visibleTabs = isFrequent ? FREQUENT_TABS : HISTORY_TABS;
+  // Recompute translated tab labels when the UI language changes.
+  const visibleTabs = useMemo(
+    () =>
+      (isFrequent ? FREQUENT_TABS : HISTORY_TABS).map((tab) => ({
+        ...tab,
+        label: translate(tab.label),
+      })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [isFrequent, locale]
+  );
+  const sortModeTabs = useMemo(
+    () => SORT_MODE_TABS.map((tab) => ({ ...tab, label: translate(tab.label) })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [locale]
+  );
 
   const handleSortModeChange = (next: HistorySortMode) => {
     setSortMode(next);
@@ -255,7 +274,7 @@ export function HistoryView() {
     const isFavPlaylist =
       item.kind === 'playlist' &&
       (item.id === favoritePlaylistId || matchedPlaylist?.kind === 'favorite');
-    const label = isFavPlaylist ? '我的收藏' : item.title || item.name || item.id;
+    const label = isFavPlaylist ? translate("我的收藏") : item.title || item.name || item.id;
     const cover = isFavPlaylist
       ? null
       : resolveMediaUrl(item.coverUrl) ||
@@ -320,7 +339,7 @@ export function HistoryView() {
       items.push(
         {
           id: 'play-all',
-          label: '播放全部',
+          label: translate("播放全部"),
           icon: <Play className="h-4 w-4" />,
           disabled: playableTracks.length === 0,
           onSelect: () => {
@@ -329,7 +348,7 @@ export function HistoryView() {
         },
         {
           id: 'multi-select',
-          label: multiSelectActive ? '退出多选' : '多选',
+          label: multiSelectActive ? translate("退出多选") : translate("多选"),
           icon: <CheckSquare className="h-4 w-4" />,
           disabled: activeSongList.length === 0,
           onSelect: () =>
@@ -342,12 +361,12 @@ export function HistoryView() {
         id: 'clear-history',
         label:
           activeTab === 'queues'
-            ? '清空历史队列'
+            ? translate("清空历史队列")
             : activeTab === 'artists'
-              ? '清空歌手历史'
+              ? translate("清空歌手历史")
               : activeTab === 'collections'
-                ? '清空合集历史'
-                : '清空歌曲历史',
+                ? translate("清空合集历史")
+                : translate("清空歌曲历史"),
         icon: <Trash2 className="h-4 w-4" />,
         danger: true,
         disabled: currentTabCount === 0,
@@ -356,6 +375,8 @@ export function HistoryView() {
       });
     }
     return items;
+    // locale intentionally retriggers translated menu items
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     activeTab,
     isFrequent,
@@ -366,6 +387,7 @@ export function HistoryView() {
     playTrack,
     enterMultiSelect,
     exitMultiSelect,
+    locale,
   ]);
 
   return (
@@ -377,7 +399,7 @@ export function HistoryView() {
           ) : leadCover ? (
             <CoverImage
               src={leadCover}
-              alt="最近播放"
+              alt={translate("最近播放")}
               iconClassName="h-16 w-16"
               className="h-full w-full object-cover"
             />
@@ -387,11 +409,11 @@ export function HistoryView() {
             </div>
           )
         }
-        title="最近播放"
+        title={translate("最近播放")}
         meta={
           isFrequent && playStats?.totalPlays
-            ? `共 ${currentTabCount} 项 · 累计 ${playStats.totalPlays} 次播放`
-            : `共 ${currentTabCount} 项`
+            ? translate("共 {p0} 项 · 累计 {p1} 次播放", { p0: (currentTabCount), p1: (playStats.totalPlays) })
+            : translate("共 {p0} 项", { p0: (currentTabCount) })
         }
         onPlay={
           activeTab === 'songs' && playableTracks.length > 0
@@ -399,7 +421,7 @@ export function HistoryView() {
             : undefined
         }
         moreMenuItems={topbarMenuItems}
-        moreMenuAriaLabel="收听历史更多操作"
+        moreMenuAriaLabel={translate("收听历史更多操作")}
       >
         <div className="space-y-5">
           {/* Tab Bar + persistent Recent / Frequent toggle */}
@@ -408,7 +430,7 @@ export function HistoryView() {
               items={visibleTabs}
               value={activeTab}
               onChange={setActiveTab}
-              ariaLabel="播放历史分类"
+              ariaLabel={translate("播放历史分类")}
               className="inline-flex flex-wrap items-center gap-1.5"
               indicatorClassName="rounded-full bg-ft-accent"
               tabClassName="rounded-full px-3.5 py-1 text-ft-meta font-medium"
@@ -416,10 +438,10 @@ export function HistoryView() {
               inactiveTabClassName="bg-ft-input text-ft-secondary hover:bg-ft-hover hover:text-ft-primary"
             />
             <SlidingTabs<HistorySortMode>
-              items={SORT_MODE_TABS}
+              items={sortModeTabs}
               value={sortMode}
               onChange={handleSortModeChange}
-              ariaLabel="收听排序方式"
+              ariaLabel={translate("收听排序方式")}
               className="inline-flex items-center rounded-full border border-ft-border bg-ft-input p-0.5"
               indicatorClassName="rounded-full bg-ft-surface shadow-sm"
               tabClassName="rounded-full px-3 py-0.5 text-ft-meta font-medium"
@@ -431,8 +453,8 @@ export function HistoryView() {
           {historyError && activeTab !== 'queues' && (
             <ErrorState
               inline
-              title="历史记录加载失败"
-              description={historyError.message || '请稍后重试'}
+              title={translate("历史记录加载失败")}
+              description={describeError(historyError, "请稍后重试")}
               onRetry={() => void fetchHistory()}
             />
           )}
@@ -447,18 +469,19 @@ export function HistoryView() {
                   frequentTracks.length === 0 ? (
                     playStatsError ? (
                       <ErrorState
-                        title="常听榜加载失败"
-                        description={playStatsError}
+                        title={translate("常听榜加载失败")}
+                        description={describeError(playStatsError, PLAY_STATS_ERROR_KEY)}
                         onRetry={() => void fetchPlayStats(50)}
                       />
                     ) : (
                       <div className="py-16 text-center text-ft-body text-ft-muted">
-                        暂无常听歌曲记录
+                        
+                        {translate("暂无常听歌曲记录")}
                       </div>
                     )
                   ) : (
                     <>
-                      <TrackListHeader showIndex extraColumnLabel="播放次数" />
+                      <TrackListHeader showIndex extraColumnLabel={translate("播放次数")} />
                       <div className="space-y-0.5" role="list">
                         {frequentTracks.map((track, idx) => (
                           <TrackListRow
@@ -473,7 +496,7 @@ export function HistoryView() {
                             multiSelectContext={{ source: 'history' }}
                             rightExtra={
                               <span className="shrink-0 tabular-nums text-ft-meta text-ft-muted">
-                                {track.playCount} 次
+                                {translate("{p0} 次", { p0: track.playCount, count: track.playCount })}
                               </span>
                             }
                           />
@@ -483,7 +506,8 @@ export function HistoryView() {
                   )
                 ) : tracks.length === 0 ? (
                   <div className="py-16 text-center text-ft-body text-ft-muted">
-                    暂无歌曲播放历史
+                    
+                    {translate("暂无歌曲播放历史")}
                   </div>
                 ) : (
                   <>
@@ -500,7 +524,7 @@ export function HistoryView() {
                           showSourceBadge={showSourceBadge}
                           multiSelectContext={{ source: 'history' }}
                           onRemove={(t) => void clearHistory('track', [t.id])}
-                          removeLabel="从播放历史移除"
+                          removeLabel={translate("从播放历史移除")}
                         />
                       ))}
                     </div>
@@ -511,13 +535,14 @@ export function HistoryView() {
                   frequentArtists.length === 0 ? (
                     playStatsError ? (
                       <ErrorState
-                        title="常听歌手加载失败"
-                        description={playStatsError}
+                        title={translate("常听歌手加载失败")}
+                        description={describeError(playStatsError, PLAY_STATS_ERROR_KEY)}
                         onRetry={() => void fetchPlayStats(50)}
                       />
                     ) : (
                       <div className="py-16 text-center text-ft-body text-ft-muted">
-                        暂无常听歌手记录
+                        
+                        {translate("暂无常听歌手记录")}
                       </div>
                     )
                   ) : (
@@ -556,7 +581,7 @@ export function HistoryView() {
                               e.preventDefault();
                               e.stopPropagation();
                               openContextMenu(e.clientX, e.clientY, menu, {
-                                ariaLabel: `${artist.name} 歌手选项`,
+                                ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (artist.name) },
                               });
                             }}
                             className={`group relative flex flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover ${
@@ -570,7 +595,7 @@ export function HistoryView() {
                               >
                                 <CascadeMenu
                                   items={menu}
-                                  ariaLabel={`${artist.name} 更多操作`}
+                                  ariaLabel={translate("{p0} 更多操作", { p0: (artist.name) })}
                                   trigger={<MoreVertical className="h-3.5 w-3.5" />}
                                   triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                                 />
@@ -601,7 +626,7 @@ export function HistoryView() {
                                 !isMergedArtist(artist)
                                   ? getSourceBadge(artist.source)
                                   : null,
-                                `${artist.playCount} 次播放`,
+                                translate("{p0} 次播放", { p0: (artist.playCount) }),
                               ]
                                 .filter(Boolean)
                                 .join(' · ')}
@@ -613,7 +638,8 @@ export function HistoryView() {
                   )
                 ) : artists.length === 0 ? (
                   <div className="py-16 text-center text-ft-body text-ft-muted">
-                    暂无歌手收听记录
+                    
+                    {translate("暂无歌手收听记录")}
                   </div>
                 ) : (
                   <div className="grid grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-4">
@@ -647,7 +673,7 @@ export function HistoryView() {
                             e.preventDefault();
                             e.stopPropagation();
                             openContextMenu(e.clientX, e.clientY, menu, {
-                              ariaLabel: `${artist.name} 歌手选项`,
+                              ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (artist.name) },
                             });
                           }}
                           className="group relative flex cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
@@ -658,7 +684,7 @@ export function HistoryView() {
                           >
                             <CascadeMenu
                               items={menu}
-                              ariaLabel={`${artist.name} 更多操作`}
+                              ariaLabel={translate("{p0} 更多操作", { p0: (artist.name) })}
                               trigger={<MoreVertical className="h-3.5 w-3.5" />}
                               triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                             />
@@ -694,7 +720,8 @@ export function HistoryView() {
               ) : activeTab === 'collections' ? (
                 collections.length === 0 ? (
                   <div className="py-16 text-center text-ft-body text-ft-muted">
-                    暂无专辑或歌单收听记录
+                    
+                    {translate("暂无专辑或歌单收听记录")}
                   </div>
                 ) : (
                   <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
@@ -710,7 +737,7 @@ export function HistoryView() {
                           : [
                               {
                                 id: 'open-pl',
-                                label: '查看歌单',
+                                label: translate("查看歌单"),
                                 icon: <ListMusic className="h-4 w-4" />,
                                 onSelect: () => openPlaylist(item.id),
                               },
@@ -735,7 +762,7 @@ export function HistoryView() {
                             e.preventDefault();
                             e.stopPropagation();
                             openContextMenu(e.clientX, e.clientY, menu, {
-                              ariaLabel: `${label} 选项`,
+                              ariaLabelKey: "{p0} 选项", ariaLabelParams: { p0: (label) },
                             });
                           }}
                           className="group relative flex cursor-pointer flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
@@ -766,7 +793,7 @@ export function HistoryView() {
                             >
                               <CascadeMenu
                                 items={menu}
-                                ariaLabel={`${label} 更多操作`}
+                                ariaLabel={translate("{p0} 更多操作", { p0: (label) })}
                                 trigger={<MoreVertical className="h-4 w-4" />}
                                 triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                               />
@@ -777,7 +804,7 @@ export function HistoryView() {
                               {label}
                             </div>
                             <div className="truncate text-ft-meta text-ft-secondary">
-                              {item.kind === 'album' ? item.artist || '专辑' : '歌单'}
+                              {item.kind === 'album' ? item.artist || translate("专辑") : translate("歌单")}
                             </div>
                           </div>
                         </div>
@@ -787,17 +814,17 @@ export function HistoryView() {
                 )
               ) : pastQueues.length === 0 ? (
                 <div className="py-16 text-center text-ft-body text-ft-muted">
-                  暂无本机历史队列快照
+                  
+                  {translate("暂无本机历史队列快照")}
                 </div>
               ) : (
                 <div className="divide-y divide-ft-border">
                   {pastQueues.map((snap) => {
                     const first = snap.tracks[0];
                     const cover = resolveMediaUrl(first?.coverUrl);
-                    const previewNames = snap.tracks
-                      .slice(0, 3)
-                      .map((t) => t.displayTitle || t.title)
-                      .join('、');
+                    const previewNames = formatList(
+                      snap.tracks.slice(0, 3).map((t) => t.displayTitle || t.title)
+                    );
                     return (
                       <div
                         key={snap.id}
@@ -819,11 +846,14 @@ export function HistoryView() {
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="truncate text-ft-body font-medium text-ft-primary">
-                            {previewNames || '历史队列'}
+                            {previewNames || translate("历史队列")}
                           </div>
                           <div className="mt-0.5 text-ft-meta tabular-nums text-ft-secondary">
-                            {snap.tracks.length} 首歌曲 ·{' '}
-                            {new Date(snap.savedAt).toLocaleString('zh-CN', {
+                            {translate("{p0} 首歌曲 ·", {
+                              p0: snap.tracks.length,
+                              count: snap.tracks.length,
+                            })}{' '}
+                            {formatDateTime(snap.savedAt, undefined, {
                               month: '2-digit',
                               day: '2-digit',
                               hour: '2-digit',
@@ -835,8 +865,8 @@ export function HistoryView() {
                           <button
                             type="button"
                             onClick={() => handleRestoreQueue(snap)}
-                            title="恢复并播放此队列"
-                            aria-label="恢复并播放此队列"
+                            title={translate("恢复并播放此队列")}
+                            aria-label={translate("恢复并播放此队列")}
                             className="flex h-8 w-8 items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-primary transition-colors hover:bg-ft-active"
                           >
                             <RotateCcw className="h-3.5 w-3.5" />
@@ -844,8 +874,8 @@ export function HistoryView() {
                           <button
                             type="button"
                             onClick={() => handleRemovePastQueue(snap.id)}
-                            title="移除此快照"
-                            aria-label="移除此快照"
+                            title={translate("移除此快照")}
+                            aria-label={translate("移除此快照")}
                             className="flex h-8 w-8 items-center justify-center rounded-full text-ft-secondary opacity-0 transition-all hover:bg-ft-danger-bg hover:text-ft-danger group-hover:opacity-100 focus:opacity-100"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -864,13 +894,13 @@ export function HistoryView() {
         open={confirmClearOpen}
         onClose={() => setConfirmClearOpen(false)}
         onConfirm={() => void handleConfirmClear()}
-        title="确认清空历史记录？"
+        title={translate("确认清空历史记录？")}
         description={
           activeTab === 'queues'
-            ? '这将清空本机保存的所有历史队列快照，且无法恢复。'
-            : '这将清空当前分类下同账号云端保存的历史记录，且无法恢复。'
+            ? translate("这将清空本机保存的所有历史队列快照，且无法恢复。")
+            : translate("这将清空当前分类下同账号云端保存的历史记录，且无法恢复。")
         }
-        confirmLabel="确认清空"
+        confirmLabel={translate("确认清空")}
         danger
         busy={clearing}
       />

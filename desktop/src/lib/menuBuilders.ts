@@ -33,6 +33,8 @@ import {
 } from 'lucide-react';
 import type { CascadeMenuItem } from '../components/common/CascadeMenu';
 import { formatTrackIdForCopy } from '../core/format';
+import { isUnknownAlbumName, isUnknownArtistName } from '../core/unknownValues';
+import { t, type MessageKey } from '../i18n';
 import { showToast } from '../stores/toastStore';
 import { apiResolveArtist } from './ipc';
 import {
@@ -115,7 +117,7 @@ function buildAddToPlaylistSubmenu(track: UnifiedTrack): CascadeMenuItem {
 
   children.push({
     id: 'pl-add-modal',
-    label: customPlaylists.length > 0 ? '新建或选择其他歌单…' : '新建歌单并加入…',
+    label: customPlaylists.length > 0 ? t('新建或选择其他歌单…') : t('新建歌单并加入…'),
     icon: icon(Plus),
     dividerBefore: customPlaylists.length > 0,
     onSelect: () => nav.openAddToPlaylist([track]),
@@ -123,7 +125,7 @@ function buildAddToPlaylistSubmenu(track: UnifiedTrack): CascadeMenuItem {
 
   return {
     id: 'add-playlist',
-    label: '加入歌单',
+    label: t('加入歌单'),
     icon: icon(FolderPlus),
     children,
   };
@@ -144,7 +146,7 @@ export async function resolveAndOpenArtist(target: {
   }
 
   const trimmedName = (target.name ?? '').trim();
-  if (!trimmedName || trimmedName === '未知歌手' || trimmedName === '未知艺术家') {
+  if (isUnknownArtistName(trimmedName)) {
     return;
   }
 
@@ -167,7 +169,7 @@ export async function resolveAndOpenArtist(target: {
 
 function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
   const nav = useNavStore.getState();
-  const albumName = track.album && track.album !== '未知专辑' ? track.album : '';
+  const albumName = isUnknownAlbumName(track.album) ? '' : track.album!;
   const sourceName = getSourceFullName(track.source);
   const audioSpec = [
     formatAudioFormat(track.mimeType),
@@ -179,9 +181,6 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
   const replayGainText = formatReplayGain(track.trackGainDb);
 
   const children: CascadeMenuItem[] = [];
-
-  const isUnknownArtistName = (name: string) =>
-    !name || name === '未知歌手' || name === '未知艺术家';
 
   let normalizedArtists: Array<{ id: string | null; name: string; source: string | null }> = [];
   if (Array.isArray(track.artists) && track.artists.length > 0) {
@@ -215,7 +214,7 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
     normalizedArtists.forEach((entry, idx) => {
       children.push({
         id: `info-artist-${entry.id ?? idx}`,
-        label: idx === 0 ? '歌手' : '合唱歌手',
+        label: idx === 0 ? t('歌手') : t('合唱歌手'),
         valueLabel: entry.name,
         icon: icon(UserRound),
         trailingChevron: true,
@@ -227,8 +226,8 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
   } else {
     children.push({
       id: 'info-artist',
-      label: '歌手',
-      valueLabel: '未知歌手',
+      label: t('歌手'),
+      valueLabel: t('未知歌手'),
       icon: icon(UserRound),
       infoOnly: true,
     });
@@ -237,8 +236,8 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
   if (track.albumId || albumName) {
     children.push({
       id: 'info-album',
-      label: '专辑',
-      valueLabel: albumName || '查看专辑',
+      label: t('专辑'),
+      valueLabel: albumName || t('查看专辑'),
       icon: icon(Disc3),
       infoOnly: !track.albumId,
       trailingChevron: Boolean(track.albumId),
@@ -255,7 +254,7 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
   if (sourceName) {
     children.push({
       id: 'info-source',
-      label: '歌曲来源',
+      label: t('歌曲来源'),
       valueLabel: sourceName,
       icon: icon(Globe),
       infoOnly: true,
@@ -265,7 +264,7 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
   if (audioSpec) {
     children.push({
       id: 'info-audio',
-      label: '音频',
+      label: t('音频'),
       valueLabel: audioSpec,
       icon: icon(HardDrive),
       infoOnly: true,
@@ -287,20 +286,20 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
   children.push(
     {
       id: 'info-copy-title',
-      label: '复制歌曲信息',
+      label: t('复制歌曲信息'),
       icon: icon(Copy),
       dividerBefore: children.length > 0,
-      onSelect: () => copyText(formatTrackInfoForCopy(track)),
+      onSelect: () => copyText(formatTrackInfoForCopy(track, t)),
     },
     {
       id: 'info-copy-id',
-      label: '复制歌曲 ID',
+      label: t('复制歌曲 ID'),
       icon: icon(Hash),
       onSelect: () => copyText(formatTrackIdForCopy(track.id)),
     },
     {
       id: 'info-detail-dialog',
-      label: isAdmin ? '编辑歌曲信息' : '查看歌曲详情',
+      label: isAdmin ? t('编辑歌曲信息') : t('查看歌曲详情'),
       icon: icon(isAdmin ? Pencil : Info),
       onSelect: () => nav.openTrackInfo(track, isAdmin),
     }
@@ -308,7 +307,7 @@ function buildSongInfoSubmenu(track: UnifiedTrack): CascadeMenuItem {
 
   return {
     id: 'song-info',
-    label: '歌曲信息',
+    label: t('歌曲信息'),
     icon: icon(Info),
     children,
   };
@@ -318,12 +317,12 @@ function buildLyricsToolsSubmenu(track: UnifiedTrack): CascadeMenuItem {
   const nav = useNavStore.getState();
   return {
     id: 'lyrics-tools',
-    label: '歌词工具',
+    label: t('歌词工具'),
     icon: icon(FileText),
     children: [
       {
         id: 'lyrics-refresh',
-        label: '刷新歌词',
+        label: t('刷新歌词'),
         icon: icon(RefreshCw),
         onSelect: () => {
           void usePlayerStore.getState().loadLyricsForTrack(track.id, true);
@@ -331,7 +330,7 @@ function buildLyricsToolsSubmenu(track: UnifiedTrack): CascadeMenuItem {
       },
       {
         id: 'lyrics-workbench',
-        label: '歌词工作台',
+        label: t('歌词工作台'),
         icon: icon(Languages),
         onSelect: () => {
           const player = usePlayerStore.getState();
@@ -357,7 +356,7 @@ export function buildSortSubmenu<T extends string>(
   const activeOpt = options.find((o) => o.value === currentValue);
   return {
     id: 'sort',
-    label: '排序方式',
+    label: t('排序方式'),
     valueLabel: valueLabel ?? activeOpt?.label,
     icon: icon(ArrowUpDown),
     children: options.map((opt) => ({
@@ -376,13 +375,13 @@ export function buildSourceFilterSubmenu(
 ): CascadeMenuItem {
   return {
     id: 'source-filter',
-    label: '按音源筛选',
-    valueLabel: currentSource ? getSourceBadge(currentSource) || currentSource : '全部',
+    label: t('按音源筛选'),
+    valueLabel: currentSource ? getSourceBadge(currentSource) || currentSource : t('全部'),
     icon: icon(Filter),
     children: [
       {
         id: 'src-all',
-        label: '全部来源',
+        label: t('全部来源'),
         checked: !currentSource,
         onSelect: () => onChange(null),
       },
@@ -426,7 +425,7 @@ export function buildTrackMenuItems(
   if (playable && opts?.includePlayNow !== false) {
     items.push({
       id: 'play-now',
-      label: '播放',
+      label: t('播放'),
       icon: icon(Play),
       onSelect: () => {
         if (opts?.onPlayNow) {
@@ -440,7 +439,7 @@ export function buildTrackMenuItems(
 
   items.push({
     id: 'favorite',
-    label: isFav ? '已收藏' : '加入收藏',
+    label: isFav ? t('已收藏') : t('加入收藏'),
     icon: icon(Star, `w-4 h-4 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`),
     onSelect: () => {
       void usePlaylistStore.getState().toggleFavorite(track.id);
@@ -450,7 +449,7 @@ export function buildTrackMenuItems(
   if (playable) {
     items.push({
       id: 'play-next',
-      label: '下一首播放',
+      label: t('下一首播放'),
       icon: icon(ListPlus),
       onSelect: () => player.playNextInQueue(track),
     });
@@ -469,7 +468,7 @@ export function buildTrackMenuItems(
     const ctx = opts.multiSelectContext;
     items.push({
       id: 'multi-select',
-      label: '多选',
+      label: t('多选'),
       icon: icon(CheckSquare),
       dividerBefore: true,
       onSelect: () => nav.enterMultiSelect(ctx, track),
@@ -480,7 +479,7 @@ export function buildTrackMenuItems(
     const onRemove = opts.onRemove;
     items.push({
       id: 'remove',
-      label: opts.removeLabel ?? '移除',
+      label: opts.removeLabel ?? t('移除'),
       icon: icon(Trash2),
       danger: true,
       dividerBefore: true,
@@ -563,28 +562,28 @@ export function buildArtistMenuItems(
     const items: CascadeMenuItem[] = [
       {
         id: 'play-all',
-        label: '播放全部',
+        label: t('播放全部'),
         icon: icon(Play),
         disabled: playable.length === 0,
         onSelect: opts.onPlayAll,
       },
       {
         id: 'shuffle-all',
-        label: '随机播放',
+        label: t('随机播放'),
         icon: icon(Shuffle),
         disabled: playable.length === 0,
         onSelect: opts.onShufflePlay,
       },
       {
         id: 'add-queue',
-        label: '全部加入队列',
+        label: t('全部加入队列'),
         icon: icon(ListPlus),
         disabled: playable.length === 0,
         onSelect: () => player.addToQueue(playable),
       },
       {
         id: 'toggle-pin',
-        label: pinned ? '从资料库移除' : '加入资料库',
+        label: pinned ? t('从资料库移除') : t('加入资料库'),
         icon: icon(pinned ? PinOff : Pin),
         dividerBefore: true,
         onSelect: () => {
@@ -620,7 +619,7 @@ export function buildArtistMenuItems(
     if (opts.onEnterMultiSelect) {
       items.push({
         id: 'multi-select',
-        label: '多选歌曲',
+        label: t('多选歌曲'),
         icon: icon(CheckSquare),
         disabled: (opts.totalTracksCount ?? playable.length) === 0,
         dividerBefore: true,
@@ -630,7 +629,7 @@ export function buildArtistMenuItems(
 
     items.push({
       id: 'manage-group',
-      label: isGroup ? '管理总歌手' : '歌手管理',
+      label: isGroup ? t('管理总歌手') : t('歌手管理'),
       icon: icon(UserCog),
       dividerBefore: !opts.onEnterMultiSelect,
       onSelect: openManage,
@@ -643,13 +642,13 @@ export function buildArtistMenuItems(
   return [
     {
       id: 'open-artist',
-      label: '查看歌手',
+      label: t('查看歌手'),
       icon: icon(UserRound),
       onSelect: () => nav.openArtist(artist.id, isGroup ? null : artist.source ?? null),
     },
     {
       id: 'toggle-pin',
-      label: pinned ? '从资料库移除' : '加入资料库',
+      label: pinned ? t('从资料库移除') : t('加入资料库'),
       icon: icon(pinned ? PinOff : Pin),
       onSelect: () => {
         void usePlaylistStore.getState().togglePin({
@@ -661,14 +660,14 @@ export function buildArtistMenuItems(
     },
     {
       id: 'manage-group',
-      label: isGroup ? '管理总歌手' : '歌手管理',
+      label: isGroup ? t('管理总歌手') : t('歌手管理'),
       icon: icon(UserCog),
       dividerBefore: true,
       onSelect: openManage,
     },
     {
       id: 'copy-artist',
-      label: '复制歌手名称',
+      label: t('复制歌手名称'),
       icon: icon(Copy),
       onSelect: () => copyText(artist.name),
     },
@@ -714,28 +713,28 @@ export function buildAlbumMenuItems(
     const items: CascadeMenuItem[] = [
       {
         id: 'play-all',
-        label: '播放全部',
+        label: t('播放全部'),
         icon: icon(Play),
         disabled: playable.length === 0,
         onSelect: opts.onPlayAll,
       },
       {
         id: 'shuffle-all',
-        label: '随机播放',
+        label: t('随机播放'),
         icon: icon(Shuffle),
         disabled: playable.length === 0,
         onSelect: opts.onShufflePlay,
       },
       {
         id: 'add-queue',
-        label: '全部加入队列',
+        label: t('全部加入队列'),
         icon: icon(ListPlus),
         disabled: playable.length === 0,
         onSelect: () => player.addToQueue(playable),
       },
       {
         id: 'toggle-pin',
-        label: pinned ? '从资料库移除' : '加入资料库',
+        label: pinned ? t('从资料库移除') : t('加入资料库'),
         icon: icon(pinned ? PinOff : Pin),
         dividerBefore: true,
         onSelect: () => {
@@ -757,7 +756,7 @@ export function buildAlbumMenuItems(
     if (opts.onEnterMultiSelect) {
       items.push({
         id: 'multi-select',
-        label: '多选歌曲',
+        label: t('多选歌曲'),
         icon: icon(CheckSquare),
         disabled: (opts.totalTracksCount ?? playable.length) === 0,
         dividerBefore: true,
@@ -772,7 +771,7 @@ export function buildAlbumMenuItems(
   const items: CascadeMenuItem[] = [
     {
       id: 'open-album',
-      label: '查看专辑',
+      label: t('查看专辑'),
       icon: icon(Disc3),
       onSelect: () => nav.openAlbum(album.id),
     },
@@ -781,7 +780,7 @@ export function buildAlbumMenuItems(
   if (album.artistId) {
     items.push({
       id: 'open-artist',
-      label: '查看歌手',
+      label: t('查看歌手'),
       valueLabel: album.artist ?? undefined,
       icon: icon(UserRound),
       onSelect: () => nav.openArtist(album.artistId!, album.source ?? null),
@@ -791,7 +790,7 @@ export function buildAlbumMenuItems(
   items.push(
     {
       id: 'toggle-pin',
-      label: pinned ? '从资料库移除' : '加入资料库',
+      label: pinned ? t('从资料库移除') : t('加入资料库'),
       icon: icon(pinned ? PinOff : Pin),
       dividerBefore: true,
       onSelect: () => {
@@ -804,7 +803,7 @@ export function buildAlbumMenuItems(
     },
     {
       id: 'copy-album',
-      label: '复制专辑名称',
+      label: t('复制专辑名称'),
       icon: icon(Copy),
       onSelect: () => copyText(album.artist ? `${album.title} - ${album.artist}` : album.title),
     }
@@ -854,21 +853,21 @@ export function buildPlaylistMenuItems(
   const items: CascadeMenuItem[] = [
     {
       id: 'play-all',
-      label: '播放全部',
+      label: t('播放全部'),
       icon: icon(Play),
       disabled: playable.length === 0,
       onSelect: opts?.onPlayAll,
     },
     {
       id: 'shuffle-all',
-      label: '随机播放',
+      label: t('随机播放'),
       icon: icon(Shuffle),
       disabled: playable.length === 0,
       onSelect: opts?.onShufflePlay,
     },
     {
       id: 'add-queue',
-      label: '全部加入队列',
+      label: t('全部加入队列'),
       icon: icon(ListPlus),
       disabled: playable.length === 0,
       onSelect: () => player.addToQueue(playable),
@@ -878,7 +877,7 @@ export function buildPlaylistMenuItems(
   if (opts?.onToggleSearch) {
     items.push({
       id: 'search-in-playlist',
-      label: opts.searchOpen ? '关闭歌单内搜索' : '歌单内搜索',
+      label: opts.searchOpen ? t('关闭歌单内搜索') : t('歌单内搜索'),
       icon: icon(Search),
       dividerBefore: true,
       onSelect: opts.onToggleSearch,
@@ -908,7 +907,7 @@ export function buildPlaylistMenuItems(
   if (opts?.onEnterMultiSelect) {
     items.push({
       id: 'multi-select',
-      label: '多选管理',
+      label: t('多选管理'),
       icon: icon(CheckSquare),
       disabled: (opts.visibleTracksCount ?? playable.length) === 0,
       dividerBefore: true,
@@ -920,7 +919,7 @@ export function buildPlaylistMenuItems(
     if (opts?.onEdit) {
       items.push({
         id: 'rename',
-        label: '重命名 / 编辑简介',
+        label: t('重命名 / 编辑简介'),
         icon: icon(Pencil),
         dividerBefore: true,
         onSelect: opts.onEdit,
@@ -929,7 +928,7 @@ export function buildPlaylistMenuItems(
     if (opts?.onDelete) {
       items.push({
         id: 'delete',
-        label: '删除歌单',
+        label: t('删除歌单'),
         icon: icon(Trash2),
         danger: true,
         onSelect: opts.onDelete,
@@ -966,7 +965,7 @@ export function buildQueueItemMenuItems(
     items.push(
       {
         id: 'queue-play-now',
-        label: '立即播放',
+        label: t('立即播放'),
         icon: icon(Play),
         onSelect: () => {
           void player.playTrack(track, opts?.queue ?? player.queue);
@@ -974,7 +973,7 @@ export function buildQueueItemMenuItems(
       },
       {
         id: 'queue-play-next',
-        label: '插播到下一首',
+        label: t('插播到下一首'),
         icon: icon(ListPlus),
         onSelect: () => player.playNextInQueue(track),
       }
@@ -984,7 +983,7 @@ export function buildQueueItemMenuItems(
   items.push(
     {
       id: 'favorite',
-      label: isFav ? '已收藏' : '加入收藏',
+      label: isFav ? t('已收藏') : t('加入收藏'),
       icon: icon(Star, `w-4 h-4 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`),
       onSelect: () => {
         void usePlaylistStore.getState().toggleFavorite(track.id);
@@ -998,7 +997,7 @@ export function buildQueueItemMenuItems(
     buildLyricsToolsSubmenu(track),
     {
       id: 'queue-remove',
-      label: '从队列移出',
+      label: t('从队列移出'),
       icon: icon(Trash2),
       danger: true,
       disabled: isCurrent,
@@ -1020,7 +1019,7 @@ export interface PlayerStageMenuOptions {
   onOpenRescrape?: () => void;
 }
 
-const QUALITY_OPTIONS: Array<{ value: AudioQuality; label: string }> = [
+const QUALITY_OPTIONS: Array<{ value: AudioQuality; label: MessageKey }> = [
   { value: 'standard', label: '标准音质' },
   { value: 'high', label: '高音质' },
   { value: 'lossless', label: '无损音质' },
@@ -1041,7 +1040,7 @@ export function buildPlayerStageMenuItems(
     items.push(
       {
         id: 'favorite',
-        label: isFav ? '已收藏' : '加入收藏',
+        label: isFav ? t('已收藏') : t('加入收藏'),
         icon: icon(Star, `w-4 h-4 ${isFav ? 'fill-rose-500 text-rose-500' : ''}`),
         onSelect: () => {
           void usePlaylistStore.getState().toggleFavorite(track.id);
@@ -1058,7 +1057,7 @@ export function buildPlayerStageMenuItems(
   const lyricsChildren: CascadeMenuItem[] = [
     {
       id: 'lyrics-refresh',
-      label: '刷新歌词',
+      label: t('刷新歌词'),
       icon: icon(RefreshCw),
       disabled: !track || Boolean(opts?.lyricBusy),
       onSelect: () => {
@@ -1071,7 +1070,7 @@ export function buildPlayerStageMenuItems(
     },
     {
       id: 'lyrics-rescrape',
-      label: '重新刮削',
+      label: t('重新刮削'),
       icon: icon(Sparkles),
       disabled: !track || Boolean(opts?.lyricBusy),
       onSelect: () => {
@@ -1080,7 +1079,7 @@ export function buildPlayerStageMenuItems(
     },
     {
       id: 'lyrics-workbench',
-      label: '歌词工作台',
+      label: t('歌词工作台'),
       icon: icon(FileText),
       dividerBefore: true,
       disabled: !track,
@@ -1094,7 +1093,7 @@ export function buildPlayerStageMenuItems(
     },
     {
       id: 'lyrics-toggle-translation',
-      label: '显示译文',
+      label: t('显示译文'),
       icon: icon(Languages),
       dividerBefore: true,
       checked: player.showTranslation,
@@ -1102,7 +1101,7 @@ export function buildPlayerStageMenuItems(
     },
     {
       id: 'lyrics-toggle-desktop',
-      label: player.lyricsWindowVisible ? '关闭桌面歌词' : '开启桌面歌词',
+      label: player.lyricsWindowVisible ? t('关闭桌面歌词') : t('开启桌面歌词'),
       icon: icon(Subtitles),
       checked: player.lyricsWindowVisible,
       onSelect: () => {
@@ -1114,19 +1113,19 @@ export function buildPlayerStageMenuItems(
   items.push(
     {
       id: 'lyrics-tools',
-      label: '歌词工具',
+      label: t('歌词工具'),
       icon: icon(FileText),
       dividerBefore: items.length > 0,
       children: lyricsChildren,
     },
     {
       id: 'audio-settings',
-      label: '音质与音效',
+      label: t('音质与音效'),
       icon: icon(SlidersHorizontal),
       children: [
         ...QUALITY_OPTIONS.map((q) => ({
           id: `quality-${q.value}`,
-          label: q.label,
+          label: t(q.label),
           checked: player.quality === q.value,
           onSelect: () => {
             void player.setQuality(q.value);
@@ -1134,7 +1133,7 @@ export function buildPlayerStageMenuItems(
         })),
         {
           id: 'replay-gain',
-          label: 'ReplayGain 响度均衡',
+          label: t('ReplayGain 响度均衡'),
           icon: icon(Gauge),
           dividerBefore: true,
           checked: player.replayGainEnabled,
@@ -1167,7 +1166,7 @@ export function buildPlaylistCardMenuItems(
   const items: CascadeMenuItem[] = [
     {
       id: 'open-playlist',
-      label: '打开歌单',
+      label: t('打开歌单'),
       icon: icon(ListMusic),
       onSelect: () => nav.openPlaylist(pl.id),
     },
@@ -1178,7 +1177,7 @@ export function buildPlaylistCardMenuItems(
       const onRename = opts.onRename;
       items.push({
         id: 'rename-playlist',
-        label: '编辑歌单',
+        label: t('编辑歌单'),
         icon: icon(Pencil),
         dividerBefore: true,
         onSelect: () => onRename(pl),
@@ -1188,7 +1187,7 @@ export function buildPlaylistCardMenuItems(
       const onDelete = opts.onDelete;
       items.push({
         id: 'delete-playlist',
-        label: '删除歌单',
+        label: t('删除歌单'),
         icon: icon(Trash2),
         danger: true,
         dividerBefore: !opts.onRename,

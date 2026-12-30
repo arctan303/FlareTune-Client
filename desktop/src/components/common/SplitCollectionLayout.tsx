@@ -1,3 +1,4 @@
+import { useLocale, t as translate } from '../../i18n';
 import React from 'react';
 import { MoreVertical, Play, Shuffle } from 'lucide-react';
 import { CascadeMenu, type CascadeMenuItem } from './CascadeMenu';
@@ -44,15 +45,16 @@ export const SplitCollectionLayout: React.FC<SplitCollectionLayoutProps> = ({
   extraMeta,
   onPlay,
   playDisabled = false,
-  playTitle = '播放全部',
+  playTitle = translate("播放全部"),
   onShuffle,
   shuffleDisabled = false,
-  shuffleTitle = '随机播放',
+  shuffleTitle = translate("随机播放"),
   moreMenuItems,
-  moreMenuAriaLabel = '更多操作',
+  moreMenuAriaLabel = translate("更多操作"),
   moreMenuBadge = null,
   children,
 }) => {
+  useLocale();
   const hasMoreMenu = Boolean(moreMenuItems && moreMenuItems.length > 0);
   const hasAnyAction = Boolean(onPlay || onShuffle || hasMoreMenu);
 

@@ -1,3 +1,4 @@
+import { useLocale, t as translate } from '../../i18n';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, ChevronLeft, ChevronRight, MoreVertical } from 'lucide-react';
@@ -91,7 +92,7 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
   items,
   trigger,
   ariaLabel,
-  triggerLabel = '更多操作',
+  triggerLabel = translate("更多操作"),
   className,
   triggerClassName,
   align = 'right',
@@ -100,6 +101,7 @@ export const CascadeMenu: React.FC<CascadeMenuProps> = ({
   open: controlledOpen,
   anchorPoint,
 }) => {
+  useLocale();
   const resolvedAriaLabel = ariaLabel ?? triggerLabel;
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const isControlled = controlledOpen !== undefined;

@@ -1,3 +1,4 @@
+import { useLocale, t as translate, type MessageKey } from '../../i18n';
 import { FormEvent, KeyboardEvent, useState } from 'react';
 import {
   AlertCircle,
@@ -10,6 +11,11 @@ import {
   UserRound,
 } from 'lucide-react';
 import { normalizeInstanceOrigin } from '../../core/googleAuth';
+type LocalMessage = { messageKey: MessageKey; params?: Record<string, string | number> };
+
+const SHORT_PASSWORD_KEY: MessageKey = '新密码至少需要 8 位';
+const MISMATCH_PASSWORD_KEY: MessageKey = '两次输入的新密码不一致';
+const SAME_PASSWORD_KEY: MessageKey = '新密码不能与临时密码相同';
 import { useAuthStore } from '../../stores/authStore';
 import { showToast } from '../../stores/toastStore';
 import { BrandMark } from '../common/BrandMark';
@@ -32,6 +38,7 @@ function formatInstanceHost(origin: string): string {
 }
 
 function GoogleBrandMark({ className }: { className?: string }) {
+  useLocale();
   return (
     <svg viewBox="0 0 48 48" className={className} aria-hidden="true">
       <path
@@ -55,6 +62,7 @@ function GoogleBrandMark({ className }: { className?: string }) {
 }
 
 function FormNotice({ children }: { children: React.ReactNode }) {
+  useLocale();
   return (
     <div
       role="alert"
@@ -87,6 +95,7 @@ function PasswordInput({
   autoFocus,
   required,
 }: PasswordInputProps) {
+  useLocale();
   const [visible, setVisible] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
 
@@ -116,8 +125,8 @@ function PasswordInput({
         />
         <button
           type="button"
-          aria-label={visible ? '隐藏密码' : '显示密码'}
-          title={visible ? '隐藏密码' : '显示密码'}
+          aria-label={visible ? translate("隐藏密码") : translate("显示密码")}
+          title={visible ? translate("隐藏密码") : translate("显示密码")}
           onClick={() => setVisible((v) => !v)}
           className="absolute right-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-lg text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-secondary"
         >
@@ -126,7 +135,8 @@ function PasswordInput({
       </div>
       {capsLock && (
         <p role="status" className="text-[12px] text-ft-warning">
-          大写锁定已开启
+          
+          {translate("大写锁定已开启")}
         </p>
       )}
     </label>
@@ -134,6 +144,7 @@ function PasswordInput({
 }
 
 export function LoginView() {
+  useLocale();
   const baseUrl = useAuthStore((s) => s.baseUrl);
   const loading = useAuthStore((s) => s.loading);
   const error = useAuthStore((s) => s.error);
@@ -166,7 +177,7 @@ export function LoginView() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [checking, setChecking] = useState(false);
-  const [localError, setLocalError] = useState<string | null>(null);
+  const [localError, setLocalError] = useState<LocalMessage | null>(null);
 
   const handleCheckInstance = async (e: FormEvent) => {
     e.preventDefault();
@@ -218,15 +229,15 @@ export function LoginView() {
     setLocalError(null);
     clearError();
     if (newPassword.length < 8) {
-      setLocalError('新密码至少需要 8 位');
+      setLocalError({ messageKey: SHORT_PASSWORD_KEY });
       return;
     }
     if (newPassword !== confirmPassword) {
-      setLocalError('两次输入的新密码不一致');
+      setLocalError({ messageKey: MISMATCH_PASSWORD_KEY });
       return;
     }
     if (newPassword === currentPassword) {
-      setLocalError('新密码不能与临时密码相同');
+      setLocalError({ messageKey: SAME_PASSWORD_KEY });
       return;
     }
     const ok = await changePassword(currentPassword, newPassword);
@@ -234,11 +245,15 @@ export function LoginView() {
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      showToast('success', '密码已更新，请使用新密码重新登录');
+      showToast('success', "密码已更新，请使用新密码重新登录");
     }
   };
 
-  const displayError = localError ?? (error?.message || null);
+  const displayError = localError
+    ? translate(localError.messageKey, localError.params)
+    : error
+      ? translate(error.messageKey, error.params)
+      : null;
   const showGoogleButton = Boolean(googleStatus?.enabled && googleStatus.desktopLoopback);
   const showGoogleUpgradeHint = Boolean(googleStatus?.enabled && !googleStatus.desktopLoopback);
   const formMode = mustChangePassword ? 'password' : step;
@@ -267,14 +282,15 @@ export function LoginView() {
           <div key={formMode} className="ft-login-step-enter mt-7 lg:mt-10">
             <h1 className="text-[34px] font-bold leading-[1.12] tracking-[-0.045em] text-ft-primary sm:text-[42px] lg:text-[52px]">
               {mustChangePassword ? (
-                '设置新密码'
+                translate("设置新密码")
               ) : step === 'instance' ? (
                 <>
-                  连接你的
-                  <br className="hidden lg:inline" /> FlareTune 实例
+                  
+                  {translate("连接你的")}
+                  <br className="hidden lg:inline" />  {translate("FlareTune 实例")}
                 </>
               ) : (
-                '欢迎回来'
+                translate("欢迎回来")
               )}
             </h1>
           </div>
@@ -283,14 +299,16 @@ export function LoginView() {
           {mustChangePassword ? (
             <div aria-hidden="true" className="mt-8 hidden max-w-[340px] lg:block">
               <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-ft-muted">
-                SECURITY · PASSWORD UPDATE
+                {translate("安全 · 密码更新")}
               </div>
               <div className="ft-login-rule-warning mt-6 h-[2px] w-12 rounded-full" />
             </div>
           ) : (
             <div aria-hidden="true" className="mt-8 hidden max-w-[340px] lg:block">
               <div className="font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-ft-muted">
-                {step === 'instance' ? 'DESKTOP CLIENT · STEP 01' : 'DESKTOP CLIENT · STEP 02'}
+                {step === 'instance'
+                  ? translate("桌面客户端 · 步骤 01")
+                  : translate("桌面客户端 · 步骤 02")}
               </div>
               <div className="mt-3 flex items-center gap-3 text-[12px] font-medium">
                 <span
@@ -298,7 +316,8 @@ export function LoginView() {
                     step === 'instance' ? 'text-ft-primary' : 'text-ft-secondary'
                   }
                 >
-                  01 连接实例
+                  
+                  {translate("01 连接实例")}
                 </span>
                 <span className="relative h-px flex-1 bg-ft-border-strong">
                   <span
@@ -312,7 +331,8 @@ export function LoginView() {
                     step === 'credentials' ? 'text-ft-primary' : 'text-ft-muted'
                   }
                 >
-                  02 账号登录
+                  
+                  {translate("02 账号登录")}
                 </span>
               </div>
               <div className="ft-login-rule-accent mt-6 h-[2px] w-12 rounded-full" />
@@ -328,37 +348,38 @@ export function LoginView() {
                 <>
                   <div className="mb-5">
                     <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-ft-primary">
-                      修改临时密码
+                      
+                      {translate("修改临时密码")}
                     </h2>
                   </div>
                   <form onSubmit={(e) => void handleChangePassword(e)} className="space-y-4">
                     <div className="ft-login-notice-warning flex items-start gap-2 rounded-xl border bg-ft-warning-bg px-3 py-2.5 text-ft-meta text-ft-secondary">
                       <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ft-warning" />
-                      <span>新密码至少 8 位，且不能与临时密码相同。</span>
+                      <span>{translate("新密码至少 8 位，且不能与临时密码相同。")}</span>
                     </div>
                     <PasswordInput
-                      label="临时密码"
+                      label={translate("临时密码")}
                       value={currentPassword}
                       onChange={setCurrentPassword}
-                      placeholder="输入临时密码"
+                      placeholder={translate("输入临时密码")}
                       autoComplete="current-password"
                       disabled={loading}
                       required
                     />
                     <PasswordInput
-                      label="新密码"
+                      label={translate("新密码")}
                       value={newPassword}
                       onChange={setNewPassword}
-                      placeholder="至少 8 位"
+                      placeholder={translate("至少 8 位")}
                       autoComplete="new-password"
                       disabled={loading}
                       required
                     />
                     <PasswordInput
-                      label="确认新密码"
+                      label={translate("确认新密码")}
                       value={confirmPassword}
                       onChange={setConfirmPassword}
-                      placeholder="再次输入新密码"
+                      placeholder={translate("再次输入新密码")}
                       autoComplete="new-password"
                       disabled={loading}
                       required
@@ -366,7 +387,7 @@ export function LoginView() {
                     {displayError && <FormNotice>{displayError}</FormNotice>}
                     <button type="submit" disabled={loading} className={primaryButtonClass}>
                       {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-                      <span>修改密码</span>
+                      <span>{translate("修改密码")}</span>
                     </button>
                   </form>
                 </>
@@ -374,15 +395,17 @@ export function LoginView() {
                 <>
                   <div className="mb-5">
                     <h2 className="text-[22px] font-semibold tracking-[-0.02em] text-ft-primary">
-                      连接实例
+                      
+                      {translate("连接实例")}
                     </h2>
                     <p className="mt-1 text-ft-meta text-ft-secondary">
-                      输入你的 FlareTune 实例地址
+                      
+                      {translate("输入你的 FlareTune 实例地址")}
                     </p>
                   </div>
                   <form onSubmit={(e) => void handleCheckInstance(e)} className="space-y-4">
                     <label className="block space-y-1.5">
-                      <span className="text-ft-nav font-medium text-ft-primary">实例地址</span>
+                      <span className="text-ft-nav font-medium text-ft-primary">{translate("实例地址")}</span>
                       <div className="relative">
                         <Globe className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ft-muted" />
                         <input
@@ -400,7 +423,7 @@ export function LoginView() {
                     {displayError && <FormNotice>{displayError}</FormNotice>}
                     <button type="submit" disabled={checking} className={primaryButtonClass}>
                       {checking && <Loader2 className="h-4 w-4 animate-spin" />}
-                      <span>{checking ? '正在检查实例…' : '检查并继续'}</span>
+                      <span>{checking ? translate("正在检查实例…") : translate("检查并继续")}</span>
                     </button>
                   </form>
                 </>
@@ -419,7 +442,8 @@ export function LoginView() {
                       </div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-ft-meta text-ft-success">
                         <span className="h-1.5 w-1.5 rounded-full bg-ft-success" />
-                        实例可用
+                        
+                        {translate("实例可用")}
                       </div>
                     </div>
                     <button
@@ -428,13 +452,14 @@ export function LoginView() {
                       disabled={loading || checking}
                       className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 text-ft-meta text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary disabled:opacity-60"
                     >
-                      更换
+                      
+                      {translate("更换")}
                     </button>
                   </div>
 
                   <form onSubmit={(e) => void handleSubmit(e)} className="mt-5 space-y-4">
                     <label className="block space-y-1.5">
-                      <span className="text-ft-nav font-medium text-ft-primary">用户名</span>
+                      <span className="text-ft-nav font-medium text-ft-primary">{translate("用户名")}</span>
                       <div className="relative">
                         <UserRound className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ft-muted" />
                         <input
@@ -445,16 +470,16 @@ export function LoginView() {
                           spellCheck={false}
                           value={username}
                           onChange={(e) => setUsername(e.target.value)}
-                          placeholder="输入用户名"
+                          placeholder={translate("输入用户名")}
                           className={inputClass}
                         />
                       </div>
                     </label>
                     <PasswordInput
-                      label="密码"
+                      label={translate("密码")}
                       value={password}
                       onChange={setPassword}
-                      placeholder="输入密码"
+                      placeholder={translate("输入密码")}
                       autoComplete="current-password"
                       disabled={loading}
                       required
@@ -466,19 +491,20 @@ export function LoginView() {
                       className={primaryButtonClass}
                     >
                       {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-                      <span>登录</span>
+                      <span>{translate("登录")}</span>
                     </button>
                   </form>
 
                   {googleProbeFailed && (
                     <div className="ft-login-inset mt-4 flex items-center justify-between gap-2 rounded-xl border border-ft-border px-3 py-2 text-ft-meta text-ft-secondary">
-                      <span>无法检测 Google 登录状态</span>
+                      <span>{translate("无法检测 Google 登录状态")}</span>
                       <button
                         type="button"
                         onClick={() => void probeGoogleStatus(confirmedOrigin)}
                         className="shrink-0 rounded-md px-2 py-1 text-ft-primary transition-colors hover:bg-ft-hover"
                       >
-                        重试
+                        
+                        {translate("重试")}
                       </button>
                     </div>
                   )}
@@ -486,7 +512,7 @@ export function LoginView() {
                   {(googleAwaiting || showGoogleButton || showGoogleUpgradeHint) && (
                     <div className="mt-5 flex items-center gap-3 text-ft-meta text-ft-muted">
                       <span className="h-px flex-1 bg-ft-border" />
-                      <span>或</span>
+                      <span>{translate("或")}</span>
                       <span className="h-px flex-1 bg-ft-border" />
                     </div>
                   )}
@@ -495,10 +521,11 @@ export function LoginView() {
                     <div className="ft-login-inset mt-5 space-y-3 rounded-xl border border-ft-border px-4 py-3.5">
                       <div className="flex items-center gap-2.5 text-ft-nav font-medium text-ft-primary">
                         <Loader2 className="h-4 w-4 shrink-0 animate-spin text-ft-primary" />
-                        <span>正在等待浏览器完成 Google 登录</span>
+                        <span>{translate("正在等待浏览器完成 Google 登录")}</span>
                       </div>
                       <p className="text-ft-meta text-ft-secondary">
-                        完成授权后会自动返回 FlareTune
+                        
+                        {translate("完成授权后会自动返回 FlareTune")}
                       </p>
                       <div className="flex gap-2">
                         <button
@@ -507,14 +534,16 @@ export function LoginView() {
                           disabled={googleLoading}
                           className="flex h-9 flex-1 items-center justify-center rounded-xl border border-ft-border-strong bg-ft-surface text-ft-meta font-medium text-ft-primary shadow-sm transition-colors hover:bg-ft-hover disabled:opacity-60"
                         >
-                          重新打开浏览器
+                          
+                          {translate("重新打开浏览器")}
                         </button>
                         <button
                           type="button"
                           onClick={cancelGoogleLogin}
                           className="flex h-9 flex-1 items-center justify-center rounded-xl border border-ft-border text-ft-meta text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
                         >
-                          取消
+                          
+                          {translate("取消")}
                         </button>
                       </div>
                     </div>
@@ -532,12 +561,13 @@ export function LoginView() {
                           ) : (
                             <GoogleBrandMark className="h-4 w-4" />
                           )}
-                          <span>使用 Google 继续</span>
+                          <span>{translate("使用 Google 继续")}</span>
                         </button>
                       )}
                       {showGoogleUpgradeHint && (
                         <p className="ft-login-inset mt-5 rounded-xl border border-ft-border px-3.5 py-2.5 text-ft-meta text-ft-secondary">
-                          当前实例服务端版本较旧，暂不支持桌面端 Google 登录。请先升级服务端，或使用账号密码登录。
+                          
+                          {translate("当前实例服务端版本较旧，暂不支持桌面端 Google 登录。请先升级服务端，或使用账号密码登录。")}
                         </p>
                       )}
                     </>

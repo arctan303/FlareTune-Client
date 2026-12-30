@@ -1,3 +1,5 @@
+import { t as translate, useT, type MessageKey } from '../../i18n';
+import { GENERIC_ERROR_KEY } from '../../i18n/keys';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
@@ -15,6 +17,7 @@ import {
   User,
   X,
 } from 'lucide-react';
+import { displayAlbumName, displayArtistName, isUnknownArtistName } from '../../core/unknownValues';
 import { useRetainedValue } from '../../hooks/usePresence';
 import { Modal } from '../common/Modal';
 import {
@@ -58,6 +61,19 @@ export interface TrackInfoDialogProps {
 const EDIT_LANGUAGE_OPTIONS = LANGUAGE_PILLS.filter((p) => p.value !== '');
 const MAX_COVER_BYTES = 10 * 1024 * 1024;
 const ALLOWED_COVER_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const CONFLICT_SAVE_ERROR_KEY: MessageKey = '曲目已被其他设备修改，已自动刷新最新数据，请确认后重新保存';
+
+interface ErrorNotice {
+  key: MessageKey;
+  params?: Record<string, string | number>;
+}
+
+function errorNotice(err: unknown, fallback: MessageKey): ErrorNotice {
+  const normalized = normalizeIpcError(err);
+  return normalized.messageKey === GENERIC_ERROR_KEY
+    ? { key: fallback }
+    : { key: normalized.messageKey, params: normalized.params };
+}
 
 interface PendingCover {
   bytes: Uint8Array;
@@ -66,9 +82,9 @@ interface PendingCover {
 }
 
 function getLanguageLabel(lang: string | null | undefined): string {
-  if (!lang) return '未标注';
+  if (!lang) return translate("未标注");
   const found = LANGUAGE_PILLS.find((p) => p.value === lang);
-  return found ? found.label : lang;
+  return found ? translate(found.label) : lang;
 }
 
 function isLocalTrack(detail: CatalogTrackDetail | null, track: UnifiedTrack): boolean {
@@ -84,6 +100,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
   onClose,
   onTrackUpdated,
 }) => {
+  const translate = useT();
   const user = useAuthStore((s) => s.user);
   const isAdmin = user?.role === 'admin';
 
@@ -133,7 +150,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [saving, setSaving] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<ErrorNotice | null>(null);
 
   // Cleanup object URL for pending cover preview
   useEffect(() => {
@@ -175,7 +192,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
     if (!track || !editing || !isAdmin) return;
     let cancelled = false;
     setLoadingDetail(true);
-    setSaveError((prev) => (prev?.includes('已被其他设备修改') ? prev : null));
+    setSaveError((prev) => (prev?.key === CONFLICT_SAVE_ERROR_KEY ? prev : null));
 
     void apiGetCatalogTrack(track.id)
       .then((loaded) => {
@@ -236,7 +253,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
       })
       .catch((err) => {
         if (cancelled) return;
-        setSaveError(normalizeIpcError(err).message || '加载曲目详情失败');
+        setSaveError(errorNotice(err, "加载曲目详情失败"));
       })
       .finally(() => {
         if (!cancelled) setLoadingDetail(false);
@@ -245,7 +262,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [track, editing, isAdmin, readVersion]);
+  }, [track, editing, isAdmin, readVersion, translate]);
 
   // Debounced local artist search
   useEffect(() => {
@@ -300,8 +317,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
 
   const artistRefs = useMemo(() => {
     if (!displayTrack) return [];
-    const isUnknown = (name: string) =>
-      !name || name === '未知歌手' || name === '未知艺术家';
+    const isUnknown = isUnknownArtistName;
     if (displayTrack.artists && displayTrack.artists.length > 0) {
       const normalized = displayTrack.artists
         .map((ref) => ({
@@ -325,11 +341,11 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
     if (!file) return;
     const mime = (file.type || 'image/jpeg').toLowerCase();
     if (!ALLOWED_COVER_TYPES.has(mime)) {
-      setSaveError('仅支持 JPG、PNG 或 WebP 格式的封面图片');
+      setSaveError({ key: "仅支持 JPG、PNG 或 WebP 格式的封面图片" });
       return;
     }
     if (file.size === 0 || file.size > MAX_COVER_BYTES) {
-      setSaveError('封面图片大小不能超过 10 MB');
+      setSaveError({ key: "封面图片大小不能超过 10 MB" });
       return;
     }
     const buffer = await file.arrayBuffer();
@@ -358,7 +374,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
       setCreatingArtistOpen(false);
       setArtistQuery('');
     } catch (err) {
-      setSaveError(normalizeIpcError(err).message || '新建歌手失败');
+      setSaveError(errorNotice(err, "新建歌手失败"));
     } finally {
       setCreatingEntity(false);
     }
@@ -379,7 +395,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
       setAlbumPickerOpen(false);
       setAlbumQuery('');
     } catch (err) {
-      setSaveError(normalizeIpcError(err).message || '新建专辑失败');
+      setSaveError(errorNotice(err, "新建专辑失败"));
     } finally {
       setCreatingEntity(false);
     }
@@ -414,7 +430,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
   };
 
   const handleCopyInfo = () => {
-    void copyText(formatTrackInfoForCopy(activeTrack), 'info');
+    void copyText(formatTrackInfoForCopy(activeTrack, translate), 'info');
   };
 
   const handleCopyId = () => {
@@ -438,7 +454,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
     if (!detail || saving || creatingEntity) return;
     const trimmedTitle = titleInput.trim();
     if (!trimmedTitle) {
-      setSaveError('歌曲标题不能为空');
+      setSaveError({ key: "歌曲标题不能为空" });
       return;
     }
 
@@ -516,7 +532,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
       syncPlayerTrack(updated);
       syncLibraryTrack(updated);
       onTrackUpdated?.(updated);
-      showToast('success', '歌曲信息已更新');
+      showToast('success', "歌曲信息已更新");
       if (initialEditing) {
         onClose();
       } else {
@@ -525,10 +541,10 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
     } catch (err) {
       const normalized = normalizeIpcError(err);
       if (normalized.status === 409 || normalized.code?.includes('CONFLICT')) {
-        setSaveError('曲目已被其他设备修改，已自动刷新最新数据，请确认后重新保存');
+        setSaveError({ key: CONFLICT_SAVE_ERROR_KEY });
         setReadVersion((v) => v + 1);
       } else {
-        setSaveError(normalized.message || '保存歌曲信息失败');
+        setSaveError(errorNotice(err, "保存歌曲信息失败"));
       }
     } finally {
       setSaving(false);
@@ -538,19 +554,19 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
   const replayGainSummary = (() => {
     const parts: string[] = [];
     if (activeTrack.trackGainDb != null) {
-      parts.push(`增益 ${activeTrack.trackGainDb >= 0 ? '+' : ''}${activeTrack.trackGainDb.toFixed(1)} dB`);
+      parts.push(translate("增益 {p0}{p1} dB", { p0: (activeTrack.trackGainDb >= 0 ? '+' : ''), p1: (activeTrack.trackGainDb.toFixed(1)) }));
     }
     if (activeTrack.trackPeak != null) {
-      parts.push(`峰值 ${activeTrack.trackPeak.toFixed(2)}`);
+      parts.push(translate("峰值 {p0}", { p0: (activeTrack.trackPeak.toFixed(2)) }));
     }
-    return parts.length > 0 ? parts.join(' / ') : '无';
+    return parts.length > 0 ? parts.join(' / ') : translate("无");
   })();
 
   return (
     <Modal
       open={open}
       onClose={onClose}
-      ariaLabel={editing ? '编辑歌曲信息' : '歌曲信息'}
+      ariaLabel={editing ? translate("编辑歌曲信息") : translate("歌曲信息")}
       maxWidthClassName={editing ? 'max-w-[560px]' : 'max-w-[460px]'}
       zIndexClassName="z-[110]"
       hideCloseButton
@@ -563,7 +579,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
       <div className="flex items-center justify-between border-b border-ft-border px-5 py-3.5 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <h2 className="font-display text-ft-body font-semibold text-ft-primary truncate">
-            {editing ? '编辑歌曲信息' : '歌曲信息'}
+            {editing ? translate("编辑歌曲信息") : translate("歌曲信息")}
           </h2>
           {editing && loadingDetail && (
             <Loader2 className="w-3.5 h-3.5 animate-spin text-ft-muted shrink-0" />
@@ -573,7 +589,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
           type="button"
           onClick={onClose}
           disabled={saving || creatingEntity}
-          aria-label="关闭"
+          aria-label={translate("关闭")}
           className="h-7 w-7 rounded-full flex items-center justify-center text-ft-secondary hover:text-ft-primary hover:bg-ft-hover transition-colors disabled:opacity-40"
         >
           <X className="w-4 h-4" />
@@ -601,7 +617,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                   {activeTrack.displayTitle || activeTrack.title}
                 </div>
                 <div className="text-ft-nav text-ft-secondary truncate mt-0.5">
-                  {activeTrack.artist || '未知歌手'}
+                  {displayArtistName(activeTrack.artist, translate("未知歌手"))}
                 </div>
               </div>
             </div>
@@ -609,7 +625,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
             {/* Metadata list */}
             <dl className="space-y-2.5 text-ft-nav">
               <div className="flex items-start justify-between gap-4">
-                <dt className="text-ft-meta text-ft-secondary shrink-0 pt-0.5">歌手</dt>
+                <dt className="text-ft-meta text-ft-secondary shrink-0 pt-0.5">{translate("歌手")}</dt>
                 <dd className="flex flex-wrap justify-end gap-1.5 min-w-0">
                   {artistRefs.length > 0 ? (
                     artistRefs.map((ref, idx) => (
@@ -625,13 +641,13 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                       </button>
                     ))
                   ) : (
-                    <span className="text-ft-meta text-ft-primary">未知歌手</span>
+                    <span className="text-ft-meta text-ft-primary">{translate("未知歌手")}</span>
                   )}
                 </dd>
               </div>
 
               <div className="flex items-center justify-between gap-4">
-                <dt className="text-ft-meta text-ft-secondary shrink-0">专辑</dt>
+                <dt className="text-ft-meta text-ft-secondary shrink-0">{translate("专辑")}</dt>
                 <dd className="min-w-0 text-right">
                   {activeTrack.albumId ? (
                     <button
@@ -640,7 +656,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                       className="inline-flex items-center gap-1 text-ft-meta text-ft-primary hover:underline"
                     >
                       <Disc3 className="w-3.5 h-3.5 text-ft-secondary shrink-0" />
-                      <span className="truncate max-w-[260px]">{activeTrack.album || '未知专辑'}</span>
+                      <span className="truncate max-w-[260px]">{displayAlbumName(activeTrack.album, translate("未知专辑"))}</span>
                       <ChevronRight className="w-3.5 h-3.5 text-ft-secondary shrink-0" />
                     </button>
                   ) : (
@@ -650,17 +666,17 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
               </div>
 
               <div className="flex items-center justify-between gap-4">
-                <dt className="text-ft-meta text-ft-secondary shrink-0">曲库来源</dt>
+                <dt className="text-ft-meta text-ft-secondary shrink-0">{translate("曲库来源")}</dt>
                 <dd className="text-ft-meta text-ft-primary">{getSourceFullName(activeTrack.source)}</dd>
               </div>
 
               <div className="flex items-center justify-between gap-4">
-                <dt className="text-ft-meta text-ft-secondary shrink-0">语种</dt>
+                <dt className="text-ft-meta text-ft-secondary shrink-0">{translate("语种")}</dt>
                 <dd className="text-ft-meta text-ft-primary">{getLanguageLabel(activeTrack.language)}</dd>
               </div>
 
               <div className="flex items-center justify-between gap-4">
-                <dt className="text-ft-meta text-ft-secondary shrink-0">音频参数</dt>
+                <dt className="text-ft-meta text-ft-secondary shrink-0">{translate("音频参数")}</dt>
                 <dd className="text-ft-meta text-ft-primary tabular-nums text-right">
                   {[
                     activeTrack.duration ? formatTime(activeTrack.duration) : null,
@@ -674,7 +690,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
 
               {(activeTrack.trackNumber != null || activeTrack.discNumber != null) && (
                 <div className="flex items-center justify-between gap-4">
-                  <dt className="text-ft-meta text-ft-secondary shrink-0">音轨序号</dt>
+                  <dt className="text-ft-meta text-ft-secondary shrink-0">{translate("音轨序号")}</dt>
                   <dd className="text-ft-meta text-ft-primary tabular-nums">
                     {activeTrack.discNumber != null ? `Disc ${activeTrack.discNumber} · ` : ''}
                     {activeTrack.trackNumber != null ? `#${activeTrack.trackNumber}` : '—'}
@@ -699,11 +715,11 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
               >
                 <span className="flex items-center gap-2.5">
                   <Copy className="w-4 h-4 text-ft-secondary" />
-                  <span>复制歌曲信息</span>
+                  <span>{translate("复制歌曲信息")}</span>
                 </span>
                 {copiedKey === 'info' && (
                   <span className="text-ft-meta text-ft-secondary flex items-center gap-1">
-                    <Check className="w-3.5 h-3.5" /> 已复制
+                    <Check className="w-3.5 h-3.5" />  {translate("已复制")}
                   </span>
                 )}
               </button>
@@ -715,10 +731,10 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
               >
                 <span className="flex items-center gap-2.5">
                   <Hash className="w-4 h-4 text-ft-secondary" />
-                  <span>复制歌曲 ID</span>
+                  <span>{translate("复制歌曲 ID")}</span>
                 </span>
                 <span className="text-ft-meta text-ft-muted font-mono truncate max-w-[170px]">
-                  {copiedKey === 'id' ? '已复制' : activeTrack.id}
+                  {copiedKey === 'id' ? translate("已复制") : activeTrack.id}
                 </span>
               </button>
 
@@ -733,9 +749,9 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                 >
                   <span className="flex items-center gap-2.5">
                     <Edit3 className="w-4 h-4 text-ft-secondary" />
-                    <span>编辑歌曲信息</span>
+                    <span>{translate("编辑歌曲信息")}</span>
                   </span>
-                  <span className="text-ft-meta text-ft-muted">管理员</span>
+                  <span className="text-ft-meta text-ft-muted">{translate("管理员")}</span>
                 </button>
               )}
             </div>
@@ -743,7 +759,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
         ) : loadingDetail && !detail ? (
           <div className="flex items-center justify-center gap-2 py-12 text-ft-nav text-ft-secondary">
             <Loader2 className="w-4 h-4 animate-spin" />
-            <span>正在读取曲目编辑信息…</span>
+            <span>{translate("正在读取曲目编辑信息…")}</span>
           </div>
         ) : (
           /* Full Admin Edit Track Form (parity with Android CatalogEditDialogs.kt) */
@@ -762,7 +778,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                 )}
               </div>
               <div className="min-w-0 flex-1 space-y-1.5">
-                <div className="text-ft-meta text-ft-secondary">曲目封面</div>
+                <div className="text-ft-meta text-ft-secondary">{translate("曲目封面")}</div>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
                     ref={fileInputRef}
@@ -778,7 +794,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-ft-border-strong bg-ft-input px-3 text-ft-meta font-medium text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-45"
                   >
                     <ImagePlus className="h-3.5 w-3.5 text-ft-secondary" />
-                    <span>更换封面</span>
+                    <span>{translate("更换封面")}</span>
                   </button>
                   {pendingCover ? (
                     <button
@@ -790,7 +806,8 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                       }}
                       className="h-8 rounded-lg px-2.5 text-ft-meta text-ft-secondary hover:bg-ft-hover hover:text-ft-primary"
                     >
-                      撤销更换
+                      
+                      {translate("撤销更换")}
                     </button>
                   ) : removeCover ? (
                     <button
@@ -799,7 +816,8 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                       onClick={() => setRemoveCover(false)}
                       className="h-8 rounded-lg px-2.5 text-ft-meta text-ft-secondary hover:bg-ft-hover hover:text-ft-primary"
                     >
-                      撤销移除
+                      
+                      {translate("撤销移除")}
                     </button>
                   ) : canRemoveCover ? (
                     <button
@@ -809,7 +827,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                       className="inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-ft-meta text-rose-500 hover:bg-rose-500/10"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                      <span>移除封面</span>
+                      <span>{translate("移除封面")}</span>
                     </button>
                   ) : null}
                 </div>
@@ -818,7 +836,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
 
             {/* Title */}
             <div>
-              <label className="block text-ft-meta text-ft-secondary mb-1.5">歌曲标题</label>
+              <label className="block text-ft-meta text-ft-secondary mb-1.5">{translate("歌曲标题")}</label>
               <input
                 type="text"
                 maxLength={256}
@@ -839,7 +857,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                 {/* Artists */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-ft-meta text-ft-secondary">歌手关联</span>
+                    <span className="text-ft-meta text-ft-secondary">{translate("歌手关联")}</span>
                     <button
                       type="button"
                       disabled={saving || !detail}
@@ -847,13 +865,13 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                       className="inline-flex items-center gap-1 text-ft-meta font-medium text-ft-primary hover:underline disabled:opacity-45"
                     >
                       <Plus className="h-3.5 w-3.5" />
-                      <span>{artistPickerOpen ? '收起选择' : '添加 / 搜索歌手'}</span>
+                      <span>{artistPickerOpen ? translate("收起选择") : translate("添加 / 搜索歌手")}</span>
                     </button>
                   </div>
 
                   <div className="flex flex-wrap gap-1.5 min-h-[34px] rounded-xl border border-ft-border bg-ft-input/60 px-2.5 py-2">
                     {selectedArtists.length === 0 ? (
-                      <span className="text-ft-meta text-ft-muted self-center">未关联歌手</span>
+                      <span className="text-ft-meta text-ft-muted self-center">{translate("未关联歌手")}</span>
                     ) : (
                       selectedArtists.map((artist) => (
                         <span
@@ -863,7 +881,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                           <User className="h-3 w-3 text-ft-secondary" />
                           <span>{artist.name}</span>
                           {artist.keepIndex != null && (
-                            <span className="text-[10px] text-ft-muted">原源</span>
+                            <span className="text-[10px] text-ft-muted">{translate("原源")}</span>
                           )}
                           <button
                             type="button"
@@ -871,7 +889,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                             onClick={() =>
                               setSelectedArtists((prev) => prev.filter((a) => a.id !== artist.id))
                             }
-                            aria-label={`移除歌手 ${artist.name}`}
+                            aria-label={translate("移除歌手 {p0}", { p0: (artist.name) })}
                             className="ml-0.5 rounded-full p-0.5 text-ft-muted hover:bg-ft-hover hover:text-ft-primary"
                           >
                             <X className="h-3 w-3" />
@@ -890,7 +908,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                             type="text"
                             value={artistQuery}
                             onChange={(e) => setArtistQuery(e.target.value)}
-                            placeholder="搜索本地歌手…"
+                            placeholder={translate("搜索本地歌手…")}
                             className="h-8 w-full rounded-lg border border-ft-border bg-ft-input pl-8 pr-2.5 text-ft-meta text-ft-primary outline-none focus:border-ft-primary/40"
                           />
                         </div>
@@ -903,7 +921,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                           className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-ft-border bg-ft-input px-2.5 text-ft-meta text-ft-primary hover:bg-ft-hover"
                         >
                           <Plus className="h-3.5 w-3.5" />
-                          <span>新建</span>
+                          <span>{translate("新建")}</span>
                         </button>
                       </div>
 
@@ -914,7 +932,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                             maxLength={256}
                             value={creatingArtistName}
                             onChange={(e) => setCreatingArtistName(e.target.value)}
-                            placeholder="输入新本地歌手名称"
+                            placeholder={translate("输入新本地歌手名称")}
                             className="h-8 flex-1 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-ft-meta text-ft-primary outline-none"
                           />
                           <button
@@ -923,7 +941,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                             onClick={() => void handleCreateArtist()}
                             className="h-8 rounded-lg bg-ft-accent px-3 text-ft-meta font-medium text-ft-accent-fg disabled:opacity-40"
                           >
-                            {creatingEntity ? '创建中…' : '创建并添加'}
+                            {creatingEntity ? translate("创建中…") : translate("创建并添加")}
                           </button>
                         </div>
                       )}
@@ -932,11 +950,13 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                         {artistSearching ? (
                           <div className="flex items-center justify-center py-4 text-ft-meta text-ft-muted">
                             <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                            搜索中…
+                            
+                            {translate("搜索中…")}
                           </div>
                         ) : artistResults.length === 0 ? (
                           <div className="py-3 text-center text-ft-meta text-ft-muted">
-                            无匹配结果
+                            
+                            {translate("无匹配结果")}
                           </div>
                         ) : (
                           artistResults.map((cand) => {
@@ -974,7 +994,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                 {/* Album */}
                 <div className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-ft-meta text-ft-secondary">所属专辑</span>
+                    <span className="text-ft-meta text-ft-secondary">{translate("所属专辑")}</span>
                     <div className="flex items-center gap-3">
                       {selectedAlbum && (
                         <button
@@ -986,7 +1006,8 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                           }}
                           className="text-ft-meta text-ft-muted hover:text-rose-500"
                         >
-                          清空
+                          
+                          {translate("清空")}
                         </button>
                       )}
                       <button
@@ -996,7 +1017,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                         className="inline-flex items-center gap-1 text-ft-meta font-medium text-ft-primary hover:underline disabled:opacity-45"
                       >
                         <Disc3 className="h-3.5 w-3.5" />
-                        <span>{albumPickerOpen ? '收起选择' : '选择 / 更换专辑'}</span>
+                        <span>{albumPickerOpen ? translate("收起选择") : translate("选择 / 更换专辑")}</span>
                       </button>
                     </div>
                   </div>
@@ -1013,7 +1034,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                         )}
                       </>
                     ) : (
-                      <span className="text-ft-meta text-ft-muted">未关联专辑</span>
+                      <span className="text-ft-meta text-ft-muted">{translate("未关联专辑")}</span>
                     )}
                   </div>
 
@@ -1026,7 +1047,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                             type="text"
                             value={albumQuery}
                             onChange={(e) => setAlbumQuery(e.target.value)}
-                            placeholder="搜索本地专辑…"
+                            placeholder={translate("搜索本地专辑…")}
                             className="h-8 w-full rounded-lg border border-ft-border bg-ft-input pl-8 pr-2.5 text-ft-meta text-ft-primary outline-none focus:border-ft-primary/40"
                           />
                         </div>
@@ -1039,7 +1060,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                           className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-ft-border bg-ft-input px-2.5 text-ft-meta text-ft-primary hover:bg-ft-hover"
                         >
                           <Plus className="h-3.5 w-3.5" />
-                          <span>新建</span>
+                          <span>{translate("新建")}</span>
                         </button>
                       </div>
 
@@ -1050,7 +1071,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                             maxLength={256}
                             value={creatingAlbumTitle}
                             onChange={(e) => setCreatingAlbumTitle(e.target.value)}
-                            placeholder="输入新本地专辑名称"
+                            placeholder={translate("输入新本地专辑名称")}
                             className="h-8 flex-1 rounded-lg border border-ft-border-strong bg-ft-input px-2.5 text-ft-meta text-ft-primary outline-none"
                           />
                           <button
@@ -1059,7 +1080,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                             onClick={() => void handleCreateAlbum()}
                             className="h-8 rounded-lg bg-ft-accent px-3 text-ft-meta font-medium text-ft-accent-fg disabled:opacity-40"
                           >
-                            {creatingEntity ? '创建中…' : '创建并选用'}
+                            {creatingEntity ? translate("创建中…") : translate("创建并选用")}
                           </button>
                         </div>
                       )}
@@ -1068,11 +1089,13 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                         {albumSearching ? (
                           <div className="flex items-center justify-center py-4 text-ft-meta text-ft-muted">
                             <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                            搜索中…
+                            
+                            {translate("搜索中…")}
                           </div>
                         ) : albumResults.length === 0 ? (
                           <div className="py-3 text-center text-ft-meta text-ft-muted">
-                            无匹配结果
+                            
+                            {translate("无匹配结果")}
                           </div>
                         ) : (
                           albumResults.map((cand) => {
@@ -1110,15 +1133,15 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
               </>
             ) : (
               <div className="rounded-xl border border-ft-border bg-ft-input/50 px-3.5 py-2.5 space-y-1 text-ft-meta text-ft-secondary">
-                <div>歌手：{detail?.artist || activeTrack.artist || '—'}</div>
-                <div>专辑：{detail?.album || activeTrack.album || '—'}</div>
+                <div>{translate("歌手：")}{detail?.artist || activeTrack.artist || '—'}</div>
+                <div>{translate("专辑：")}{detail?.album || activeTrack.album || '—'}</div>
               </div>
             )}
 
             {/* Language */}
             <div>
-              <label className="block text-ft-meta text-ft-secondary mb-1.5">语种</label>
-              <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="语种">
+              <label className="block text-ft-meta text-ft-secondary mb-1.5">{translate("语种")}</label>
+              <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={translate("语种")}>
                 <button
                   type="button"
                   role="radio"
@@ -1130,7 +1153,8 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                       : 'border border-ft-border bg-ft-input text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
                   }`}
                 >
-                  未标注
+                  
+                  {translate("未标注")}
                 </button>
                 {EDIT_LANGUAGE_OPTIONS.map((opt) => {
                   const active = languageInput === opt.value;
@@ -1147,7 +1171,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                           : 'border border-ft-border bg-ft-input text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
                       }`}
                     >
-                      {opt.label}
+                      {translate(opt.label)}
                     </button>
                   );
                 })}
@@ -1156,7 +1180,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
 
             {saveError && (
               <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-ft-meta text-rose-500">
-                {saveError}
+                {translate(saveError.key, saveError.params)}
               </p>
             )}
 
@@ -1170,7 +1194,8 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                 }}
                 className="h-9 px-4 rounded-full bg-ft-elevated hover:bg-ft-active text-ft-body text-ft-primary transition-colors disabled:opacity-45"
               >
-                取消
+                
+                {translate("取消")}
               </button>
               <button
                 type="submit"
@@ -1178,7 +1203,7 @@ export const TrackInfoDialog: React.FC<TrackInfoDialogProps> = ({
                 className="h-9 px-5 rounded-full bg-ft-accent hover:bg-ft-accent-hover text-ft-accent-fg text-ft-body font-medium flex items-center gap-2 transition-colors disabled:opacity-50"
               >
                 {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                <span>保存修改</span>
+                <span>{translate("保存修改")}</span>
               </button>
             </div>
           </form>

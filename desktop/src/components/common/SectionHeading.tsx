@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 import React from 'react';
 import { ChevronRight } from 'lucide-react';
 
@@ -22,6 +23,7 @@ export const SectionHeading: React.FC<SectionHeadingProps> = ({
   right,
   className = '',
 }) => {
+  useLocale();
   return (
     <div className={`flex items-center justify-between gap-3 ${className}`}>
       {onViewAll ? (

@@ -1,3 +1,5 @@
+import { getLocale, languageTag, t as translate } from '../i18n';
+import { localizeError, type LocalizedError } from '../i18n/errorMessages';
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -76,32 +78,36 @@ export function isTauriRuntime(): boolean {
   return Boolean(w.__TAURI_INTERNALS__ || w.__TAURI__);
 }
 
-export function normalizeIpcError(err: unknown): IpcError {
+export function normalizeIpcError(err: unknown): LocalizedError {
   if (err && typeof err === 'object') {
     const obj = err as Record<string, unknown>;
     if (typeof obj.code === 'string' && typeof obj.message === 'string') {
-      return {
+      return localizeError({
         code: obj.code,
         message: obj.message,
         status: typeof obj.status === 'number' ? obj.status : undefined,
-      };
+      });
     }
     if (typeof obj.message === 'string') {
-      return { code: 'UNKNOWN_ERROR', message: obj.message };
+      return localizeError({ code: 'UNKNOWN_ERROR', message: obj.message });
     }
   }
   if (typeof err === 'string') {
     try {
       const parsed = JSON.parse(err) as Partial<IpcError>;
       if (parsed.code && parsed.message) {
-        return { code: parsed.code, message: parsed.message, status: parsed.status };
+        return localizeError({
+          code: parsed.code,
+          message: parsed.message,
+          status: parsed.status,
+        });
       }
     } catch {
       // plain string error
     }
-    return { code: 'IPC_ERROR', message: err };
+    return localizeError({ code: 'IPC_ERROR', message: err });
   }
-  return { code: 'UNKNOWN_ERROR', message: '发生未知错误' };
+  return localizeError({ code: 'UNKNOWN_ERROR' });
 }
 
 async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
@@ -110,7 +116,7 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
     // fail with a readable, localized error instead of a raw Tauri/TypeError crash.
     throw {
       code: 'PREVIEW_MODE',
-      message: '当前处于纯浏览器预览模式，该操作仅在 Tauri 桌面端可用。',
+      message: translate('当前处于纯浏览器预览模式，该操作仅在 Tauri 桌面端可用。'),
     } satisfies IpcError;
   }
   try {
@@ -131,10 +137,7 @@ export async function apiLogin(params: {
   password: string;
 }): Promise<SessionState> {
   if (!isTauriRuntime()) {
-    throw {
-      code: 'PREVIEW_MODE',
-      message: '当前处于纯浏览器预览模式，请通过 Tauri 桌面端连接 FlareTune 实例。',
-    } satisfies IpcError;
+    throw localizeError({ code: 'PREVIEW_MODE_INSTANCE' });
   }
   return safeInvoke<SessionState>('api_login', params);
 }
@@ -179,12 +182,11 @@ export async function apiGoogleStatus(baseUrl: string): Promise<GoogleLoginStatu
 
 export async function startGoogleLoopbackListener(): Promise<number> {
   if (!isTauriRuntime()) {
-    throw {
-      code: 'PREVIEW_MODE',
-      message: '当前处于纯浏览器预览模式，请通过 Tauri 桌面端发起 Google 登录。',
-    } satisfies IpcError;
+    throw localizeError({ code: 'PREVIEW_MODE_GOOGLE' });
   }
-  return safeInvoke<number>('start_google_loopback_listener', {});
+  return safeInvoke<number>('start_google_loopback_listener', {
+    language: languageTag(getLocale()),
+  });
 }
 
 export async function cancelGoogleLoopbackListener(): Promise<void> {
@@ -202,10 +204,7 @@ export async function apiGoogleExchange(params: {
   codeVerifier: string;
 }): Promise<SessionState> {
   if (!isTauriRuntime()) {
-    throw {
-      code: 'PREVIEW_MODE',
-      message: '当前处于纯浏览器预览模式，请通过 Tauri 桌面端连接 FlareTune 实例。',
-    } satisfies IpcError;
+    throw localizeError({ code: 'PREVIEW_MODE_INSTANCE' });
   }
   return safeInvoke<SessionState>('api_google_exchange', params);
 }
@@ -305,7 +304,7 @@ export async function apiListSources(): Promise<SourcesResponse> {
   if (!isTauriRuntime()) {
     return {
       sources: [
-        { id: 'local', displayName: '曲库', isExternal: false, status: 'ready', connected: true },
+        { id: 'local', displayName: translate('曲库'), isExternal: false, status: 'ready', connected: true },
       ],
     };
   }
@@ -347,7 +346,7 @@ export async function apiListFavorites(): Promise<PlaylistDetailResponse> {
       playlist: {
         id: 'fav',
         kind: 'favorite',
-        name: '我的收藏',
+        name: translate('我的收藏'),
         revision: 0,
         songCount: 0,
         tracks: [],
@@ -367,7 +366,7 @@ export async function apiToggleFavorite(params: {
       playlist: {
         id: 'fav',
         kind: 'favorite',
-        name: '我的收藏',
+        name: translate('我的收藏'),
         revision: 0,
         songCount: 0,
         tracks: [],
@@ -390,7 +389,7 @@ export async function apiGetPlaylist(params: { id: string }): Promise<PlaylistDe
       playlist: {
         id: params.id,
         kind: 'normal',
-        name: '歌单',
+        name: translate('歌单'),
         revision: 0,
         songCount: 0,
         tracks: [],
@@ -803,7 +802,7 @@ export async function apiUploadCatalogCover(bytes: Uint8Array, mimeType: string)
   const raw =
     res.path || (res.url ? res.url.replace(/^\/media\/covers?\//, 'cover/') : '');
   if (!raw.startsWith('cover/')) {
-    throw { code: 'INVALID_RESPONSE', message: '封面上传返回路径无效' } satisfies IpcError;
+    throw { code: 'INVALID_RESPONSE', message: translate('封面上传返回路径无效') } satisfies IpcError;
   }
   return raw;
 }

@@ -1,4 +1,8 @@
 import { create } from 'zustand';
+import { formatList, t } from '../i18n';
+import { localizeError } from '../i18n/errorMessages';
+import { GENERIC_ERROR_KEY } from '../i18n/keys';
+import type { MessageKey } from '../i18n';
 
 export type ToastKind = 'info' | 'success' | 'error';
 
@@ -6,18 +10,46 @@ export interface ToastItem {
   id: string;
   kind: ToastKind;
   message: string;
+  messageKey?: MessageKey;
+  params?: Record<string, string | number>;
+  /** Parameter values that are themselves MessageKeys and must be translated at render time. */
+  paramKeys?: Record<string, MessageKey>;
+  /** Parameter values formatted as a locale-aware list at render time. */
+  paramLists?: Record<string, string[]>;
   code?: string | null;
   durationMs: number;
 }
 
 export interface ToastOptions {
   code?: string | null;
+  params?: Record<string, string | number>;
+  paramKeys?: Record<string, MessageKey>;
+  paramLists?: Record<string, string[]>;
   durationMs?: number;
+}
+
+/** Resolve literal and message-key parameters for rendering in the active locale. */
+export function resolveToastParams(
+  toast: Pick<ToastItem, 'params' | 'paramKeys' | 'paramLists'>
+): Record<string, string | number> | undefined {
+  if (!toast.params && !toast.paramKeys && !toast.paramLists) return undefined;
+  const resolved: Record<string, string | number> = { ...toast.params };
+  if (toast.paramKeys) {
+    for (const [name, key] of Object.entries(toast.paramKeys)) {
+      resolved[name] = t(key);
+    }
+  }
+  if (toast.paramLists) {
+    for (const [name, items] of Object.entries(toast.paramLists)) {
+      resolved[name] = formatList(items);
+    }
+  }
+  return resolved;
 }
 
 interface ToastState {
   toasts: ToastItem[];
-  push: (kind: ToastKind, message: string, opts?: ToastOptions) => string;
+  push: (kind: ToastKind, message: MessageKey, opts?: ToastOptions) => string;
   dismiss: (id: string) => void;
   clear: () => void;
 }
@@ -32,11 +64,18 @@ const MAX_VISIBLE_TOASTS = 4;
 const DEDUPE_WINDOW_MS = 1500;
 let toastSeq = 0;
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
-/** Recently shown toasts keyed by kind + message + code, used to collapse bursts. */
+/** Recently shown toasts keyed by kind + messageKey + code, used to collapse bursts. */
 const recentToasts = new Map<string, { id: string; at: number }>();
 
-function dedupeKey(kind: ToastKind, message: string, code: string | null): string {
-  return `${kind}\u0000${message}\u0000${code ?? ''}`;
+function dedupeKey(
+  kind: ToastKind,
+  message: MessageKey,
+  code: string | null,
+  params?: Record<string, string | number>,
+  paramKeys?: Record<string, MessageKey>,
+  paramLists?: Record<string, string[]>
+): string {
+  return `${kind}\u0000${message}\u0000${code ?? ''}\u0000${JSON.stringify(params ?? null)}\u0000${JSON.stringify(paramKeys ?? null)}\u0000${JSON.stringify(paramLists ?? null)}`;
 }
 
 function clearTimer(id: string) {
@@ -51,14 +90,18 @@ export const useToastStore = create<ToastState>((set, get) => ({
   toasts: [],
   push: (kind, message, opts) => {
     const trimmed = message.trim();
-    const text = trimmed || (kind === 'error' ? '操作失败，请重试' : '');
-    if (!text) return '';
+    const messageKey = (trimmed || (kind === 'error' ? GENERIC_ERROR_KEY : '')) as MessageKey | '';
+    if (!messageKey) return '';
+    const params = opts?.params;
+    const paramKeys = opts?.paramKeys;
+    const paramLists = opts?.paramLists;
+    const text = t(messageKey, resolveToastParams({ params, paramKeys, paramLists }));
     const code = opts?.code ?? null;
     const now = Date.now();
     for (const [key, entry] of recentToasts) {
       if (now - entry.at >= DEDUPE_WINDOW_MS) recentToasts.delete(key);
     }
-    const key = dedupeKey(kind, text, code);
+    const key = dedupeKey(kind, messageKey, code, params, paramKeys, paramLists);
     const recent = recentToasts.get(key);
     if (recent && now - recent.at < DEDUPE_WINDOW_MS) {
       return recent.id;
@@ -69,6 +112,10 @@ export const useToastStore = create<ToastState>((set, get) => ({
       id,
       kind,
       message: text,
+      messageKey,
+      params,
+      paramKeys,
+      paramLists,
       code,
       durationMs: opts?.durationMs ?? DEFAULT_DURATION_MS[kind],
     };
@@ -103,17 +150,21 @@ export const useToastStore = create<ToastState>((set, get) => ({
   },
 }));
 
-export function showToast(kind: ToastKind, message: string, opts?: ToastOptions): string {
+export function showToast(kind: ToastKind, message: MessageKey, opts?: ToastOptions): string {
   return useToastStore.getState().push(kind, message, opts);
 }
 
-/** Reports an operation failure through the single error channel. */
-export function toastError(err: unknown, fallback = '操作失败，请重试'): string {
-  const candidate = err as { message?: unknown; code?: unknown } | null;
-  const message =
-    candidate && typeof candidate.message === 'string' && candidate.message.trim()
-      ? candidate.message
-      : fallback;
-  const code = candidate && typeof candidate.code === 'string' ? candidate.code : null;
-  return showToast('error', message, { code });
+/** Reports an operation failure through the single localized error channel. */
+export function toastError(err: unknown, fallback: MessageKey = GENERIC_ERROR_KEY): string {
+  const candidate = err as { message?: unknown; code?: unknown; status?: unknown } | null;
+  const localized = localizeError({
+    code: typeof candidate?.code === 'string' ? candidate.code : undefined,
+    message: typeof candidate?.message === 'string' ? candidate.message : undefined,
+    status: typeof candidate?.status === 'number' ? candidate.status : undefined,
+  });
+  const useFallback = localized.messageKey === GENERIC_ERROR_KEY;
+  return showToast('error', useFallback ? fallback : localized.messageKey, {
+    code: localized.code,
+    params: localized.params,
+  });
 }

@@ -1,3 +1,4 @@
+import { useT, type MessageKey } from '../../i18n';
 import { useEffect, useMemo, useRef } from 'react';
 import {
   computeInterludeDotFills,
@@ -28,10 +29,10 @@ export interface InterludeDotsProps {
   className?: string;
 }
 
-const DOT_LABELS = [
-  '跳转到间奏第 1 阶段（1/3 进度）',
-  '跳转到间奏第 2 阶段（2/3 进度）',
-  '跳转到间奏冲线阶段（100% 达成）',
+const DOT_LABELS: MessageKey[] = [
+  "跳转到间奏第 1 阶段（1/3 进度）",
+  "跳转到间奏第 2 阶段（2/3 进度）",
+  "跳转到间奏冲线阶段（100% 达成）",
 ];
 
 function fallbackFillsFromProgress(progress: number): [number, number, number] {
@@ -65,6 +66,7 @@ export function InterludeDots({
   onSeekDot,
   className = '',
 }: InterludeDotsProps) {
+  const translate = useT();
   const dotRefs = useRef<Array<HTMLSpanElement | null>>([]);
   const getTimeRef = useRef(getCurrentTimeSec);
   getTimeRef.current = getCurrentTimeSec;
@@ -150,7 +152,7 @@ export function InterludeDots({
       data-playing={active && playing && !holdComplete ? 'true' : 'false'}
       data-align={align}
       className={`ft-interlude-dots py-1.5 ${gapClass} ${className}`}
-      aria-label="间奏中"
+      aria-label={translate("间奏中")}
       role="status"
       onClick={stopProp}
       onMouseDown={stopProp}
@@ -186,8 +188,8 @@ export function InterludeDots({
           <button
             key={idx}
             type="button"
-            aria-label={DOT_LABELS[idx]}
-            title={DOT_LABELS[idx]}
+            aria-label={translate(DOT_LABELS[idx])}
+            title={translate(DOT_LABELS[idx])}
             onClick={(e) => {
               e.stopPropagation();
               e.preventDefault();

@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 import type { MouseEvent, ReactNode } from 'react';
 import { CoverImage } from './CoverImage';
 
@@ -34,6 +35,7 @@ export function EntityCard({
   onContextMenu,
   className,
 }: EntityCardProps) {
+  useLocale();
   return (
     <div
       role="button"

@@ -1,3 +1,4 @@
+import { t as translate, getLocale, languageTag, type MessageKey } from '../i18n';
 import { formatTrackInfoForCopy as formatTrackInfoCore } from '../core/format';
 import type { UnifiedTrack } from '../types/ipc';
 
@@ -127,23 +128,23 @@ export function isMergedArtist(
  * Full localized source name for menus, filters, and track info panels.
  */
 export function getSourceFullName(source: string | null | undefined): string {
-  if (!source) return '未知来源';
+  if (!source) return translate('未知来源');
   switch (source.toLowerCase()) {
     case 'local':
     case 'r2':
-      return '曲库 (R2)';
+      return translate('曲库 (R2)');
     case 'youtube':
     case 'yt':
       return 'YouTube';
     case 'kugou':
     case 'kg':
-      return '酷狗音乐';
+      return translate('酷狗音乐');
     default:
       return source;
   }
 }
 
-export function getQualityLabel(quality: 'standard' | 'high' | 'lossless'): string {
+export function getQualityLabel(quality: 'standard' | 'high' | 'lossless'): MessageKey {
   switch (quality) {
     case 'lossless':
       return '无损';
@@ -173,29 +174,32 @@ export function isTrackPlayable(track: { availability?: { status?: string } | nu
 export function getTrackUnavailableReason(track: {
   availability?: { status?: string; reason?: string | null } | null;
 }): string {
-  if (track.availability?.reason) return track.availability.reason;
   switch (track.availability?.status) {
     case 'source_disabled':
-      return '音源已停用';
+      return translate('音源已停用');
     case 'auth_expired':
-      return '音源授权已过期';
+      return translate('音源授权已过期');
     case 'temporarily_unavailable':
-      return '曲目暂时不可用';
+      return translate('曲目暂时不可用');
     case 'deleted':
-      return '曲目已被删除';
+      return translate('曲目已被删除');
     default:
-      return '该曲目当前不可播放';
+      return translate('该曲目当前不可播放');
   }
 }
 
 export function formatFileSize(bytes: number | null | undefined): string {
   if (bytes == null || !Number.isFinite(bytes) || bytes <= 0) return '—';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const numberFormat = new Intl.NumberFormat(languageTag(getLocale()), {
+    maximumFractionDigits: 1,
+  });
+  if (bytes < 1024) return `${numberFormat.format(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${numberFormat.format(bytes / 1024)} KB`;
+  return `${numberFormat.format(bytes / (1024 * 1024))} MB`;
 }
 
-export const LANGUAGE_PILLS: Array<{ value: string; label: string }> = [
+/** `label` is a MessageKey (Chinese source text); translate at render time. */
+export const LANGUAGE_PILLS: Array<{ value: string; label: MessageKey }> = [
   { value: '', label: '全部' },
   { value: 'zh', label: '中文' },
   { value: 'en', label: '英语' },
@@ -366,10 +370,16 @@ export async function extractCoverPalette(imageUrl: string | null): Promise<Cove
  * Shared clipboard formatter for song info across `TrackInfoDialog` and context/⋮ menus.
  * Format follows the cross-client contract (`标题 - 歌手`).
  */
-export function formatTrackInfoForCopy(track: UnifiedTrack): string {
-  return formatTrackInfoCore({
-    displayTitle: track.displayTitle,
-    title: track.title,
-    artist: track.artist,
-  });
+export function formatTrackInfoForCopy(
+  track: UnifiedTrack,
+  translate?: (key: MessageKey) => string
+): string {
+  return formatTrackInfoCore(
+    {
+      displayTitle: track.displayTitle,
+      title: track.title,
+      artist: track.artist,
+    },
+    translate
+  );
 }

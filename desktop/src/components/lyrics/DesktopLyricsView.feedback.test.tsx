@@ -147,6 +147,7 @@ describe('DesktopLyricsView failure feedback', () => {
     const toasts = useToastStore.getState().toasts;
     expect(toasts).toHaveLength(1);
     expect(toasts[0].kind).toBe('error');
-    expect(toasts[0].message).toContain('系统拒绝了穿透设置');
+    expect(toasts[0].messageKey).toBe('开启鼠标穿透失败');
+    expect(toasts[0].message).toBe('开启鼠标穿透失败');
   });
 });

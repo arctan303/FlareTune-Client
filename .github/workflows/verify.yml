@@ -63,10 +63,11 @@ jobs:
           workspaces: desktop/src-tauri -> target
       - name: Install frontend dependencies
         run: npm ci
-      - name: Lint, test, typecheck, and build frontend
+      - name: Lint, test, i18n gate, typecheck, and build frontend
         run: |
           npm run lint
           npm test
+          npm run verify:i18n
           # build runs `tsc --noEmit` before `vite build`, so no separate typecheck step.
           npm run build
       - name: Test and lint the Tauri backend

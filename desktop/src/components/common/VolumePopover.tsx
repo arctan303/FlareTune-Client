@@ -1,3 +1,4 @@
+import { useT } from '../../i18n';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Volume1, Volume2, VolumeX } from 'lucide-react';
@@ -25,6 +26,7 @@ export const VolumePopover: React.FC<VolumePopoverProps> = ({
   onChangeVolume,
   onToggleMute,
 }) => {
+  const translate = useT();
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState({ left: 0, bottom: 0 });
   const [dragging, setDragging] = useState(false);
@@ -183,14 +185,14 @@ export const VolumePopover: React.FC<VolumePopoverProps> = ({
         ref={buttonRef}
         type="button"
         onClick={handleButtonClick}
-        aria-label={effectiveVol === 0 ? '取消静音' : '静音'}
+        aria-label={effectiveVol === 0 ? translate("取消静音") : translate("静音")}
         aria-expanded={open}
         title={
           open
             ? effectiveVol === 0
-              ? '点击取消静音'
-              : '点击静音'
-            : `音量 ${pct}%（悬停或滚轮调节）`
+              ? translate("点击取消静音")
+              : translate("点击静音")
+            : translate("音量 {p0}%（悬停或滚轮调节）", { p0: (pct) })
         }
         className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
           open
@@ -234,7 +236,7 @@ export const VolumePopover: React.FC<VolumePopoverProps> = ({
                 ref={trackRef}
                 role="slider"
                 tabIndex={0}
-                aria-label="音量"
+                aria-label={translate("音量")}
                 aria-orientation="vertical"
                 aria-valuemin={0}
                 aria-valuemax={100}

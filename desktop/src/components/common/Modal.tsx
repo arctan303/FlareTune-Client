@@ -1,3 +1,4 @@
+import { useLocale, t as translate, useT } from '../../i18n';
 import { useCallback, useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Loader2, X } from 'lucide-react';
@@ -50,6 +51,7 @@ export function Modal({
   zIndexClassName = 'z-[90]',
   bodyClassName,
 }: ModalProps) {
+  const translate = useT();
   const { mounted, exiting } = usePresence(open, 145);
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -163,7 +165,7 @@ export function Modal({
                 type="button"
                 onClick={onClose}
                 disabled={busy}
-                aria-label="关闭"
+                aria-label={translate("关闭")}
                 className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary disabled:opacity-40"
               >
                 <X className="h-4 w-4" />
@@ -207,11 +209,12 @@ export function ConfirmDialog({
   onConfirm,
   title,
   description,
-  confirmLabel = '确认',
-  cancelLabel = '取消',
+  confirmLabel = translate("确认"),
+  cancelLabel = translate("取消"),
   danger = false,
   busy = false,
 }: ConfirmDialogProps) {
+  useLocale();
   return (
     <Modal
       open={open}

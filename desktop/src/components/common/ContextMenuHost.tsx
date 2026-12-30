@@ -1,9 +1,12 @@
+import { subscribeLanguage, useT, type MessageKey } from '../../i18n';
+import { CONTEXT_MENU_ARIA_LABEL } from '../../i18n/keys';
 import React, { useEffect, useState } from 'react';
 import { usePresence } from '../../hooks/usePresence';
 import { CascadeMenu, type CascadeMenuItem } from './CascadeMenu';
 
 export interface OpenContextMenuOptions {
-  ariaLabel?: string;
+  ariaLabelKey?: MessageKey;
+  ariaLabelParams?: Record<string, string | number>;
   menuWidthClassName?: string;
 }
 
@@ -12,7 +15,8 @@ interface ContextMenuState {
   x: number;
   y: number;
   items: CascadeMenuItem[];
-  ariaLabel: string;
+  ariaLabelKey: MessageKey;
+  ariaLabelParams?: Record<string, string | number>;
   menuWidthClassName?: string;
   version: number;
 }
@@ -22,7 +26,7 @@ const INITIAL_STATE: ContextMenuState = {
   x: 0,
   y: 0,
   items: [],
-  ariaLabel: '右键菜单',
+  ariaLabelKey: CONTEXT_MENU_ARIA_LABEL,
   version: 0,
 };
 
@@ -65,7 +69,8 @@ export function openContextMenu(
     x,
     y,
     items: clean,
-    ariaLabel: opts?.ariaLabel ?? '右键菜单',
+    ariaLabelKey: opts?.ariaLabelKey ?? CONTEXT_MENU_ARIA_LABEL,
+    ariaLabelParams: opts?.ariaLabelParams,
     menuWidthClassName: opts?.menuWidthClassName,
     version: currentState.version + 1,
   };
@@ -88,6 +93,7 @@ export function closeContextMenu(): void {
  * Global context menu host mounted once at the root of `App.tsx`.
  */
 export const ContextMenuHost: React.FC = () => {
+  const translate = useT();
   const [state, setState] = useState<ContextMenuState>(currentState);
 
   useEffect(() => {
@@ -96,6 +102,9 @@ export const ContextMenuHost: React.FC = () => {
       listeners.delete(setState);
     };
   }, []);
+
+  // Dismiss any open menu on language change so its labels never stay stale.
+  useEffect(() => subscribeLanguage(() => closeContextMenu()), []);
 
   // Close menu if window loses focus or user right-clicks a blank area without a custom menu
   useEffect(() => {
@@ -124,7 +133,7 @@ export const ContextMenuHost: React.FC = () => {
       open={state.open}
       anchorPoint={{ x: state.x, y: state.y }}
       items={state.items}
-      ariaLabel={state.ariaLabel}
+      ariaLabel={translate(state.ariaLabelKey, state.ariaLabelParams)}
       menuWidthClassName={state.menuWidthClassName}
       onOpenChange={(next) => {
         if (!next) closeContextMenu();

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { DEFAULT_DEVICE_LABEL } from '../i18n/keys';
 import { resetFftBuffer } from '../lib/fftBuffer';
 import {
   apiAdmitTrack,
@@ -1338,7 +1339,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const next = nextPlayMode(get().playMode);
       set({ playMode: next });
       get().persistLocalPlaybackNow(true);
-      showToast('info', `已切换为：${PLAY_MODE_LABELS[next]}`, { durationMs: 1800 });
+      showToast('info', '已切换为：{p0}', {
+        paramKeys: { p0: PLAY_MODE_LABELS[next] },
+        durationMs: 1800,
+      });
     },
 
     setStageOpen: (open) => {
@@ -1756,7 +1760,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           !receipt.locallyClaimed &&
           receipt.fingerprint === selectionFingerprint(currentState.track?.id ?? null, currentState.queue)
         ) {
-          const label = summary.deviceLabel?.trim() || '其他设备';
+          const label = summary.deviceLabel?.trim() || DEFAULT_DEVICE_LABEL;
           set({
             syncedSourceLabel: label,
             checkpointHint: {
@@ -1796,7 +1800,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         // Aligned with Web & Android: preserve local progress on same track; reset to 0s on track switch
         const nextPositionSec =
           isSameTrack && latestState.positionSec > 0 ? latestState.positionSec : 0;
-        const label = checkpoint.deviceLabel?.trim() || summary.deviceLabel?.trim() || '其他设备';
+        const label =
+          checkpoint.deviceLabel?.trim() || summary.deviceLabel?.trim() || DEFAULT_DEVICE_LABEL;
 
         const restoredPayload = buildCenteredCheckpointPayload(
           plan.targetTrack,

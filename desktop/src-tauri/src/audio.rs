@@ -1308,7 +1308,7 @@ fn run_audio_engine(
                             s.status = PlaybackStatus::Error;
                             s.error = Some(IpcError::new(
                                 AUDIO_OUTPUT_UNAVAILABLE_CODE,
-                                format!("音频输出设备不可用：{err}"),
+                                format!("Audio output device unavailable: {err}"),
                             ));
                         }
                         output_error_active = true;

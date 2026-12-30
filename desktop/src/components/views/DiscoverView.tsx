@@ -1,3 +1,6 @@
+import { t as translate, useLocale, type MessageKey } from '../../i18n';
+import { describeError } from '../../i18n/errorMessages';
+import { displayArtistName } from '../../core/unknownValues';
 import { useEffect, useMemo, useState } from 'react';
 import {
   CheckSquare,
@@ -49,13 +52,25 @@ const DISCOVER_LANGUAGE_TABS: Array<{ id: LanguageFilter; label: string }> = LAN
   (p) => ({ id: p.value as LanguageFilter, label: p.label })
 );
 
-const SONG_SORT_OPTIONS: Array<{ value: SortOrder; label: string }> = [
-  { value: 'recently_added', label: '最近添加' },
-  { value: 'desc', label: '最新收录' },
-  { value: 'asc', label: '最早收录' },
+const SONG_SORT_OPTIONS: Array<{ value: SortOrder; label: MessageKey }> = [
+  { value: 'recently_added', label: "最近添加" },
+  { value: 'desc', label: "最新收录" },
+  { value: 'asc', label: "最早收录" },
 ];
 
 export function DiscoverView() {
+  const locale = useLocale();
+  // Recompute translated tab labels when the UI language changes.
+  const languageTabs = useMemo(
+    () => DISCOVER_LANGUAGE_TABS.map((tab) => ({ ...tab, label: translate(tab.label as MessageKey) })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [locale]
+  );
+  const sortOptions = useMemo(
+    () => SONG_SORT_OPTIONS.map((opt) => ({ ...opt, label: translate(opt.label) })),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [locale]
+  );
   const savedArtistFilter = useNavStore.getState().viewStates.discover?.artistFilter ?? '';
   const saveViewState = useNavStore((s) => s.saveViewState);
   const [artistFilter, setArtistFilter] = useState(savedArtistFilter);
@@ -174,7 +189,7 @@ export function DiscoverView() {
     const items: CascadeMenuItem[] = [
       {
         id: 'play-all',
-        label: '播放全部',
+        label: translate("播放全部"),
         icon: <Play className="h-4 w-4" />,
         disabled: playableTracks.length === 0,
         onSelect: () => {
@@ -183,14 +198,14 @@ export function DiscoverView() {
       },
       {
         id: 'multi-select',
-        label: multiSelectActive ? '退出多选' : '多选',
+        label: multiSelectActive ? translate("退出多选") : translate("多选"),
         icon: <CheckSquare className="h-4 w-4" />,
         disabled: tracks.length === 0,
         onSelect: () =>
           multiSelectActive ? exitMultiSelect() : enterMultiSelect({ source: 'library' }),
       },
       {
-        ...buildSortSubmenu(sort, SONG_SORT_OPTIONS, (v) => setSort(v as SortOrder)),
+        ...buildSortSubmenu(sort, sortOptions, (v) => setSort(v as SortOrder)),
         dividerBefore: true,
       },
     ];
@@ -199,15 +214,15 @@ export function DiscoverView() {
     }
     return items;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playableTracks, tracks.length, multiSelectActive, sort, sourceIds, activeSource]);
+  }, [playableTracks, tracks.length, multiSelectActive, sort, sourceIds, activeSource, locale]);
 
   const renderLanguageBar = () => (
     <div className="flex flex-wrap items-center justify-between gap-3">
       <SlidingTabs<LanguageFilter>
-        items={DISCOVER_LANGUAGE_TABS}
+        items={languageTabs}
         value={discoverLanguage}
         onChange={handleLanguageChange}
-        ariaLabel="语种筛选"
+        ariaLabel={translate("语种筛选")}
         className="inline-flex flex-wrap items-center gap-1.5"
         indicatorClassName="rounded-full bg-ft-accent"
         tabClassName="rounded-full px-3.5 py-1 text-ft-meta font-medium"
@@ -219,7 +234,7 @@ export function DiscoverView() {
           sources={sourceIds}
           value={activeSource}
           onChange={handleSourceChange}
-          ariaLabel="按音源筛选"
+          ariaLabel={translate("按音源筛选")}
         />
       )}
     </div>
@@ -234,9 +249,11 @@ export function DiscoverView() {
         <div className="mx-auto max-w-[960px] space-y-5 pb-16">
           <div className="flex items-center justify-between gap-3">
             <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
-              发现
+              
+              {translate("发现")}
               <span className="mx-1.5 font-normal text-ft-muted">·</span>
-              全部歌曲
+              
+              {translate("全部歌曲")}
             </h1>
 
             <div className="flex items-center gap-1.5">
@@ -246,13 +263,13 @@ export function DiscoverView() {
                 onChange={handleSourceChange}
                 sortValue={sort}
                 sortDefaultValue="recently_added"
-                sortOptions={SONG_SORT_OPTIONS}
+                sortOptions={sortOptions}
                 onSortChange={(v) => setSort(v as SortOrder)}
-                ariaLabel="排序与来源筛选"
+                ariaLabel={translate("排序与来源筛选")}
               />
               <CascadeMenu
                 items={songsMoreMenuItems}
-                ariaLabel="全部歌曲操作"
+                ariaLabel={translate("全部歌曲操作")}
                 align="right"
                 triggerClassName="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
               />
@@ -270,12 +287,12 @@ export function DiscoverView() {
           ) : tracks.length === 0 ? (
             tracksError ? (
               <ErrorState
-                title="歌曲加载失败"
-                description={tracksError.message || '请稍后重试'}
+                title={translate("歌曲加载失败")}
+                description={describeError(tracksError, "请稍后重试")}
                 onRetry={() => void fetchTracks(true)}
               />
             ) : (
-              <div className="py-16 text-center text-ft-body text-ft-muted">暂无匹配歌曲</div>
+              <div className="py-16 text-center text-ft-body text-ft-muted">{translate("暂无匹配歌曲")}</div>
             )
           ) : (
             <>
@@ -319,9 +336,10 @@ export function DiscoverView() {
         <div className="w-full space-y-5 pb-16">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
-              <p className="mb-0.5 text-ft-meta text-ft-secondary">发现</p>
+              <p className="mb-0.5 text-ft-meta text-ft-secondary">{translate("发现")}</p>
               <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
-                全部歌手
+                
+                {translate("全部歌手")}
               </h1>
             </div>
 
@@ -330,15 +348,15 @@ export function DiscoverView() {
                 type="text"
                 value={artistFilter}
                 onChange={(e) => setArtistFilter(e.target.value)}
-                placeholder="筛选歌手…"
-                aria-label="筛选歌手"
+                placeholder={translate("筛选歌手…")}
+                aria-label={translate("筛选歌手")}
                 className="min-w-0 flex-1 bg-transparent text-ft-nav text-ft-primary placeholder-ft-muted outline-none"
               />
               {artistFilter && (
                 <button
                   type="button"
                   onClick={() => setArtistFilter('')}
-                  aria-label="清空筛选"
+                  aria-label={translate("清空筛选")}
                   className="text-ft-secondary hover:text-ft-primary"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -360,12 +378,12 @@ export function DiscoverView() {
             </div>
           ) : artistsError && filteredArtists.length === 0 ? (
             <ErrorState
-              title="歌手加载失败"
-              description={artistsError.message || '请稍后重试'}
+              title={translate("歌手加载失败")}
+              description={artistsError.message || translate("请稍后重试")}
               onRetry={() => void fetchArtists({ language: discoverLanguage, source })}
             />
           ) : filteredArtists.length === 0 ? (
-            <div className="py-16 text-center text-ft-body text-ft-muted">暂无匹配歌手</div>
+            <div className="py-16 text-center text-ft-body text-ft-muted">{translate("暂无匹配歌手")}</div>
           ) : (
             <>
               <div className="grid grid-cols-[repeat(auto-fill,minmax(136px,1fr))] gap-4">
@@ -391,13 +409,13 @@ export function DiscoverView() {
                         e.preventDefault();
                         e.stopPropagation();
                         openContextMenu(e.clientX, e.clientY, buildArtistMenuItems(artist), {
-                          ariaLabel: `${artist.name} 歌手选项`,
+                          ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (artist.name) },
                         });
                       }}
                       menu={
                         <CascadeMenu
                           items={buildArtistMenuItems(artist)}
-                          ariaLabel={`${artist.name} 更多操作`}
+                          ariaLabel={translate("{p0} 更多操作", { p0: (artist.name) })}
                           trigger={<MoreVertical className="h-3.5 w-3.5" />}
                           triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                         />
@@ -428,9 +446,10 @@ export function DiscoverView() {
       <div className="flex-1 overflow-y-auto px-7 py-5">
         <div className="w-full space-y-5 pb-16">
           <div>
-            <p className="mb-0.5 text-ft-meta text-ft-secondary">发现</p>
+            <p className="mb-0.5 text-ft-meta text-ft-secondary">{translate("发现")}</p>
             <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
-              全部专辑
+              
+              {translate("全部专辑")}
             </h1>
           </div>
 
@@ -447,12 +466,12 @@ export function DiscoverView() {
             </div>
           ) : albumsError && albums.length === 0 ? (
             <ErrorState
-              title="专辑加载失败"
-              description={albumsError.message || '请稍后重试'}
+              title={translate("专辑加载失败")}
+              description={albumsError.message || translate("请稍后重试")}
               onRetry={() => void fetchAlbums({ language: discoverLanguage, source })}
             />
           ) : albums.length === 0 ? (
-            <div className="py-16 text-center text-ft-body text-ft-muted">暂无匹配专辑</div>
+            <div className="py-16 text-center text-ft-body text-ft-muted">{translate("暂无匹配专辑")}</div>
           ) : (
             <>
               <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-4">
@@ -463,7 +482,7 @@ export function DiscoverView() {
                     <EntityCard
                       key={album.id}
                       title={album.title}
-                      subtitle={[sourceBadge, album.artist || '未知歌手', album.year ? String(album.year) : null]
+                      subtitle={[sourceBadge, displayArtistName(album.artist, translate("未知歌手")), album.year ? String(album.year) : null]
                         .filter(Boolean)
                         .join(' · ')}
                       coverSrc={cover}
@@ -475,14 +494,14 @@ export function DiscoverView() {
                         e.preventDefault();
                         e.stopPropagation();
                         openContextMenu(e.clientX, e.clientY, buildAlbumMenuItems(album), {
-                          ariaLabel: `${album.title} 专辑选项`,
+                          ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (album.title) },
                         });
                       }}
                       menuClassName="right-2 top-2"
                       menu={
                         <CascadeMenu
                           items={buildAlbumMenuItems(album)}
-                          ariaLabel={`${album.title} 更多操作`}
+                          ariaLabel={translate("{p0} 更多操作", { p0: (album.title) })}
                           trigger={<MoreVertical className="h-4 w-4" />}
                           triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                         />
@@ -515,7 +534,8 @@ export function DiscoverView() {
       <div className="ft-content-fade w-full space-y-9 pb-12">
         <div className="space-y-4">
           <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
-            发现
+            
+            {translate("发现")}
           </h1>
           {renderLanguageBar()}
         </div>
@@ -523,7 +543,7 @@ export function DiscoverView() {
         {/* 1. Artists Stream (single adaptive row + `歌手 >`) */}
         <section className="space-y-3.5">
           <SectionHeading
-            title="歌手"
+            title={translate("歌手")}
             onViewAll={
               artists.length > artistVisibleCount || Boolean(artistsNextCursor)
                 ? () => setDiscoverSubView('artists')
@@ -538,12 +558,12 @@ export function DiscoverView() {
           {artistsError && artists.length === 0 && !artistsLoading ? (
             <ErrorState
               inline
-              title="歌手加载失败"
-              description={artistsError.message || '请稍后重试'}
+              title={translate("歌手加载失败")}
+              description={artistsError.message || translate("请稍后重试")}
               onRetry={() => void fetchArtists({ language: discoverLanguage, source })}
             />
           ) : artists.length === 0 && !artistsLoading ? (
-            <p className="text-ft-nav text-ft-muted">暂无匹配歌手</p>
+            <p className="text-ft-nav text-ft-muted">{translate("暂无匹配歌手")}</p>
           ) : (
             <ResponsiveCardGrid
               items={artists}
@@ -574,7 +594,7 @@ export function DiscoverView() {
                       e.preventDefault();
                       e.stopPropagation();
                       openContextMenu(e.clientX, e.clientY, buildArtistMenuItems(artist), {
-                        ariaLabel: `${artist.name} 歌手选项`,
+                        ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (artist.name) },
                       });
                     }}
                     className="group relative flex w-full cursor-pointer flex-col items-center gap-2 rounded-xl p-2 text-center transition-colors hover:bg-ft-hover"
@@ -585,7 +605,7 @@ export function DiscoverView() {
                     >
                       <CascadeMenu
                         items={buildArtistMenuItems(artist)}
-                        ariaLabel={`${artist.name} 更多操作`}
+                        ariaLabel={translate("{p0} 更多操作", { p0: (artist.name) })}
                         trigger={<MoreVertical className="h-3.5 w-3.5" />}
                         triggerClassName="flex h-6 w-6 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                       />
@@ -621,7 +641,7 @@ export function DiscoverView() {
         {/* 2. Albums Stream (max 2 adaptive rows + `专辑 >`) */}
         <section className="space-y-3.5">
           <SectionHeading
-            title="专辑"
+            title={translate("专辑")}
             onViewAll={
               albums.length > albumVisibleCount || Boolean(albumsNextCursor)
                 ? () => setDiscoverSubView('albums')
@@ -636,12 +656,12 @@ export function DiscoverView() {
           {albumsError && albums.length === 0 && !albumsLoading ? (
             <ErrorState
               inline
-              title="专辑加载失败"
-              description={albumsError.message || '请稍后重试'}
+              title={translate("专辑加载失败")}
+              description={albumsError.message || translate("请稍后重试")}
               onRetry={() => void fetchAlbums({ language: discoverLanguage, source })}
             />
           ) : albums.length === 0 && !albumsLoading ? (
-            <p className="text-ft-nav text-ft-muted">暂无匹配专辑</p>
+            <p className="text-ft-nav text-ft-muted">{translate("暂无匹配专辑")}</p>
           ) : (
             <ResponsiveCardGrid
               items={albums}
@@ -668,7 +688,7 @@ export function DiscoverView() {
                       e.preventDefault();
                       e.stopPropagation();
                       openContextMenu(e.clientX, e.clientY, buildAlbumMenuItems(album), {
-                        ariaLabel: `${album.title} 专辑选项`,
+                        ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (album.title) },
                       });
                     }}
                     className="group relative flex cursor-pointer flex-col gap-2 rounded-xl p-2 text-left transition-colors hover:bg-ft-hover"
@@ -693,7 +713,7 @@ export function DiscoverView() {
                       >
                         <CascadeMenu
                           items={buildAlbumMenuItems(album)}
-                          ariaLabel={`${album.title} 更多操作`}
+                          ariaLabel={translate("{p0} 更多操作", { p0: (album.title) })}
                           trigger={<MoreVertical className="h-4 w-4" />}
                           triggerClassName="flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-zinc-200 opacity-0 backdrop-blur-md transition-all duration-150 hover:bg-black/85 hover:text-white group-hover:opacity-100 group-focus-within:opacity-100 focus:opacity-100"
                         />
@@ -704,7 +724,7 @@ export function DiscoverView() {
                         {album.title}
                       </div>
                       <div className="mt-0.5 truncate text-ft-meta text-ft-secondary">
-                        {[sourceBadge, album.artist || '未知歌手', album.year ? String(album.year) : null]
+                        {[sourceBadge, displayArtistName(album.artist, translate("未知歌手")), album.year ? String(album.year) : null]
                           .filter(Boolean)
                           .join(' · ')}
                       </div>
@@ -719,7 +739,7 @@ export function DiscoverView() {
         {/* 3. Library Songs Stream: 4-row SongColumnShelf + `曲库歌曲 >` + pure-icon Play */}
         <section className="space-y-3.5">
           <SectionHeading
-            title="曲库歌曲"
+            title={translate("曲库歌曲")}
             onViewAll={
               tracks.length > 0 && (tracks.length > 20 || Boolean(nextCursor) || songShelfOverflow)
                 ? () => setDiscoverSubView('songs')
@@ -735,8 +755,8 @@ export function DiscoverView() {
                     const playable = overviewTracks.filter(isTrackPlayable);
                     if (playable.length > 0) void playTrack(playable[0], playable);
                   }}
-                  title="播放全部"
-                  aria-label="播放全部"
+                  title={translate("播放全部")}
+                  aria-label={translate("播放全部")}
                   className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-primary transition-colors hover:bg-ft-hover"
                 >
                   <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
@@ -748,13 +768,13 @@ export function DiscoverView() {
             tracksError && !tracksLoading ? (
               <ErrorState
                 inline
-                title="曲库歌曲加载失败"
-                description={tracksError.message || '请稍后重试'}
+                title={translate("曲库歌曲加载失败")}
+                description={describeError(tracksError, "请稍后重试")}
                 onRetry={() => void fetchTracks(true)}
               />
             ) : (
               <p className="text-ft-nav text-ft-muted">
-                {tracksLoading ? '加载中…' : '暂无匹配歌曲'}
+                {tracksLoading ? translate("加载中…") : translate("暂无匹配歌曲")}
               </p>
             )
           ) : (
@@ -764,7 +784,7 @@ export function DiscoverView() {
               showSourceBadge={showSourceBadge}
               multiSelectContext={{ source: 'library' }}
               onOverflowChange={setSongShelfOverflow}
-              ariaLabel="曲库歌曲"
+              ariaLabel={translate("曲库歌曲")}
             />
           )}
         </section>

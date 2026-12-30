@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 export interface ResponsiveCardGridProps<T> {
@@ -27,6 +28,7 @@ export function ResponsiveCardGrid<T>({
   onVisibleCountChange,
   className = '',
 }: ResponsiveCardGridProps<T>) {
+  useLocale();
   const isBounded = typeof maxRows === 'number' && Number.isFinite(maxRows);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [columns, setColumns] = useState<number>(() => Math.max(minColumns, 5));

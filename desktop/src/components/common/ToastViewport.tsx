@@ -1,6 +1,12 @@
+import { t as translate, useLocale } from '../../i18n';
 import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
-import { useToastStore, type ToastItem, type ToastKind } from '../../stores/toastStore';
+import {
+  resolveToastParams,
+  useToastStore,
+  type ToastItem,
+  type ToastKind,
+} from '../../stores/toastStore';
 
 const KIND_ICON: Record<ToastKind, typeof Info> = {
   info: Info,
@@ -23,6 +29,7 @@ const KIND_BORDER_CLASS: Record<ToastKind, string> = {
 const TOAST_EXIT_MS = 145;
 
 export function ToastViewport() {
+  useLocale(); // Repaint visible toasts when the UI language changes.
   const toasts = useToastStore((s) => s.toasts);
   const dismiss = useToastStore((s) => s.dismiss);
 
@@ -87,16 +94,15 @@ export function ToastViewport() {
             } ${KIND_BORDER_CLASS[toast.kind]}`}
           >
             <Icon className={`h-4 w-4 shrink-0 ${KIND_ICON_CLASS[toast.kind]}`} />
-            <span className="truncate">
-              {toast.message}
-              {toast.code ? (
-                <span className="ml-1.5 text-ft-meta text-ft-muted">({toast.code})</span>
-              ) : null}
+            <span className="truncate" title={toast.code ?? undefined}>
+              {toast.messageKey
+                ? translate(toast.messageKey, resolveToastParams(toast))
+                : toast.message}
             </span>
             <button
               type="button"
               tabIndex={exiting ? -1 : 0}
-              aria-label="关闭提示"
+              aria-label={translate("关闭提示")}
               onClick={() => dismiss(toast.id)}
               className="ml-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
             >

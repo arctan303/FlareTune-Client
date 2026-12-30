@@ -1,3 +1,4 @@
+import { useLocale } from '../../i18n';
 import { Star } from 'lucide-react';
 
 export interface FavoriteCoverArtProps {
@@ -13,6 +14,7 @@ export function FavoriteCoverArt({
   iconClassName = 'h-1/2 w-1/2',
   className = '',
 }: FavoriteCoverArtProps) {
+  useLocale();
   return (
     <div
       className={`flex h-full w-full items-center justify-center bg-zinc-50 ${className}`}
