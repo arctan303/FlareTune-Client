@@ -50,6 +50,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
   const status = usePlayerStore((s) => s.status);
   const stageOpen = usePlayerStore((s) => s.stageOpen);
   const playTrack = usePlayerStore((s) => s.playTrack);
+  const togglePlayPause = usePlayerStore((s) => s.togglePlayPause);
   const removeFromQueue = usePlayerStore((s) => s.removeFromQueue);
   const moveQueueItem = usePlayerStore((s) => s.moveQueueItem);
   const clearQueue = usePlayerStore((s) => s.clearQueue);
@@ -504,7 +505,11 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
                     }}
                     onClick={() => {
                       if (dragStateRef.current || !playable) return;
-                      void playTrack(track, queue, { mode: 'manual', startIndex: idx });
+                      if (idx === queueIndex && track.id === currentTrackId) {
+                        void togglePlayPause();
+                      } else {
+                        void playTrack(track, queue, { mode: 'manual', startIndex: idx });
+                      }
                     }}
                     onContextMenu={(e) => {
                       e.preventDefault();

@@ -11,6 +11,7 @@ import {
   apiSearch,
   normalizeIpcError,
 } from '../lib/ipc';
+import type { BrowsingSnapshot } from '../lib/browsingSnapshot';
 import type {
   HistoryClearKind,
   HistoryResponse,
@@ -65,6 +66,7 @@ interface LibraryStoreState {
 
   // Home data
   randomTracks: UnifiedTrack[];
+  randomLoaded: boolean;
   randomLoading: boolean;
   randomError: IpcError | null;
   history: HistoryResponse | null;
@@ -147,6 +149,7 @@ interface LibraryStoreState {
   clearSearch: () => void;
 
   syncTrackMetadata: (updated: UnifiedTrack) => void;
+  hydrateFromSnapshot: (snapshot: BrowsingSnapshot) => void;
   reset: () => void;
 }
 
@@ -170,6 +173,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
   sourcesError: null,
 
   randomTracks: [],
+  randomLoaded: false,
   randomLoading: false,
   randomError: null,
   history: null,
@@ -242,7 +246,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
             .join(',')
         : undefined;
       const res = await apiRandomTracks({ limit: 24, exclude: exclude || undefined });
-      set({ randomTracks: res.tracks ?? [], randomLoading: false, randomError: null });
+      set({ randomTracks: res.tracks ?? [], randomLoaded: true, randomLoading: false, randomError: null });
     } catch (err) {
       set({ randomLoading: false, randomError: normalizeIpcError(err) });
     }
@@ -785,6 +789,21 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
     }));
   },
 
+  hydrateFromSnapshot: (snapshot) => {
+    set((s) => ({
+      sources: s.sources.length === 0 && snapshot.sources.length > 0 ? snapshot.sources : s.sources,
+      sourcesLoaded: s.sourcesLoaded || snapshot.sources.length > 0,
+      history: !s.history && snapshot.history ? snapshot.history : s.history,
+      randomTracks:
+        s.randomTracks.length === 0 && snapshot.randomTracks.length > 0
+          ? snapshot.randomTracks
+          : s.randomTracks,
+      randomLoaded: s.randomLoaded || snapshot.randomTracks.length > 0,
+      tracks: s.tracks.length === 0 && snapshot.tracks.length > 0 ? snapshot.tracks : s.tracks,
+      tracksLoaded: s.tracksLoaded || snapshot.tracks.length > 0,
+    }));
+  },
+
   reset: () => {
     searchRequestSeq += 1;
     tracksRequestSeq += 1;
@@ -798,6 +817,7 @@ export const useLibraryStore = create<LibraryStoreState>((set, get) => ({
       sourcesLoaded: false,
       sourcesError: null,
       randomTracks: [],
+      randomLoaded: false,
       randomLoading: false,
       randomError: null,
       history: null,

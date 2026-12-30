@@ -619,7 +619,8 @@ interface PlayerStoreState {
   handleTrackClick: (
     track: UnifiedTrack,
     contextQueue?: UnifiedTrack[],
-    origin?: PlayContextOrigin
+    origin?: PlayContextOrigin,
+    opts?: { collection?: boolean }
   ) => Promise<void>;
   playNextInQueue: (tracks: UnifiedTrack | UnifiedTrack[]) => void;
   addToQueue: (tracks: UnifiedTrack | UnifiedTrack[]) => void;
@@ -1049,32 +1050,54 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     },
 
-    handleTrackClick: async (track, contextQueue, origin) => {
+    handleTrackClick: async (track, contextQueue, origin, opts) => {
       if (!isTrackPlayable(track)) return;
-      const { queue, queueIndex } = get();
+      const { queue, queueIndex, track: currentTrack } = get();
       const isCollection =
-        origin?.kind === 'album' || origin?.kind === 'playlist' || origin?.kind === 'artist';
+        Boolean(opts?.collection) ||
+        origin?.kind === 'album' ||
+        origin?.kind === 'playlist' ||
+        origin?.kind === 'artist';
 
       if (isCollection && contextQueue && contextQueue.length > 0) {
-        const refIdx = contextQueue.indexOf(track);
-        const collectionIdx = refIdx >= 0 ? refIdx : contextQueue.findIndex((t) => t.id === track.id);
-        await get().playTrack(track, contextQueue, {
+        const playableContext = contextQueue.filter(isTrackPlayable);
+        const refIdx = playableContext.indexOf(track);
+        const collectionIdx =
+          refIdx >= 0 ? refIdx : playableContext.findIndex((t) => t.id === track.id);
+        const targetIdx = collectionIdx >= 0 ? collectionIdx : 0;
+
+        // Kugou-style toggle play/pause: same collection context & same active index.
+        const isSameCollection =
+          currentTrack?.id === track.id &&
+          queueIndex === targetIdx &&
+          queue.length === playableContext.length &&
+          queue.every((t, i) => t.id === playableContext[i].id);
+        if (isSameCollection) {
+          await get().togglePlayPause();
+          return;
+        }
+
+        await get().playTrack(track, playableContext, {
           mode: 'manual',
           origin,
-          startIndex: collectionIdx >= 0 ? collectionIdx : 0,
+          startIndex: targetIdx,
         });
         return;
       }
 
       if (queue.length === 0) {
-        const seedQueue = contextQueue && contextQueue.length > 0 ? contextQueue : [track];
-        const refIdx = seedQueue.indexOf(track);
-        const seedIdx = refIdx >= 0 ? refIdx : seedQueue.findIndex((t) => t.id === track.id);
-        await get().playTrack(track, seedQueue, {
+        // A2 on an empty queue plays ONLY the clicked track.
+        await get().playTrack(track, [track], {
           mode: 'manual',
           origin,
-          startIndex: seedIdx >= 0 ? seedIdx : 0,
+          startIndex: 0,
         });
+        return;
+      }
+
+      // A2 Kugou-style toggle play/pause: clicking the currently playing track never inserts a duplicate or restarts.
+      if (currentTrack?.id === track.id) {
+        await get().togglePlayPause();
         return;
       }
 
@@ -1239,11 +1262,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     },
 
     playPrev: async () => {
-      const { queue, queueIndex, getInterpolatedPositionSec } = get();
-      if (getInterpolatedPositionSec() > 4) {
-        await get().seek(0);
-        return;
-      }
+      const { queue, queueIndex } = get();
       if (queue.length === 0) return;
       const prevIdx = resolvePrevIndex(queue, queueIndex, isTrackPlayable);
       const candidate = prevIdx >= 0 ? queue[prevIdx] : undefined;

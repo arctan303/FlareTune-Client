@@ -13,6 +13,7 @@ import {
   apiUpdatePlaylist,
   normalizeIpcError,
 } from '../lib/ipc';
+import type { BrowsingSnapshot } from '../lib/browsingSnapshot';
 import type { IpcError, LibraryPinItem, PlaylistDetail, PlaylistSummary } from '../types/ipc';
 import { toastError } from './toastStore';
 import { useEntityCacheStore } from './entityCacheStore';
@@ -63,6 +64,7 @@ interface PlaylistStoreState {
     trackIds: string[],
     expectedRevision?: number
   ) => Promise<PlaylistDetail | null>;
+  hydrateFromSnapshot: (snapshot: BrowsingSnapshot) => void;
   reset: () => void;
 }
 
@@ -378,6 +380,24 @@ export const usePlaylistStore = create<PlaylistStoreState>((set, get) => ({
       toastError(err, '移除歌曲失败');
       return null;
     }
+  },
+
+  hydrateFromSnapshot: (snapshot) => {
+    set((s) => ({
+      playlists:
+        s.playlists.length === 0 && snapshot.playlists.length > 0
+          ? snapshot.playlists
+          : s.playlists,
+      pinnedItems:
+        s.pinnedItems.length === 0 && snapshot.pinnedItems.length > 0
+          ? snapshot.pinnedItems
+          : s.pinnedItems,
+      favoritePlaylistId: s.favoritePlaylistId ?? snapshot.favoritePlaylistId ?? null,
+      favoriteIds:
+        s.favoriteIds.size === 0 && snapshot.favoriteIds.length > 0
+          ? new Set(snapshot.favoriteIds)
+          : s.favoriteIds,
+    }));
   },
 
   reset: () => {

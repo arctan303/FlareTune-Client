@@ -11,6 +11,7 @@ import {
   Monitor,
   Moon,
   PictureInPicture2,
+  RefreshCw,
   RotateCw,
   Search,
   Settings,
@@ -25,6 +26,7 @@ import {
   windowToggleMaximize,
 } from '../../lib/ipc';
 import { resolveMediaUrl } from '../../lib/media';
+import { runGlobalRefresh } from '../../lib/refreshCoordinator';
 import { isTypingShortcutTarget } from '../../core/shortcuts';
 import { useWindowMaximized } from '../../hooks/useWindowMaximized';
 import { useAuthStore } from '../../stores/authStore';
@@ -67,6 +69,7 @@ export function TitleBar() {
   const goBack = useNavStore((s) => s.goBack);
   const goForward = useNavStore((s) => s.goForward);
   const triggerRefresh = useNavStore((s) => s.triggerRefresh);
+  const globalRefreshing = useNavStore((s) => s.globalRefreshing);
   const setPrimaryTab = useNavStore((s) => s.setPrimaryTab);
   const resetNav = useNavStore((s) => s.reset);
 
@@ -426,6 +429,29 @@ export function TitleBar() {
                     <button
                       type="button"
                       role="menuitem"
+                      disabled={globalRefreshing}
+                      onClick={() => {
+                        setAccountOpen(false);
+                        void runGlobalRefresh();
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover disabled:opacity-60"
+                    >
+                      <span className="flex items-center gap-2">
+                        <RefreshCw
+                          className={`h-3.5 w-3.5 text-ft-secondary ${
+                            globalRefreshing ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>全局刷新</span>
+                      </span>
+                      {globalRefreshing && (
+                        <span className="text-ft-meta text-ft-muted">刷新中…</span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
                       onClick={cycleThemeMode}
                       className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover"
                     >
@@ -443,10 +469,10 @@ export function TitleBar() {
                         rel="noopener noreferrer"
                         onClick={() => setAccountOpen(false)}
                         role="menuitem"
-                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover"
+                        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover"
                       >
-                        <span>打开管理后台</span>
                         <ExternalLink className="h-3.5 w-3.5 text-ft-secondary" />
+                        <span>打开管理后台</span>
                       </a>
                     )}
                   </div>

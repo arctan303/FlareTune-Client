@@ -9,7 +9,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 
 use crate::models::MediaKeyEvent;
@@ -30,6 +30,7 @@ const MENU_MEDIA_NEXT: &str = "tray_media_next";
 const MENU_QUIT: &str = "tray_quit";
 
 pub struct TrayMenuHandles {
+    pub tray: TrayIcon<Wry>,
     pub toggle_lyrics: MenuItem<Wry>,
     pub toggle_lyrics_lock: MenuItem<Wry>,
     pub media_play_pause: MenuItem<Wry>,
@@ -38,6 +39,10 @@ pub struct TrayMenuHandles {
 }
 
 impl TrayMenuHandles {
+    pub fn sync_tooltip(&self, text: &str) {
+        let _ = self.tray.set_tooltip(Some(text));
+    }
+
     pub fn sync_lyrics_state(&self, visible: bool, click_through: bool) {
         let lyrics_label = if visible {
             "隐藏桌面歌词"
@@ -78,6 +83,9 @@ pub fn toggle_main_window(app: &AppHandle) {
         let _ = main_win.unminimize();
         let _ = main_win.show();
         let _ = main_win.set_focus();
+        if let Some(native) = app.try_state::<Arc<NativeState>>() {
+            native.ensure_taskbar_attached(app);
+        }
     }
 }
 
@@ -122,17 +130,9 @@ pub fn init_system_tray(
         ],
     )?;
 
-    let handles = TrayMenuHandles {
-        toggle_lyrics: item_lyrics,
-        toggle_lyrics_lock: item_lyrics_lock,
-        media_play_pause: item_play_pause,
-        last_playing: AtomicBool::new(false),
-        has_synced_playing: AtomicBool::new(false),
-    };
-
     let native_for_menu = Arc::clone(&native_state);
 
-    let _tray = TrayIconBuilder::with_id(TRAY_ID)
+    let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(tauri::include_image!("icons/32x32.png"))
         .tooltip("FlareTune")
         .menu(&menu)
@@ -144,10 +144,18 @@ pub fn init_system_tray(
                     toggle_main_window(app_handle);
                 }
                 MENU_TOGGLE_MINI => {
-                    let _ = toggle_mini_window_internal(app_handle, &native_for_menu, None, None);
+                    let app_bg = app_handle.clone();
+                    let native_bg = Arc::clone(&native_for_menu);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = toggle_mini_window_internal(&app_bg, &native_bg, None, None);
+                    });
                 }
                 MENU_TOGGLE_LYRICS => {
-                    let _ = toggle_lyrics_window_internal(app_handle, &native_for_menu, None);
+                    let app_bg = app_handle.clone();
+                    let native_bg = Arc::clone(&native_for_menu);
+                    tauri::async_runtime::spawn_blocking(move || {
+                        let _ = toggle_lyrics_window_internal(&app_bg, &native_bg, None);
+                    });
                 }
                 MENU_TOGGLE_LYRICS_LOCK => {
                     let next_locked = !native_for_menu.lyrics_state().click_through;
@@ -202,7 +210,14 @@ pub fn init_system_tray(
         })
         .build(app)?;
 
-    Ok(handles)
+    Ok(TrayMenuHandles {
+        tray,
+        toggle_lyrics: item_lyrics,
+        toggle_lyrics_lock: item_lyrics_lock,
+        media_play_pause: item_play_pause,
+        last_playing: AtomicBool::new(false),
+        has_synced_playing: AtomicBool::new(false),
+    })
 }
 
 /// Returns true when this left-click should trigger the single-click action.

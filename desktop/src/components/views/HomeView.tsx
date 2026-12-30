@@ -5,7 +5,6 @@ import {
   Disc,
   ListMusic,
   Music,
-  Play,
   RefreshCw,
   User,
 } from 'lucide-react';
@@ -84,12 +83,58 @@ function useHorizontalScroll(depKey: number) {
   return { ref, state, update, scrollByAmount };
 }
 
+function ContinueListeningSkeleton() {
+  return (
+    <div
+      role="status"
+      aria-label="正在加载继续收听…"
+      className="no-scrollbar overflow-hidden"
+    >
+      <div
+        aria-hidden="true"
+        className="grid auto-cols-[minmax(138px,148px)] grid-flow-col grid-rows-2 gap-4"
+      >
+        {Array.from({ length: 12 }, (_, idx) => (
+          <div
+            key={idx}
+            className="aspect-square w-full animate-pulse rounded-xl border border-ft-border bg-ft-elevated"
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function SongShelfSkeleton({ label }: { label: string }) {
+  return (
+    <div role="status" aria-label={`正在加载${label}…`} className="overflow-hidden">
+      <div
+        aria-hidden="true"
+        className="grid auto-cols-[minmax(280px,340px)] grid-flow-col grid-rows-4 gap-x-5 gap-y-2"
+      >
+        {Array.from({ length: 12 }, (_, idx) => (
+          <div key={idx} className="flex h-[60px] items-center gap-3 px-2 py-1.5">
+            <div className="h-12 w-12 shrink-0 animate-pulse rounded-lg bg-ft-elevated" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="h-3.5 w-3/4 animate-pulse rounded bg-ft-elevated" />
+              <div className="h-3 w-1/2 animate-pulse rounded bg-ft-elevated/70" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function HomeView() {
   const tracks = useLibraryStore((s) => s.tracks);
+  const tracksLoaded = useLibraryStore((s) => s.tracksLoaded);
   const randomTracks = useLibraryStore((s) => s.randomTracks);
+  const randomLoaded = useLibraryStore((s) => s.randomLoaded);
   const randomLoading = useLibraryStore((s) => s.randomLoading);
   const randomError = useLibraryStore((s) => s.randomError);
   const history = useLibraryStore((s) => s.history);
+  const historyLoading = useLibraryStore((s) => s.historyLoading);
   const historyError = useLibraryStore((s) => s.historyError);
   const libraryError = useLibraryStore((s) => s.error);
   const tracksLoading = useLibraryStore((s) => s.loading);
@@ -100,7 +145,7 @@ export function HomeView() {
   const fetchHistory = useLibraryStore((s) => s.fetchHistory);
 
   const currentTrackId = usePlayerStore((s) => s.track?.id);
-  const playTrack = usePlayerStore((s) => s.playTrack);
+  const handleTrackClick = usePlayerStore((s) => s.handleTrackClick);
 
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
   const playlists = usePlaylistStore((s) => s.playlists);
@@ -111,19 +156,22 @@ export function HomeView() {
   const openPlaylist = useNavStore((s) => s.openPlaylist);
 
   useEffect(() => {
-    if (tracks.length === 0) void fetchTracks(true);
-    if (randomTracks.length === 0 && !randomLoading && !randomError) void fetchRandomTracks(false);
-    if (!history && !historyError) void fetchHistory();
+    if (!tracksLoaded && !tracksLoading && !libraryError) void fetchTracks(true);
+    if (!randomLoaded && !randomLoading && !randomError) void fetchRandomTracks(false);
+    if (!history && !historyLoading && !historyError) void fetchHistory();
   }, [
     fetchHistory,
     fetchRandomTracks,
     fetchTracks,
     history,
     historyError,
+    historyLoading,
+    libraryError,
     randomError,
+    randomLoaded,
     randomLoading,
-    randomTracks.length,
-    tracks.length,
+    tracksLoaded,
+    tracksLoading,
   ]);
 
   const continueItems = useMemo<ContinueListeningEntry[]>(() => {
@@ -172,16 +220,9 @@ export function HomeView() {
   const handleContinueTrackPlay = useCallback(
     (target: UnifiedTrack) => {
       if (!isTrackPlayable(target)) return;
-      const playableQueue = continueTracks.filter(isTrackPlayable);
-      const refIdx = playableQueue.indexOf(target);
-      const startIndex = refIdx >= 0 ? refIdx : playableQueue.findIndex((t) => t.id === target.id);
-      if (startIndex < 0) return;
-      void playTrack(playableQueue[startIndex], playableQueue, {
-        mode: 'manual',
-        startIndex,
-      });
+      void handleTrackClick(target, continueTracks, undefined, { collection: true });
     },
-    [continueTracks, playTrack]
+    [continueTracks, handleTrackClick]
   );
 
   const randomSlice = randomTracks.slice(0, 24);
@@ -200,8 +241,8 @@ export function HomeView() {
           : undefined;
 
   return (
-    <div className="flex-1 overflow-y-auto px-7 py-6">
-      <div className="w-full space-y-9 pb-10">
+    <div className="flex-1 overflow-y-auto px-10 pt-7 pb-6">
+      <div className="w-full space-y-12 pb-14">
         {historyError && continueItems.length === 0 && (
           <ErrorState
             inline
@@ -211,8 +252,13 @@ export function HomeView() {
           />
         )}
         {/* Continue Listening: 2-row square cover tile grid (cap 27, clean title only + 6px white dot) */}
-        {continueItems.length > 0 && (
-          <section className="space-y-3.5">
+        {continueItems.length === 0 && (historyLoading || (!history && !historyError)) ? (
+          <section className="space-y-4">
+            <SectionHeading title="继续收听" />
+            <ContinueListeningSkeleton />
+          </section>
+        ) : continueItems.length > 0 && (
+          <section className="space-y-4">
             <SectionHeading title="继续收听" />
             <div className="group/continue relative">
               <div
@@ -225,7 +271,7 @@ export function HomeView() {
                     : undefined
                 }
               >
-                <div className="grid auto-cols-[minmax(148px,164px)] grid-flow-col grid-rows-2 gap-3">
+                <div className="grid auto-cols-[minmax(138px,148px)] grid-flow-col grid-rows-2 gap-4">
                   {continueItems.map((entry) => {
                     if (entry.kind === 'track') {
                       const t = entry.track;
@@ -474,7 +520,7 @@ export function HomeView() {
         )}
 
         {/* Random Recommendations: single pure-icon RefreshCw circle button + 4-row SongColumnShelf */}
-        <section className="space-y-3.5">
+        <section className="space-y-4">
           <SectionHeading
             title="随机推荐"
             right={
@@ -498,24 +544,35 @@ export function HomeView() {
                 description={randomError.message || '请稍后重试'}
                 onRetry={() => void fetchRandomTracks(true)}
               />
+            ) : randomLoading || (!randomLoaded && !randomError) ? (
+              <SongShelfSkeleton label="随机推荐" />
             ) : (
               <div className="rounded-xl border border-ft-border bg-ft-surface py-10 text-center text-ft-nav text-ft-muted">
-                {randomLoading ? '正在获取推荐曲目…' : '暂无推荐曲目'}
+                暂无推荐曲目
               </div>
             )
           ) : (
             <SongColumnShelf
               tracks={randomSlice}
               contextQueue={randomTracks}
+              playContext="collection"
               showSourceBadge={showRandomSourceBadge}
               ariaLabel="随机推荐"
             />
           )}
         </section>
 
-        {/* From Your Library: `来自你的曲库 >` + pure-icon Play circle + 4-row SongColumnShelf */}
-        {librarySlice.length === 0 && libraryError && !tracksLoading ? (
-          <section className="space-y-3.5">
+        {/* From Your Library: `来自你的曲库 >` + 4-row SongColumnShelf */}
+        {librarySlice.length === 0 && (tracksLoading || (!tracksLoaded && !libraryError)) ? (
+          <section className="space-y-4">
+            <SectionHeading
+              title="来自你的曲库"
+              onViewAll={() => setPrimaryTab('discover')}
+            />
+            <SongShelfSkeleton label="来自你的曲库" />
+          </section>
+        ) : librarySlice.length === 0 && libraryError && !tracksLoading ? (
+          <section className="space-y-4">
             <SectionHeading title="来自你的曲库" />
             <ErrorState
               title="曲库加载失败"
@@ -524,24 +581,10 @@ export function HomeView() {
             />
           </section>
         ) : librarySlice.length > 0 && (
-          <section className="space-y-3.5">
+          <section className="space-y-4">
             <SectionHeading
               title="来自你的曲库"
               onViewAll={() => setPrimaryTab('discover')}
-              right={
-                <button
-                  type="button"
-                  onClick={() => {
-                    const playable = librarySlice.filter(isTrackPlayable);
-                    if (playable.length > 0) void playTrack(playable[0], playable);
-                  }}
-                  title="播放全部"
-                  aria-label="播放曲库全部"
-                  className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-primary transition-colors hover:bg-ft-hover"
-                >
-                  <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
-                </button>
-              }
             />
 
             <SongColumnShelf

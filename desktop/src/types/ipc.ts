@@ -625,6 +625,8 @@ export interface LyricsSyncEvent {
   trackId: string | null;
   title: string;
   artist: string;
+  coverUrl?: string | null;
+  durationSec?: number;
   isPlaying: boolean;
   syncMode: LyricSyncMode;
   lineIndex: number;          // -1 表示尚无激活行

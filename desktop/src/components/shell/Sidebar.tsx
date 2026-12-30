@@ -68,6 +68,7 @@ export function Sidebar() {
   const openPlaylist = useNavStore((s) => s.openPlaylist);
 
   const playlists = usePlaylistStore((s) => s.playlists);
+  const playlistLoading = usePlaylistStore((s) => s.loading);
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
   const pinnedItems = usePlaylistStore((s) => s.pinnedItems);
   const playlistError = usePlaylistStore((s) => s.playlistsError);
@@ -175,11 +176,11 @@ export function Sidebar() {
   };
 
   return (
-    <aside className="flex w-[216px] shrink-0 flex-col border-r border-ft-border bg-ft-sidebar transition-colors duration-200">
+    <aside className="flex w-[228px] shrink-0 flex-col border-r border-ft-border bg-ft-sidebar transition-colors duration-200">
       {/* Top Brand Header (seamless, generous breathing room, draggable) */}
       <div
         data-tauri-drag-region
-        className="flex shrink-0 select-none items-center gap-3 px-4 pb-3.5 pt-5"
+        className="flex shrink-0 select-none items-center gap-3 px-5 pb-4 pt-5"
       >
         <BrandMark className="h-8 w-8 shrink-0 pointer-events-none" />
         <span
@@ -193,12 +194,12 @@ export function Sidebar() {
       {/* Unified Scrollable Navigation & Playlists */}
       <div
         onScroll={handleSidebarScroll}
-        className={`ft-sidebar-scroll flex-1 overflow-y-auto px-3.5 pb-4 pt-1${
+        className={`ft-sidebar-scroll flex-1 overflow-y-auto px-4 pb-6 pt-1${
           scrolling ? ' is-scrolling' : ''
         }`}
       >
         {/* Section 1: Explore */}
-        <nav className="space-y-0.5" aria-label="探索导航">
+        <nav className="space-y-1" aria-label="探索导航">
           {EXPLORE_NAV.map((item) => {
             const Icon = item.icon;
             const active = route.kind === item.id;
@@ -226,11 +227,11 @@ export function Sidebar() {
           })}
         </nav>
 
-        <div className="my-3 border-t border-ft-border" />
+        <div className="my-4 border-t border-ft-border" />
 
         {/* Section 2: Personal High-Frequency (Favorites + Recent History + Pinned) */}
-        <div className="mb-4 space-y-0.5">
-          <div className="mb-1.5 px-2 text-ft-meta font-medium tracking-wider text-ft-muted">
+        <div className="mb-5 space-y-1">
+          <div className="mb-2 px-2 text-ft-meta font-medium tracking-wider text-ft-muted">
             我的音乐
           </div>
 
@@ -413,7 +414,7 @@ export function Sidebar() {
 
         {/* Section 3: Custom Playlists (excluding duplicate Favorites) */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between px-2">
+          <div className="mt-5 mb-2 flex items-center justify-between px-2">
             <span className="text-ft-meta font-medium tracking-wider text-ft-muted">自建歌单</span>
             <button
               type="button"
@@ -466,7 +467,19 @@ export function Sidebar() {
           </div>
 
           {customPlaylists.length === 0 ? (
-            playlistError ? (
+            playlistLoading && !playlistError ? (
+              <div className="space-y-1 px-1 py-1" role="status" aria-label="正在加载歌单…">
+                {Array.from({ length: 3 }, (_, idx) => (
+                  <div key={idx} className="flex items-center gap-2.5 rounded-lg px-2 py-1.5">
+                    <div className="h-8 w-8 shrink-0 animate-pulse rounded bg-ft-elevated" />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="h-3 w-2/3 animate-pulse rounded bg-ft-elevated" />
+                      <div className="h-2.5 w-1/3 animate-pulse rounded bg-ft-elevated/70" />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : playlistError ? (
               <ErrorState
                 inline
                 title="歌单加载失败"

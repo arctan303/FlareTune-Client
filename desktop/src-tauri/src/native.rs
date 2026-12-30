@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use parking_lot::{Condvar, Mutex, RwLock};
 use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewWindow,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::models::{
@@ -13,6 +14,7 @@ use crate::models::{
     MicaResult, MiniWindowState, NativePrefs, PlaybackStatus, UnifiedTrack, WindowBounds,
     WindowBoundsStore,
 };
+use crate::smtc::SmtcController;
 use crate::taskbar::TaskbarController;
 use crate::tray::TrayMenuHandles;
 
@@ -24,7 +26,7 @@ const LYRICS_BOTTOM_MARGIN_LOGICAL: i32 = 64;
 
 const MINI_WIDTH_LOGICAL: f64 = 360.0;
 const MINI_COMPACT_HEIGHT_LOGICAL: f64 = 78.0;
-const MINI_EXPANDED_HEIGHT_LOGICAL: f64 = 136.0;
+const MINI_EXPANDED_HEIGHT_LOGICAL: f64 = 128.0;
 const MINI_EDGE_MARGIN_LOGICAL: i32 = 24;
 
 const UNLOCK_HOTZONE_WIDTH_LOGICAL: f64 = 140.0;
@@ -72,18 +74,20 @@ pub struct NativeState {
     lyrics_visibility_lock: Mutex<()>,
     mini_visible: AtomicBool,
     mini_expanded: AtomicBool,
+    mini_visibility_lock: Mutex<()>,
     quitting: AtomicBool,
     prefs: RwLock<NativePrefs>,
     bounds: Mutex<WindowBoundsStore>,
     bounds_save_gen: AtomicU64,
     current_smtc_track_id: Mutex<Option<String>>,
+    current_track: Mutex<Option<UnifiedTrack>>,
+    last_window_title: Mutex<String>,
     last_smtc_playback: Mutex<Option<(PlaybackStatus, f64, std::time::Instant)>>,
     taskbar: TaskbarController,
+    smtc: SmtcController,
     tray_handles: Mutex<Option<TrayMenuHandles>>,
     hover_wake: Arc<(Mutex<()>, Condvar)>,
     failed_shortcuts: Mutex<Vec<String>>,
-    #[cfg(target_os = "windows")]
-    smtc: Mutex<Option<souvlaki::MediaControls>>,
 }
 
 impl NativeState {
@@ -104,18 +108,20 @@ impl NativeState {
             lyrics_visibility_lock: Mutex::new(()),
             mini_visible: AtomicBool::new(false),
             mini_expanded: AtomicBool::new(false),
+            mini_visibility_lock: Mutex::new(()),
             quitting: AtomicBool::new(false),
             prefs: RwLock::new(loaded_prefs),
             bounds: Mutex::new(loaded_bounds),
             bounds_save_gen: AtomicU64::new(0),
             current_smtc_track_id: Mutex::new(None),
+            current_track: Mutex::new(None),
+            last_window_title: Mutex::new("FlareTune".to_string()),
             last_smtc_playback: Mutex::new(None),
             taskbar: TaskbarController::new(),
+            smtc: SmtcController::new(),
             tray_handles: Mutex::new(None),
             hover_wake: Arc::new((Mutex::new(()), Condvar::new())),
             failed_shortcuts: Mutex::new(Vec::new()),
-            #[cfg(target_os = "windows")]
-            smtc: Mutex::new(None),
         }
     }
 
@@ -135,6 +141,10 @@ impl NativeState {
 
     pub fn init_taskbar(&self, app: &AppHandle) {
         self.taskbar.init(app);
+    }
+
+    pub fn ensure_taskbar_attached(&self, app: &AppHandle) {
+        self.taskbar.ensure_attached(app);
     }
 
     pub fn is_quitting(&self) -> bool {
@@ -242,226 +252,127 @@ impl NativeState {
             && !self.lyrics_fullscreen_hidden.load(Ordering::Acquire)
     }
 
-    /// Initialize Windows SMTC (System Media Transport Controls) attached to the main window HWND.
+    /// Initialize native Windows SMTC (System Media Transport Controls) attached to the main window HWND.
     pub fn init_smtc(&self, app: &AppHandle) {
-        #[cfg(target_os = "windows")]
-        {
-            use souvlaki::{MediaControlEvent, MediaControls, PlatformConfig};
-
-            let hwnd_ptr = app
-                .get_webview_window("main")
-                .and_then(|w| w.hwnd().ok())
-                .map(|h| h.0 as *mut std::ffi::c_void);
-
-            let config = PlatformConfig {
-                dbus_name: "flaretune",
-                display_name: "FlareTune",
-                hwnd: hwnd_ptr,
-            };
-
-            match MediaControls::new(config) {
-                Ok(mut controls) => {
-                    let app_clone = app.clone();
-                    if let Err(err) = controls.attach(move |event: MediaControlEvent| {
-                        use souvlaki::{MediaPosition, SeekDirection};
-
-                        let action = match &event {
-                            MediaControlEvent::Play => Some("play"),
-                            MediaControlEvent::Pause => Some("pause"),
-                            MediaControlEvent::Toggle => Some("play_pause"),
-                            MediaControlEvent::Next => Some("next"),
-                            MediaControlEvent::Previous => Some("prev"),
-                            MediaControlEvent::Stop => Some("stop"),
-                            MediaControlEvent::Raise => {
-                                if let Some(win) = app_clone.get_webview_window("main") {
-                                    let _ = win.unminimize();
-                                    let _ = win.show();
-                                    let _ = win.set_focus();
-                                }
-                                None
-                            }
-                            MediaControlEvent::Quit => {
-                                crate::quit_app(&app_clone);
-                                None
-                            }
-                            MediaControlEvent::SetPosition(MediaPosition(pos)) => {
-                                let secs = pos.as_secs_f64().max(0.0);
-                                let _ = app_clone.emit("native://media-seek", secs);
-                                None
-                            }
-                            MediaControlEvent::Seek(direction) => {
-                                let delta = match direction {
-                                    SeekDirection::Forward => 10.0,
-                                    SeekDirection::Backward => -10.0,
-                                };
-                                let _ = app_clone.emit("native://media-seek-by", delta);
-                                None
-                            }
-                            MediaControlEvent::SeekBy(direction, duration) => {
-                                let amount = duration.as_secs_f64();
-                                let delta = match direction {
-                                    SeekDirection::Forward => amount,
-                                    SeekDirection::Backward => -amount,
-                                };
-                                let _ = app_clone.emit("native://media-seek-by", delta);
-                                None
-                            }
-                            MediaControlEvent::SetVolume(volume) => {
-                                let _ = app_clone.emit("native://media-volume", volume.clamp(0.0, 1.0));
-                                None
-                            }
-                            _ => None,
-                        };
-                        if let Some(act) = action {
-                            let _ = app_clone.emit(
-                                "native://media-key",
-                                MediaKeyEvent {
-                                    action: act.to_string(),
-                                },
-                            );
-                        }
-                    }) {
-                        eprintln!("[flaretune] SMTC attach failed: {err:?}");
-                    } else {
-                        *self.smtc.lock() = Some(controls);
-                    }
-                }
-                Err(err) => {
-                    eprintln!("[flaretune] SMTC unavailable: {err:?}");
-                }
-            }
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = app;
-        }
+        self.smtc.init(app);
     }
 
-    /// Update SMTC metadata when the active track changes (with optional `file://` cover URL).
+    /// Update SMTC metadata when the active track changes (with optional in-memory cover bytes).
     pub fn update_smtc_metadata(
         &self,
+        app: &AppHandle,
         track: Option<&UnifiedTrack>,
-        cover_file_url: Option<&str>,
+        cover: Option<(&str, &[u8])>,
     ) {
         {
             let mut active = self.current_smtc_track_id.lock();
             *active = track.map(|t| t.id.clone());
         }
-        self.apply_smtc_metadata(track, cover_file_url);
+        {
+            let mut cur = self.current_track.lock();
+            *cur = track.cloned();
+        }
+        *self.last_smtc_playback.lock() = None;
+        self.smtc.set_metadata(
+            app,
+            track.cloned(),
+            cover.map(|(ct, bytes)| (ct.to_string(), bytes.to_vec())),
+        );
+        self.sync_window_title_and_tooltip(app, track, PlaybackStatus::Loading);
     }
 
-    /// Apply a freshly materialized cover art file URL only if `track.id` is still the active track.
-    pub fn update_smtc_cover_if_current(&self, track: &UnifiedTrack, cover_file_url: &str) {
+    /// Apply freshly fetched cover art bytes only if `track.id` is still the active track.
+    pub fn update_smtc_cover_if_current(
+        &self,
+        app: &AppHandle,
+        track: &UnifiedTrack,
+        content_type: &str,
+        bytes: &[u8],
+    ) {
         let is_current = self.current_smtc_track_id.lock().as_deref() == Some(track.id.as_str());
         if is_current {
-            self.apply_smtc_metadata(Some(track), Some(cover_file_url));
+            self.smtc.set_metadata(
+                app,
+                Some(track.clone()),
+                Some((content_type.to_string(), bytes.to_vec())),
+            );
         }
     }
 
-    fn apply_smtc_metadata(&self, track: Option<&UnifiedTrack>, cover_file_url: Option<&str>) {
-        *self.last_smtc_playback.lock() = None;
-        #[cfg(target_os = "windows")]
+    fn sync_window_title_and_tooltip(
+        &self,
+        app: &AppHandle,
+        track: Option<&UnifiedTrack>,
+        status: PlaybackStatus,
+    ) {
+        let next = format_window_title(track, status);
         {
-            use souvlaki::MediaMetadata;
-
-            let mut guard = self.smtc.lock();
-            if let Some(controls) = guard.as_mut() {
-                if let Some(t) = track {
-                    let title = t.display_title.as_deref().unwrap_or(&t.title);
-                    let duration = t
-                        .duration
-                        .filter(|d| d.is_finite() && *d > 0.0)
-                        .map(Duration::from_secs_f64);
-                    let _ = controls.set_metadata(MediaMetadata {
-                        title: Some(title),
-                        album: if t.album.is_empty() {
-                            None
-                        } else {
-                            Some(t.album.as_str())
-                        },
-                        artist: if t.artist.is_empty() {
-                            None
-                        } else {
-                            Some(t.artist.as_str())
-                        },
-                        duration,
-                        cover_url: cover_file_url,
-                    });
-                } else {
-                    let _ = controls.set_metadata(MediaMetadata::default());
-                }
+            let mut last = self.last_window_title.lock();
+            if *last == next {
+                return;
             }
+            *last = next.clone();
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = (track, cover_file_url);
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_title(&next);
+        }
+        if let Some(handles) = self.tray_handles.lock().as_ref() {
+            handles.sync_tooltip(&next);
         }
     }
 
-    /// Update SMTC playback status, taskbar thumbnail button state, and tray play/pause label.
-    pub fn update_playback_state(&self, app: &AppHandle, status: PlaybackStatus, position_sec: f64) {
+    /// Update SMTC playback status, taskbar thumbnail button state, window title, and tray labels.
+    pub fn update_playback_state(
+        &self,
+        app: &AppHandle,
+        status: PlaybackStatus,
+        position_sec: f64,
+        duration_sec: f64,
+    ) {
         let is_playing = matches!(status, PlaybackStatus::Playing);
         self.taskbar.set_playing(app, is_playing);
         if let Some(handles) = self.tray_handles.lock().as_ref() {
             handles.sync_playing(is_playing);
         }
-        self.update_smtc_playback(status, position_sec);
+        let track_snapshot = self.current_track.lock().clone();
+        self.sync_window_title_and_tooltip(app, track_snapshot.as_ref(), status);
+        self.update_smtc_playback(app, status, position_sec, duration_sec);
     }
 
     /// Update SMTC playback status and timeline position (throttled when unchanged).
-    pub fn update_smtc_playback(&self, status: PlaybackStatus, position_sec: f64) {
-        #[cfg(target_os = "windows")]
+    pub fn update_smtc_playback(
+        &self,
+        app: &AppHandle,
+        status: PlaybackStatus,
+        position_sec: f64,
+        duration_sec: f64,
+    ) {
+        let now = std::time::Instant::now();
         {
-            use souvlaki::{MediaPlayback, MediaPosition};
-
-            let now = std::time::Instant::now();
-            {
-                let mut last_guard = self.last_smtc_playback.lock();
-                if let Some((last_status, last_pos, last_at)) = *last_guard {
-                    let same_status = last_status == status;
-                    let expected_pos = if matches!(last_status, PlaybackStatus::Playing) {
-                        last_pos + now.duration_since(last_at).as_secs_f64()
-                    } else {
-                        last_pos
-                    };
-                    let jump_threshold = if matches!(status, PlaybackStatus::Playing) {
-                        1.5
-                    } else {
-                        0.25
-                    };
-                    let jumped = (position_sec - expected_pos).abs() > jump_threshold;
-                    let stale = matches!(status, PlaybackStatus::Playing)
-                        && now.duration_since(last_at) >= Duration::from_secs(5);
-                    if same_status && !jumped && !stale {
-                        return;
-                    }
-                }
-                *last_guard = Some((status, position_sec, now));
-            }
-
-            let mut guard = self.smtc.lock();
-            if let Some(controls) = guard.as_mut() {
-                let pos = if position_sec.is_finite() && position_sec >= 0.0 {
-                    Some(MediaPosition(Duration::from_secs_f64(position_sec)))
+            let mut last_guard = self.last_smtc_playback.lock();
+            if let Some((last_status, last_pos, last_at)) = *last_guard {
+                let same_status = last_status == status;
+                let expected_pos = if matches!(last_status, PlaybackStatus::Playing) {
+                    last_pos + now.duration_since(last_at).as_secs_f64()
                 } else {
-                    None
+                    last_pos
                 };
-                let playback = match status {
-                    PlaybackStatus::Playing => MediaPlayback::Playing { progress: pos },
-                    PlaybackStatus::Paused | PlaybackStatus::Loading => {
-                        MediaPlayback::Paused { progress: pos }
-                    }
-                    PlaybackStatus::Idle | PlaybackStatus::Ended | PlaybackStatus::Error => {
-                        MediaPlayback::Stopped
-                    }
+                let jump_threshold = if matches!(status, PlaybackStatus::Playing) {
+                    1.5
+                } else {
+                    0.25
                 };
-                let _ = controls.set_playback(playback);
+                let jumped = (position_sec - expected_pos).abs() > jump_threshold;
+                let stale = matches!(status, PlaybackStatus::Playing)
+                    && now.duration_since(last_at) >= Duration::from_secs(5);
+                if same_status && !jumped && !stale {
+                    return;
+                }
             }
+            *last_guard = Some((status, position_sec, now));
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = (status, position_sec);
-        }
+
+        self.smtc.set_playback(app, status, position_sec, duration_sec);
     }
 
     /// Record a window's latest geometry and debounce-persist to `window_bounds.json`.
@@ -1093,25 +1004,119 @@ pub fn attach_bounds_persistence(
 
 // --- Shared Internal Window Helpers (used by IPC, Tray, and Global Shortcuts) ---
 
+fn ensure_lyrics_window(app: &AppHandle, state: &Arc<NativeState>) -> Result<WebviewWindow, IpcError> {
+    if let Some(window) = app.get_webview_window("lyrics") {
+        return Ok(window);
+    }
+    let window = WebviewWindowBuilder::new(
+        app,
+        "lyrics",
+        WebviewUrl::App("/#/lyrics".into()),
+    )
+    .title("FlareTune Lyrics")
+    .inner_size(LYRICS_DEFAULT_WIDTH as f64, LYRICS_DEFAULT_HEIGHT as f64)
+    .min_inner_size(LYRICS_MIN_WIDTH as f64, LYRICS_MIN_HEIGHT as f64)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(true)
+    .shadow(false)
+    .visible(false)
+    .build()
+    .map_err(|e| IpcError::new("WINDOW_ERROR", format!("Failed to create lyrics window: {e}")))?;
+
+    configure_lyrics_window_styles(&window);
+    restore_window_bounds(&window, state, ManagedWindowKind::Lyrics);
+    attach_bounds_persistence(&window, Arc::clone(state), ManagedWindowKind::Lyrics);
+
+    let app_handle = app.clone();
+    let native_for_close = Arc::clone(state);
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let app_bg = app_handle.clone();
+            let native_bg = Arc::clone(&native_for_close);
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = toggle_lyrics_window_internal(&app_bg, &native_bg, Some(false));
+            });
+        }
+    });
+
+    Ok(window)
+}
+
+fn ensure_mini_window(app: &AppHandle, state: &Arc<NativeState>) -> Result<WebviewWindow, IpcError> {
+    if let Some(window) = app.get_webview_window("mini") {
+        return Ok(window);
+    }
+    let window = WebviewWindowBuilder::new(app, "mini", WebviewUrl::App("/#/mini".into()))
+        .title("FlareTune Mini")
+        .inner_size(MINI_WIDTH_LOGICAL, MINI_COMPACT_HEIGHT_LOGICAL)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .visible(false)
+        .build()
+        .map_err(|e| IpcError::new("WINDOW_ERROR", format!("Failed to create mini window: {e}")))?;
+
+    if let Err(err) = window.set_icon(tauri::include_image!("icons/128x128@2x.png")) {
+        eprintln!("[flaretune] Mini window set_icon failed: {err}");
+    }
+    restore_window_bounds(&window, state, ManagedWindowKind::Mini);
+    attach_bounds_persistence(&window, Arc::clone(state), ManagedWindowKind::Mini);
+
+    let app_handle = app.clone();
+    let native_for_close = Arc::clone(state);
+    let mini_win_clone = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = mini_win_clone.hide();
+            let next_state = native_for_close.set_mini_visible(false);
+            let _ = app_handle.emit("mini://window-state", next_state);
+        }
+    });
+
+    Ok(window)
+}
+
 pub fn toggle_lyrics_window_internal(
     app: &AppHandle,
     state: &NativeState,
     visible: Option<bool>,
 ) -> Result<LyricsWindowState, IpcError> {
-    let window = app
-        .get_webview_window("lyrics")
-        .ok_or_else(|| IpcError::new("WINDOW_NOT_FOUND", "Lyrics window not found"))?;
-
     let next_state = {
         let _vis_guard = state.lyrics_visibility_lock.lock();
         let current = state.lyrics_visible.load(Ordering::Acquire);
         let target = visible.unwrap_or(!current);
 
-        // Update logical state before touching Win32/tao so background watchers
-        // immediately observe the intended visibility.
-        let next = state.set_lyrics_visible(target);
+        if !target {
+            let next = state.set_lyrics_visible(false);
+            if let Some(window) = app.get_webview_window("lyrics") {
+                hide_window_force(&window)?;
+            }
+            next
+        } else {
+            let window = match app.get_webview_window("lyrics") {
+                Some(w) => w,
+                None => {
+                    let native_arc = app
+                        .try_state::<Arc<NativeState>>()
+                        .map(|s| Arc::clone(s.inner()))
+                        .ok_or_else(|| {
+                            IpcError::new("STATE_NOT_FOUND", "NativeState not managed")
+                        })?;
+                    ensure_lyrics_window(app, &native_arc)?
+                }
+            };
 
-        if target {
+            // Update logical state before touching Win32/tao so background watchers
+            // immediately observe the intended visibility.
+            let next = state.set_lyrics_visible(true);
             restore_window_bounds(&window, state, ManagedWindowKind::Lyrics);
             if let Err(err) = show_window_no_activate(&window) {
                 let reverted = state.set_lyrics_visible(current);
@@ -1120,11 +1125,8 @@ pub fn toggle_lyrics_window_internal(
             }
             let locked = state.lyrics_click_through.load(Ordering::Acquire);
             let _ = apply_lyrics_click_through_style(&window, locked, true);
-        } else {
-            hide_window_force(&window)?;
+            next
         }
-
-        next
     };
 
     let _ = app.emit("lyrics://window-state", next_state.clone());
@@ -1136,12 +1138,10 @@ pub fn set_lyrics_click_through_internal(
     state: &NativeState,
     enabled: bool,
 ) -> Result<LyricsWindowState, IpcError> {
-    let window = app
-        .get_webview_window("lyrics")
-        .ok_or_else(|| IpcError::new("WINDOW_NOT_FOUND", "Lyrics window not found"))?;
-
-    let is_visible = state.lyrics_visible.load(Ordering::Acquire);
-    apply_lyrics_click_through_style(&window, enabled, is_visible)?;
+    if let Some(window) = app.get_webview_window("lyrics") {
+        let is_visible = state.lyrics_visible.load(Ordering::Acquire);
+        apply_lyrics_click_through_style(&window, enabled, is_visible)?;
+    }
 
     let next_state = state.set_lyrics_click_through(enabled);
     if !enabled {
@@ -1161,14 +1161,21 @@ pub fn toggle_mini_window_internal(
     visible: Option<bool>,
     hide_main: Option<bool>,
 ) -> Result<MiniWindowState, IpcError> {
-    let window = app
-        .get_webview_window("mini")
-        .ok_or_else(|| IpcError::new("WINDOW_NOT_FOUND", "Mini player window not found"))?;
-
+    let _vis_guard = state.mini_visibility_lock.lock();
     let current = state.mini_visible.load(Ordering::Acquire);
     let target = visible.unwrap_or(!current);
 
     if target {
+        let window = match app.get_webview_window("mini") {
+            Some(w) => w,
+            None => {
+                let native_arc = app
+                    .try_state::<Arc<NativeState>>()
+                    .map(|s| Arc::clone(s.inner()))
+                    .ok_or_else(|| IpcError::new("STATE_NOT_FOUND", "NativeState not managed"))?;
+                ensure_mini_window(app, &native_arc)?
+            }
+        };
         restore_window_bounds(&window, state, ManagedWindowKind::Mini);
         let expanded = state.mini_expanded.load(Ordering::Acquire);
         let height = if expanded {
@@ -1189,9 +1196,11 @@ pub fn toggle_mini_window_internal(
             }
         }
     } else {
-        window.hide().map_err(|e| {
-            IpcError::new("WINDOW_ERROR", format!("Failed to hide mini window: {e}"))
-        })?;
+        if let Some(window) = app.get_webview_window("mini") {
+            window.hide().map_err(|e| {
+                IpcError::new("WINDOW_ERROR", format!("Failed to hide mini window: {e}"))
+            })?;
+        }
         if hide_main == Some(false) {
             if let Some(main_win) = app.get_webview_window("main") {
                 let _ = main_win.unminimize();
@@ -1245,7 +1254,11 @@ pub fn register_global_shortcuts(app: &AppHandle, native: Arc<NativeState>) {
             app.global_shortcut()
                 .on_shortcut("Ctrl+Alt+D", move |_app, _sc, event| {
                     if event.state() == ShortcutState::Pressed {
-                        let _ = toggle_lyrics_window_internal(&app_handle, &native_clone, None);
+                        let app_bg = app_handle.clone();
+                        let native_bg = Arc::clone(&native_clone);
+                        tauri::async_runtime::spawn_blocking(move || {
+                            let _ = toggle_lyrics_window_internal(&app_bg, &native_bg, None);
+                        });
                     }
                 })
         {
@@ -1597,12 +1610,38 @@ pub fn cancel_google_loopback_listener() {
     cancel_active_loopback_listener();
 }
 
+/// Format the main window title (shown in the taskbar thumbnail header) and tray tooltip.
+pub fn format_window_title(track: Option<&UnifiedTrack>, status: PlaybackStatus) -> String {
+    if !matches!(
+        status,
+        PlaybackStatus::Playing | PlaybackStatus::Paused | PlaybackStatus::Loading
+    ) {
+        return "FlareTune".to_string();
+    }
+    let Some(t) = track else {
+        return "FlareTune".to_string();
+    };
+    let title = t.display_title.as_deref().unwrap_or(&t.title).trim();
+    let artist = t.artist.trim();
+    if title.is_empty() {
+        return "FlareTune".to_string();
+    }
+    if artist.is_empty() {
+        format!("{title} · FlareTune")
+    } else {
+        format!("{title} - {artist} · FlareTune")
+    }
+}
+
 #[tauri::command]
 pub fn window_show_main(app: AppHandle) -> Result<(), IpcError> {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+    if let Some(native) = app.try_state::<Arc<NativeState>>() {
+        native.ensure_taskbar_attached(&app);
     }
     Ok(())
 }
@@ -1676,12 +1715,17 @@ pub fn window_apply_mica(
 }
 
 #[tauri::command]
-pub fn lyrics_window_toggle(
+pub async fn lyrics_window_toggle(
     app: AppHandle,
     state: State<'_, Arc<NativeState>>,
     visible: Option<bool>,
 ) -> Result<LyricsWindowState, IpcError> {
-    toggle_lyrics_window_internal(&app, state.inner(), visible)
+    let native = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        toggle_lyrics_window_internal(&app, &native, visible)
+    })
+    .await
+    .map_err(|e| IpcError::new("WINDOW_ERROR", format!("Lyrics window task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1731,43 +1775,53 @@ pub fn lyrics_emit_sync(
 }
 
 #[tauri::command]
-pub fn lyrics_set_auto_hide_fullscreen(
+pub async fn lyrics_set_auto_hide_fullscreen(
     app: AppHandle,
     state: State<'_, Arc<NativeState>>,
     enabled: bool,
 ) -> Result<NativePrefs, IpcError> {
     let updated = state.set_auto_hide_fullscreen(enabled);
     if !enabled {
-        let mut wake_hover = false;
-        {
-            let _vis_guard = state.lyrics_visibility_lock.lock();
-            if state.lyrics_fullscreen_hidden.swap(false, Ordering::AcqRel)
-                && state.lyrics_visible.load(Ordering::Acquire)
+        let app_bg = app.clone();
+        let native_bg = Arc::clone(state.inner());
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let mut wake_hover = false;
             {
-                if let Some(win) = app.get_webview_window("lyrics") {
-                    let _ = show_window_no_activate(&win);
-                    let locked = state.lyrics_click_through.load(Ordering::Acquire);
-                    let _ = apply_lyrics_click_through_style(&win, locked, true);
+                let _vis_guard = native_bg.lyrics_visibility_lock.lock();
+                if native_bg.lyrics_fullscreen_hidden.swap(false, Ordering::AcqRel)
+                    && native_bg.lyrics_visible.load(Ordering::Acquire)
+                {
+                    if let Some(win) = app_bg.get_webview_window("lyrics") {
+                        let _ = show_window_no_activate(&win);
+                        let locked = native_bg.lyrics_click_through.load(Ordering::Acquire);
+                        let _ = apply_lyrics_click_through_style(&win, locked, true);
+                    }
+                    wake_hover = true;
                 }
-                wake_hover = true;
             }
-        }
-        if wake_hover {
-            state.wake_hover_watcher();
-        }
+            if wake_hover {
+                native_bg.wake_hover_watcher();
+            }
+        })
+        .await;
     }
     let _ = app.emit("native://prefs-changed", updated.clone());
     Ok(updated)
 }
 
 #[tauri::command]
-pub fn mini_window_toggle(
+pub async fn mini_window_toggle(
     app: AppHandle,
     state: State<'_, Arc<NativeState>>,
     visible: Option<bool>,
     hide_main: Option<bool>,
 ) -> Result<MiniWindowState, IpcError> {
-    toggle_mini_window_internal(&app, state.inner(), visible, hide_main)
+    let native = Arc::clone(state.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        toggle_mini_window_internal(&app, &native, visible, hide_main)
+    })
+    .await
+    .map_err(|e| IpcError::new("WINDOW_ERROR", format!("Mini window task failed: {e}")))?
 }
 
 #[tauri::command]
@@ -1776,18 +1830,16 @@ pub fn mini_window_set_expanded(
     state: State<'_, Arc<NativeState>>,
     expanded: bool,
 ) -> Result<MiniWindowState, IpcError> {
-    let window = app
-        .get_webview_window("mini")
-        .ok_or_else(|| IpcError::new("WINDOW_NOT_FOUND", "Mini player window not found"))?;
-
-    let target_h = if expanded {
-        MINI_EXPANDED_HEIGHT_LOGICAL
-    } else {
-        MINI_COMPACT_HEIGHT_LOGICAL
-    };
-    window
-        .set_size(LogicalSize::new(MINI_WIDTH_LOGICAL, target_h))
-        .map_err(|e| IpcError::new("WINDOW_ERROR", format!("Failed to resize mini window: {e}")))?;
+    if let Some(window) = app.get_webview_window("mini") {
+        let target_h = if expanded {
+            MINI_EXPANDED_HEIGHT_LOGICAL
+        } else {
+            MINI_COMPACT_HEIGHT_LOGICAL
+        };
+        window
+            .set_size(LogicalSize::new(MINI_WIDTH_LOGICAL, target_h))
+            .map_err(|e| IpcError::new("WINDOW_ERROR", format!("Failed to resize mini window: {e}")))?;
+    }
 
     let next_state = state.set_mini_expanded(expanded);
     let _ = app.emit("mini://window-state", next_state.clone());
@@ -1983,6 +2035,67 @@ mod tests {
         assert_eq!(
             parse_loopback_callback_outcome("/auth/google/callback?error=%09%20"),
             None
+        );
+    }
+
+    #[test]
+    fn format_window_title_handles_track_and_status() {
+        let make_track = |title: &str, display_title: Option<&str>, artist: &str| -> UnifiedTrack {
+            serde_json::from_value(serde_json::json!({
+                "id": "t1",
+                "title": title,
+                "displayTitle": display_title,
+                "artist": artist,
+            }))
+            .expect("valid minimal UnifiedTrack")
+        };
+
+        let t = make_track("Raw Title", None, "Artist A");
+        assert_eq!(
+            format_window_title(Some(&t), PlaybackStatus::Playing),
+            "Raw Title - Artist A · FlareTune"
+        );
+        assert_eq!(
+            format_window_title(Some(&t), PlaybackStatus::Paused),
+            "Raw Title - Artist A · FlareTune"
+        );
+        assert_eq!(
+            format_window_title(Some(&t), PlaybackStatus::Loading),
+            "Raw Title - Artist A · FlareTune"
+        );
+        assert_eq!(
+            format_window_title(Some(&t), PlaybackStatus::Idle),
+            "FlareTune"
+        );
+        assert_eq!(
+            format_window_title(Some(&t), PlaybackStatus::Ended),
+            "FlareTune"
+        );
+        assert_eq!(
+            format_window_title(Some(&t), PlaybackStatus::Error),
+            "FlareTune"
+        );
+
+        let t_display = make_track("Raw", Some("Display Title"), "Artist B");
+        assert_eq!(
+            format_window_title(Some(&t_display), PlaybackStatus::Playing),
+            "Display Title - Artist B · FlareTune"
+        );
+
+        let t_no_artist = make_track("Solo", None, "   ");
+        assert_eq!(
+            format_window_title(Some(&t_no_artist), PlaybackStatus::Playing),
+            "Solo · FlareTune"
+        );
+
+        let t_blank = make_track("  ", None, "Artist");
+        assert_eq!(
+            format_window_title(Some(&t_blank), PlaybackStatus::Playing),
+            "FlareTune"
+        );
+        assert_eq!(
+            format_window_title(None, PlaybackStatus::Playing),
+            "FlareTune"
         );
     }
 

@@ -5,10 +5,6 @@ import {
   Maximize2,
   MoreVertical,
   Music,
-  Pause,
-  Play,
-  SkipBack,
-  SkipForward,
   SlidersHorizontal,
   Subtitles,
 } from 'lucide-react';
@@ -473,6 +469,41 @@ const PlayerBarLyricPreview = React.memo(function PlayerBarLyricPreview({
   );
 });
 
+function TransportPlayIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M8 5.85c0-1.2 1.3-1.95 2.35-1.33l9.1 6.15c1 .6 1 2.06 0 2.66l-9.1 6.15C9.3 20.1 8 19.35 8 18.15V5.85Z" />
+    </svg>
+  );
+}
+
+function TransportPauseIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <rect x="6" y="4.5" width="4.4" height="15" rx="1.6" />
+      <rect x="13.6" y="4.5" width="4.4" height="15" rx="1.6" />
+    </svg>
+  );
+}
+
+function TransportPrevIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <rect x="5" y="5" width="2.8" height="14" rx="1.4" />
+      <path d="M18.6 6.2c0-1.08-1.18-1.74-2.1-1.16l-7.2 4.6a1.37 1.37 0 0 0 0 2.32l7.2 4.6c.92.58 2.1-.08 2.1-1.16V6.2Z" />
+    </svg>
+  );
+}
+
+function TransportNextIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <rect x="16.2" y="5" width="2.8" height="14" rx="1.4" />
+      <path d="M5.4 6.2c0-1.08 1.18-1.74 2.1-1.16l7.2 4.6a1.37 1.37 0 0 1 0 2.32l-7.2 4.6c-.92.58-2.1-.08-2.1-1.16V6.2Z" />
+    </svg>
+  );
+}
+
 export const PlayerBar = React.memo(function PlayerBar() {
   const track = usePlayerStore((s) => s.track);
   const status = usePlayerStore((s) => s.status);
@@ -645,13 +676,13 @@ export const PlayerBar = React.memo(function PlayerBar() {
           onClick={cyclePlayMode}
           title={playModeTitle}
           aria-label={playModeTitle}
-          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 ${
+          className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150 ${
             playMode !== 'sequence'
               ? 'text-ft-primary'
-              : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+              : 'text-ft-primary/75 hover:bg-ft-hover hover:text-ft-primary'
           }`}
         >
-          <PlayModeIcon mode={playMode} className="h-4 w-4" />
+          <PlayModeIcon mode={playMode} className="h-[18px] w-[18px]" strokeWidth={2.2} />
           {playMode !== 'sequence' && (
             <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-ft-primary" />
           )}
@@ -663,9 +694,9 @@ export const PlayerBar = React.memo(function PlayerBar() {
           disabled={!track}
           aria-label="上一首"
           title="上一首"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-primary/85 transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary disabled:opacity-35 disabled:hover:bg-transparent"
+          className="flex h-9 w-9 items-center justify-center rounded-lg text-ft-primary/90 transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary disabled:opacity-35 disabled:hover:bg-transparent"
         >
-          <SkipBack className="h-[18px] w-[18px] fill-current" />
+          <TransportPrevIcon className="h-5 w-5" />
         </button>
 
         <button
@@ -677,11 +708,11 @@ export const PlayerBar = React.memo(function PlayerBar() {
           className="flex h-10 w-10 items-center justify-center rounded-full bg-ft-accent text-ft-accent-fg shadow-sm transition-all duration-150 hover:scale-105 hover:bg-ft-accent-hover active:scale-[0.94] disabled:opacity-35 disabled:hover:scale-100 disabled:active:scale-100"
         >
           {status === 'loading' ? (
-            <Loader2 className="h-4 w-4 animate-spin" />
+            <Loader2 className="h-5 w-5 animate-spin" strokeWidth={2.4} />
           ) : status === 'playing' ? (
-            <Pause className="h-4 w-4 fill-current" />
+            <TransportPauseIcon className="h-5 w-5" />
           ) : (
-            <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+            <TransportPlayIcon className="h-5 w-5" />
           )}
         </button>
 
@@ -691,9 +722,9 @@ export const PlayerBar = React.memo(function PlayerBar() {
           disabled={!track}
           aria-label="下一首"
           title="下一首"
-          className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-primary/85 transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary disabled:opacity-35 disabled:hover:bg-transparent"
+          className="flex h-9 w-9 items-center justify-center rounded-lg text-ft-primary/90 transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary disabled:opacity-35 disabled:hover:bg-transparent"
         >
-          <SkipForward className="h-[18px] w-[18px] fill-current" />
+          <TransportNextIcon className="h-5 w-5" />
         </button>
 
         {track ? (
@@ -701,8 +732,8 @@ export const PlayerBar = React.memo(function PlayerBar() {
             items={moreMenuItems}
             ariaLabel="更多歌曲操作"
             align="right"
-            trigger={<MoreVertical className="h-4 w-4" />}
-            triggerClassName="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
+            trigger={<MoreVertical className="h-[18px] w-[18px]" strokeWidth={2.2} />}
+            triggerClassName="flex h-9 w-9 items-center justify-center rounded-lg text-ft-primary/75 transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
           />
         ) : (
           <button
@@ -710,9 +741,9 @@ export const PlayerBar = React.memo(function PlayerBar() {
             disabled
             aria-label="更多歌曲操作"
             title="更多歌曲操作"
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-ft-secondary opacity-35"
+            className="flex h-9 w-9 items-center justify-center rounded-lg text-ft-primary/75 opacity-35"
           >
-            <MoreVertical className="h-4 w-4" />
+            <MoreVertical className="h-[18px] w-[18px]" strokeWidth={2.2} />
           </button>
         )}
       </div>
@@ -747,13 +778,13 @@ export const PlayerBar = React.memo(function PlayerBar() {
           title="桌面歌词"
           aria-label="桌面歌词"
           aria-pressed={lyricsWindowVisible}
-          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
+          className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
             lyricsWindowVisible
               ? 'bg-ft-active text-ft-primary'
-              : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+              : 'text-ft-primary/75 hover:bg-ft-hover hover:text-ft-primary'
           }`}
         >
-          <Subtitles className="h-[18px] w-[18px]" />
+          <Subtitles className="h-[19px] w-[19px]" strokeWidth={2.2} />
           {lyricsWindowVisible && (
             <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-ft-primary" />
           )}
@@ -766,13 +797,13 @@ export const PlayerBar = React.memo(function PlayerBar() {
           title="音质与音效设置"
           aria-label="音质与音效设置"
           aria-expanded={audioSettingsOpen}
-          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
+          className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
             audioSettingsOpen
               ? 'bg-ft-active text-ft-primary'
-              : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+              : 'text-ft-primary/75 hover:bg-ft-hover hover:text-ft-primary'
           }`}
         >
-          <SlidersHorizontal className="h-[17px] w-[17px]" />
+          <SlidersHorizontal className="h-[18px] w-[18px]" strokeWidth={2.2} />
           {effectsActive && (
             <span className="absolute bottom-0.5 h-1 w-1 rounded-full bg-emerald-500" />
           )}
@@ -785,13 +816,13 @@ export const PlayerBar = React.memo(function PlayerBar() {
           title={queueLength > 0 ? `播放队列 (${queueLength})` : '播放队列'}
           aria-label="播放队列"
           aria-expanded={queueDrawerOpen}
-          className={`relative flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
+          className={`relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
             queueDrawerOpen
               ? 'bg-ft-active text-ft-primary'
-              : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+              : 'text-ft-primary/75 hover:bg-ft-hover hover:text-ft-primary'
           }`}
         >
-          <ListMusic className="h-[18px] w-[18px]" />
+          <ListMusic className="h-[19px] w-[19px]" strokeWidth={2.2} />
         </button>
 
         <AudioSettingsPopover

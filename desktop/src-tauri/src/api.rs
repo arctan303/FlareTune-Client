@@ -1,10 +1,13 @@
-use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, RwLock};
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, COOKIE, ORIGIN, SET_COOKIE};
+use reqwest::header::{
+    HeaderMap, HeaderValue, ACCEPT, CONTENT_TYPE, COOKIE, ORIGIN, RETRY_AFTER, SET_COOKIE,
+};
 use reqwest::{Client, Method, Response};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -23,6 +26,15 @@ const REQUESTED_WITH_VALUE: &str = "FlareTune";
 const COVER_CACHE_MAX_ITEMS: usize = 64;
 const COVER_CACHE_MAX_ENTRY_BYTES: usize = 4 * 1024 * 1024;
 const COVER_CACHE_MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+const DISK_COVER_CACHE_MAGIC: &[u8; 4] = b"FTCV";
+const DISK_COVER_CACHE_MAX_FILES: usize = 500;
+const DISK_COVER_CACHE_MAX_BYTES: u64 = 128 * 1024 * 1024;
+const DISK_COVER_EVICT_INTERVAL: u64 = 16;
+static DISK_COVER_WRITE_SEQ: AtomicU64 = AtomicU64::new(0);
+static DISK_COVER_EVICTING: AtomicBool = AtomicBool::new(false);
+const BACKOFF_DEFAULT_SECS: u64 = 10;
+const BACKOFF_MIN_SECS: u64 = 1;
+const BACKOFF_MAX_SECS: u64 = 60;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +43,125 @@ pub struct StoredSession {
     /// Stored strictly in local app_data_dir/session.json; NEVER logged.
     pub session_token: Option<String>,
     pub account_id: Option<String>,
+    #[serde(default)]
+    pub must_change_password: bool,
+    #[serde(default)]
+    pub cached_user: Option<SessionUser>,
+}
+
+fn cover_disk_cache_key(base_url: &str, account_id: Option<&str>, path_and_query: &str) -> String {
+    let input = format!("{}|{}|{}", base_url, account_id.unwrap_or(""), path_and_query);
+    let mut h1: u64 = 0xcbf29ce484222325;
+    let mut h2: u64 = 0x84222325cbf29ce4;
+    for (i, &b) in input.as_bytes().iter().enumerate() {
+        h1 ^= b as u64;
+        h1 = h1.wrapping_mul(0x100000001b3);
+        h2 ^= (b as u64).wrapping_add(i as u64);
+        h2 = h2.wrapping_mul(0x9e3779b97f4a7c15);
+    }
+    format!("{h1:016x}{h2:016x}")
+}
+
+fn encode_disk_cover(content_type: &str, bytes: &[u8]) -> Option<Vec<u8>> {
+    let ct_bytes = content_type.as_bytes();
+    let ct_len = u16::try_from(ct_bytes.len()).ok()?;
+    let mut out = Vec::with_capacity(4 + 2 + ct_bytes.len() + bytes.len());
+    out.extend_from_slice(DISK_COVER_CACHE_MAGIC);
+    out.extend_from_slice(&ct_len.to_be_bytes());
+    out.extend_from_slice(ct_bytes);
+    out.extend_from_slice(bytes);
+    Some(out)
+}
+
+fn decode_disk_cover(raw: &[u8]) -> Option<CachedMedia> {
+    if raw.len() < 6 || &raw[..4] != DISK_COVER_CACHE_MAGIC {
+        return None;
+    }
+    let ct_len = u16::from_be_bytes([raw[4], raw[5]]) as usize;
+    let body_start = 6 + ct_len;
+    if raw.len() < body_start {
+        return None;
+    }
+    let content_type = std::str::from_utf8(&raw[6..body_start]).ok()?.to_string();
+    let bytes = raw[body_start..].to_vec();
+    Some(CachedMedia {
+        content_type,
+        bytes,
+    })
+}
+
+fn read_disk_cover(cache_dir: &Path, key: &str) -> Option<CachedMedia> {
+    let path = cache_dir.join("covers").join(format!("{key}.ftcv"));
+    let raw = std::fs::read(&path).ok()?;
+    decode_disk_cover(&raw)
+}
+
+fn write_disk_cover(cache_dir: &Path, key: &str, content_type: &str, bytes: &[u8]) -> Option<u64> {
+    if bytes.len() > COVER_CACHE_MAX_ENTRY_BYTES {
+        return None;
+    }
+    let encoded = encode_disk_cover(content_type, bytes)?;
+    let dir = cache_dir.join("covers");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let seq = DISK_COVER_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let target = dir.join(format!("{key}.ftcv"));
+    let tmp = dir.join(format!("{key}.{seq}.ftcv.tmp"));
+    if std::fs::write(&tmp, encoded).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    if std::fs::rename(&tmp, &target).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return None;
+    }
+    Some(seq)
+}
+
+fn evict_disk_cover_cache(cache_dir: &Path) {
+    let dir = cache_dir.join("covers");
+    let Ok(read_dir) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let mut entries: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    let mut total_bytes: u64 = 0;
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("ftcv") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let len = meta.len();
+        let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        total_bytes = total_bytes.saturating_add(len);
+        entries.push((path, len, mtime));
+    }
+    if entries.len() <= DISK_COVER_CACHE_MAX_FILES && total_bytes <= DISK_COVER_CACHE_MAX_BYTES {
+        return;
+    }
+    entries.sort_by_key(|(_, _, mtime)| *mtime);
+    let mut count = entries.len();
+    for (path, len, _) in entries {
+        if count <= DISK_COVER_CACHE_MAX_FILES && total_bytes <= DISK_COVER_CACHE_MAX_BYTES {
+            break;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            count = count.saturating_sub(1);
+            total_bytes = total_bytes.saturating_sub(len);
+        }
+    }
+}
+
+fn parse_retry_after_secs(headers: &HeaderMap) -> u64 {
+    headers
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(BACKOFF_DEFAULT_SECS)
+        .clamp(BACKOFF_MIN_SECS, BACKOFF_MAX_SECS)
 }
 
 #[derive(Clone)]
@@ -96,6 +227,7 @@ pub struct ApiState {
     session_file: PathBuf,
     cache_dir: PathBuf,
     cover_cache: Arc<Mutex<CoverLruCache>>,
+    backoff_until: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 impl ApiState {
@@ -104,6 +236,7 @@ impl ApiState {
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(60))
             .pool_idle_timeout(Duration::from_secs(90))
+            .tcp_keepalive(Some(Duration::from_secs(60)))
             .user_agent("FlareTune-Desktop/0.1.0")
             .build()
             .expect("failed to build reqwest client");
@@ -117,6 +250,42 @@ impl ApiState {
             session_file,
             cache_dir,
             cover_cache: Arc::new(Mutex::new(CoverLruCache::new())),
+            backoff_until: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn check_backoff(&self, base_url: &str) -> Result<(), IpcError> {
+        let mut guard = self.backoff_until.lock();
+        if let Some(&until) = guard.get(base_url) {
+            if Instant::now() < until {
+                return Err(IpcError::with_status(
+                    "RATE_LIMITED",
+                    "请求过于频繁，请稍后重试",
+                    429,
+                ));
+            }
+            guard.remove(base_url);
+        }
+        Ok(())
+    }
+
+    fn record_backoff(&self, base_url: &str, headers: &HeaderMap, status: u16, code: Option<&str>) {
+        let should_backoff = status == 429
+            || (status == 503
+                && (code == Some("D1_READ_QUOTA_EXCEEDED")
+                    || headers.contains_key(RETRY_AFTER)));
+        if !should_backoff {
+            return;
+        }
+        let delay = Duration::from_secs(parse_retry_after_secs(headers));
+        let deadline = Instant::now() + delay;
+        let mut guard = self.backoff_until.lock();
+        match guard.get_mut(base_url) {
+            Some(existing) if *existing > deadline => {}
+            Some(existing) => *existing = deadline,
+            None => {
+                guard.insert(base_url.to_string(), deadline);
+            }
         }
     }
 
@@ -136,13 +305,22 @@ impl ApiState {
         }
     }
 
-    fn update_session(&self, base_url: Option<String>, token: Option<String>, account_id: Option<String>) {
+    fn update_session_with_user(
+        &self,
+        base_url: Option<String>,
+        token: Option<String>,
+        account_id: Option<String>,
+        must_change_password: bool,
+        cached_user: Option<SessionUser>,
+    ) {
         let (updated, clear_cache) = {
             let mut guard = self.session.write();
             let changed = guard.account_id != account_id || guard.base_url != base_url;
             guard.base_url = base_url;
             guard.session_token = token;
             guard.account_id = account_id;
+            guard.must_change_password = must_change_password;
+            guard.cached_user = cached_user;
             (guard.clone(), changed)
         };
         if clear_cache {
@@ -156,6 +334,8 @@ impl ApiState {
             let mut guard = self.session.write();
             guard.session_token = None;
             guard.account_id = None;
+            guard.must_change_password = false;
+            guard.cached_user = None;
             guard.clone()
         };
         self.cover_cache.lock().clear();
@@ -163,7 +343,7 @@ impl ApiState {
     }
 
     fn clear_session(&self) {
-        self.update_session(None, None, None);
+        self.update_session_with_user(None, None, None, false, None);
         self.cover_cache.lock().clear();
     }
 
@@ -270,6 +450,7 @@ impl ApiState {
             .ok_or_else(|| IpcError::new("UNAUTHORIZED", "Not connected to a FlareTune server"))?;
 
         let url = format!("{base_url}{path_and_query}");
+        self.check_backoff(base_url)?;
         let headers = self.build_auth_headers(
             base_url,
             &method,
@@ -288,11 +469,17 @@ impl ApiState {
             .await
             .map_err(|e| IpcError::new("NETWORK_ERROR", format!("Request failed: {e}")))?;
 
+        let status = resp.status().as_u16();
         let resp_headers = resp.headers().clone();
         self.maybe_refresh_cookie_from_headers(&resp_headers);
 
-        let data = unwrap_api_envelope::<T>(resp).await?;
-        Ok((data, resp_headers))
+        match unwrap_api_envelope::<T>(resp).await {
+            Ok(data) => Ok((data, resp_headers)),
+            Err(err) => {
+                self.record_backoff(base_url, &resp_headers, status, Some(err.code.as_str()));
+                Err(err)
+            }
+        }
     }
 
     pub(crate) async fn send_binary<T: DeserializeOwned>(
@@ -385,6 +572,27 @@ impl ApiState {
                 .unwrap();
         }
 
+        let snap = self.snapshot_session();
+        let disk_key = snap
+            .base_url
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|base| cover_disk_cache_key(base, snap.account_id.as_deref(), &path_and_query));
+        if let Some(ref key) = disk_key {
+            if let Some(disk_cached) = read_disk_cover(&self.cache_dir, key) {
+                self.cover_cache
+                    .lock()
+                    .insert(path_and_query.clone(), disk_cached.clone());
+                return HttpResponse::builder()
+                    .status(StatusCode::OK)
+                    .header("Content-Type", disk_cached.content_type)
+                    .header("Cache-Control", "public, max-age=86400")
+                    .header("Access-Control-Allow-Origin", "*")
+                    .body(disk_cached.bytes)
+                    .unwrap();
+            }
+        }
+
         let (base_url, headers) = match self.build_media_headers() {
             Ok(v) => v,
             Err(_) => {
@@ -444,6 +652,23 @@ impl ApiState {
                     bytes: bytes.clone(),
                 },
             );
+            if let Some(key) = disk_key {
+                let cache_dir = self.cache_dir.clone();
+                let ct_clone = content_type.clone();
+                let bytes_clone = bytes.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Some(seq) = write_disk_cover(&cache_dir, &key, &ct_clone, &bytes_clone) {
+                        if seq % DISK_COVER_EVICT_INTERVAL == 0
+                            && DISK_COVER_EVICTING
+                                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                                .is_ok()
+                        {
+                            evict_disk_cover_cache(&cache_dir);
+                            DISK_COVER_EVICTING.store(false, Ordering::Release);
+                        }
+                    }
+                });
+            }
         }
 
         HttpResponse::builder()
@@ -455,9 +680,9 @@ impl ApiState {
             .unwrap()
     }
 
-    /// Fetch (or reuse from LRU cache) a track's cover art and write it to a local temp file
-    /// under `app_data_dir` so Windows SMTC (`souvlaki`) can display the real album cover via `file://` URI.
-    pub async fn materialize_cover_to_file_url(&self, raw_cover_url: &str) -> Option<String> {
+    /// Fetch (or reuse from LRU cache) a track's cover art bytes and MIME content type
+    /// so Windows SMTC can stream the real album cover directly from memory.
+    pub async fn fetch_cover_bytes(&self, raw_cover_url: &str) -> Option<(String, Vec<u8>)> {
         let trimmed = raw_cover_url.trim();
         if trimmed.is_empty() {
             return None;
@@ -528,56 +753,7 @@ impl ApiState {
             }
         };
 
-        let ext = cover_extension_from_content_type(&media.content_type);
-        let _ = std::fs::create_dir_all(&self.cache_dir);
-        let file_path = self.cache_dir.join(format!("smtc_cover.{ext}"));
-        tokio::fs::write(&file_path, &media.bytes).await.ok()?;
-        path_to_file_url(&file_path)
-    }
-}
-
-fn cover_extension_from_content_type(content_type: &str) -> &'static str {
-    let ct = content_type
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    match ct.as_str() {
-        "image/png" => "png",
-        "image/webp" => "webp",
-        "image/gif" => "gif",
-        "image/bmp" => "bmp",
-        _ => "jpg",
-    }
-}
-
-pub fn path_to_file_url(path: &std::path::Path) -> Option<String> {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().ok()?.join(path)
-    };
-    // Strip Windows verbatim prefix `\\?\` if present so `Url::from_file_path` produces a standard file:/// URL
-    let cleaned_str = abs.to_string_lossy();
-    let normalized_path = if let Some(stripped) = cleaned_str.strip_prefix(r"\\?\") {
-        std::path::PathBuf::from(stripped)
-    } else {
-        abs
-    };
-    if let Ok(url) = reqwest::Url::from_file_path(&normalized_path) {
-        return Some(url.to_string());
-    }
-    let normalized = normalized_path.to_string_lossy().replace('\\', "/");
-    let encoded = normalized
-        .replace('%', "%25")
-        .replace(' ', "%20")
-        .replace('#', "%23")
-        .replace('?', "%3F");
-    if encoded.starts_with('/') {
-        Some(format!("file://{encoded}"))
-    } else {
-        Some(format!("file:///{encoded}"))
+        Some((media.content_type, media.bytes))
     }
 }
 
@@ -787,7 +963,13 @@ pub async fn api_login(
                 "Server did not issue a session cookie",
             ));
         };
-        state.update_session(Some(normalized.clone()), Some(fresh_token), account_id);
+        state.update_session_with_user(
+            Some(normalized.clone()),
+            Some(fresh_token),
+            account_id,
+            auth.must_change_password,
+            auth.user.clone(),
+        );
         state.cover_cache.lock().clear();
     } else {
         state.clear_session();
@@ -799,6 +981,28 @@ pub async fn api_login(
         must_change_password: auth.must_change_password,
         user: auth.user,
     })
+}
+
+/// Return cached session metadata purely from local disk/memory (zero network I/O)
+/// so the UI can optimistically enter the shell on cold start.
+#[tauri::command]
+pub fn api_get_cached_session(state: State<'_, ApiState>) -> Result<SessionState, IpcError> {
+    let snap = state.snapshot_session();
+    let base_url = snap.base_url.filter(|s| !s.is_empty());
+    let has_token = snap
+        .session_token
+        .as_deref()
+        .map(|t| !t.is_empty())
+        .unwrap_or(false);
+    if let (Some(base), true, Some(user)) = (base_url.clone(), has_token, snap.cached_user) {
+        return Ok(SessionState {
+            base_url: Some(base),
+            authenticated: true,
+            must_change_password: snap.must_change_password,
+            user: Some(user),
+        });
+    }
+    Ok(SessionState::unauthenticated(base_url))
 }
 
 #[tauri::command]
@@ -854,14 +1058,20 @@ pub async fn api_get_session(
     let renewed_token = extract_session_cookie_from_headers(&resp_headers);
     let auth: AuthPayload = unwrap_api_envelope(resp).await?;
 
+    let account_id = auth
+        .user
+        .as_ref()
+        .map(|u| u.account_id.clone())
+        .or(snap.account_id);
     if auth.authenticated {
         let final_token = renewed_token.or_else(|| Some(token.to_string()));
-        let account_id = auth
-            .user
-            .as_ref()
-            .map(|u| u.account_id.clone())
-            .or(snap.account_id);
-        state.update_session(Some(target_base.clone()), final_token, account_id);
+        state.update_session_with_user(
+            Some(target_base.clone()),
+            final_token,
+            account_id,
+            auth.must_change_password,
+            auth.user.clone(),
+        );
     } else {
         state.clear_session_token();
     }
@@ -1024,7 +1234,13 @@ pub async fn api_google_exchange(
                 "Server did not issue a session cookie",
             ));
         };
-        state.update_session(Some(normalized.clone()), Some(fresh_token), account_id);
+        state.update_session_with_user(
+            Some(normalized.clone()),
+            Some(fresh_token),
+            account_id,
+            auth.must_change_password,
+            auth.user.clone(),
+        );
         state.cover_cache.lock().clear();
     } else {
         state.clear_session();
@@ -1274,5 +1490,48 @@ mod tests {
         assert!(normalize_base_url("https://user@example.com").is_err());
         assert!(normalize_base_url("ftp://example.com").is_err());
         assert!(normalize_base_url("   ").is_err());
+    }
+
+    #[test]
+    fn stored_session_deserializes_legacy_json_without_cached_user() {
+        let legacy = r#"{"baseUrl":"https://tune.example.com","sessionToken":"tok","accountId":"u1"}"#;
+        let parsed: StoredSession = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.base_url.as_deref(), Some("https://tune.example.com"));
+        assert!(!parsed.must_change_password);
+        assert!(parsed.cached_user.is_none());
+    }
+
+    #[test]
+    fn disk_cover_cache_roundtrips_and_isolates_accounts() {
+        let key_a = cover_disk_cache_key("https://a.example", Some("u1"), "/media/cover/1");
+        let key_b = cover_disk_cache_key("https://a.example", Some("u2"), "/media/cover/1");
+        let key_c = cover_disk_cache_key("https://b.example", Some("u1"), "/media/cover/1");
+        assert_ne!(key_a, key_b);
+        assert_ne!(key_a, key_c);
+
+        let dir = std::env::temp_dir().join(format!("flaretune-cover-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let payload = b"\x89PNG\r\n\x1a\nfakebytes";
+        assert!(write_disk_cover(&dir, &key_a, "image/png", payload).is_some());
+        let loaded = read_disk_cover(&dir, &key_a).expect("should read back cached cover");
+        assert_eq!(loaded.content_type, "image/png");
+        assert_eq!(loaded.bytes, payload);
+        assert!(read_disk_cover(&dir, &key_b).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backoff_blocks_and_clamps_retry_after() {
+        let dir = std::env::temp_dir().join(format!("flaretune-backoff-test-{}", std::process::id()));
+        let state = ApiState::new(dir.clone(), dir.clone());
+        let mut headers = HeaderMap::new();
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("5"));
+        state.record_backoff("https://a.example", &headers, 429, None);
+        assert!(state.check_backoff("https://a.example").is_err());
+        assert!(state.check_backoff("https://other.example").is_ok());
+        assert_eq!(parse_retry_after_secs(&headers), 5);
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("999"));
+        assert_eq!(parse_retry_after_secs(&headers), BACKOFF_MAX_SECS);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

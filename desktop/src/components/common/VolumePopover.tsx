@@ -192,14 +192,14 @@ export const VolumePopover: React.FC<VolumePopoverProps> = ({
               : '点击静音'
             : `音量 ${pct}%（悬停或滚轮调节）`
         }
-        className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
+        className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors duration-150 active:scale-[0.94] ${
           open
             ? 'bg-ft-active text-ft-primary'
-            : 'text-ft-secondary hover:bg-ft-hover hover:text-ft-primary'
+            : 'text-ft-primary/75 hover:bg-ft-hover hover:text-ft-primary'
         }`}
       >
         <span key={effectiveVol === 0 ? 'muted' : 'unmuted'} className="ft-icon-pop inline-flex">
-          <Icon className="h-[18px] w-[18px]" />
+          <Icon className="h-[19px] w-[19px]" strokeWidth={2.2} />
         </span>
       </button>
 

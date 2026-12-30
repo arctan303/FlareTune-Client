@@ -139,6 +139,7 @@ interface TrackListRowProps {
   track: UnifiedTrack;
   contextQueue?: UnifiedTrack[];
   origin?: PlayContextOrigin;
+  playContext?: 'collection' | 'feed';
   showSourceBadge?: boolean;
   /** Bypass the global source-badge preference (used in full-source mixed search). */
   alwaysShowSourceBadge?: boolean;
@@ -162,6 +163,7 @@ export function TrackListRow({
   track,
   contextQueue,
   origin,
+  playContext,
   showSourceBadge = false,
   alwaysShowSourceBadge = false,
   multiSelectContext,
@@ -219,6 +221,7 @@ export function TrackListRow({
       buildTrackMenuItems(track, {
         contextQueue,
         origin,
+        playContext,
         multiSelectContext,
         onPlayNow: onPlayOverride,
         onRemove,
@@ -226,7 +229,7 @@ export function TrackListRow({
       }),
     // Recompute when favorite status or playlist list changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [track, contextQueue, origin, multiSelectContext, onPlayOverride, onRemove, removeLabel, isFav, playlists]
+    [track, contextQueue, origin, playContext, multiSelectContext, onPlayOverride, onRemove, removeLabel, isFav, playlists]
   );
 
   const openRowMenu = (x: number, y: number) => {
@@ -236,6 +239,7 @@ export function TrackListRow({
       buildTrackMenuItems(track, {
         contextQueue,
         origin,
+        playContext,
         multiSelectContext,
         onPlayNow: onPlayOverride,
         onRemove,
@@ -253,6 +257,8 @@ export function TrackListRow({
     if (!playable) return;
     if (onPlayOverride) {
       onPlayOverride(track);
+    } else if (playContext === 'collection') {
+      void handleTrackClick(track, contextQueue, origin, { collection: true });
     } else {
       void handleTrackClick(track, contextQueue, origin);
     }

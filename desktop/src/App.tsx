@@ -40,6 +40,8 @@ import {
   windowShowMain,
   windowStartResizeDragging,
 } from './lib/ipc';
+import { loadBrowsingSnapshot } from './lib/browsingSnapshot';
+import { persistCurrentBrowsingSnapshot } from './lib/refreshCoordinator';
 import { useAuthStore } from './stores/authStore';
 import { useLibraryStore } from './stores/libraryStore';
 import { useNavStore } from './stores/navStore';
@@ -398,11 +400,50 @@ function MainWindowApp() {
     };
   }, [authenticated]);
 
-  // Hydrate account data once authenticated
+  const authBaseUrl = useAuthStore((s) => s.baseUrl);
+  const authAccountId = useAuthStore((s) => s.user?.accountId ?? null);
+
+  // Synchronously hydrate local browsing snapshot before fetching live data,
+  // and persist updated snapshot on a debounced schedule while signed in.
   useEffect(() => {
     if (!sessionReady) return;
+    if (authBaseUrl && authAccountId) {
+      const snapshot = loadBrowsingSnapshot(authBaseUrl, authAccountId);
+      if (snapshot) {
+        useLibraryStore.getState().hydrateFromSnapshot(snapshot);
+        usePlaylistStore.getState().hydrateFromSnapshot(snapshot);
+      }
+    }
     void Promise.allSettled([fetchSources(), loadAllPlaylists(), hydrateSessionPlayback()]);
-  }, [sessionReady, fetchSources, loadAllPlaylists, hydrateSessionPlayback]);
+
+    let timer: number | null = null;
+    const schedulePersist = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        persistCurrentBrowsingSnapshot();
+      }, 500);
+    };
+    const unsubLib = useLibraryStore.subscribe(schedulePersist);
+    const unsubPl = usePlaylistStore.subscribe(schedulePersist);
+    return () => {
+      if (timer !== null) window.clearTimeout(timer);
+      unsubLib();
+      unsubPl();
+    };
+  }, [sessionReady, authBaseUrl, authAccountId, fetchSources, loadAllPlaylists, hydrateSessionPlayback]);
+
+  // Reset dependent stores if an optimistically-started session expires in background.
+  const prevSessionReadyRef = useRef(false);
+  useEffect(() => {
+    if (prevSessionReadyRef.current && !sessionReady) {
+      usePlayerStore.getState().resetSessionState();
+      useLibraryStore.getState().reset();
+      useNavStore.getState().reset();
+      usePlaylistStore.getState().reset();
+    }
+    prevSessionReadyRef.current = sessionReady;
+  }, [sessionReady]);
 
   // Periodic 1s ticker for 10s auto-admit & 30s valid-listen tracking while playing
   useEffect(() => {

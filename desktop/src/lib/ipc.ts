@@ -245,6 +245,18 @@ export async function takeFailedShortcuts(): Promise<string[]> {
   }
 }
 
+export async function apiGetCachedSession(): Promise<SessionState> {
+  if (!isTauriRuntime()) {
+    return {
+      baseUrl: '',
+      authenticated: false,
+      mustChangePassword: false,
+      user: null,
+    };
+  }
+  return safeInvoke<SessionState>('api_get_cached_session', {});
+}
+
 export async function apiGetSession(params?: { baseUrl?: string }): Promise<SessionState> {
   if (!isTauriRuntime()) {
     return {

@@ -534,8 +534,8 @@ export function DiscoverView() {
   const overviewTracks = tracks.slice(0, 24);
 
   return (
-    <div className="flex-1 overflow-y-auto px-7 py-6">
-      <div className="ft-content-fade w-full space-y-9 pb-12">
+    <div className="flex-1 overflow-y-auto px-10 pt-7 pb-6">
+      <div className="ft-content-fade w-full space-y-12 pb-14">
         <div className="space-y-4">
           <h1 className="font-display text-ft-page font-bold tracking-tight text-ft-primary">
             发现
@@ -544,7 +544,7 @@ export function DiscoverView() {
         </div>
 
         {/* 1. Artists Stream (single adaptive row + `歌手 >`) */}
-        <section className="space-y-3.5">
+        <section className="space-y-4">
           <SectionHeading
             title="歌手"
             onViewAll={
@@ -652,7 +652,7 @@ export function DiscoverView() {
         </section>
 
         {/* 2. Albums Stream (max 2 adaptive rows + `专辑 >`) */}
-        <section className="space-y-3.5">
+        <section className="space-y-4">
           <SectionHeading
             title="专辑"
             onViewAll={
@@ -762,7 +762,7 @@ export function DiscoverView() {
         </section>
 
         {/* 3. Library Songs Stream: 4-row SongColumnShelf + `曲库歌曲 >` + pure-icon Play */}
-        <section className="space-y-3.5">
+        <section className="space-y-4">
           <SectionHeading
             title="曲库歌曲"
             onViewAll={
@@ -771,22 +771,6 @@ export function DiscoverView() {
                 : tracks.length > 0
                   ? () => setDiscoverSubView('songs')
                   : null
-            }
-            right={
-              overviewTracks.length > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const playable = overviewTracks.filter(isTrackPlayable);
-                    if (playable.length > 0) void playTrack(playable[0], playable);
-                  }}
-                  title="播放全部"
-                  aria-label="播放全部"
-                  className="flex h-[34px] w-[34px] items-center justify-center rounded-full border border-ft-border bg-ft-surface text-ft-primary transition-colors hover:bg-ft-hover"
-                >
-                  <Play className="h-3.5 w-3.5 translate-x-[1px] fill-current" />
-                </button>
-              ) : undefined
             }
           />
           {overviewTracks.length === 0 ? (

@@ -12,6 +12,7 @@ import {
 import {
   apiChangePassword,
   apiCheckInstance,
+  apiGetCachedSession,
   apiGetSession,
   apiGoogleExchange,
   apiGoogleStatus,
@@ -23,8 +24,10 @@ import {
   startGoogleLoopbackListener,
   type GoogleLoginStatus,
 } from '../lib/ipc';
+import { clearBrowsingSnapshot } from '../lib/browsingSnapshot';
 import type { IpcError, SessionUser } from '../types/ipc';
 import { useEntityCacheStore } from './entityCacheStore';
+import { showToast } from './toastStore';
 
 /** Remembered instance address; empty until the user signs in once (no hardcoded default). */
 const LAST_BASE_URL_KEY = 'flaretune.desktop.lastBaseUrl';
@@ -102,6 +105,7 @@ interface AuthStoreState {
   baseUrl: string;
   authenticated: boolean;
   mustChangePassword: boolean;
+  sessionVerified: boolean;
   user: SessionUser | null;
   initializing: boolean;
   loading: boolean;
@@ -112,6 +116,7 @@ interface AuthStoreState {
   googleAwaiting: boolean;
   pendingGoogleOrigin: string;
   initSession: () => Promise<void>;
+  handleSessionExpired: () => void;
   checkInstance: (baseUrl: string) => Promise<string | null>;
   login: (baseUrl: string, username: string, password: string) => Promise<boolean>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
@@ -131,6 +136,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
   baseUrl: readLastBaseUrl(),
   authenticated: false,
   mustChangePassword: false,
+  sessionVerified: false,
   user: null,
   initializing: true,
   loading: false,
@@ -141,10 +147,61 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
   googleAwaiting: Boolean(initialPendingGoogle),
   pendingGoogleOrigin: initialPendingGoogle?.origin ?? '',
 
+  handleSessionExpired: () => {
+    const prev = get();
+    if (prev.baseUrl && prev.user?.accountId) {
+      clearBrowsingSnapshot(prev.baseUrl, prev.user.accountId);
+    }
+    useEntityCacheStore.getState().clearAll();
+    set({
+      authenticated: false,
+      mustChangePassword: false,
+      sessionVerified: true,
+      user: null,
+      initializing: false,
+      error: null,
+    });
+    showToast('info', '登录已过期，请重新登录');
+  },
+
   initSession: async () => {
     const generation = authGeneration;
     set({ initializing: true, error: null });
     const maxAttempts = 15;
+    let optimisticApplied = false;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      try {
+        const cached = await apiGetCachedSession();
+        if (generation !== authGeneration) {
+          set({ initializing: false });
+          return;
+        }
+        if (cached.authenticated && !cached.mustChangePassword && cached.user) {
+          const baseUrl = cached.baseUrl || readLastBaseUrl();
+          if (baseUrl) writeLastBaseUrl(baseUrl);
+          optimisticApplied = true;
+          set({
+            baseUrl,
+            authenticated: true,
+            mustChangePassword: false,
+            sessionVerified: false,
+            user: cached.user,
+            initializing: false,
+          });
+        }
+        break;
+      } catch (err) {
+        const normalized = normalizeIpcError(err);
+        const isUnmanagedRace = normalized.message.includes('state not managed');
+        if (isUnmanagedRace && attempt < maxAttempts - 1) {
+          await new Promise((resolve) => window.setTimeout(resolve, 100));
+          continue;
+        }
+        break;
+      }
+    }
+
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       try {
         const session = await apiGetSession();
@@ -154,10 +211,15 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         }
         const baseUrl = session.baseUrl || readLastBaseUrl();
         if (baseUrl) writeLastBaseUrl(baseUrl);
+        if (!session.authenticated && optimisticApplied) {
+          get().handleSessionExpired();
+          return;
+        }
         set({
           baseUrl,
           authenticated: session.authenticated,
           mustChangePassword: session.mustChangePassword,
+          sessionVerified: true,
           user: session.user,
           initializing: false,
         });
@@ -173,8 +235,14 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
           set({ initializing: false });
           return;
         }
+        if (optimisticApplied) {
+          // Offline or transient failure: stay in the shell with cached snapshot.
+          set({ sessionVerified: false, initializing: false });
+          return;
+        }
         set({
           authenticated: false,
+          sessionVerified: false,
           user: null,
           initializing: false,
           error: normalized,
@@ -222,6 +290,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         baseUrl: resolvedBase,
         authenticated: session.authenticated,
         mustChangePassword: session.mustChangePassword,
+        sessionVerified: true,
         user: session.user,
         loading: false,
         error: null,
@@ -257,6 +326,10 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
 
   logout: async () => {
     authGeneration += 1;
+    const prev = get();
+    if (prev.baseUrl && prev.user?.accountId) {
+      clearBrowsingSnapshot(prev.baseUrl, prev.user.accountId);
+    }
     set({ loading: true });
     try {
       await apiLogout();
@@ -266,6 +339,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
       set({
         authenticated: false,
         mustChangePassword: false,
+        sessionVerified: false,
         user: null,
         loading: false,
         error: null,
@@ -435,6 +509,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         baseUrl: resolvedBase,
         authenticated: session.authenticated,
         mustChangePassword: session.mustChangePassword,
+        sessionVerified: true,
         user: session.user,
         initializing: false,
         googleLoading: false,

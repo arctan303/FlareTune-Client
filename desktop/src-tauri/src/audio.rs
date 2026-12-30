@@ -1272,7 +1272,7 @@ fn run_audio_engine(
         let cloned = s.clone();
         drop(s);
         let _ = app.emit("audio://state", &cloned);
-        native.update_playback_state(app, cloned.status, cloned.position_sec);
+        native.update_playback_state(app, cloned.status, cloned.position_sec, cloned.duration_sec);
     };
 
     loop {
@@ -1482,18 +1482,23 @@ fn run_audio_engine(
                         s.applied_gain_db = applied_gain_db;
                         s.error = None;
                     }
-                    native.update_smtc_metadata(Some(&track), None);
+                    native.update_smtc_metadata(&app, Some(&track), None);
                     if let Some(cover_url) = track.cover_url.clone().filter(|u| !u.trim().is_empty())
                     {
+                        let app_for_cover = app.clone();
                         let api_for_cover = api.clone();
                         let native_for_cover = Arc::clone(&native);
                         let track_for_cover = track.clone();
                         tauri::async_runtime::spawn(async move {
-                            if let Some(file_url) =
-                                api_for_cover.materialize_cover_to_file_url(&cover_url).await
+                            if let Some((content_type, bytes)) =
+                                api_for_cover.fetch_cover_bytes(&cover_url).await
                             {
-                                native_for_cover
-                                    .update_smtc_cover_if_current(&track_for_cover, &file_url);
+                                native_for_cover.update_smtc_cover_if_current(
+                                    &app_for_cover,
+                                    &track_for_cover,
+                                    &content_type,
+                                    &bytes,
+                                );
                             }
                         });
                     }
@@ -2868,7 +2873,7 @@ fn run_decoder_thread(
                 fft_playing_flag.store(true, Ordering::Release);
                 let cloned = snapshot.read().clone();
                 let _ = app.emit("audio://state", &cloned);
-                native.update_playback_state(&app, cloned.status, cloned.position_sec);
+                native.update_playback_state(&app, cloned.status, cloned.position_sec, cloned.duration_sec);
             }
         }
     }

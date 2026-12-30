@@ -251,16 +251,45 @@ describe('playerStore unified queue semantics (A1 / A2 / A3, duplicates allowed)
     expect(ipc.audioPlay).toHaveBeenCalledWith(expect.objectContaining({ track: existing }));
   });
 
-  it('A2 handleTrackClick on the currently playing track queues a second copy and plays it', async () => {
+  it('A2 handleTrackClick on the currently playing track toggles play/pause without inserting a duplicate', async () => {
     const cur = makeTrack('cur');
     const b = makeTrack('b');
     usePlayerStore.setState({ queue: [cur, b], queueIndex: 0, track: cur, status: 'playing' });
 
     await usePlayerStore.getState().handleTrackClick(cur, [cur, b], undefined);
 
+    let s = usePlayerStore.getState();
+    expect(s.queue).toHaveLength(2);
+    expect(s.queueIndex).toBe(0);
+    expect(ipc.audioPause).toHaveBeenCalledTimes(1);
+    expect(ipc.audioPlay).not.toHaveBeenCalled();
+
+    // Clicking again while paused resumes playback
+    await usePlayerStore.getState().handleTrackClick(cur, [cur, b], undefined);
+    s = usePlayerStore.getState();
+    expect(s.queue).toHaveLength(2);
+    expect(ipc.audioResume).toHaveBeenCalledTimes(1);
+  });
+
+  it('A1 handleTrackClick toggles play/pause on same collection context and replaces on cross-collection', async () => {
+    const a = makeTrack('a');
+    const b = makeTrack('b');
+    const c = makeTrack('c');
+    usePlayerStore.setState({ queue: [a, b], queueIndex: 0, track: a, status: 'playing' });
+
+    // Same collection & same active index: pause instead of replacing
+    await usePlayerStore
+      .getState()
+      .handleTrackClick(a, [a, b], { kind: 'album', id: 'alb1' });
+    expect(ipc.audioPause).toHaveBeenCalledTimes(1);
+    expect(ipc.audioPlay).not.toHaveBeenCalled();
+
+    // Cross-collection containing the same track id: replace queue
+    await usePlayerStore
+      .getState()
+      .handleTrackClick(a, [c, a], { kind: 'playlist', id: 'pl2' });
     const s = usePlayerStore.getState();
-    expect(s.queue).toHaveLength(3);
-    expect(s.queue[1]).toBe(cur);
+    expect(s.queue.map((t) => t.id)).toEqual(['c', 'a']);
     expect(s.queueIndex).toBe(1);
     expect(ipc.audioPlay).toHaveBeenCalledTimes(1);
   });
@@ -351,7 +380,7 @@ describe('playerStore unified queue semantics (A1 / A2 / A3, duplicates allowed)
     expect(ipc.audioPlay).toHaveBeenCalledTimes(1);
   });
 
-  it('empty-queue seed handleTrackClick resolves a valid startIndex for cloned track objects', async () => {
+  it('A2 handleTrackClick on an empty queue plays only the clicked track', async () => {
     const a = makeTrack('a');
     const b = makeTrack('b');
     const c = makeTrack('c');
@@ -361,8 +390,8 @@ describe('playerStore unified queue semantics (A1 / A2 / A3, duplicates allowed)
     await usePlayerStore.getState().handleTrackClick(cClone, [a, b, c]);
 
     const s = usePlayerStore.getState();
-    expect(s.queue.map((t) => t.id)).toEqual(['a', 'b', 'c']);
-    expect(s.queueIndex).toBe(2);
+    expect(s.queue.map((t) => t.id)).toEqual(['c']);
+    expect(s.queueIndex).toBe(0);
     expect(s.track).toBe(cClone);
   });
 
@@ -465,5 +494,21 @@ describe('playerStore unified queue semantics (A1 / A2 / A3, duplicates allowed)
     await usePlayerStore.getState().playNext(false);
     expect(usePlayerStore.getState().queueIndex).toBe(1);
     expect(usePlayerStore.getState().queue[1]).toBe(a1);
+  });
+
+  it('playPrev switches straight to the previous track even when past 4 seconds', async () => {
+    const a = makeTrack('a');
+    const b = makeTrack('b');
+    usePlayerStore.setState({
+      queue: [a, b],
+      queueIndex: 1,
+      track: b,
+      status: 'playing',
+      positionSec: 75,
+    });
+
+    await usePlayerStore.getState().playPrev();
+    expect(usePlayerStore.getState().queueIndex).toBe(0);
+    expect(usePlayerStore.getState().track).toBe(a);
   });
 });
