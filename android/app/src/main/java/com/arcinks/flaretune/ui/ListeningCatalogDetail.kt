@@ -699,7 +699,7 @@ internal fun SongFeed(
                             modifier = Modifier.testTag("song_" + song.id),
                         ) {
                             if (selectionActive && onToggleSelect != null) onToggleSelect(song)
-                            else actions.playSong(song)
+                            else actions.playCollectionSongs(null, state.songs, index)
                         }
                     }
                     if (state.hasMore) {

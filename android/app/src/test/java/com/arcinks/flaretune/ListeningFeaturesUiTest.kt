@@ -390,6 +390,34 @@ class ListeningFeaturesUiTest {
         }
     }
 
+    @Test fun allSongsRowClickAndMenuPlayUseTheSameFeedListAndIndex() {
+        render(
+            fixture(MainDestination.HOME).copy(
+                songs = songs,
+                albumSongs = listOf(songs.first()),
+                playlistSongs = listOf(songs.last()),
+            ),
+        )
+        rule.onNodeWithTag("home_all_songs").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertNull(controller.playedList) }
+
+        rule.onNodeWithTag("song_last").performScrollTo().performClick()
+        rule.waitForIdle()
+        val rowCall = controller.playedList
+        rule.runOnIdle {
+            assertEquals(songs.map { it.id }, rowCall?.first?.map { it.id })
+            assertEquals(2, rowCall?.second)
+        }
+
+        controller.playedList = null
+        rule.onNodeWithTag("song_more_last").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("song_action_play").performClick()
+        rule.waitForIdle()
+        rule.runOnIdle { assertEquals(rowCall, controller.playedList) }
+    }
+
     @Test fun fullscreenLyricToolsUseOneSheetForRefreshReplacementAndExistingTiming() {
         render(
             initial = fixture(MainDestination.SEARCH).copy(query = "first"),

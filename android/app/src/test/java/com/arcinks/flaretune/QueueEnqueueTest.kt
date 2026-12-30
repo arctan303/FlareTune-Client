@@ -75,6 +75,23 @@ class QueueEnqueueTest {
         } finally { player.release() }
     }
 
+    @Test fun playNextOnCurrentSongItselfInsertsAdjacentCopyWithoutMovingCurrent() {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).setLooper(Looper.getMainLooper()).build()
+        try {
+            player.setMediaItems(listOf(item("a"), item("b"), item("c")), 1, 6_543)
+            player.playWhenReady = true
+            val currentItem = player.currentMediaItem!!
+            enqueuePlayerSongs(player, listOf(currentItem), true)
+            assertEquals(4, player.mediaItemCount)
+            assertEquals(listOf("a", "b", "b", "c"), ids(player))
+            assertEquals(player.getMediaItemAt(1).mediaId, player.getMediaItemAt(2).mediaId)
+            assertEquals(1, player.currentMediaItemIndex)
+            assertEquals("b", player.currentMediaItem?.mediaId)
+            assertEquals(6_543L, player.currentPosition)
+            assertTrue(player.playWhenReady)
+        } finally { player.release() }
+    }
+
     @Test fun playFromDiscoveryOnSongAlreadyInQueueInsertsDuplicateAtCurrentPlusOneAndPlaysIt() {
         val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).setLooper(Looper.getMainLooper()).build()
         try {
