@@ -302,6 +302,13 @@ internal class ModalOverlayHost {
 
 internal val LocalModalOverlayHost = staticCompositionLocalOf<ModalOverlayHost?> { null }
 
+/**
+ * True while the phone-landscape full-screen player is the immersive surface (host window hides system bars).
+ * Overlay windows (queue drawer, song menu, dialogs) only hide their own system bars in that state, so landscape
+ * drawers/dialogs shown outside the player keep the normal system bars.
+ */
+internal val LocalImmersivePlayerActive = staticCompositionLocalOf { false }
+
 @Composable
 internal fun RegisterModalOverlay() {
     val modalHost = LocalModalOverlayHost.current
@@ -343,7 +350,7 @@ internal fun FlareDialog(
     content: @Composable (dismiss: (() -> Unit) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
-    val overlayImmersive = isPhoneLandscapeDisplay(context, LocalConfiguration.current)
+    val overlayImmersive = LocalImmersivePlayerActive.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
     val scope = rememberCoroutineScope()
     val latestOnDismiss by rememberUpdatedState(onDismissRequest)
@@ -588,6 +595,7 @@ internal fun FlareModalSheet(
     val sheetContext = LocalContext.current
     if (isPhoneLandscapeDisplay(sheetContext, configuration)) {
         val context = LocalContext.current
+        val overlayImmersive = LocalImmersivePlayerActive.current
         val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
         val isRtl = LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
         val scope = rememberCoroutineScope()
@@ -669,9 +677,9 @@ internal fun FlareModalSheet(
             SideEffect {
                 (sheetView.parent as? DialogWindowProvider)?.window?.let { window ->
                     configureEdgeToEdgeOverlayWindow(window)
-                    // This landscape drawer is a separate overlay window: keep system bars hidden so opening the
-                    // queue / song menu over the immersive player does not make them reappear.
-                    window.hideSystemBarsForImmersiveOverlay(sheetView)
+                    // This landscape drawer is a separate overlay window: when it belongs to the immersive player,
+                    // keep system bars hidden so opening the queue / song menu over it does not make them reappear.
+                    if (overlayImmersive) window.hideSystemBarsForImmersiveOverlay(sheetView)
                 }
             }
             Box(Modifier.fillMaxSize()) {

@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
@@ -889,6 +890,10 @@ internal fun NowPlayingScreen(
                     (landscapeHeight - 22.dp).coerceAtLeast(180.dp),
                     ((landscapeWidth - 24.dp) * 0.44f).coerceAtLeast(180.dp),
                 ).coerceAtLeast(180.dp)
+                // The cover is laid out at its full resting scale (artSize) but the rendered artwork rests at
+                // CLASSIC_PLAYING_ARTWORK_SCALE centered inside that slot. Shift the slot left by that inset so the
+                // visible cover's left edge (not the invisible slot edge) lands on the 28dp frame while playing.
+                val landscapeArtVisibleInset = artSize * ((1f - CLASSIC_PLAYING_ARTWORK_SCALE) / 2f)
                 val isPhoneLandscapeExpanded by remember(unifiedMode, expandProgress) {
                     derivedStateOf { !unifiedMode || expandProgress() >= 0.999f }
                 }
@@ -917,12 +922,13 @@ internal fun NowPlayingScreen(
                                 unifiedMode = unifiedMode,
                                 modeKey = "phone_landscape",
                                 swipeEnabled = sheetVisible && isPhoneLandscapeExpanded,
-                                modifier = Modifier.size(artSize),
+                                modifier = Modifier.size(artSize).offset(x = -landscapeArtVisibleInset),
                             )
+                            // No width cap here: in phone landscape the trailing column's right edge is the stage's
+                            // right visual boundary, so it must stay on the 28dp frame at any landscape width.
                             Column(
                                 Modifier.weight(1f)
                                     .fillMaxHeight()
-                                    .widthIn(max = 500.dp)
                                     .padding(top = 4.dp, bottom = 2.dp),
                             ) {
                                 // Fixed top metadata row (never shifts on instrumental/no-lyrics tracks).

@@ -679,6 +679,7 @@ private fun ClientAppContent(
     val queueDismissHandle = remember { FlareSheetDismissHandle() }
     CompositionLocalProvider(
         LocalModalOverlayHost provides modalOverlayHost,
+        LocalImmersivePlayerActive provides landscapeImmersive,
         LocalColdHomeRevealFinished provides coldHomeRevealFinished,
     ) {
     ListeningInteractionHost(

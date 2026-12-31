@@ -1278,11 +1278,15 @@ class ClientUiTest {
         assertEquals(873f, root.width, 1f)
         assertEquals(400f, root.height, 1f)
         // Full-window stage: artwork is sized from window height instead of the old 320dp cap, and the visual
-        // frame is anchored on the cover's left edge and the trailing column edge, both 28dp from window edges.
-        assertTrue("art height ${art.height} should exceed old 320dp cap", art.height > 320f)
+        // frame is anchored on the cover's visible left edge and the trailing column edge, both 28dp from window
+        // edges. The cover slot is larger than the visible artwork (it rests at CLASSIC_PLAYING_ARTWORK_SCALE,
+        // centered), so derive the visible left edge instead of asserting the invisible slot bounds.
+        val visibleArtWidth = art.width * CLASSIC_PLAYING_ARTWORK_SCALE
+        val visibleArtLeft = art.left + (art.width - visibleArtWidth) / 2f
+        assertTrue("visible art height ${art.height * CLASSIC_PLAYING_ARTWORK_SCALE} should exceed old 320dp cap", art.height * CLASSIC_PLAYING_ARTWORK_SCALE > 320f)
         assertTrue("art top ${art.top} should sit near the window edge", art.top <= 40f)
         val lyricsBounds = rule.onNodeWithTag("player_lyrics_list").fetchSemanticsNode().boundsInRoot
-        val leftFrame = art.left - root.left
+        val leftFrame = visibleArtLeft - root.left
         val rightFrame = root.right - lyricsBounds.right
         assertEquals(28f, leftFrame, 2f)
         assertEquals(28f, rightFrame, 2f)
@@ -1293,6 +1297,39 @@ class ClientUiTest {
         assertTrue("transport should sit near the window bottom, gap=${root.bottom - play.bottom}", root.bottom - play.bottom <= 28f)
         assertTrue("lyrics viewport should retain the remaining height", rule.onNodeWithTag("player_lyrics_list").fetchSemanticsNode().boundsInRoot.height >= 100f)
         screenshot("phone-landscape-player")
+    }
+
+    @Config(qualifiers = "w1100dp-h420dp-land-mdpi")
+    @Test fun phoneLandscapePlayerKeepsTrailingFrameOnWideWindow() {
+        val state = PlaybackSnapshot(songs[0], songs, 0, playing = true, positionMs = 45_000, durationMs = 180_000)
+        val lyrics = LyricState(
+            songId = songs[0].id,
+            status = LyricStatus.READY,
+            lines = listOf(LyricLine("Line one", translation = "第一行", timeSeconds = 1.0)),
+            translationState = LyricTranslationStatus.READY,
+        )
+        rule.setContent {
+            FlareTuneTheme {
+                NowPlayingScreen(
+                    state = state,
+                    lyricState = lyrics,
+                    actions = actions,
+                    imageLoader = null,
+                    onClose = {},
+                    onQueue = {},
+                    onExitLandscape = {},
+                )
+            }
+        }
+        rule.waitForIdle()
+        val root = rule.onNodeWithTag("full_player").fetchSemanticsNode().boundsInRoot
+        val art = rule.onNodeWithTag("player_artwork").fetchSemanticsNode().boundsInRoot
+        val lyricsBounds = rule.onNodeWithTag("player_lyrics_list").fetchSemanticsNode().boundsInRoot
+        val visibleArtLeft = art.left + art.width * (1f - CLASSIC_PLAYING_ARTWORK_SCALE) / 2f
+        // The trailing column used to be capped at 500dp, which pulled its right edge off the 28dp frame on wide
+        // phone-landscape windows; the frame must stay symmetric at any width.
+        assertEquals(28f, visibleArtLeft - root.left, 2f)
+        assertEquals(28f, root.right - lyricsBounds.right, 2f)
     }
 
     @Test fun queuePanelCentersCurrentTrackOnOpen() {
