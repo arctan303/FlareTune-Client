@@ -5,12 +5,12 @@
 <h1 align="center">FlareTune Client</h1>
 
 <p align="center">
-  <strong>Music, crafted for Android.</strong><br>
-  The native listening experience for your FlareTune hub — built with Jetpack Compose for Android phones and tablets.
+  <strong>Music, natively across Windows and Android.</strong><br>
+  The native listening experience for your FlareTune hub — built for Windows desktops, Android phones, and tablets.
 </p>
 
 <p align="center">
-  <a href="https://github.com/arctan303/FlareTune-Client/releases"><strong>Download APK</strong></a> ·
+  <a href="https://github.com/arctan303/FlareTune-Client/releases"><strong>Download Releases</strong></a> ·
   <a href="https://flaretune.arcinks.com/en/">Website</a> ·
   <a href="https://github.com/arctan303/FlareTune">Server Repository</a> ·
   <a href="#quick-start">Quick Start</a>
@@ -20,7 +20,6 @@
   <a href="https://github.com/arctan303/FlareTune-Client/releases"><img src="https://img.shields.io/github/v/release/arctan303/FlareTune-Client?style=flat-square&color=111113" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/Android-6.0%2B-3ddc84?style=flat-square" alt="Android 6.0+">
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078d4?style=flat-square" alt="Windows 10/11">
-  <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285f4?style=flat-square" alt="Jetpack Compose">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111113?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -29,6 +28,14 @@
 </p>
 
 <br>
+
+<p align="center">
+  <img src="assets/preview-desktop-home-en.jpg" alt="Windows Desktop library home" width="760">
+</p>
+
+<p align="center">
+  <img src="assets/preview-desktop-player-en.jpg" alt="Windows Desktop fullscreen player and synced lyrics" width="760">
+</p>
 
 <p align="center">
   <img src="assets/preview-phone-player-en.jpg" alt="Android immersive player" width="260">&nbsp;&nbsp;&nbsp;&nbsp;
@@ -40,7 +47,7 @@
 </p>
 
 <p align="center">
-  <sub>Explore interactive Web, Tablet, and Phone previews at <a href="https://flaretune.arcinks.com/en/">flaretune.arcinks.com/en</a></sub>
+  <sub>Explore interactive Web, Desktop, Tablet, and Phone previews at <a href="https://flaretune.arcinks.com/en/">flaretune.arcinks.com/en</a></sub>
 </p>
 
 ---
@@ -48,13 +55,16 @@
 ## Built for Listening
 
 - **Unified library & mixed playlists.** Browse and search your self-hosted library alongside enabled external sources, mix tracks into the same playlist, and search or filter by source.
-- **Native playback & queue handoff.** Background playback, notification and lock-screen controls, sleep timer, loudness normalization, sound effects, and automatic resume after network drops. Pause on Web and pick up the same queue seamlessly on Android.
+- **Native Windows Desktop experience.** Built with Tauri 2, React, and a native Rust audio engine—featuring floating desktop lyrics, a mini player, global shortcuts, system media controls, and both an NSIS installer and portable ZIP.
+- **Native Android playback & queue handoff.** Background playback, notification and lock-screen controls, Bluetooth lyrics output, sleep timer, loudness normalization, and automatic resume after network drops. Pause on Windows or Web and pick up the same queue seamlessly on mobile.
 - **Immersive synced lyrics.** Fluid artwork atmosphere with line- and word-timed lyrics, translation toggles, on-demand translation, candidate search, and timing calibration—cached locally per account.
 - **Multi-account & system integration.** Switch cleanly between accounts across one or more instances (password or self-hosted Google Sign-In), Bluetooth lyrics output, five interface languages, and light, dark, or system themes.
 
 ## Quick Start
 
-1. Download and install the latest signed APK from [Releases](https://github.com/arctan303/FlareTune-Client/releases).
+1. Download the build for your platform from [Releases](https://github.com/arctan303/FlareTune-Client/releases):
+   - **Windows**: `FlareTune-Desktop-*-setup.exe` (installer) or `FlareTune-Desktop-*-windows-x64-portable.zip` (portable). Initial releases are unsigned—if SmartScreen prompts, verify the matching `.sha256` checksum and click **More info → Run anyway**.
+   - **Android**: Latest signed `FlareTune-Android-*.apk`.
 2. Open the app, enter your FlareTune instance HTTPS root URL, and sign in.
 3. Start listening.
 

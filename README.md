@@ -6,11 +6,11 @@
 
 <p align="center">
   <strong>音乐，随身而行。</strong><br>
-  为你的 FlareTune 打造的原生听歌体验，Jetpack Compose 构建，适配 Android 手机与大屏平板。
+  为你的 FlareTune 打造的原生听歌体验，覆盖 Windows 桌面端与 Android 手机、大屏平板。
 </p>
 
 <p align="center">
-  <a href="https://github.com/arctan303/FlareTune-Client/releases"><strong>下载 APK</strong></a> ·
+  <a href="https://github.com/arctan303/FlareTune-Client/releases"><strong>下载客户端</strong></a> ·
   <a href="https://flaretune.arcinks.com/">访问官网</a> ·
   <a href="https://github.com/arctan303/FlareTune">服务端主仓库</a> ·
   <a href="#开始使用">开始使用</a>
@@ -20,7 +20,6 @@
   <a href="https://github.com/arctan303/FlareTune-Client/releases"><img src="https://img.shields.io/github/v/release/arctan303/FlareTune-Client?style=flat-square&color=111113" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/Android-6.0%2B-3ddc84?style=flat-square" alt="Android 6.0+">
   <img src="https://img.shields.io/badge/Windows-10%2F11-0078d4?style=flat-square" alt="Windows 10/11">
-  <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285f4?style=flat-square" alt="Jetpack Compose">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111113?style=flat-square" alt="MIT License"></a>
 </p>
 
@@ -29,6 +28,14 @@
 </p>
 
 <br>
+
+<p align="center">
+  <img src="assets/preview-desktop-home-zh.jpg" alt="Windows 桌面端曲库主页" width="760">
+</p>
+
+<p align="center">
+  <img src="assets/preview-desktop-player-zh.jpg" alt="Windows 桌面端全屏播放与逐字歌词" width="760">
+</p>
 
 <p align="center">
   <img src="assets/preview-phone-player-zh.jpg" alt="Android 沉浸播放界面" width="260">&nbsp;&nbsp;&nbsp;&nbsp;
@@ -40,7 +47,7 @@
 </p>
 
 <p align="center">
-  <sub>更多网页、平板与手机跨屏交互预览，请访问 <a href="https://flaretune.arcinks.com/">flaretune.arcinks.com</a></sub>
+  <sub>更多网页、桌面、平板与手机跨屏交互预览，请访问 <a href="https://flaretune.arcinks.com/">flaretune.arcinks.com</a></sub>
 </p>
 
 ---
@@ -48,13 +55,16 @@
 ## 专为听歌设计
 
 - **多源曲库与混合歌单。** 同时浏览和搜索本站曲库与实例启用的外部音源，将不同来源的歌曲编入同一张歌单，支持歌单内搜索与按来源筛选。
-- **原生播控与跨端续听接力。** 支持后台播放、通知栏与锁屏控制、定时休眠、响度均衡、音效调节，以及断网缓冲耗尽后的自动续播；同一账号在 Web 端暂停后，打开客户端即可无缝接力近期播放队列。
+- **Windows 桌面端原生体验。** 基于 Tauri 2 + React + Rust 原生音频引擎构建，支持桌面悬浮歌词、迷你播控、全局快捷键、系统媒体控制与响应式窗口布局，提供 NSIS 安装包与免安装便携版。
+- **Android 原生播控与跨端续听接力。** 支持后台播放、通知栏与锁屏控制、蓝牙歌词输出、定时休眠、响度均衡，以及断网缓冲耗尽后的自动续播；同一账号在桌面端或 Web 端暂停后，打开手机即可无缝接力近期播放队列。
 - **沉浸式逐字歌词。** 流体封面氛围搭配逐行与逐字时间轴歌词，支持译文切换、按需补译、候选歌词查找与时间轴微调，已获取的歌词按账号缓存在本机。
 - **多账号与系统融合。** 支持在同实例或跨实例间保存并快速切换多个账号（支持密码登录及实例开启的 Google 登录）、蓝牙歌词输出、五种界面语言，以及浅色、深色与跟随系统主题。
 
 ## 开始使用
 
-1. 前往 [Releases](https://github.com/arctan303/FlareTune-Client/releases) 下载最新正式签名 APK 并安装。
+1. 前往 [Releases](https://github.com/arctan303/FlareTune-Client/releases) 下载对应平台安装包：
+   - **Windows**：下载 `FlareTune-Desktop-*-setup.exe`（安装版）或 `FlareTune-Desktop-*-windows-x64-portable.zip`（免安装便携版）。首版暂未代码签名，若遇 SmartScreen 提示可核对同目录 `.sha256` 后点击「更多信息 → 仍要运行」。
+   - **Android**：下载最新正式签名 `FlareTune-Android-*.apk` 并安装。
 2. 打开应用，输入你的 FlareTune 实例 HTTPS 根地址并登录。
 3. 直接开始听歌。
 
