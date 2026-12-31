@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest';
-import { initI18n, STORAGE_KEY } from '../i18n';
+import { initI18n, setUiLanguage, STORAGE_KEY } from '../i18n';
 
-// Existing component assertions are written in Simplified Chinese; pin tests to zh.
+// Existing component and store assertions are written in Simplified Chinese; pin tests to zh.
 if (typeof window !== 'undefined') {
   try {
     window.localStorage.setItem(STORAGE_KEY, 'zh');
@@ -9,6 +9,8 @@ if (typeof window !== 'undefined') {
     // ignore storage errors
   }
   initI18n();
+} else {
+  setUiLanguage('zh');
 }
 
 if (

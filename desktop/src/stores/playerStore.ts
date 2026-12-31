@@ -1097,7 +1097,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
 
       // A2 Kugou-style toggle play/pause: clicking the currently playing track never inserts a duplicate or restarts.
-      if (currentTrack?.id === track.id) {
+      const sameRecording =
+        !currentTrack?.recordingVersion ||
+        !track.recordingVersion ||
+        currentTrack.recordingVersion === track.recordingVersion;
+      if (currentTrack?.id === track.id && sameRecording) {
         await get().togglePlayPause();
         return;
       }
