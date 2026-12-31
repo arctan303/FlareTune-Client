@@ -343,6 +343,7 @@ internal fun FlareDialog(
     content: @Composable (dismiss: (() -> Unit) -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
+    val overlayImmersive = isPhoneLandscapeDisplay(context, LocalConfiguration.current)
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
     val scope = rememberCoroutineScope()
     val latestOnDismiss by rememberUpdatedState(onDismissRequest)
@@ -396,6 +397,7 @@ internal fun FlareDialog(
         SideEffect {
             (dialogView.parent as? DialogWindowProvider)?.window?.apply {
                 configureEdgeToEdgeOverlayWindow(this)
+                if (overlayImmersive) hideSystemBarsForImmersiveOverlay(dialogView)
                 clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 setDimAmount(0f)
                 setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
@@ -665,7 +667,12 @@ internal fun FlareModalSheet(
         ) {
             val sheetView = LocalView.current
             SideEffect {
-                (sheetView.parent as? DialogWindowProvider)?.window?.let(::configureEdgeToEdgeOverlayWindow)
+                (sheetView.parent as? DialogWindowProvider)?.window?.let { window ->
+                    configureEdgeToEdgeOverlayWindow(window)
+                    // This landscape drawer is a separate overlay window: keep system bars hidden so opening the
+                    // queue / song menu over the immersive player does not make them reappear.
+                    window.hideSystemBarsForImmersiveOverlay(sheetView)
+                }
             }
             Box(Modifier.fillMaxSize()) {
                 Box(
@@ -794,6 +801,24 @@ internal fun configureEdgeToEdgeOverlayWindow(window: android.view.Window) {
         window.attributes = window.attributes.apply {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
+    }
+}
+
+/**
+ * Overlay windows (queue drawer, song menu, dialogs) are separate Android windows: their system bars are visible
+ * by default, so opening one over the immersive phone-landscape player makes the status/navigation bars pop back.
+ * Hide them on the overlay window too, keeping swipe-to-reveal transient behavior.
+ */
+private fun android.view.Window.hideSystemBarsForImmersiveOverlay(view: android.view.View) {
+    fun hideNow() {
+        val controller = androidx.core.view.WindowCompat.getInsetsController(this, view)
+        controller.systemBarsBehavior =
+            androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+    }
+    hideNow()
+    decorView.post {
+        if (decorView.isAttachedToWindow) hideNow()
     }
 }
 

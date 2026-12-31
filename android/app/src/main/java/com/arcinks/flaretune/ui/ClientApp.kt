@@ -121,6 +121,8 @@ import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.request.ImageRequest
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -627,6 +629,35 @@ private fun ClientAppContent(
         }
     }
 
+    // Phone landscape player is a full-screen media surface: hide status + navigation bars so the stage uses the
+    // whole window, and let an edge swipe reveal them transiently without relayout. Restored on exit/collapse.
+    val landscapeImmersive = isPhoneLandscape && playerOverlayVisible
+    val modalOverlayHost = remember { ModalOverlayHost() }
+    val modalOverlayCount = modalOverlayHost.activeCount
+    DisposableEffect(landscapeImmersive, hostView) {
+        val activity = hostView.context as? ComponentActivity
+        val controller = activity?.let { WindowCompat.getInsetsController(it.window, hostView) }
+        if (landscapeImmersive && controller != null) {
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        }
+        onDispose {
+            if (landscapeImmersive && controller != null) {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            }
+        }
+    }
+    // Overlay windows (queue drawer, song menu, dialogs) hide their own system bars; once the overlay count changes
+    // re-assert the immersive state on the host window so closing an overlay cannot leave the bars visible.
+    LaunchedEffect(landscapeImmersive, modalOverlayCount, hostView) {
+        if (!landscapeImmersive) return@LaunchedEffect
+        val activity = hostView.context as? ComponentActivity ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(activity.window, hostView)
+        controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
     LaunchedEffect(state.screen, state.navigationIdentity, state.playback.current?.id, state.playbackReady, state.queueRestoring) {
         if (state.screen == ClientScreen.RESTORING) return@LaunchedEffect
         if (state.screen != ClientScreen.LIBRARY) {
@@ -646,7 +677,6 @@ private fun ClientAppContent(
         }
     }
     val queueDismissHandle = remember { FlareSheetDismissHandle() }
-    val modalOverlayHost = remember { ModalOverlayHost() }
     CompositionLocalProvider(
         LocalModalOverlayHost provides modalOverlayHost,
         LocalColdHomeRevealFinished provides coldHomeRevealFinished,
