@@ -226,12 +226,8 @@ class ClientUiTest {
         assertTrue("Compact floating dock should sit at the bottom and float inset from screen edges", dockBounds.left / density >= 7f && (rootBounds.right - dockBounds.right) / density >= 7f && kotlin.math.abs(dockBounds.left - (rootBounds.right - dockBounds.right)) <= 1f && kotlin.math.abs(dockBounds.bottom - rootBounds.bottom) <= 1f)
         assertTrue("Compact mini player capsule should float inset from screen edges", miniBounds.left / density >= 7f && (rootBounds.right - miniBounds.right) / density >= 7f)
         assertTrue("Compact dock should keep balanced floating height (134..168dp), was ${dockBounds.height / density}dp", dockBounds.height / density in 134f..168f)
-        rule.onNodeWithTag("home_featured_cards").assertExists()
-        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
-        rule.onNodeWithTag("home_featured_dots").assertIsDisplayed()
-        rule.onNodeWithTag("home_featured_cards").performScrollToIndex(1)
-        rule.onNodeWithTag("home_history").assertIsDisplayed()
-        rule.onNodeWithTag("home_featured_cards").performScrollToIndex(0)
+        rule.onNodeWithTag("home_feed").assertIsDisplayed()
+        rule.onNodeWithTag("home_featured_cards").assertDoesNotExist()
         rule.onNodeWithTag("nav_discover").assertExists()
         rule.onNodeWithTag("nav_home").assertIsSelected()
         screenshot("v2-home-compact")
@@ -1117,7 +1113,7 @@ class ClientUiTest {
         rule.waitForIdle()
         rule.onNodeWithTag("home_page").assertExists()
         rule.onNodeWithTag("account_menu").assertIsDisplayed()
-        rule.onNodeWithTag("home_featured_cards").assertIsDisplayed()
+        rule.onNodeWithTag("home_continue_shelf").assertIsDisplayed()
         rule.onNodeWithTag("home_filter_all").assertDoesNotExist()
 
         // Drive the vertical feed directly. The matching song's nearest scroller is its horizontal shelf.
@@ -1147,7 +1143,7 @@ class ClientUiTest {
         // Tap active Home tab again while at root: must scroll smoothly back to top.
         rule.onNodeWithTag("nav_home").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("home_featured_cards").assertIsDisplayed()
+        rule.onNodeWithTag("home_continue_shelf").assertIsDisplayed()
         rule.onNodeWithTag("account_menu").assertIsDisplayed()
     }
 

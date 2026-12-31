@@ -655,7 +655,7 @@ class SidebarAndSettingsUiTest {
     }
 
     @Test
-    fun listeningStatsOpensAsStandalonePageFromDrawerAndHomeCard() {
+    fun listeningStatsOpensAsStandalonePageFromDrawer() {
         val statSong = Song(
             "stat-1",
             "Midnight Signal",
@@ -702,14 +702,6 @@ class SidebarAndSettingsUiTest {
         rule.waitForIdle()
         assertTrue(rule.onAllNodesWithTag("listening_stats").fetchSemanticsNodes().isEmpty())
 
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_stats_card"))
-        rule.onNodeWithTag("home_stats_card").performClick()
-        rule.waitForIdle()
-        rule.onNodeWithTag("listening_stats").assertIsDisplayed()
-        rule.onNodeWithTag("stats_song_stat-1").assertIsDisplayed()
-        rule.onNodeWithTag("stats_close").performClick()
-        rule.waitForIdle()
-        assertTrue(rule.onAllNodesWithTag("listening_stats").fetchSemanticsNodes().isEmpty())
     }
 
     @Test
@@ -744,8 +736,9 @@ class SidebarAndSettingsUiTest {
             }
         }
 
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_stats_card"))
-        rule.onNodeWithTag("home_stats_card").performClick()
+        rule.onNodeWithTag("account_menu").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("drawer_stats").performClick()
         rule.waitForIdle()
 
         rule.onNodeWithTag("listening_stats").assertIsDisplayed()

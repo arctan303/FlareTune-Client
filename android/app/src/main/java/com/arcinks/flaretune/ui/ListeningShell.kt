@@ -720,30 +720,13 @@ internal fun ListeningShell(
                         ) {
                             when (tab) {
                                 MainDestination.HOME -> {
-                                    val openHomeFavoritesFallback: () -> Unit = remember(actions) {
-                                        {
-                                            homeSubpage = HomeSubpage.FAVORITES
-                                            actions.refreshFavorites()
-                                        }
-                                    }
-                                    val openHomeHistory: () -> Unit = remember {
-                                        {
-                                            historyTabIndex = 0
-                                            historyOpen = true
-                                        }
-                                    }
                                     val openHomeSongs: () -> Unit = remember(actions) {
                                         { actions.prepareSongCatalog(); homeSubpage = HomeSubpage.ALL_SONGS }
                                     }
-                                    val latestOpenQueue by rememberUpdatedState(openQueue)
-                                    val openHomeQueue: () -> Unit = remember { { latestOpenQueue() } }
                                     HomeScreen(
                                         state = rememberHomeFeedUiState(state),
                                         actions = actions,
                                         loader = imageLoader,
-                                        openFavoritesFallback = openHomeFavoritesFallback,
-                                        openHistory = openHomeHistory,
-                                        openQueue = openHomeQueue,
                                         openAllSongs = openHomeSongs,
                                         topInset = topInset,
                                         bottomInset = contentBottomInset,

@@ -437,7 +437,6 @@ class ClientStateTest {
             advanceUntilIdle()
             assertTrue(model.state.value.playHistory.isEmpty())
             assertTrue(model.state.value.continueListeningSongs.isEmpty())
-            assertNull(model.state.value.homeHistoryPreviewSong)
             assertEquals(mutation + 4, model.state.value.libraryMutationVersion)
             assertEquals(listOf(
                 Triple(HistoryKind.ARTIST, listOf("artist"), 9L), Triple(HistoryKind.ALBUM, listOf("album"), 10L),
@@ -692,7 +691,7 @@ class ClientStateTest {
             val homeIds = model.state.value.homeLibrarySongs.map { it.id }
             assertEquals((untagged + en + zh).map { it.id }, homeIds)
             assertEquals(1, api.recentReads)
-            assertEquals(listOf(true), api.statReads)
+            assertTrue(api.statReads.isEmpty())
             assertEquals("Group 1", model.state.value.artistGroups.single().name)
             assertEquals(1L, model.state.value.artistGroupsRevision)
             model.navigate(MainDestination.LIBRARY)
@@ -729,11 +728,11 @@ class ClientStateTest {
             assertEquals(homeIds, model.state.value.homeLibrarySongs.map { it.id })
             assertFalse(model.state.value.homeRefreshing)
             assertNotNull(model.state.value.homeRefreshNotice)
-            assertTrue(api.statReads.all { it })
+            assertTrue(api.statReads.isEmpty())
 
             model.refreshPlayStats()
             advanceUntilIdle()
-            assertEquals(false, api.statReads.last())
+            assertEquals(listOf(false), api.statReads)
         } finally { model.viewModelScope.cancel(); Dispatchers.resetMain() }
     }
 

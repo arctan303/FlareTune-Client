@@ -94,6 +94,15 @@ class ListeningFeaturesUiTest {
         }
     }
 
+    private fun openDrawerAndClick(tag: String) {
+        rule.onNodeWithTag("account_menu").performScrollTo().performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag(tag).performClick()
+        rule.waitForIdle()
+    }
+
+    private fun openHistoryFromDrawer() = openDrawerAndClick("drawer_history")
+
     @Test fun createPlaylistSubmitsNameAndDescriptionAndClosesOnlyAfterAcknowledgement() {
         render()
         rule.onNodeWithTag("create_playlist").performClick()
@@ -134,7 +143,11 @@ class ListeningFeaturesUiTest {
         val playlists = listOf(system, personal)
         render(fixture(MainDestination.HOME).copy(playlists = playlists))
 
-        rule.onNodeWithTag("home_favorites").assert(hasText(localized))
+        rule.onNodeWithTag("account_menu").performClick()
+        rule.waitForIdle()
+        rule.onNodeWithTag("drawer_favorites").assert(hasText(localized))
+        rule.onNodeWithTag("drawer_scrim").performClick()
+        rule.waitForIdle()
         rule.onNodeWithTag("nav_library").performClick()
         rule.onNodeWithTag("library_tab_favorites").assert(hasText(localized))
         rule.onNodeWithTag("favorite_heart_cover", useUnmergedTree = true).assert(hasContentDescription(localized))
@@ -158,8 +171,7 @@ class ListeningFeaturesUiTest {
         render(fixture(MainDestination.HOME).copy(playedCollections = listOf(collection),
             queueSnapshots = listOf(favoriteQueue, personalQueue)))
 
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
         rule.onNodeWithTag("history_tab_collections").performClick()
         rule.onNodeWithTag("history_collection_${collection.key}").assert(hasText("Liked songs"))
         rule.onNodeWithText(rawName).assertDoesNotExist()
@@ -675,8 +687,7 @@ class ListeningFeaturesUiTest {
     @Test fun accountHistoryNamesTheAffectedDevicesAndReportsSuccessOnlyAfterTheDeleteIsAcknowledged() {
         val artist = VisitedArtist(id = "art-1", name = "The Slow Hours", source = "local", visitedAtMs = 500L)
         render(fixture(MainDestination.HOME).copy(accountHistorySynced = true, visitedArtists = listOf(artist)))
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
         rule.onNodeWithTag("history_clear").performClick()
         rule.onNodeWithText(rule.activity.getString(R.string.ft_listening_clear_account_history_message)).assertIsDisplayed()
         rule.onNodeWithText(rule.activity.getString(R.string.ft_listening_clear_history_message)).assertDoesNotExist()
@@ -696,8 +707,7 @@ class ListeningFeaturesUiTest {
 
     @Test fun historyHasIndependentRemoveAndClearActions() {
         render(fixture(MainDestination.HOME))
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
         rule.onNodeWithTag("history_panel").assertExists()
         // Redundant inline trash icon was removed in favor of the song's more-options menu and multi-select.
         rule.onNodeWithTag("history_remove_first").assertDoesNotExist()
@@ -721,8 +731,7 @@ class ListeningFeaturesUiTest {
                 playHistoryPlayedAt = mapOf(metaFirst.id to 2000L, metaSecond.id to 1000L),
             ),
         )
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
         rule.waitForIdle()
 
         rule.onNodeWithTag("history_panel").assertIsDisplayed()
@@ -768,8 +777,7 @@ class ListeningFeaturesUiTest {
     @Test fun historyBatchNeverTreatsAnUnrelatedEditAsSuccessAfterConflict() {
         val initial = fixture(MainDestination.HOME).copy(accountHistorySynced = true)
         render(initial)
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
         rule.onNodeWithTag("history_multiselect").performClick()
         rule.onNodeWithTag("history_multiselect_select_all").performClick()
         val remove = rule.onNodeWithTag("batch_action_remove")
@@ -802,8 +810,7 @@ class ListeningFeaturesUiTest {
 
     @Test fun metadataOnlyHistoryRemainsClickableForFreshResolution() {
         render(fixture(MainDestination.HOME).copy(playHistory = listOf(songs[1])))
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
         rule.onNodeWithTag("history_song_unavailable").performClick()
         rule.runOnIdle { assertEquals("unavailable", controller.historyPlayed) }
     }
@@ -823,9 +830,7 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("home_continue_song_queued-1").assertDoesNotExist()
         rule.onNodeWithTag("home_continue_song_first").performClick()
         rule.runOnIdle { assertEquals(songs.first().id, controller.state.value.playback.current?.id) }
-        rule.onNodeWithTag("home_featured_cards").performScrollTo()
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
         rule.onNodeWithTag("history_song_first").assertExists()
         rule.onNodeWithTag("history_song_queued-0").assertDoesNotExist()
     }
@@ -848,34 +853,34 @@ class ListeningFeaturesUiTest {
     }
 
     @Test
-    fun homeFavoritePlaylistReturnsToHomeFromToolbarAndSystemBack() {
+    fun favoritesFromDrawerPlaylistReturnsToHomeFromToolbarAndSystemBack() {
         render(fixture(MainDestination.HOME))
 
-        rule.onNodeWithTag("home_favorites").performClick()
+        openDrawerAndClick("drawer_favorites")
         rule.onNodeWithTag("library_playlist_back").performClick()
-        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+        rule.onNodeWithTag("home_page").assertIsDisplayed()
         rule.onNodeWithTag("nav_home").assertIsSelected()
 
-        rule.onNodeWithTag("home_favorites").performClick()
+        openDrawerAndClick("drawer_favorites")
         rule.onNodeWithTag("library_playlist_back").assertIsDisplayed()
         rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+        rule.onNodeWithTag("home_page").assertIsDisplayed()
         rule.onNodeWithTag("nav_home").assertIsSelected()
     }
 
     @Test
-    fun homeFavoritesWithoutPlaylistMetadataReturnsToHome() {
+    fun favoritesFromDrawerWithoutPlaylistMetadataReturnsToHome() {
         render(fixture(MainDestination.HOME).copy(playlists = emptyList()))
 
-        rule.onNodeWithTag("home_favorites").performClick()
+        openDrawerAndClick("drawer_favorites")
         rule.onNodeWithTag("favorites_song_list").assertIsDisplayed()
         rule.onNodeWithTag("library_tab_catalog").performClick()
-        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+        rule.onNodeWithTag("home_page").assertIsDisplayed()
 
-        rule.onNodeWithTag("home_favorites").performClick()
+        openDrawerAndClick("drawer_favorites")
         rule.onNodeWithTag("favorites_song_list").assertIsDisplayed()
         rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+        rule.onNodeWithTag("home_page").assertIsDisplayed()
         rule.onNodeWithTag("nav_home").assertIsSelected()
     }
 
@@ -931,7 +936,7 @@ class ListeningFeaturesUiTest {
     }
 
     @Test @Config(qualifiers = "zh-rCN-w1280dp-h800dp-mdpi")
-    fun homeFavoritesUsesLatestCoverAndWideSongShelvesKeepRowHeightAcrossColumns() {
+    fun wideSongShelvesKeepRowHeightAcrossColumns() {
         val sampleSongs = (0 until 12).map { index ->
             Song("song-$index", "Track $index", "Artist $index", audioUrl = "https://fixture.invalid/$index.mp3", coverUrl = "https://fixture.invalid/cover/$index.jpg")
         }
@@ -942,18 +947,11 @@ class ListeningFeaturesUiTest {
                 homeLibrarySongs = sampleSongs,
             ),
         )
-        val favBounds = rule.onNodeWithTag("home_favorites").fetchSemanticsNode().boundsInRoot
-        val historyBounds = rule.onNodeWithTag("home_history").fetchSemanticsNode().boundsInRoot
-        val statsBounds = rule.onNodeWithTag("home_stats_card").fetchSemanticsNode().boundsInRoot
+        rule.onNodeWithTag("home_featured_cards").assertDoesNotExist()
         val dockBounds = rule.onNodeWithTag("dock_wide").fetchSemanticsNode().boundsInRoot
         val navHomeBounds = rule.onNodeWithTag("nav_home").fetchSemanticsNode().boundsInRoot
         val navLibBounds = rule.onNodeWithTag("nav_library").fetchSemanticsNode().boundsInRoot
         val miniBounds = rule.onNodeWithTag("mini_player").fetchSemanticsNode().boundsInRoot
-        rule.onNodeWithTag("home_queue_card").assertExists()
-        rule.onAllNodes(
-            hasText(rule.activity.getString(R.string.ft_drawer_recent_plays)) and hasAnyAncestor(hasTestTag("home_history")),
-            useUnmergedTree = true,
-        ).assertCountEquals(0)
         val miniCoverBounds = rule.onNodeWithTag("mini_player_wide_cover", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue(
             "Wide mini player cover should meet the top, start, and bottom edges",
@@ -973,8 +971,6 @@ class ListeningFeaturesUiTest {
         val col2Row0 = rule.onNodeWithTag("home_song_song-4").fetchSemanticsNode().boundsInRoot
         val col3Row0 = rule.onNodeWithTag("home_song_song-8").fetchSemanticsNode().boundsInRoot
         val density = rule.density.density
-        assertTrue("Shortcut row order should place History and Stats after Favorites", favBounds.right < historyBounds.left && historyBounds.right < statsBounds.left)
-        assertTrue("Wide hero card should be compact two-column (>=280dp wide, 112..136dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp", favBounds.width / density >= 280f && favBounds.height / density in 112f..136f)
         assertTrue("Continue listening card should be 1:1 square tile (>=140dp wide on 1280dp), got ${continueCardBounds.width / density}x${continueCardBounds.height / density}dp", continueCardBounds.width / density >= 140f && kotlin.math.abs(continueCardBounds.width - continueCardBounds.height) / density <= 2f)
         assertTrue("Wide dock should be refined floating glass (70..78dp tall, 880..960dp wide on 1280dp), got ${dockBounds.width / density}x${dockBounds.height / density}dp", dockBounds.height / density in 70f..78f && dockBounds.width / density in 880f..960f)
         val navWidth = navLibBounds.right - navHomeBounds.left
@@ -1011,7 +1007,7 @@ class ListeningFeaturesUiTest {
     }
 
     @Test @Config(qualifiers = "zh-rCN-w412dp-h915dp-mdpi")
-    fun phoneHomeEnlargesHeroCardsSupportsTopFiltersAndClearsBottomGestureBar() {
+    fun phoneHomeStartsWithContinueShelfAndClearsBottomGestureBar() {
         render(
             fixture(MainDestination.HOME).copy(
                 continueListeningSongs = songs.filter { it.canPlay },
@@ -1022,14 +1018,14 @@ class ListeningFeaturesUiTest {
         )
         rule.onNodeWithTag("mini_player_wide_cover", useUnmergedTree = true).assertDoesNotExist()
         val density = rule.density.density
-        val favBounds = rule.onNodeWithTag("home_favorites").fetchSemanticsNode().boundsInRoot
+        rule.onNodeWithTag("home_featured_cards").assertDoesNotExist()
+        val headerBounds = rule.onNodeWithTag("account_menu").fetchSemanticsNode().boundsInRoot
+        val shelfBounds = rule.onNodeWithTag("home_continue_shelf").fetchSemanticsNode().boundsInRoot
+        val headerGap = shelfBounds.top - headerBounds.bottom
         assertTrue(
-            "Phone hero card should be compact two-column (>=290dp wide, 112..136dp tall), got ${favBounds.width / density}x${favBounds.height / density}dp",
-            favBounds.width / density >= 290f && favBounds.height / density in 112f..136f,
+            "Continue shelf should sit directly under the header in the first screen without overlapping, gap=${headerGap / density}dp",
+            headerGap >= -1f && headerGap <= 120f * density,
         )
-        rule.onNodeWithTag("home_featured_dots").assertIsDisplayed()
-        rule.onNodeWithTag("home_featured_dot_0").assertIsDisplayed()
-        rule.onNodeWithTag("home_featured_dot_2").assertIsDisplayed()
 
         rule.onNodeWithTag("home_continue_shelf").assertExists()
         rule.onNodeWithTag("home_continue_song_first").assertExists()
@@ -1049,7 +1045,7 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("home_discovery").assertIsDisplayed()
         rule.onNodeWithTag("nav_home").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("home_favorites").assertIsDisplayed()
+        rule.onNodeWithTag("home_continue_shelf").assertIsDisplayed()
     }
 
     @Test fun continueListeningOpensTheOriginalArtistAndOmitsTheRelatedAlbum() {
@@ -1333,8 +1329,7 @@ class ListeningFeaturesUiTest {
                 queueSnapshots = listOf(snapshot),
             ),
         )
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
         rule.onNodeWithTag("history_panel").assertExists()
 
         // Songs tab: Play All dispatches playSongs, row click dispatches playHistorySong.
@@ -1401,8 +1396,7 @@ class ListeningFeaturesUiTest {
                 queueSnapshots = listOf(snapshot),
             ),
         )
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
 
         // Artists clear confirmation: Cancel retains data, Confirm executes clear.
         rule.onNodeWithTag("history_tab_artists").performClick()
@@ -1484,8 +1478,7 @@ class ListeningFeaturesUiTest {
         rule.onNodeWithTag("action_feedback_toast").assertDoesNotExist()
 
         rule.onNodeWithTag("nav_home").performClick()
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
         rule.onNodeWithTag("history_song_first").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("action_feedback_toast").assertDoesNotExist()
@@ -1550,8 +1543,7 @@ class ListeningFeaturesUiTest {
         val allHomeRect = allHome.getUnclippedBoundsInRoot()
         assertTrue(allHomeRect.right <= viewportMaxWidth + 1.dp)
 
-        rule.onNodeWithTag("home_featured_cards").performScrollToNode(hasTestTag("home_history"))
-        rule.onNodeWithTag("home_history").performClick()
+        openHistoryFromDrawer()
 
         val tabTags = listOf("history_tab_songs", "history_tab_artists", "history_tab_collections", "history_tab_queues")
         val tabRects = tabTags.map { tag ->

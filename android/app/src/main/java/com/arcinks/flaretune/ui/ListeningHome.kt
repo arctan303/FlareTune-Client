@@ -3,13 +3,9 @@ package com.arcinks.flaretune.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
@@ -21,7 +17,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.rememberScrollState
@@ -40,7 +35,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,22 +50,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -89,16 +75,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -125,15 +106,11 @@ import com.arcinks.flaretune.model.ClientNotice
 import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
-import com.arcinks.flaretune.model.preferredArtistCover
-import com.arcinks.flaretune.model.validOpaqueEntityId
 import com.arcinks.flaretune.ui.theme.FlareTokens
-import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private const val HOME_QUICK_ART_STAGE = 3
-private const val HOME_WALL_ART_STAGE = 4
+private const val HOME_ART_STAGE_COUNT = 4
 private const val HOME_ARTWORK_WAVE_MS = 90L
 
 @Immutable
@@ -149,18 +126,6 @@ internal data class HomeFeedUiState(
     val continueLoading: Boolean,
     val refreshing: Boolean,
     val refreshNotice: ClientNotice?,
-    val favoritePlaylist: PlaylistSummary?,
-    val favoriteCount: Int,
-    val favoriteCovers: List<String>,
-    val fallbackCover: String?,
-    val historyTitle: String?,
-    val historyCovers: List<String>,
-    val queueTitle: String?,
-    val queueSize: Int,
-    val queueCovers: List<String>,
-    val statsTitle: String?,
-    val totalPlays: Long,
-    val statsCovers: List<String>,
     val currentSongId: String?,
     val playing: Boolean,
     val buffering: Boolean,
@@ -180,35 +145,6 @@ internal data class HomeDiscoveryUiState(
 internal fun rememberHomeFeedUiState(state: ClientUiState): HomeFeedUiState {
     val songs = state.homeLibrarySongs
     val loading = state.homeLibraryLoading || (songs.isEmpty() && state.homeHydrating)
-    val favoritePlaylist = remember(state.playlists) { state.playlists.firstOrNull { it.kind == "favorite" } }
-    val fallbackCovers = remember(songs) {
-        songs.asSequence().mapNotNull { it.coverUrl.cleanCoverUrl() }.distinct().take(8).toList()
-    }
-    val favoriteCovers = remember(state.latestFavoriteCoverUrl, favoritePlaylist, state.favoriteSongs, fallbackCovers) {
-        (sequenceOf(state.latestFavoriteCoverUrl, favoritePlaylist?.customCoverUrl) +
-            favoritePlaylist?.previewCovers.orEmpty().asSequence() +
-            state.favoriteSongs.asSequence().map { it.coverUrl } +
-            fallbackCovers.asSequence())
-            .mapNotNull { it.cleanCoverUrl() }.distinct().take(8).toList()
-    }
-    val historySong = state.homeHistoryPreviewSong ?: state.playHistory.firstOrNull()
-    val historyCovers = remember(state.navigationIdentity, historySong, state.homeListeningSnapshotRevision) {
-        (sequenceOf(historySong?.coverUrl) + state.playHistory.asSequence().map { it.coverUrl })
-            .mapNotNull { it.cleanCoverUrl() }.distinct().take(4).toList()
-    }
-    val queue = state.playback.queue
-    val currentSong = state.playback.current
-    val queueCover = (currentSong ?: queue.firstOrNull())?.coverUrl
-    val queueCovers = remember(queueCover, queue) {
-        (sequenceOf(queueCover) + queue.asSequence().map { it.coverUrl })
-            .mapNotNull { it.cleanCoverUrl() }.distinct().take(4).toList()
-    }
-    val previewStats = state.homePlayStats ?: state.playStats
-    val topPlayed = previewStats?.songs?.firstOrNull()?.song
-    val statsCovers = remember(previewStats) {
-        previewStats?.songs.orEmpty().asSequence().mapNotNull { it.song.coverUrl.cleanCoverUrl() }
-            .distinct().take(4).toList()
-    }
     // A successful refresh replaces the snapshot. Other reference data can enrich its artwork
     // without rebuilding its cards or taking the reader back to the first page.
     val continueItems = remember(state.navigationIdentity, state.homeListeningSnapshotRevision,
@@ -237,29 +173,15 @@ internal fun rememberHomeFeedUiState(state: ClientUiState): HomeFeedUiState {
         continueItems = continueItems,
         continueArtistCovers = continueArtistCovers,
         continueLoading = continueItems.isEmpty() &&
-            (state.statsLoading || state.favoritesLoading || state.homeRefreshing || state.homeHydrating),
+            (state.favoritesLoading || state.homeRefreshing || state.homeHydrating),
         refreshing = state.homeRefreshing,
         refreshNotice = state.homeRefreshNotice.browseNotice(),
-        favoritePlaylist = favoritePlaylist,
-        favoriteCount = state.favoriteSongs.size.takeIf { it > 0 } ?: favoritePlaylist?.songCount ?: 0,
-        favoriteCovers = favoriteCovers,
-        fallbackCover = fallbackCovers.firstOrNull(),
-        historyTitle = historySong?.title,
-        historyCovers = historyCovers,
-        queueTitle = currentSong?.title,
-        queueSize = queue.size,
-        queueCovers = queueCovers,
-        statsTitle = topPlayed?.title,
-        totalPlays = previewStats?.totalPlays ?: 0L,
-        statsCovers = statsCovers,
-        currentSongId = currentSong?.id,
+        currentSongId = state.playback.current?.id,
         playing = state.playback.playing,
         buffering = state.playback.buffering,
     )
     return remember(projection) { projection }
 }
-
-private fun String?.cleanCoverUrl(): String? = this?.trim()?.takeIf(String::isNotEmpty)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -267,23 +189,19 @@ internal fun HomeScreen(
     state: HomeFeedUiState,
     actions: ClientActions,
     loader: ImageLoader?,
-    openFavoritesFallback: () -> Unit,
-    openHistory: () -> Unit,
-    openQueue: () -> Unit = {},
     openAllSongs: () -> Unit,
     topInset: Dp,
     bottomInset: Dp,
     scrollToTopNonce: Int = 0,
 ) {
-    val listeningInteractions = LocalListeningInteractions.current
     val revealFinished = LocalColdHomeRevealFinished.current
     val context = LocalContext.current
     val animatorsEnabled = remember(context) { systemAnimatorsEnabled(context) }
-    var artworkStage by remember { mutableIntStateOf(if (revealFinished) HOME_WALL_ART_STAGE else 0) }
+    var artworkStage by remember { mutableIntStateOf(if (revealFinished) HOME_ART_STAGE_COUNT else 0) }
     LaunchedEffect(revealFinished) {
-        if (!revealFinished || artworkStage == HOME_WALL_ART_STAGE) return@LaunchedEffect
-        // Submit one visible row at a time, then mount the decorative collage separately.
-        for (wave in 1..HOME_WALL_ART_STAGE) {
+        if (!revealFinished || artworkStage == HOME_ART_STAGE_COUNT) return@LaunchedEffect
+        // Submit one visible row at a time so artwork loads in waves instead of all at once.
+        for (wave in 1..HOME_ART_STAGE_COUNT) {
             if (wave > 1) delay(HOME_ARTWORK_WAVE_MS)
             withFrameNanos { }
             artworkStage = wave
@@ -291,7 +209,6 @@ internal fun HomeScreen(
     }
     val scrollState = rememberScrollState()
     val pullState = rememberPullToRefreshState()
-    val scope = rememberCoroutineScope()
     val homeSongs = state.songs
     val homeLoading = state.loading
     val catalogNotice = state.catalogNotice
@@ -303,103 +220,10 @@ internal fun HomeScreen(
     BoxWithConstraints(Modifier.fillMaxSize().testTag("home_page")) {
         val shelfAvailableWidth = maxWidth
         val continueShelfLayout = remember(shelfAvailableWidth) { resolveContinueListeningShelfLayout(shelfAvailableWidth) }
-        val heroCorner = remember(continueShelfLayout.itemWidth) {
-            resolveContinueListeningTileMetrics(continueShelfLayout.itemWidth).cornerRadius
-        }
-        val isCompactPhone = maxWidth < 600.dp
-        val quickCardWidth = when {
-            maxWidth >= 840.dp -> ((maxWidth - 48.dp) * 0.34f).coerceIn(300.dp, 360.dp)
-            maxWidth >= 600.dp -> ((maxWidth - 44.dp) * 0.48f).coerceIn(280.dp, 340.dp)
-            else -> (maxWidth - 32.dp).coerceAtLeast(292.dp)
-        }
-        val quickCardHeight = when {
-            maxWidth >= 840.dp -> 124.dp
-            maxWidth >= 600.dp -> 122.dp
-            else -> 120.dp
-        }
         val cardWidth = ((maxWidth - 48.dp) / 2.15f).coerceIn(148.dp, 208.dp)
-        val favoritePlaylist = state.favoritePlaylist
-        val toFavorites = remember(actions, favoritePlaylist, openFavoritesFallback) {
-            {
-                if (favoritePlaylist != null) {
-                    actions.openPlaylist(favoritePlaylist)
-                } else {
-                    openFavoritesFallback()
-                }
-            }
-        }
         val continueListeningItems = state.continueItems
         val continueLoading = state.continueLoading
         val hasContinueSection = continueListeningItems.isNotEmpty() || continueLoading
-        val favoriteCount = state.favoriteCount
-        val favoriteSubtitle = if (favoriteCount > 0) {
-            pluralStringResource(R.plurals.ft_track_count, favoriteCount, favoriteCount)
-        } else {
-            stringResource(R.string.ft_favorites)
-        }
-        val queueSubtitle = state.queueTitle
-            ?: if (state.queueSize > 0) {
-                pluralStringResource(R.plurals.ft_track_count, state.queueSize, state.queueSize)
-            } else {
-                stringResource(R.string.ft_queue_empty)
-            }
-        val statsSubtitle = state.statsTitle ?: if (state.totalPlays > 0L) {
-            pluralStringResource(R.plurals.ft_listening_play_count, state.totalPlays.toInt(), state.totalPlays.toInt())
-        } else {
-            stringResource(R.string.ft_listening_empty_stats)
-        }
-        val openStatistics: () -> Unit = remember(listeningInteractions) {
-            { listeningInteractions?.statistics?.invoke() }
-        }
-
-        // Order: 1. Favorites -> 2. Queue -> 3. History -> 4. Stats
-        val heroCardSpecs = listOf(
-            HomeHeroCardSpec(
-                key = "card-favorites",
-                tag = "home_favorites",
-                title = stringResource(R.string.ft_liked_songs),
-                subtitle = favoriteSubtitle,
-                icon = ClientIcons.StarFilled,
-                coverUrls = state.favoriteCovers,
-                backdropCoverUrl = state.favoriteCovers.firstOrNull(),
-                showFavoriteStarCover = true,
-                onClick = toFavorites,
-                quickActionIcon = ClientIcons.Play,
-                quickActionDescription = stringResource(R.string.ft_play_favorites),
-                quickActionTag = "home_favorites_play",
-                onQuickAction = actions::playFavorites,
-            ),
-            HomeHeroCardSpec(
-                key = "card-queue",
-                tag = "home_queue_card",
-                title = stringResource(R.string.ft_queue),
-                subtitle = queueSubtitle,
-                icon = ClientIcons.Queue,
-                coverUrls = state.queueCovers,
-                backdropCoverUrl = state.queueCovers.firstOrNull() ?: state.fallbackCover,
-                onClick = openQueue,
-            ),
-            HomeHeroCardSpec(
-                key = "card-history",
-                tag = "home_history",
-                title = stringResource(R.string.ft_play_history),
-                subtitle = state.historyTitle ?: stringResource(R.string.ft_continue_listening),
-                icon = ClientIcons.History,
-                coverUrls = state.historyCovers,
-                backdropCoverUrl = state.historyCovers.firstOrNull() ?: state.fallbackCover,
-                onClick = openHistory,
-            ),
-            HomeHeroCardSpec(
-                key = "card-stats",
-                tag = "home_stats_card",
-                title = stringResource(R.string.ft_listening_statistics),
-                subtitle = statsSubtitle,
-                icon = ClientIcons.Stats,
-                coverUrls = state.statsCovers,
-                backdropCoverUrl = state.statsCovers.firstOrNull() ?: state.fallbackCover,
-                onClick = openStatistics,
-            ),
-        )
 
         PullToRefreshBox(
             isRefreshing = state.refreshing,
@@ -424,55 +248,6 @@ internal fun HomeScreen(
             ) {
                 ShellTopHeaderRow(topInset = topInset, modifier = Modifier.padding(bottom = 6.dp)) {
                     AccountAvatar(state.account, actions)
-                }
-
-                if (isCompactPhone) {
-                    val pagerState = rememberPagerState(pageCount = { heroCardSpecs.size })
-                    Column(Modifier.fillMaxWidth()) {
-                        HorizontalPager(
-                            state = pagerState,
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            pageSpacing = 12.dp,
-                            key = { heroCardSpecs[it].key },
-                            modifier = Modifier.fillMaxWidth().testTag("home_featured_cards"),
-                        ) { page ->
-                            val spec = heroCardSpecs[page]
-                            FeaturedHeroCard(
-                                spec = spec,
-                                loader = loader,
-                                width = Dp.Unspecified,
-                                height = quickCardHeight,
-                                cornerSize = heroCorner,
-                                animateChanges = animatorsEnabled && revealFinished && artworkStage >= HOME_WALL_ART_STAGE,
-                                showAmbientBackdrop = artworkStage >= HOME_QUICK_ART_STAGE,
-                                modifier = Modifier.fillMaxWidth().testTag(spec.tag),
-                            )
-                        }
-                        HomeFeaturedPagerDots(
-                            pagerState = pagerState,
-                            pageCount = heroCardSpecs.size,
-                            onSelectPage = { target -> scope.launch { pagerState.animateScrollToPage(target) } },
-                        )
-                    }
-                } else {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth().testTag("home_featured_cards"),
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(heroCardSpecs, key = { it.key }) { spec ->
-                            FeaturedHeroCard(
-                                spec = spec,
-                                loader = loader,
-                                width = quickCardWidth,
-                                height = quickCardHeight,
-                                cornerSize = heroCorner,
-                                animateChanges = animatorsEnabled && revealFinished && artworkStage >= HOME_WALL_ART_STAGE,
-                                showAmbientBackdrop = artworkStage >= HOME_QUICK_ART_STAGE,
-                                modifier = Modifier.testTag(spec.tag),
-                            )
-                        }
-                    }
                 }
 
                 catalogNotice?.let { notice ->
@@ -1190,23 +965,6 @@ private fun CompactCategoryPill(
     }
 }
 
-@Immutable
-private data class HomeHeroCardSpec(
-    val key: String,
-    val tag: String,
-    val title: String,
-    val subtitle: String,
-    val icon: ImageVector,
-    val coverUrls: List<String>,
-    val backdropCoverUrl: String? = null,
-    val showFavoriteStarCover: Boolean = false,
-    val onClick: () -> Unit,
-    val quickActionIcon: ImageVector? = null,
-    val quickActionDescription: String? = null,
-    val quickActionTag: String? = null,
-    val onQuickAction: (() -> Unit)? = null,
-)
-
 internal fun resolvePagerIndicatorDotFraction(
     pageCount: Int,
     currentPage: Int,
@@ -1218,20 +976,6 @@ internal fun resolvePagerIndicatorDotFraction(
         .coerceIn(0f, (pageCount - 1).coerceAtLeast(0).toFloat())
     return (1f - abs(fractionalPage - index)).coerceIn(0f, 1f)
 }
-
-@Composable
-private fun HomeFeaturedPagerDots(
-    pagerState: PagerState,
-    pageCount: Int,
-    onSelectPage: (Int) -> Unit,
-) = PagerIndicatorDots(
-    pagerState = pagerState,
-    pageCount = pageCount,
-    onSelectPage = onSelectPage,
-    containerTag = "home_featured_dots",
-    dotTagPrefix = "home_featured_dot_",
-    topPadding = 2.dp,
-)
 
 @Composable
 private fun PagerIndicatorDots(
@@ -1287,196 +1031,6 @@ private fun PagerIndicatorDots(
     }
 }
 
-/**
- * Restrained two-column featured card for the Home top shelf: theme-adaptive neutral surface,
- * subtle cover atmosphere, crisp left typography (with quick play on Favorites), and a single
- * upright rounded-square artwork on the right.
- */
-@Composable
-private fun FeaturedHeroCard(
-    spec: HomeHeroCardSpec,
-    loader: ImageLoader?,
-    width: Dp,
-    height: Dp,
-    cornerSize: Dp,
-    animateChanges: Boolean,
-    showAmbientBackdrop: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val dark = isFlareDarkTheme()
-    val shape = RoundedCornerShape(cornerSize)
-    val surfaceColor = MaterialTheme.colorScheme.surfaceContainer
-    val borderColor = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
-    val artworkSize = (height - 28.dp).coerceIn(84.dp, 96.dp)
-    val artworkShape = RoundedCornerShape(14.dp)
-    val cardInteraction = remember { MutableInteractionSource() }
-    val hasQuickAction = spec.quickActionIcon != null && spec.onQuickAction != null
-
-    Box(
-        modifier
-            .then(if (width != Dp.Unspecified) Modifier.width(width) else Modifier)
-            .heightIn(min = height)
-            .flarePressScale(pressedScale = 0.98f, interactionSource = cardInteraction)
-            .clip(shape)
-            .background(surfaceColor)
-            .border(0.75.dp, borderColor, shape)
-            .clickable(
-                interactionSource = cardInteraction,
-                indication = LocalIndication.current,
-                onClick = spec.onClick,
-            ),
-    ) {
-        // Subtle cover-tinted ambient wash that stays whisper-quiet in both light and dark themes.
-        if (showAmbientBackdrop && loader != null && !spec.backdropCoverUrl.isNullOrBlank()) {
-            PreblurredCoverBackdrop(
-                coverUrl = spec.backdropCoverUrl,
-                imageLoader = loader,
-                alpha = if (dark) 0.14f else 0.07f,
-                targetSize = 64,
-                radius = 16,
-                modifier = Modifier
-                    .matchParentSize()
-                    .graphicsLayer {
-                        scaleX = 1.25f
-                        scaleY = 1.25f
-                    },
-            )
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .drawWithCache {
-                        val isRtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
-                        val wash = Brush.horizontalGradient(
-                            0f to surfaceColor.copy(alpha = if (dark) 0.86f else 0.90f),
-                            0.55f to surfaceColor.copy(alpha = if (dark) 0.56f else 0.66f),
-                            1f to surfaceColor.copy(alpha = if (dark) 0.28f else 0.42f),
-                            startX = if (isRtl) size.width else 0f,
-                            endX = if (isRtl) 0f else size.width,
-                        )
-                        onDrawBehind { drawRect(brush = wash) }
-                    },
-            )
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(if (hasQuickAction) 10.dp else 0.dp),
-            ) {
-                Column {
-                    Text(
-                        spec.title,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontSize = 19.sp,
-                            lineHeight = 24.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    AnimatedContent(
-                        targetState = spec.subtitle,
-                        transitionSpec = {
-                            if (animateChanges) {
-                                fadeIn(FlareMotion.standardTween()) togetherWith fadeOut(FlareMotion.fastTween())
-                            } else EnterTransition.None togetherWith ExitTransition.None
-                        },
-                        label = "hero_card_subtitle",
-                    ) { subtitleText ->
-                        Text(
-                            subtitleText,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 3.dp),
-                        )
-                    }
-                }
-                if (hasQuickAction) {
-                    FilledIconButton(
-                        onClick = spec.onQuickAction,
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.onSurface,
-                            contentColor = MaterialTheme.colorScheme.surface,
-                        ),
-                        modifier = Modifier
-                            .size(36.dp)
-                            .then(if (spec.quickActionTag != null) Modifier.testTag(spec.quickActionTag) else Modifier)
-                            .semantics {
-                                if (spec.quickActionDescription != null) {
-                                    contentDescription = spec.quickActionDescription
-                                }
-                            },
-                    ) {
-                        Icon(spec.quickActionIcon, null, Modifier.size(18.dp))
-                    }
-                }
-            }
-
-            // Right: single upright rounded-square artwork (no rotation, no fanout stack).
-            val primaryCoverUrl = spec.coverUrls.firstOrNull()
-            Box(
-                modifier = Modifier
-                    .size(artworkSize)
-                    .shadow(
-                        elevation = if (dark) 6.dp else 4.dp,
-                        shape = artworkShape,
-                        ambientColor = Color.Black.copy(alpha = if (dark) 0.36f else 0.14f),
-                        spotColor = Color.Black.copy(alpha = if (dark) 0.36f else 0.14f),
-                    )
-                    .clip(artworkShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .border(
-                        0.5.dp,
-                        if (dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f),
-                        artworkShape,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    spec.showFavoriteStarCover -> FavoriteHeartCover(modifier = Modifier.fillMaxSize())
-                    loader != null && !primaryCoverUrl.isNullOrBlank() -> {
-                        val coverReq = rememberCoverImageRequest(primaryCoverUrl, loader, artworkSize)
-                        if (coverReq != null) {
-                            SessionArtwork(
-                                model = coverReq,
-                                imageLoader = loader,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            Icon(
-                                imageVector = spec.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(28.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.60f),
-                            )
-                        }
-                    }
-                    else -> Icon(
-                        imageVector = spec.icon,
-                        contentDescription = null,
-                        modifier = Modifier.size(28.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.60f),
-                    )
-                }
-            }
-        }
-    }
-}
 
 internal sealed interface ContinueListeningCardItem {
     val testTag: String
