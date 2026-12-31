@@ -19,6 +19,7 @@
 <p align="center">
   <a href="https://github.com/arctan303/FlareTune-Client/releases"><img src="https://img.shields.io/github/v/release/arctan303/FlareTune-Client?style=flat-square&color=111113" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/Android-6.0%2B-3ddc84?style=flat-square" alt="Android 6.0+">
+  <img src="https://img.shields.io/badge/Windows-10%2F11-0078d4?style=flat-square" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285f4?style=flat-square" alt="Jetpack Compose">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111113?style=flat-square" alt="MIT License"></a>
 </p>
@@ -64,7 +65,7 @@
 | Platform | Status | Notes |
 | --- | --- | --- |
 | **Android** | Available | Kotlin, Jetpack Compose, and Media3; supports Android 6.0+ (`minSdk 23`) |
-| **Windows** | Planned | Future official desktop client; no project created yet |
+| **Windows** | Available | Tauri 2 + React + Rust native audio for Windows 10/11, offered as an NSIS installer and portable ZIP |
 | **iOS** | Not planned | No official project or schedule; open to community efforts |
 
 ## Local Build
@@ -77,9 +78,26 @@ Requires JDK 17+ (JDK 21 recommended), Android SDK Platform 36, and Build Tools 
 
 On Windows PowerShell, use `.\gradlew.bat` or run `.\scripts\build-android.ps1` from the repository root. The debug APK is written to `android/app/build/outputs/apk/debug/app-debug.apk`. Release signing keys are not stored in this repository.
 
+### Windows Desktop
+
+Requires Node.js 22+, stable Rust, and the WebView2 runtime. Run inside `desktop/`:
+
+```bash
+npm ci
+npm run lint
+npm test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+npx tauri build --bundles nsis
+```
+
+> The initial Windows installer and portable build are unsigned. If Windows SmartScreen warns on first launch, verify the matching `.sha256` checksum and choose **More info → Run anyway**.
+
 ## Contributions & License
 
 [Website](https://flaretune.arcinks.com/en/) · [Server Repository](https://github.com/arctan303/FlareTune) · [Host HTTP API](https://github.com/arctan303/FlareTune/blob/main/server/API.md) · [Issues](https://github.com/arctan303/FlareTune-Client/issues)
+
+Both Android and Windows clients support Simplified Chinese, English, Traditional Chinese, Japanese, and Korean. **Native speakers are very welcome to open pull requests polishing translations.**
 
 `main` is the only long-lived branch. Pull requests from topic branches are welcome.
 

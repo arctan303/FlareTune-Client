@@ -180,6 +180,7 @@ internal fun CatalogScreen(
                     current = song.id == state.playback.current?.id,
                     playing = state.playback.playing,
                     buffering = state.playback.buffering,
+                    menuSource = SongMenuSource.Collection(origin, state.favoriteSongs, index),
                     modifier = Modifier.testTag("song_" + song.id),
                 ) { actions.playCollectionSongs(origin, state.favoriteSongs, index) }
             }
@@ -293,9 +294,10 @@ internal fun CatalogScreen(
                                 },
                             )
                         }
-                        itemsIndexed(state.playlistSongs, key = { index, song -> "$index:${song.id}" }) { _, song ->
+                        itemsIndexed(state.playlistSongs, key = { index, song -> "$index:${song.id}" }) { index, song ->
                             val canClick = song.canPlay
                             val unavailableReason = if (canClick) null else song.unavailableReason()
+                            val playable = state.playlistSongs.filter { it.canPlay }
                             SongRow(
                                 song = song,
                                 imageLoader = loader,
@@ -304,6 +306,9 @@ internal fun CatalogScreen(
                                 buffering = state.playback.buffering,
                                 clickEnabled = canClick,
                                 unavailableReason = unavailableReason,
+                                menuSource = SongMenuSource.Playlist(
+                                    playlist.id, playable, playable.indexOfFirst { it.id == song.id },
+                                ),
                             ) { actions.playSong(song) }
                         }
                     }
@@ -677,7 +682,7 @@ internal fun SongFeed(
                     if (headerContent != null) {
                         item(key = "library-shortcuts") { headerContent() }
                     }
-                    items(state.songs, key = { it.id }) { song ->
+                    itemsIndexed(state.songs, key = { _, song -> song.id }) { index, song ->
                         val unavailableReason = if (song.canPlay) null else song.unavailableReason()
                         SongRow(
                             song = song,
@@ -690,10 +695,11 @@ internal fun SongFeed(
                             selectionActive = selectionActive,
                             selected = song.id in selectedIds,
                             onLongClick = onLongSelect?.let { { it(song) } },
+                            menuSource = SongMenuSource.Feed(),
                             modifier = Modifier.testTag("song_" + song.id),
                         ) {
                             if (selectionActive && onToggleSelect != null) onToggleSelect(song)
-                            else actions.playSong(song)
+                            else actions.playFromDiscovery(song, emptyList())
                         }
                     }
                     if (state.hasMore) {
@@ -874,6 +880,7 @@ internal fun AlbumScreen(state: ClientUiState, actions: ClientActions, loader: I
                 selectionActive = multiSelect.active,
                 selected = song.id in multiSelect.selectedIds,
                 onLongClick = { multiSelect.enter(song.id) },
+                menuSource = SongMenuSource.Collection(album.listeningOrigin(), state.albumSongs, index),
                 modifier = Modifier.testTag("song_" + song.id),
             ) {
                 if (multiSelect.active) multiSelect.toggle(song.id)

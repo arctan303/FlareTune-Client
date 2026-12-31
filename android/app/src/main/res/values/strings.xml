@@ -163,6 +163,7 @@
     <string name="ft_drawer_recent_plays">Recents</string>
     <string name="ft_drawer_sleep_timer">Sleep timer</string>
     <string name="ft_drawer_settings">Settings and account</string>
+    <string name="ft_drawer_settings_update_badge">Update available</string>
     <string name="ft_sleep_timer_title">Sleep timer</string>
     <string name="ft_sleep_timer_subtitle">Audio fades out smoothly when time is up.</string>
     <string name="ft_sleep_timer_off">Off</string>
@@ -181,6 +182,7 @@
     <string name="ft_sleep_timer_turn_off">Turn off timer</string>
     <string name="ft_settings_title">Settings and account</string>
     <string name="ft_settings_section_profile">Profile &amp; avatar</string>
+    <string name="ft_settings_section_profile_accounts">Profile &amp; accounts</string>
     <string name="ft_profile_edit_nickname">Edit nickname</string>
     <string name="ft_profile_nickname_label">Nickname</string>
     <string name="ft_profile_nickname_hint">Leave blank to display your username</string>
@@ -201,7 +203,7 @@
     <string name="ft_settings_surface_frosted">Frosted</string>
     <string name="ft_settings_surface_clear">Clear</string>
     <string name="ft_settings_current_instance">Current instance</string>
-    <string name="ft_settings_section_playback">Playback &amp; appearance</string>
+    <string name="ft_settings_section_playback">Playback settings</string>
     <string name="ft_settings_translation_title">Show lyric translations by default</string>
     <string name="ft_settings_translation_desc">Display translated lines beneath original lyrics when available.</string>
     <string name="ft_settings_bluetooth_lyrics_title">Bluetooth lyrics</string>
@@ -416,4 +418,11 @@
     <string name="ft_song_info_audio">Audio</string>
     <string name="ft_choose_artist">Choose artist</string>
     <string name="ft_artists_count_summary">%1$s &amp; %2$d artists</string>
+    <string name="ft_drawer_group_listening">Listening</string>
+    <string name="ft_drawer_group_accounts">Accounts</string>
+    <string name="ft_settings_group_appearance">Appearance &amp; display</string>
+    <string name="ft_settings_group_playback_audio">Playback &amp; audio</string>
+    <string name="ft_settings_group_lyrics_display">Lyrics &amp; display</string>
+    <string name="ft_player_landscape_mode">Landscape player</string>
+    <string name="ft_player_exit_landscape">Return to portrait</string>
 </resources>

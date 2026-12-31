@@ -3,7 +3,6 @@
     <string name="ft_library_favorite">Add to favorites</string>
     <string name="ft_library_unfavorite">Remove from favorites</string>
     <string name="ft_library_play_next">Play next</string>
-    <string name="ft_library_enqueue">Add to queue</string>
     <string name="ft_library_add_to_playlist">Add to playlist</string>
     <string name="ft_library_quick_next">Play next</string>
     <string name="ft_library_quick_playlist">Add to playlist</string>

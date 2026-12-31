@@ -130,7 +130,7 @@ class BatchCUiTest {
         }
     }
 
-    @Test fun homeLibraryUsesIndependentHomeMixAndPreservesNextVsPlayAll() {
+    @Test fun homeLibraryUsesIndependentHomeMixAndOmitsPlayAll() {
         val homeOnlySong = Song("home-untagged", "Untagged Latest", "Indie", "Single", 190.0, "https://fixture.invalid/u.mp3")
         render(
             baseState(MainDestination.HOME).copy(
@@ -138,16 +138,12 @@ class BatchCUiTest {
                 songs = listOf(songs[1]),
             ),
         )
-        rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_library_play_all"))
+        rule.onNodeWithTag("home_feed").performScrollToNode(hasTestTag("home_song_home-untagged"))
+        rule.onNodeWithTag("home_library_play_all").assertDoesNotExist()
         rule.onNodeWithTag("home_song_home-untagged").performClick()
         rule.runOnIdle {
             assertEquals("home-untagged", actions.insertedNext?.id)
             assertNull(actions.playedList)
-        }
-        rule.onNodeWithTag("home_library_play_all").performClick()
-        rule.runOnIdle {
-            assertEquals(listOf("home-untagged", "s1"), actions.playedList?.first?.map { it.id })
-            assertEquals(0, actions.playedList?.second)
         }
     }
 

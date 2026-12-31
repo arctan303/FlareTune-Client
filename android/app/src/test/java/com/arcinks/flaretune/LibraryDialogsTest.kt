@@ -35,13 +35,15 @@ class LibraryDialogsTest {
         rule.setContent {
             FlareTuneTheme {
                 SongActionsSheet(track, false, false, null,
-                    { calls += "favorite" }, { calls += "next" }, { calls += "queue" }, { calls += "playlist" },
-                    { calls += "artist" }, { calls += "album" }, { calls += "dismiss" }, { calls += "remove" })
+                    { calls += "favorite" }, { calls += "next" }, { calls += "playlist" },
+                    { calls += "artist" }, { calls += "album" }, { calls += "dismiss" }, { calls += "remove" },
+                    onPlay = { calls += "play" })
             }
         }
-        listOf("favorite", "next", "enqueue", "playlist").forEach {
+        listOf("favorite", "next", "play", "playlist").forEach {
             rule.onNodeWithTag("song_action_$it").performScrollTo().performClick()
         }
+        rule.onNodeWithTag("song_action_enqueue").assertDoesNotExist()
         rule.onNodeWithTag("song_action_artist").assertDoesNotExist()
         rule.onNodeWithTag("song_action_information").performScrollTo().performClick()
         listOf("artist", "album").forEach {
@@ -49,7 +51,7 @@ class LibraryDialogsTest {
         }
         rule.onNodeWithTag("song_actions_back").performClick()
         rule.onNodeWithTag("song_action_remove").performScrollTo().performClick()
-        rule.runOnIdle { assertEquals(listOf("favorite", "next", "queue", "playlist", "artist", "album", "remove"), calls) }
+        rule.runOnIdle { assertEquals(listOf("favorite", "next", "play", "playlist", "artist", "album", "remove"), calls) }
         rule.onNodeWithTag("song_actions_sheet").assertExists()
         rule.onNodeWithTag("song_actions_close").performScrollTo().performClick()
         rule.runOnIdle { assertEquals("dismiss", calls.last()) }
@@ -74,11 +76,13 @@ class LibraryDialogsTest {
         rule.setContent {
             FlareTuneTheme {
                 SongActionsSheet(track.copy(audioUrl = ""), true, busy, ClientNotice.NETWORK,
-                    { calls++ }, { calls++ }, { calls++ }, { calls++ }, { calls++ }, { calls++ }, { calls++ })
+                    { calls++ }, { calls++ }, { calls++ }, { calls++ }, { calls++ }, { calls++ },
+                    onPlay = { calls++ })
             }
         }
         rule.onNodeWithTag("song_action_next").assertIsNotEnabled()
-        rule.onNodeWithTag("song_action_enqueue").assertIsNotEnabled()
+        rule.onNodeWithTag("song_action_play").assertIsNotEnabled()
+        rule.onNodeWithTag("song_action_enqueue").assertDoesNotExist()
         rule.onNodeWithTag("song_action_favorite").assertIsEnabled()
         rule.onNodeWithTag("song_action_remove").assertDoesNotExist()
         rule.runOnIdle { busy = true }
@@ -366,7 +370,6 @@ class LibraryDialogsTest {
                     notice = null,
                     onToggleFavorite = {},
                     onPlayNext = {},
-                    onEnqueue = {},
                     onAddToPlaylist = {},
                     onArtist = {},
                     onAlbum = {},

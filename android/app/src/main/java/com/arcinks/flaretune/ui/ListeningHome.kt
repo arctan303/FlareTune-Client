@@ -1,12 +1,5 @@
 package com.arcinks.flaretune.ui
 
-import android.graphics.Bitmap
-import android.graphics.BitmapShader
-import android.graphics.Canvas as BitmapCanvas
-import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.Shader
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
@@ -87,7 +80,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -102,8 +94,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -122,8 +112,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
@@ -131,8 +119,6 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 import androidx.compose.ui.util.lerp
 import coil.ImageLoader
-import coil.request.SuccessResult
-import androidx.core.graphics.drawable.toBitmap
 import com.arcinks.flaretune.R
 import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.ClientNotice
@@ -142,19 +128,13 @@ import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.model.preferredArtistCover
 import com.arcinks.flaretune.model.validOpaqueEntityId
 import com.arcinks.flaretune.ui.theme.FlareTokens
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import com.arcinks.flaretune.ui.theme.isFlareDarkTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 private const val HOME_QUICK_ART_STAGE = 3
 private const val HOME_WALL_ART_STAGE = 4
 private const val HOME_ARTWORK_WAVE_MS = 90L
-private const val HOME_WALL_WIDTH = 512
-private const val HOME_WALL_HEIGHT = 158
 
 @Immutable
 internal data class HomeFeedUiState(
@@ -310,7 +290,6 @@ internal fun HomeScreen(
         }
     }
     val scrollState = rememberScrollState()
-    val photoWall = remember(loader, state.account.instanceUrl, state.account.username) { HomePhotoWallCache() }
     val pullState = rememberPullToRefreshState()
     val scope = rememberCoroutineScope()
     val homeSongs = state.songs
@@ -334,9 +313,9 @@ internal fun HomeScreen(
             else -> (maxWidth - 32.dp).coerceAtLeast(292.dp)
         }
         val quickCardHeight = when {
-            maxWidth >= 840.dp -> 148.dp
-            maxWidth >= 600.dp -> 142.dp
-            else -> 146.dp
+            maxWidth >= 840.dp -> 124.dp
+            maxWidth >= 600.dp -> 122.dp
+            else -> 120.dp
         }
         val cardWidth = ((maxWidth - 48.dp) / 2.15f).coerceIn(148.dp, 208.dp)
         val favoritePlaylist = state.favoritePlaylist
@@ -374,7 +353,6 @@ internal fun HomeScreen(
         }
 
         // Order: 1. Favorites -> 2. Queue -> 3. History -> 4. Stats
-        val neutralHeroAccent = Color(0xFFFFFFFF)
         val heroCardSpecs = listOf(
             HomeHeroCardSpec(
                 key = "card-favorites",
@@ -382,7 +360,6 @@ internal fun HomeScreen(
                 title = stringResource(R.string.ft_liked_songs),
                 subtitle = favoriteSubtitle,
                 icon = ClientIcons.StarFilled,
-                accentColor = neutralHeroAccent,
                 coverUrls = state.favoriteCovers,
                 backdropCoverUrl = state.favoriteCovers.firstOrNull(),
                 showFavoriteStarCover = true,
@@ -391,8 +368,6 @@ internal fun HomeScreen(
                 quickActionDescription = stringResource(R.string.ft_play_favorites),
                 quickActionTag = "home_favorites_play",
                 onQuickAction = actions::playFavorites,
-                quickActionContainerColor = Color(0xFF18181B).copy(alpha = 0.88f),
-                quickActionContentColor = Color.White,
             ),
             HomeHeroCardSpec(
                 key = "card-queue",
@@ -400,7 +375,6 @@ internal fun HomeScreen(
                 title = stringResource(R.string.ft_queue),
                 subtitle = queueSubtitle,
                 icon = ClientIcons.Queue,
-                accentColor = neutralHeroAccent,
                 coverUrls = state.queueCovers,
                 backdropCoverUrl = state.queueCovers.firstOrNull() ?: state.fallbackCover,
                 onClick = openQueue,
@@ -411,7 +385,6 @@ internal fun HomeScreen(
                 title = stringResource(R.string.ft_play_history),
                 subtitle = state.historyTitle ?: stringResource(R.string.ft_continue_listening),
                 icon = ClientIcons.History,
-                accentColor = neutralHeroAccent,
                 coverUrls = state.historyCovers,
                 backdropCoverUrl = state.historyCovers.firstOrNull() ?: state.fallbackCover,
                 onClick = openHistory,
@@ -422,7 +395,6 @@ internal fun HomeScreen(
                 title = stringResource(R.string.ft_listening_statistics),
                 subtitle = statsSubtitle,
                 icon = ClientIcons.Stats,
-                accentColor = neutralHeroAccent,
                 coverUrls = state.statsCovers,
                 backdropCoverUrl = state.statsCovers.firstOrNull() ?: state.fallbackCover,
                 onClick = openStatistics,
@@ -472,9 +444,7 @@ internal fun HomeScreen(
                                 height = quickCardHeight,
                                 cornerSize = heroCorner,
                                 animateChanges = animatorsEnabled && revealFinished && artworkStage >= HOME_WALL_ART_STAGE,
-                                showDecorativeArtwork = artworkStage >= HOME_QUICK_ART_STAGE,
-                                showCoverWall = artworkStage >= HOME_WALL_ART_STAGE,
-                                photoWall = photoWall,
+                                showAmbientBackdrop = artworkStage >= HOME_QUICK_ART_STAGE,
                                 modifier = Modifier.fillMaxWidth().testTag(spec.tag),
                             )
                         }
@@ -498,9 +468,7 @@ internal fun HomeScreen(
                                 height = quickCardHeight,
                                 cornerSize = heroCorner,
                                 animateChanges = animatorsEnabled && revealFinished && artworkStage >= HOME_WALL_ART_STAGE,
-                                showDecorativeArtwork = artworkStage >= HOME_QUICK_ART_STAGE,
-                                showCoverWall = artworkStage >= HOME_WALL_ART_STAGE,
-                                photoWall = photoWall,
+                                showAmbientBackdrop = artworkStage >= HOME_QUICK_ART_STAGE,
                                 modifier = Modifier.testTag(spec.tag),
                             )
                         }
@@ -571,8 +539,6 @@ internal fun HomeScreen(
                             title = stringResource(R.string.ft_from_your_library),
                             showAll = openAllSongs,
                             actionTag = "home_all_songs",
-                            playAll = if (homeSongs.isNotEmpty()) {{ actions.playSongs(homeSongs, 0) }} else null,
-                            playAllTag = "home_library_play_all",
                         )
                         Crossfade(
                             targetState = homeLoading && homeSongs.isEmpty(),
@@ -788,7 +754,8 @@ internal fun DiscoverScreen(
                                 limit = 16,
                                 tagPrefix = "discover_song_",
                                 availableWidth = discoverAvailableWidth,
-                            ) { _, index -> actions.playSongs(state.songs, index) }
+                                menuSourceFor = { _, _ -> SongMenuSource.Feed() },
+                            ) { song, _ -> actions.playFromDiscovery(song, state.songs) }
                         }
                     }
                 }
@@ -1230,7 +1197,6 @@ private data class HomeHeroCardSpec(
     val title: String,
     val subtitle: String,
     val icon: ImageVector,
-    val accentColor: Color,
     val coverUrls: List<String>,
     val backdropCoverUrl: String? = null,
     val showFavoriteStarCover: Boolean = false,
@@ -1239,8 +1205,6 @@ private data class HomeHeroCardSpec(
     val quickActionDescription: String? = null,
     val quickActionTag: String? = null,
     val onQuickAction: (() -> Unit)? = null,
-    val quickActionContainerColor: Color? = null,
-    val quickActionContentColor: Color? = null,
 )
 
 internal fun resolvePagerIndicatorDotFraction(
@@ -1324,8 +1288,9 @@ private fun PagerIndicatorDots(
 }
 
 /**
- * Editorial featured card for the Home top shelf with layered cover backdrop,
- * 3D fanned artwork stack, directional cinema scrim, and crisp typography.
+ * Restrained two-column featured card for the Home top shelf: theme-adaptive neutral surface,
+ * subtle cover atmosphere, crisp left typography (with quick play on Favorites), and a single
+ * upright rounded-square artwork on the right.
  */
 @Composable
 private fun FeaturedHeroCard(
@@ -1335,537 +1300,179 @@ private fun FeaturedHeroCard(
     height: Dp,
     cornerSize: Dp,
     animateChanges: Boolean,
-    showDecorativeArtwork: Boolean,
-    showCoverWall: Boolean,
-    photoWall: HomePhotoWallCache,
+    showAmbientBackdrop: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val compactHeight = height <= 160.dp
-    val largeCard = !compactHeight && (width == Dp.Unspecified || width >= 272.dp)
-    val innerPad = if (compactHeight) 14.dp else if (largeCard) 16.dp else 14.dp
-    val actionBtnSize = if (compactHeight) 42.dp else 48.dp
-    val stackScale = if (compactHeight) 0.78f else 1f
+    val dark = isFlareDarkTheme()
     val shape = RoundedCornerShape(cornerSize)
+    val surfaceColor = MaterialTheme.colorScheme.surfaceContainer
+    val borderColor = if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+    val artworkSize = (height - 28.dp).coerceIn(84.dp, 96.dp)
+    val artworkShape = RoundedCornerShape(14.dp)
     val cardInteraction = remember { MutableInteractionSource() }
+    val hasQuickAction = spec.quickActionIcon != null && spec.onQuickAction != null
+
     Box(
         modifier
             .then(if (width != Dp.Unspecified) Modifier.width(width) else Modifier)
-            .height(height)
-            .flarePressScale(pressedScale = 0.97f, interactionSource = cardInteraction)
+            .heightIn(min = height)
+            .flarePressScale(pressedScale = 0.98f, interactionSource = cardInteraction)
             .clip(shape)
-            .background(Color(0xFF181818))
+            .background(surfaceColor)
+            .border(0.75.dp, borderColor, shape)
             .clickable(
                 interactionSource = cardInteraction,
                 indication = LocalIndication.current,
                 onClick = spec.onClick,
             ),
     ) {
-        // Layer A: Restrained neutral charcoal base (no rainbow glow or hardcoded blue-black)
-        Box(
-            Modifier
-                .fillMaxSize()
-                .drawWithCache {
-                    val baseBrush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFF1E1E1E), Color(0xFF141414)),
-                    )
-                    onDrawBehind {
-                        drawRect(brush = baseBrush)
-                    }
-                },
-        )
-
-        // Layer B: Subtle pre-blurred 64x64 ambient cover backdrop
-        // Keep decorative image decoding and layout clear of the first home frame.
-        if (showDecorativeArtwork && loader != null && !spec.backdropCoverUrl.isNullOrBlank()) {
+        // Subtle cover-tinted ambient wash that stays whisper-quiet in both light and dark themes.
+        if (showAmbientBackdrop && loader != null && !spec.backdropCoverUrl.isNullOrBlank()) {
             PreblurredCoverBackdrop(
                 coverUrl = spec.backdropCoverUrl,
                 imageLoader = loader,
-                alpha = 0.34f,
+                alpha = if (dark) 0.14f else 0.07f,
                 targetSize = 64,
-                radius = 12,
+                radius = 16,
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .graphicsLayer {
-                        scaleX = 1.35f
-                        scaleY = 1.35f
+                        scaleX = 1.25f
+                        scaleY = 1.25f
+                    },
+            )
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .drawWithCache {
+                        val isRtl = layoutDirection == androidx.compose.ui.unit.LayoutDirection.Rtl
+                        val wash = Brush.horizontalGradient(
+                            0f to surfaceColor.copy(alpha = if (dark) 0.86f else 0.90f),
+                            0.55f to surfaceColor.copy(alpha = if (dark) 0.56f else 0.66f),
+                            1f to surfaceColor.copy(alpha = if (dark) 0.28f else 0.42f),
+                            startX = if (isRtl) size.width else 0f,
+                            endX = if (isRtl) 0f else size.width,
+                        )
+                        onDrawBehind { drawRect(brush = wash) }
                     },
             )
         }
 
-        // Layer C: Card-specific artwork stage with smooth empty -> populated crossfade
-        Crossfade(
-            targetState = spec.showFavoriteStarCover || spec.coverUrls.isNotEmpty(),
-            animationSpec = if (animateChanges) {
-                tween(durationMillis = 280, easing = FlareMotion.StandardDecelerate)
-            } else snap(),
-            modifier = Modifier.fillMaxSize(),
-            label = "hero_card_stage_crossfade",
-        ) { hasArtworkStage ->
-            Box(Modifier.fillMaxSize()) {
-                if (spec.showFavoriteStarCover) {
-                    if (showCoverWall && spec.coverUrls.size >= 3 && loader != null) {
-                        HeroCardPhotoWallBackdrop(
-                            coverUrls = spec.coverUrls,
-                            loader = loader,
-                            cache = photoWall,
-                            animatorsEnabled = animateChanges,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                    HeroCardFavoritesStack(
-                        coverUrls = spec.coverUrls,
-                        loader = loader,
-                        showRearTiles = showDecorativeArtwork,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = if (compactHeight) 12.dp else 18.dp, end = if (compactHeight) 14.dp else 18.dp)
-                            .graphicsLayer {
-                                scaleX = stackScale
-                                scaleY = stackScale
-                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)
-                            },
-                    )
-                } else if (hasArtworkStage && spec.coverUrls.isNotEmpty()) {
-                    HeroCardFanoutArtworkStack(
-                        coverUrls = spec.coverUrls,
-                        loader = loader,
-                        showRearTiles = showDecorativeArtwork,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = if (compactHeight) 12.dp else 16.dp, end = if (compactHeight) 14.dp else 16.dp)
-                            .graphicsLayer {
-                                scaleX = stackScale
-                                scaleY = stackScale
-                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)
-                            },
-                    )
-                } else {
-                    HeroCardEmptyEmblem(
-                        icon = spec.icon,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = if (compactHeight) 12.dp else 16.dp, end = if (compactHeight) 16.dp else 20.dp)
-                            .graphicsLayer {
-                                scaleX = stackScale
-                                scaleY = stackScale
-                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 0f)
-                            },
-                    )
-                }
-            }
-        }
-
-        // Layer D: Clean neutral black scrim for foreground typography contrast
-        Box(
-            Modifier
-                .fillMaxSize()
-                .drawWithCache {
-                    val horizScrim = Brush.horizontalGradient(
-                        0f to Color.Black.copy(alpha = 0.76f),
-                        0.52f to Color.Black.copy(alpha = 0.38f),
-                        0.88f to Color.Transparent,
-                    )
-                    val vertScrim = Brush.verticalGradient(
-                        0f to Color.Transparent,
-                        0.38f to Color.Black.copy(alpha = 0.24f),
-                        0.72f to Color.Black.copy(alpha = 0.70f),
-                        1f to Color.Black.copy(alpha = 0.90f),
-                    )
-                    onDrawBehind {
-                        drawRect(brush = horizScrim)
-                        drawRect(brush = vertScrim)
-                    }
-                },
-        )
-
-        Icon(
-            spec.icon,
-            contentDescription = null,
-            modifier = Modifier.align(Alignment.TopStart).padding(innerPad).size(26.dp),
-            tint = Color.White,
-        )
-
-        // Bottom title/subtitle + action/chevron anchor
         Row(
-            Modifier
+            modifier = Modifier
                 .fillMaxWidth()
-                .align(Alignment.BottomStart)
-                .padding(start = innerPad, end = innerPad, bottom = innerPad),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    spec.title,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = if (largeCard) 22.sp else 20.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                AnimatedContent(
-                    targetState = spec.subtitle,
-                    transitionSpec = {
-                        if (animateChanges) {
-                            fadeIn(FlareMotion.standardTween()) togetherWith fadeOut(FlareMotion.fastTween())
-                        } else EnterTransition.None togetherWith ExitTransition.None
-                    },
-                    label = "hero_card_subtitle",
-                ) { subtitleText ->
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(if (hasQuickAction) 10.dp else 0.dp),
+            ) {
+                Column {
                     Text(
-                        subtitleText,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = if (largeCard) 14.sp else 13.sp),
-                        color = Color.White.copy(alpha = 0.84f),
+                        spec.title,
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 19.sp,
+                            lineHeight = 24.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
                     )
+                    AnimatedContent(
+                        targetState = spec.subtitle,
+                        transitionSpec = {
+                            if (animateChanges) {
+                                fadeIn(FlareMotion.standardTween()) togetherWith fadeOut(FlareMotion.fastTween())
+                            } else EnterTransition.None togetherWith ExitTransition.None
+                        },
+                        label = "hero_card_subtitle",
+                    ) { subtitleText ->
+                        Text(
+                            subtitleText,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 13.sp,
+                                lineHeight = 18.sp,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 3.dp),
+                        )
+                    }
+                }
+                if (hasQuickAction) {
+                    FilledIconButton(
+                        onClick = spec.onQuickAction,
+                        shape = CircleShape,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.onSurface,
+                            contentColor = MaterialTheme.colorScheme.surface,
+                        ),
+                        modifier = Modifier
+                            .size(36.dp)
+                            .then(if (spec.quickActionTag != null) Modifier.testTag(spec.quickActionTag) else Modifier)
+                            .semantics {
+                                if (spec.quickActionDescription != null) {
+                                    contentDescription = spec.quickActionDescription
+                                }
+                            },
+                    ) {
+                        Icon(spec.quickActionIcon, null, Modifier.size(18.dp))
+                    }
                 }
             }
-            if (spec.quickActionIcon != null && spec.onQuickAction != null) {
-                FilledIconButton(
-                    onClick = spec.onQuickAction,
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = spec.quickActionContainerColor ?: Color.White,
-                        contentColor = spec.quickActionContentColor ?: spec.accentColor,
-                    ),
-                    modifier = Modifier
-                        .size(actionBtnSize)
-                        .then(if (spec.quickActionTag != null) Modifier.testTag(spec.quickActionTag) else Modifier)
-                        .semantics { if (spec.quickActionDescription != null) contentDescription = spec.quickActionDescription },
-                ) {
-                    Icon(spec.quickActionIcon, null, Modifier.size(if (largeCard) 22.dp else 20.dp))
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(ClientIcons.ChevronRight, null, Modifier.size(18.dp), tint = Color.White)
-                }
-            }
-        }
-    }
-}
 
-private class HomePhotoWallCache {
-    var coverUrls: List<String> = emptyList()
-    var verified = false
-    var bitmap: ImageBitmap? = null
-
-    fun get(urls: List<String>, connectionVerified: Boolean): ImageBitmap? =
-        bitmap.takeIf { coverUrls == urls && verified == connectionVerified }
-}
-
-@Composable
-private fun HeroCardPhotoWallBackdrop(
-    coverUrls: List<String>,
-    loader: ImageLoader,
-    cache: HomePhotoWallCache,
-    animatorsEnabled: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    val verified = true
-    val loaded by produceState(cache.get(coverUrls, verified), coverUrls, cache) {
-        cache.get(coverUrls, verified)?.let {
-            value = it
-            return@produceState
-        }
-        val tiles = coroutineScope {
-            coverUrls.distinct().associateWith { url ->
-                async {
-                    val request = buildCoverImageRequest(context, url, ThumbArtworkPx, loader)
-                        .newBuilder()
-                        .allowHardware(false)
-                        .build()
-                    (loader.execute(request) as? SuccessResult)?.drawable
-                }
-            }.mapValues { it.value.await() }
-        }
-        if (tiles.values.any { it != null }) {
-            val composed = withContext(Dispatchers.Default) {
-                val bitmaps = tiles.mapValues { (_, drawable) -> drawable?.toBitmap(config = Bitmap.Config.ARGB_8888) }
-                createHeroPhotoWall(coverUrls, bitmaps)
-            }
-            // Keep the completed wall across lazy item disposal. Incomplete loads can retry.
-            if (tiles.values.all { it != null }) {
-                cache.coverUrls = coverUrls
-                cache.verified = verified
-                cache.bitmap = composed
-            }
-            value = composed
-        }
-    }
-    var displayed by remember(cache) { mutableStateOf(cache.get(coverUrls, verified)) }
-    var outgoing by remember { mutableStateOf<ImageBitmap?>(null) }
-    val fade = remember { Animatable(1f) }
-    LaunchedEffect(loaded, animatorsEnabled) {
-        val next = loaded ?: return@LaunchedEffect
-        if (next === displayed) return@LaunchedEffect
-        outgoing = displayed
-        fade.snapTo(if (animatorsEnabled) 0f else 1f)
-        displayed = next
-        if (animatorsEnabled) fade.animateTo(1f, tween(260, easing = FlareMotion.StandardDecelerate))
-        outgoing = null
-    }
-    Spacer(
-        modifier = modifier
-            .graphicsLayer {
-                rotationZ = -7f
-                scaleX = 1.12f
-                scaleY = 1.12f
-            }
-            .drawWithCache {
-                val wallSize = IntSize(HOME_WALL_WIDTH.dp.roundToPx(), HOME_WALL_HEIGHT.dp.roundToPx())
-                val origin = IntOffset(
-                    ((size.width - wallSize.width) / 2f - 13.dp.toPx()).roundToInt(),
-                    ((size.height - wallSize.height) / 2f).roundToInt(),
-                )
-                onDrawBehind {
-                    val progress = fade.value
-                    outgoing?.let { drawImage(it, dstOffset = origin, dstSize = wallSize, alpha = 0.42f * (1f - progress)) }
-                    displayed?.let { drawImage(it, dstOffset = origin, dstSize = wallSize, alpha = 0.42f * progress) }
-                }
-            },
-    )
-}
-
-private fun createHeroPhotoWall(coverUrls: List<String>, covers: Map<String, Bitmap?>): ImageBitmap {
-    val output = Bitmap.createBitmap(HOME_WALL_WIDTH, HOME_WALL_HEIGHT, Bitmap.Config.ARGB_8888)
-    val canvas = BitmapCanvas(output)
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-    val location = RectF()
-    val matrix = Matrix()
-    repeat(2) { row ->
-        val rowOffset = if (row == 0) 0 else coverUrls.size / 2
-        repeat(6) { column ->
-            val image = covers[coverUrls[(rowOffset + column) % coverUrls.size]]
-            val x = (column * 82 + if (row == 0) 26 else 0).toFloat()
-            val y = (row * 82).toFloat()
-            location.set(x, y, x + 76f, y + 76f)
-            paint.color = 0xFF212121.toInt()
-            paint.shader = image?.let {
-                val scale = 76f / minOf(it.width, it.height)
-                matrix.setScale(scale, scale)
-                matrix.postTranslate(x + (76f - it.width * scale) / 2f, y + (76f - it.height * scale) / 2f)
-                BitmapShader(it, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(matrix) }
-            }
-            canvas.drawRoundRect(location, 12f, 12f, paint)
-        }
-    }
-    return output.asImageBitmap()
-}
-
-@Composable
-private fun HeroCardCoverTile(
-    url: String,
-    loader: ImageLoader?,
-    tileSize: Dp,
-    cornerRadius: Dp,
-    topOffset: Dp,
-    endOffset: Dp,
-    scale: Float,
-    rotationDegrees: Float,
-    tileAlpha: Float,
-    borderAlpha: Float,
-    shadowElevation: Dp,
-    shadowAlpha: Float,
-) {
-    val tileShape = RoundedCornerShape(cornerRadius)
-    Box(
-        Modifier
-            .padding(top = topOffset, end = endOffset)
-            .size(tileSize)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                rotationZ = rotationDegrees
-                alpha = tileAlpha
-            }
-            .shadow(
-                shadowElevation,
-                tileShape,
-                ambientColor = Color.Black.copy(alpha = shadowAlpha),
-                spotColor = Color.Black.copy(alpha = shadowAlpha),
-            )
-            .clip(tileShape)
-            .background(Color(0xFF212121)),
-    ) {
-        val coverReq = rememberCoverImageRequest(url, loader, tileSize)
-        if (loader != null && coverReq != null) {
-            SessionArtwork(
-                model = coverReq,
-                imageLoader = loader,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
-            )
-        }
-    }
-}
-
-@Composable
-private fun HeroCardFavoritesStack(
-    coverUrls: List<String>,
-    loader: ImageLoader?,
-    showRearTiles: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    val frontShape = RoundedCornerShape(20.dp)
-    Box(
-        modifier = modifier.size(width = 152.dp, height = 104.dp),
-        contentAlignment = Alignment.TopEnd,
-    ) {
-        coverUrls.getOrNull(1)?.takeIf { showRearTiles }?.let { backUrl ->
-            HeroCardCoverTile(
-                url = backUrl,
-                loader = loader,
-                tileSize = 88.dp,
-                cornerRadius = 18.dp,
-                topOffset = 12.dp,
-                endOffset = 52.dp,
-                scale = 0.82f,
-                rotationDegrees = -14f,
-                tileAlpha = 0.72f,
-                borderAlpha = 0.22f,
-                shadowElevation = 10.dp,
-                shadowAlpha = 0.36f,
-            )
-        }
-        coverUrls.firstOrNull()?.takeIf { showRearTiles }?.let { midUrl ->
-            HeroCardCoverTile(
-                url = midUrl,
-                loader = loader,
-                tileSize = 88.dp,
-                cornerRadius = 18.dp,
-                topOffset = 6.dp,
-                endOffset = 26.dp,
-                scale = 0.90f,
-                rotationDegrees = -6f,
-                tileAlpha = 0.88f,
-                borderAlpha = 0.26f,
-                shadowElevation = 12.dp,
-                shadowAlpha = 0.38f,
-            )
-        }
-
-        Box(
-            Modifier
-                .size(88.dp)
-                .graphicsLayer { rotationZ = 4f }
-                .shadow(14.dp, frontShape, ambientColor = Color.Black.copy(alpha = 0.42f), spotColor = Color.Black.copy(alpha = 0.42f))
-                .clip(frontShape)
-                .border(1.dp, Color.White.copy(alpha = 0.30f), frontShape),
-        ) {
-            FavoriteHeartCover(modifier = Modifier.fillMaxSize())
-        }
-    }
-}
-
-@Composable
-private fun HeroCardFanoutArtworkStack(
-    coverUrls: List<String>,
-    loader: ImageLoader?,
-    showRearTiles: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier.size(width = 186.dp, height = 116.dp),
-        contentAlignment = Alignment.TopEnd,
-    ) {
-        coverUrls.getOrNull(2)?.takeIf { showRearTiles }?.let { backUrl ->
-            HeroCardCoverTile(
-                url = backUrl,
-                loader = loader,
-                tileSize = 96.dp,
-                cornerRadius = 18.dp,
-                topOffset = 14.dp,
-                endOffset = 68.dp,
-                scale = 0.80f,
-                rotationDegrees = -18f,
-                tileAlpha = 0.58f,
-                borderAlpha = 0.22f,
-                shadowElevation = 14.dp,
-                shadowAlpha = 0.40f,
-            )
-        }
-        coverUrls.getOrNull(1)?.takeIf { showRearTiles }?.let { midUrl ->
-            HeroCardCoverTile(
-                url = midUrl,
-                loader = loader,
-                tileSize = 96.dp,
-                cornerRadius = 18.dp,
-                topOffset = 8.dp,
-                endOffset = 36.dp,
-                scale = 0.90f,
-                rotationDegrees = -8f,
-                tileAlpha = 0.82f,
-                borderAlpha = 0.22f,
-                shadowElevation = 14.dp,
-                shadowAlpha = 0.42f,
-            )
-        }
-        coverUrls.getOrNull(0)?.let { frontUrl ->
-            HeroCardCoverTile(
-                url = frontUrl,
-                loader = loader,
-                tileSize = 96.dp,
-                cornerRadius = 18.dp,
-                topOffset = 2.dp,
-                endOffset = 6.dp,
-                scale = 1.0f,
-                rotationDegrees = 5f,
-                tileAlpha = 1.0f,
-                borderAlpha = 0.22f,
-                shadowElevation = 14.dp,
-                shadowAlpha = 0.48f,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HeroCardEmptyEmblem(
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .size(104.dp)
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.04f))
-            .border(1.dp, Color.White.copy(alpha = 0.14f), CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(76.dp)
-                .clip(CircleShape)
-                .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
+            // Right: single upright rounded-square artwork (no rotation, no fanout stack).
+            val primaryCoverUrl = spec.coverUrls.firstOrNull()
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), CircleShape),
+                    .size(artworkSize)
+                    .shadow(
+                        elevation = if (dark) 6.dp else 4.dp,
+                        shape = artworkShape,
+                        ambientColor = Color.Black.copy(alpha = if (dark) 0.36f else 0.14f),
+                        spotColor = Color.Black.copy(alpha = if (dark) 0.36f else 0.14f),
+                    )
+                    .clip(artworkShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(
+                        0.5.dp,
+                        if (dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f),
+                        artworkShape,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    modifier = Modifier
-                        .size(24.dp)
-                        .graphicsLayer { rotationZ = -10f },
-                    tint = Color.White.copy(alpha = 0.62f),
-                )
+                when {
+                    spec.showFavoriteStarCover -> FavoriteHeartCover(modifier = Modifier.fillMaxSize())
+                    loader != null && !primaryCoverUrl.isNullOrBlank() -> {
+                        val coverReq = rememberCoverImageRequest(primaryCoverUrl, loader, artworkSize)
+                        if (coverReq != null) {
+                            SessionArtwork(
+                                model = coverReq,
+                                imageLoader = loader,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = spec.icon,
+                                contentDescription = null,
+                                modifier = Modifier.size(28.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.60f),
+                            )
+                        }
+                    }
+                    else -> Icon(
+                        imageVector = spec.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(28.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.60f),
+                    )
+                }
             }
         }
     }

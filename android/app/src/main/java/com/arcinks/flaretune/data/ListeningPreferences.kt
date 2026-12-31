@@ -7,6 +7,10 @@ enum class SongClickAction(internal val wireValue: String) {
 }
 
 data class ListeningPreferences(
+    // Retired in the UI (song taps now follow each list's context), but still part of the
+    // server/shared listening-preferences schema (server/shared/listeningPreferences.js) and
+    // persisted local JSON. Keep reading/writing it so existing accounts and devices round-trip
+    // cleanly; remove only together with a server-side migration.
     val songClickAction: SongClickAction = SongClickAction.INSERT,
     val showLyricInterludes: Boolean = true,
 )

@@ -162,6 +162,7 @@
     <string name="ft_drawer_recent_plays">最近の再生</string>
     <string name="ft_drawer_sleep_timer">スリープタイマー</string>
     <string name="ft_drawer_settings">設定とアカウント</string>
+    <string name="ft_drawer_settings_update_badge">アップデートがあります</string>
     <string name="ft_sleep_timer_title">スリープタイマー</string>
     <string name="ft_sleep_timer_subtitle">時間になると音が徐々にフェードアウトして停止します。</string>
     <string name="ft_sleep_timer_off">オフ</string>
@@ -179,6 +180,7 @@
     <string name="ft_sleep_timer_turn_off">タイマーを解除</string>
     <string name="ft_settings_title">設定とアカウント</string>
     <string name="ft_settings_section_profile">プロフィールとアバター</string>
+    <string name="ft_settings_section_profile_accounts">プロフィールとアカウント</string>
     <string name="ft_profile_edit_nickname">ニックネームを編集</string>
     <string name="ft_profile_nickname_label">ニックネーム</string>
     <string name="ft_profile_nickname_hint">空欄の場合はユーザー名を表示します</string>
@@ -199,7 +201,7 @@
     <string name="ft_settings_surface_frosted">フロスト</string>
     <string name="ft_settings_surface_clear">クリア</string>
     <string name="ft_settings_current_instance">現在のインスタンス</string>
-    <string name="ft_settings_section_playback">再生と外観</string>
+    <string name="ft_settings_section_playback">再生設定</string>
     <string name="ft_settings_translation_title">歌詞の翻訳を既定で表示</string>
     <string name="ft_settings_translation_desc">翻訳がある場合は元の歌詞の下に表示します。</string>
     <string name="ft_settings_bluetooth_lyrics_title">Bluetooth 歌詞</string>
@@ -412,4 +414,11 @@
     <string name="ft_song_info_audio">オーディオ</string>
     <string name="ft_choose_artist">アーティストを選択</string>
     <string name="ft_artists_count_summary">%1$s ほか %2$d 組</string>
+    <string name="ft_drawer_group_listening">再生</string>
+    <string name="ft_drawer_group_accounts">アカウント</string>
+    <string name="ft_settings_group_appearance">外観と表示</string>
+    <string name="ft_settings_group_playback_audio">再生と音質</string>
+    <string name="ft_settings_group_lyrics_display">歌詞と画面</string>
+    <string name="ft_player_landscape_mode">横画面プレーヤー</string>
+    <string name="ft_player_exit_landscape">縦画面に戻る</string>
 </resources>

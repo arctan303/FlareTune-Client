@@ -2201,6 +2201,13 @@ class ClientViewModel(
             }
             return
         }
+        val launched = installer.installApk(apkFile)
+        if (launched) {
+            updateAppUpdateState {
+                it.copy(status = AppUpdateStatus.READY_TO_INSTALL, errorKind = null)
+            }
+            return
+        }
         if (!installer.canRequestPackageInstalls()) {
             val openedSettings = installer.openUnknownSourcesSettings()
             updateAppUpdateState {
@@ -2218,13 +2225,8 @@ class ClientViewModel(
             }
             return
         }
-        val launched = installer.installApk(apkFile)
         updateAppUpdateState {
-            if (launched) {
-                it.copy(status = AppUpdateStatus.READY_TO_INSTALL, errorKind = null)
-            } else {
-                it.copy(status = AppUpdateStatus.FAILED, errorKind = AppUpdateError.INSTALL_FAILED)
-            }
+            it.copy(status = AppUpdateStatus.FAILED, errorKind = AppUpdateError.INSTALL_FAILED)
         }
     }
 
@@ -3926,16 +3928,19 @@ class ClientViewModel(
         val connection = current() ?: return
         val entries = historyEntries.toList()
         val clickedIndex = entries.indexOfFirst { it.id == song.id }.takeIf { it >= 0 } ?: return
-        if (mutable.value.listeningPreferences.songClickAction == SongClickAction.REPLACE) {
-            playSongsInternal(entries.map { it.toSong() }, clickedIndex, recordSearchEntity = false)
-            return
-        }
         val stored = entries[clickedIndex].toSong()
         val ticket = identity
         val revision = beginPlaybackCommand()
         playJob?.cancel()
         playJob = viewModelScope.launch {
             try {
+                if (!valid(ticket, connection) || revision != playRevision) return@launch
+                connectPlayer(connection)
+                if (!valid(ticket, connection) || revision != playRevision) return@launch
+                if (toggleCurrentTrackIfSame(stored)) {
+                    showHistoryActionNotice(null)
+                    return@launch
+                }
                 // Stored history never supplies an authenticated or temporary playback URL.
                 val lookupId = connection.api.storedTrackIdForResolve(stored.id)
                 val received = lookupId?.let { withContext(ioDispatcher) { connection.api.song(it) } }
@@ -5128,13 +5133,8 @@ class ClientViewModel(
         playSingleAsNextInternal(song, recordSearchEntity = fromSearch && isSearchRootActive(mutable.value))
 
     override fun playFromDiscovery(song: Song, songs: List<Song>, fromSearch: Boolean) {
-        val index = songs.indexOfFirst { it.id == song.id }
         val recordSearch = fromSearch && isSearchRootActive(mutable.value)
-        if (mutable.value.listeningPreferences.songClickAction == SongClickAction.REPLACE && index >= 0) {
-            playSongsInternal(songs, index, recordSearchEntity = recordSearch)
-        } else {
-            playSingleAsNextInternal(song, recordSearchEntity = recordSearch)
-        }
+        playSingleAsNextInternal(song, recordSearchEntity = recordSearch)
     }
 
     private fun playSingleAsNextInternal(song: Song, recordSearchEntity: Boolean) {
@@ -5144,6 +5144,10 @@ class ClientViewModel(
         playJob?.cancel()
         playJob = viewModelScope.launch {
             try {
+                if (!valid(ticket, connection) || revision != playRevision) return@launch
+                connectPlayer(connection)
+                if (!valid(ticket, connection) || revision != playRevision) return@launch
+                if (toggleCurrentTrackIfSame(song)) return@launch
                 val resolved = preparePlaybackSongs(connection, listOf(song)).singleOrNull()?.second
                 if (!valid(ticket, connection) || revision != playRevision) return@launch
                 if (resolved == null || !resolved.canPlay) {
@@ -5209,6 +5213,24 @@ class ClientViewModel(
                 connectPlayer(connection)
                 if (valid(ticket, connection) && revision == playRevision) {
                     val resolvedSongs = indexed.map { it.second }
+                    val playbackState = player.state.value
+                    val currentTrack = playbackState.current
+                    val targetSong = resolvedSongs[target]
+                    val sameRecording = currentTrack != null &&
+                        currentTrack.id == targetSong.id &&
+                        currentTrack.albumId == targetSong.albumId &&
+                        currentTrack.coverUrl == targetSong.coverUrl &&
+                        !(currentTrack.recordingVersion != null && targetSong.recordingVersion != null &&
+                            currentTrack.recordingVersion != targetSong.recordingVersion)
+                    val sameQueue = sameRecording &&
+                        !shuffle &&
+                        playbackState.currentIndex == target &&
+                        playbackState.queue.size == resolvedSongs.size &&
+                        playbackState.queue.indices.all { playbackState.queue[it].id == resolvedSongs[it].id }
+                    if (sameQueue) {
+                        player.togglePlay()
+                        return@launch
+                    }
                     captureQueueSnapshotBeforeReplacement(resolvedSongs)
                     activeQueueOriginType = originType
                     activeQueueOriginLabel = originLabel
@@ -5825,6 +5847,17 @@ class ClientViewModel(
     override fun next() { beginPlaybackCommand(); playJob?.cancel(); player.next() }
     override fun previous() { beginPlaybackCommand(); playJob?.cancel(); player.previous() }
     override fun seekTo(positionMs: Long) = player.seekTo(positionMs)
+
+    /** Kugou-style toggle play/pause instead of inserting a duplicate or restarting when clicking the active track. */
+    private fun toggleCurrentTrackIfSame(song: Song): Boolean {
+        val current = player.state.value.current ?: return false
+        if (current.id != song.id) return false
+        if (current.recordingVersion != null && song.recordingVersion != null &&
+            current.recordingVersion != song.recordingVersion
+        ) return false
+        player.togglePlay()
+        return true
+    }
     override fun toggleShuffle() = player.toggleShuffle()
     override fun cycleRepeat() = player.cycleRepeat()
     override fun setPlaybackMode(shuffle: Boolean, repeatMode: Int, currentShuffle: Boolean, currentRepeatMode: Int) =
@@ -5832,7 +5865,12 @@ class ClientViewModel(
     override fun selectQueueItem(index: Int) {
         beginPlaybackCommand()
         playJob?.cancel()
-        player.select(index)
+        val playbackState = player.state.value
+        if (index == playbackState.currentIndex && playbackState.current != null) {
+            player.togglePlay()
+        } else {
+            player.select(index)
+        }
     }
     override fun retryPlayback() {
         player.retry()

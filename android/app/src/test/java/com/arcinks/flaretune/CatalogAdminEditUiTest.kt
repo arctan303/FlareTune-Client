@@ -104,7 +104,6 @@ class CatalogAdminEditUiTest {
                     notice = null,
                     onToggleFavorite = {},
                     onPlayNext = {},
-                    onEnqueue = {},
                     onAddToPlaylist = {},
                     onArtist = {},
                     onAlbum = {},

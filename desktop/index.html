@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FlareTune</title>
+    <script>
+      (function () {
+        var root = document.documentElement;
+        try {
+          var stored = localStorage.getItem('flaretune.desktop.themeMode') || 'system';
+          var dark =
+            stored === 'dark' ||
+            (stored !== 'light' &&
+              typeof window.matchMedia === 'function' &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          root.setAttribute('data-theme', dark ? 'dark' : 'light');
+          root.classList.toggle('dark', dark);
+          root.style.colorScheme = dark ? 'dark' : 'light';
+        } catch (e) {
+          root.setAttribute('data-theme', 'dark');
+          root.classList.add('dark');
+        }
+        try {
+          var mode = localStorage.getItem('flaretune.desktop.uiLanguage');
+          var tagMap = { zh: 'zh-CN', 'zh-Hant': 'zh-Hant', en: 'en', ja: 'ja', ko: 'ko' };
+          var tag = tagMap[mode];
+          if (!tag) {
+            var tags = (navigator.languages && navigator.languages.length)
+              ? navigator.languages : [navigator.language || 'en'];
+            tag = 'en';
+            for (var i = 0; i < tags.length; i++) {
+              var t = String(tags[i] || '').replace(/_/g, '-');
+              if (/^zh(-|$)/i.test(t)) {
+                tag = /(Hant|TW|HK|MO|141)/i.test(t) ? 'zh-Hant' : 'zh-CN';
+                break;
+              }
+              if (/^(en|ja|ko)(-|$)/i.test(t)) {
+                tag = t.slice(0, 2).toLowerCase();
+                break;
+              }
+            }
+          }
+          root.setAttribute('lang', tag);
+          root.setAttribute('data-locale', tag === 'zh-CN' ? 'zh' : tag);
+        } catch (e) {
+          root.setAttribute('lang', 'en');
+          root.setAttribute('data-locale', 'en');
+        }
+      })();
+    </script>
+  </head>
+  <body class="bg-transparent antialiased overflow-hidden select-none">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

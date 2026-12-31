@@ -166,7 +166,7 @@ import kotlin.math.sin
 
 private enum class HomeSubpage { NONE, ALL_SONGS, ALL_ALBUMS, ALL_ARTISTS, FAVORITES }
 
-private enum class PendingDrawerTarget { SETTINGS, STATS, HISTORY, SLEEP_TIMER }
+private enum class PendingDrawerTarget { SETTINGS, STATS, HISTORY, SLEEP_TIMER, FAVORITES, QUEUE }
 
 @Stable
 private class SearchDiscSpinHolder {
@@ -241,7 +241,9 @@ internal fun ListeningShell(
     val safeTopInset = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
     val topInset = max(safeTopInset, 24.dp)
     val bottomSystemInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val compactBottomClearance = max(bottomSystemInset + 10.dp, 20.dp)
+    // Keep a 6dp breathing gap above the system navigation bar (three-button bars included)
+    // while preserving the original 14dp minimum on devices without a bottom inset.
+    val compactBottomClearance = max(bottomSystemInset + 6.dp, 14.dp)
 
     val openStats: () -> Unit = remember(actions) {
         {
@@ -310,7 +312,7 @@ internal fun ListeningShell(
         val tabletDrawer = shellMaxWidth >= 700.dp
         val drawerWidth = if (tabletDrawer) 300.dp else minOf(300.dp, shellMaxWidth * 0.82f)
         val drawerOuterStart = if (tabletDrawer) 12.dp else 0.dp
-        val drawerRightGap = if (tabletDrawer) 12.dp else 0.dp
+        val drawerRightGap = if (tabletDrawer) 12.dp else 4.dp
         val density = LocalDensity.current
         val pushDistancePx = with(density) { (drawerOuterStart + drawerWidth + drawerRightGap).toPx() }
         val drawerStartHiddenPx = with(density) { (drawerOuterStart + drawerWidth).toPx() }
@@ -358,10 +360,26 @@ internal fun ListeningShell(
                     PendingDrawerTarget.SLEEP_TIMER -> {
                         sleepSheetOpen = true
                     }
+                    PendingDrawerTarget.FAVORITES -> {
+                        settingsOpen = false
+                        historyOpen = false
+                        statsOpen = false
+                        val fav = state.playlists.firstOrNull { it.kind == "favorite" }
+                        if (fav != null) {
+                            actions.openPlaylist(fav)
+                        } else {
+                            actions.navigate(MainDestination.HOME)
+                            homeSubpage = HomeSubpage.FAVORITES
+                            actions.refreshFavorites()
+                        }
+                    }
+                    PendingDrawerTarget.QUEUE -> {
+                        openQueue()
+                    }
                 }
             }
         }
-        val drawerShellShape = remember(drawerProgressAnim) {
+        val drawerShellShape = remember(drawerProgressAnim, tabletDrawer) {
             object : androidx.compose.ui.graphics.Shape {
                 override fun createOutline(
                     size: androidx.compose.ui.geometry.Size,
@@ -369,13 +387,14 @@ internal fun ListeningShell(
                     density: androidx.compose.ui.unit.Density,
                 ): androidx.compose.ui.graphics.Outline {
                     val p = drawerProgressAnim.value.coerceIn(0f, 1f)
-                    val cornerPx = with(density) { (18.dp * p).toPx() }
+                    val cornerPx = with(density) { ((if (tabletDrawer) 18.dp else 28.dp) * p).toPx() }
+                    val vInsetPx = with(density) { ((if (tabletDrawer) 0.dp else 8.dp) * p).toPx() }
                     return androidx.compose.ui.graphics.Outline.Rounded(
                         androidx.compose.ui.geometry.RoundRect(
                             left = 0f,
-                            top = 0f,
+                            top = vInsetPx,
                             right = size.width,
-                            bottom = size.height,
+                            bottom = (size.height - vInsetPx).coerceAtLeast(vInsetPx),
                             cornerRadius = androidx.compose.ui.geometry.CornerRadius(cornerPx, cornerPx),
                         ),
                     )
@@ -587,10 +606,9 @@ internal fun ListeningShell(
                     val p = drawerProgressAnim.value.coerceIn(0f, 1f)
                     if (p > 0.001f) {
                         translationX = pushDistancePx * p
-                        if (tabletDrawer) {
-                            shape = drawerShellShape
-                            clip = true
-                        }
+                        shape = drawerShellShape
+                        clip = true
+                        shadowElevation = with(density) { (10.dp * p).toPx() }
                     }
                 }
                 .background(pageBackground),
@@ -742,15 +760,21 @@ internal fun ListeningShell(
                                     bottomInset = contentBottomInset,
                                     scrollToTopNonce = discoverScrollNonce,
                                 )
-                                MainDestination.SEARCH -> ListeningSearchPage(
-                                    state = state,
-                                    actions = actions,
-                                    loader = imageLoader,
-                                    topInset = topInset,
-                                    bottomInset = if (collapseMiniIntoSearchOrb) compactNavOnlyBottomInset else contentBottomInset,
-                                    scrollToTopNonce = searchScrollNonce,
-                                    isActiveTab = isActiveTab,
-                                )
+                                MainDestination.SEARCH -> {
+                                    val isVisibleTab by remember(isCurrentTab) {
+                                        derivedStateOf { isCurrentTab || tabAlphaAnim.value > 0.005f }
+                                    }
+                                    ListeningSearchPage(
+                                        state = state,
+                                        actions = actions,
+                                        loader = imageLoader,
+                                        topInset = topInset,
+                                        bottomInset = if (collapseMiniIntoSearchOrb) compactNavOnlyBottomInset else contentBottomInset,
+                                        scrollToTopNonce = searchScrollNonce,
+                                        isActiveTab = isActiveTab,
+                                        backdropActive = isVisibleTab,
+                                    )
+                                }
                                 MainDestination.LIBRARY -> ListeningLibraryOverview(
                                     state = state,
                                     actions = actions,
@@ -1081,13 +1105,14 @@ internal fun ListeningShell(
             modifier = Modifier.fillMaxSize().zIndex(45f),
         )
         if (drawerVisible) {
+            val scrimMaxAlpha = if (isFlareDarkTheme()) 0.48f else 0.22f
             Box(
                 Modifier
                     .fillMaxSize()
                     .zIndex(50f)
                     .drawBehind {
                         val p = drawerProgressAnim.value.coerceIn(0f, 1f)
-                        if (p > 0.001f) drawRect(Color.Black, alpha = 0.56f * p)
+                        if (p > 0.001f) drawRect(Color.Black, alpha = scrimMaxAlpha * p)
                     }
                     .draggable(
                         orientation = Orientation.Horizontal,
@@ -1121,6 +1146,12 @@ internal fun ListeningShell(
                     topInset = safeTopInset,
                     bottomInset = bottomSystemInset,
                     onClose = closeDrawer,
+                    onOpenFavorites = {
+                        pendingDrawerTarget = PendingDrawerTarget.FAVORITES
+                    },
+                    onOpenQueue = {
+                        pendingDrawerTarget = PendingDrawerTarget.QUEUE
+                    },
                     onOpenStats = {
                         pendingDrawerTarget = PendingDrawerTarget.STATS
                     },
@@ -1630,6 +1661,7 @@ private fun CompactSplitNavigation(
                 var wasScrubbing by remember { mutableStateOf(false) }
                 var wasHiddenOnSearch by remember { mutableStateOf(primaryTabIndex < 0) }
                 val indicatorXPx = remember { Animatable(lastPrimaryIndex * slotWidthPx) }
+                val bubbleAlphaAnim = remember { Animatable(if (primaryTabIndex >= 0) 1f else 0f) }
                 val latestPrimaryIndex by rememberUpdatedState(primaryTabIndex)
                 val latestLastPrimaryIndex by rememberUpdatedState(lastPrimaryIndex)
                 val latestNavigate by rememberUpdatedState(navigate)
@@ -1637,36 +1669,53 @@ private fun CompactSplitNavigation(
                 val latestMaxIndicatorXPx by rememberUpdatedState(maxIndicatorXPx)
 
                 LaunchedEffect(primaryTabIndex, slotWidthPx, scrubbing) {
-                    if (primaryTabIndex < 0) {
-                        if (!scrubbing) wasHiddenOnSearch = true
+                    if (primaryTabIndex < 0 && !scrubbing) {
+                        wasHiddenOnSearch = true
+                        bubbleAlphaAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = tween(durationMillis = 150, easing = FlareMotion.StandardDecelerate),
+                        )
+                        return@LaunchedEffect
+                    }
+                    if (scrubbing) {
+                        wasScrubbing = true
+                        bubbleAlphaAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 120, easing = FlareMotion.StandardDecelerate),
+                        )
                         return@LaunchedEffect
                     }
                     val targetX = primaryTabIndex * slotWidthPx
-                    if (scrubbing) {
-                        wasScrubbing = true
-                        return@LaunchedEffect
-                    }
                     if (lastSlotWidthPx != slotWidthPx || wasHiddenOnSearch) {
                         lastSlotWidthPx = slotWidthPx
                         wasHiddenOnSearch = false
                         wasScrubbing = false
                         indicatorXPx.snapTo(targetX)
+                        bubbleAlphaAnim.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 170, easing = FlareMotion.StandardDecelerate),
+                        )
                     } else {
                         if (wasScrubbing) {
                             wasScrubbing = false
                             indicatorXPx.snapTo(scrubOffsetXPx.coerceIn(0f, maxIndicatorXPx))
                         }
-                        indicatorXPx.animateTo(
-                            targetValue = targetX,
-                            animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
-                        )
+                        if (bubbleAlphaAnim.value < 0.999f) {
+                            launch {
+                                bubbleAlphaAnim.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = 140, easing = FlareMotion.StandardDecelerate),
+                                )
+                            }
+                        }
+                        launch {
+                            indicatorXPx.animateTo(
+                                targetValue = targetX,
+                                animationSpec = spring(dampingRatio = 0.74f, stiffness = 420f),
+                            )
+                        }
                     }
                 }
-                val bubbleAlpha by animateFloatAsState(
-                    targetValue = if (primaryTabIndex >= 0 || scrubbing) 1f else 0f,
-                    animationSpec = tween(180),
-                    label = "compact_nav_bubble_alpha",
-                )
                 val bubbleScaleX by animateFloatAsState(
                     targetValue = if (scrubbing) 1.07f else 1f,
                     animationSpec = spring(dampingRatio = 0.68f, stiffness = 480f),
@@ -1794,11 +1843,13 @@ private fun CompactSplitNavigation(
                         .width(slotWidth)
                         .fillMaxHeight()
                         .graphicsLayer {
-                            alpha = bubbleAlpha
+                            val a = bubbleAlphaAnim.value.coerceIn(0f, 1f)
+                            val revealScale = lerp(0.92f, 1f, a)
+                            alpha = a
                             val logicalOffset = if (scrubbing) scrubOffsetXPx else indicatorXPx.value
                             translationX = if (isRtl) -logicalOffset else logicalOffset
-                            scaleX = bubbleScaleX
-                            scaleY = bubbleScaleY
+                            scaleX = bubbleScaleX * revealScale
+                            scaleY = bubbleScaleY * revealScale
                         }
                         .clip(indicatorShape)
                         .background(Brush.verticalGradient(listOf(indicatorFillTop, indicatorFillBottom)))
@@ -2025,6 +2076,11 @@ private fun CompactSearchOrb(
         label = "search_orb_press_scale",
     )
     val searchSelected = destination == MainDestination.SEARCH
+    val orbSelectedAlpha by animateFloatAsState(
+        targetValue = if (searchSelected) 1f else 0f,
+        animationSpec = tween(durationMillis = 160, easing = FlareMotion.StandardDecelerate),
+        label = "search_orb_selected_alpha",
+    )
     val searchLabel = stringResource(R.string.ft_search_page)
     val nowPlayingLabel = stringResource(R.string.ft_now_playing)
     val playLabel = currentSong?.title?.takeIf { it.isNotBlank() }?.let { "$nowPlayingLabel · $it" } ?: nowPlayingLabel
@@ -2063,13 +2119,13 @@ private fun CompactSearchOrb(
             }
             .graphicsLayer {
                 val p = searchMorphProgress().coerceIn(0f, 1f)
-                val catchWave = if (p in 0.66f..0.995f) {
-                    sin(((p - 0.66f) / 0.335f).coerceIn(0f, 1f) * PI.toFloat())
+                val catchWave = if (collapseMiniIntoSearchOrb && p in 0.72f..0.98f) {
+                    sin(((p - 0.72f) / 0.26f).coerceIn(0f, 1f) * PI.toFloat())
                 } else {
                     0f
                 }
-                scaleX = orbPressScale * (1f + 0.045f * catchWave)
-                scaleY = orbPressScale * (1f - 0.038f * catchWave)
+                scaleX = orbPressScale * (1f + 0.025f * catchWave)
+                scaleY = orbPressScale * (1f - 0.020f * catchWave)
             }
             .flareGlassSurface(shape = CircleShape, dark = dark, elevation = 12.dp)
             .drawWithContent {
@@ -2139,14 +2195,17 @@ private fun CompactSearchOrb(
             .testTag("nav_search"),
         contentAlignment = Alignment.Center,
     ) {
-        if (searchSelected) {
+        if (orbSelectedAlpha > 0.005f) {
             Box(
                 Modifier
                     .fillMaxSize()
                     .padding(4.dp)
                     .graphicsLayer {
                         val sOut = morphSmoothstep(0.04f, 0.40f, searchMorphProgress().coerceIn(0f, 1f))
-                        alpha = 1f - sOut
+                        alpha = orbSelectedAlpha * (1f - sOut)
+                        val sc = lerp(0.90f, 1f, orbSelectedAlpha)
+                        scaleX = sc
+                        scaleY = sc
                     }
                     .clip(CircleShape)
                     .background(orbSelectedFill)
@@ -2191,7 +2250,7 @@ private fun CompactSearchOrb(
                         } else {
                             1f
                         }
-                        alpha = (if (p >= 0.86f) 1f else 0f) * heroFade
+                        alpha = (if (p >= 0.89f) 1f else 0f) * heroFade
                     }
                     .clip(CircleShape)
                     .then(if (morphedActive) Modifier.testTag("search_mini_disc") else Modifier),

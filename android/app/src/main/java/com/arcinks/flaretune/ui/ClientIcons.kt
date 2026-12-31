@@ -606,4 +606,12 @@ object ClientIcons {
         curveTo(7.5f, 8.33f, 8.17f, 9f, 9f, 9f); close()
         moveTo(21f, 15.5f); lineTo(16.5f, 11f); lineTo(7f, 21f)
     }
+    val ScreenRotation = lines("ScreenRotation") {
+        moveTo(20f, 12f)
+        curveTo(20f, 16.42f, 16.42f, 20f, 12f, 20f)
+        curveTo(7.58f, 20f, 4f, 16.42f, 4f, 12f)
+        curveTo(4f, 7.58f, 7.58f, 4f, 12f, 4f)
+        curveTo(14.3f, 4f, 16.38f, 4.97f, 17.85f, 6.52f)
+        moveTo(20f, 3.8f); lineTo(20f, 8.2f); lineTo(15.6f, 8.2f)
+    }
 }

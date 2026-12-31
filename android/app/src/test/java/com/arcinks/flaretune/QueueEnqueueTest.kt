@@ -7,6 +7,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.arcinks.flaretune.data.MAX_PERSISTED_QUEUE_ENTRIES
 import com.arcinks.flaretune.playback.enqueuePlayerSongs
+import com.arcinks.flaretune.playback.playSingleAsNext
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -57,6 +58,50 @@ class QueueEnqueueTest {
             assertEquals(MAX_PERSISTED_QUEUE_ENTRIES, player.mediaItemCount)
             enqueuePlayerSongs(player, listOf(item("overflow")), true)
             assertEquals(MAX_PERSISTED_QUEUE_ENTRIES, player.mediaItemCount)
+        } finally { player.release() }
+    }
+
+    @Test fun playNextOnSongAlreadyElsewhereInQueueInsertsCopyWithoutMovingCurrent() {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).setLooper(Looper.getMainLooper()).build()
+        try {
+            player.setMediaItems(listOf(item("a"), item("b"), item("a")), 1, 4_321)
+            player.playWhenReady = true
+            enqueuePlayerSongs(player, listOf(item("a")), true)
+            assertEquals(listOf("a", "b", "a", "a"), ids(player))
+            assertEquals(1, player.currentMediaItemIndex)
+            assertEquals("b", player.currentMediaItem?.mediaId)
+            assertEquals(4_321L, player.currentPosition)
+            assertTrue(player.playWhenReady)
+        } finally { player.release() }
+    }
+
+    @Test fun playNextOnCurrentSongItselfInsertsAdjacentCopyWithoutMovingCurrent() {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).setLooper(Looper.getMainLooper()).build()
+        try {
+            player.setMediaItems(listOf(item("a"), item("b"), item("c")), 1, 6_543)
+            player.playWhenReady = true
+            val currentItem = player.currentMediaItem!!
+            enqueuePlayerSongs(player, listOf(currentItem), true)
+            assertEquals(4, player.mediaItemCount)
+            assertEquals(listOf("a", "b", "b", "c"), ids(player))
+            assertEquals(player.getMediaItemAt(1).mediaId, player.getMediaItemAt(2).mediaId)
+            assertEquals(1, player.currentMediaItemIndex)
+            assertEquals("b", player.currentMediaItem?.mediaId)
+            assertEquals(6_543L, player.currentPosition)
+            assertTrue(player.playWhenReady)
+        } finally { player.release() }
+    }
+
+    @Test fun playFromDiscoveryOnSongAlreadyInQueueInsertsDuplicateAtCurrentPlusOneAndPlaysIt() {
+        val player = ExoPlayer.Builder(RuntimeEnvironment.getApplication()).setLooper(Looper.getMainLooper()).build()
+        try {
+            player.setMediaItems(listOf(item("a"), item("b"), item("c")), 0, 7_777)
+            player.prepare()
+            assertTrue(playSingleAsNext(player, item("b")))
+            assertEquals(listOf("a", "b", "b", "c"), ids(player))
+            assertEquals(1, player.currentMediaItemIndex)
+            assertEquals("b", player.currentMediaItem?.mediaId)
+            assertTrue(player.playWhenReady)
         } finally { player.release() }
     }
 

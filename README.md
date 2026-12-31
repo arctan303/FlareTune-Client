@@ -19,6 +19,7 @@
 <p align="center">
   <a href="https://github.com/arctan303/FlareTune-Client/releases"><img src="https://img.shields.io/github/v/release/arctan303/FlareTune-Client?style=flat-square&color=111113" alt="Latest Release"></a>
   <img src="https://img.shields.io/badge/Android-6.0%2B-3ddc84?style=flat-square" alt="Android 6.0+">
+  <img src="https://img.shields.io/badge/Windows-10%2F11-0078d4?style=flat-square" alt="Windows 10/11">
   <img src="https://img.shields.io/badge/UI-Jetpack%20Compose-4285f4?style=flat-square" alt="Jetpack Compose">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-111113?style=flat-square" alt="MIT License"></a>
 </p>
@@ -64,7 +65,7 @@
 | 平台 | 状态 | 说明 |
 | --- | --- | --- |
 | **Android** | 已发布 | Kotlin、Jetpack Compose 与 Media3，支持 Android 6.0+（`minSdk 23`） |
-| **Windows** | 规划中 | 后续官方桌面端方向，尚未创建工程 |
+| **Windows** | 已发布 | Tauri 2 + React + Rust 原生音频，支持 Windows 10/11，提供 NSIS 安装包与免安装便携版 |
 | **iOS** | 暂未规划 | 暂无官方工程与排期，欢迎社区参与 |
 
 ## 本地构建
@@ -77,9 +78,26 @@
 
 Windows PowerShell 可将 `./gradlew` 替换为 `.\gradlew.bat`，或在仓库根目录运行 `.\scripts\build-android.ps1`。调试包输出至 `android/app/build/outputs/apk/debug/app-debug.apk`；本仓库不包含正式发布签名密钥。
 
+### Windows 桌面端
+
+需要 Node.js 22+、Rust（stable）及 WebView2 运行时，在 `desktop/` 目录运行：
+
+```bash
+npm ci
+npm run lint
+npm test
+npm run build
+cargo test --manifest-path src-tauri/Cargo.toml
+npx tauri build --bundles nsis
+```
+
+> Windows 首版安装包与便携版暂未进行代码签名。首次运行如遇 Windows SmartScreen 提示，可核对同目录 `.sha256` 校验和后点击「更多信息 → 仍要运行」。
+
 ## 参与与许可
 
 [官网](https://flaretune.arcinks.com/) · [服务端主仓库](https://github.com/arctan303/FlareTune) · [宿主 HTTP 接口](https://github.com/arctan303/FlareTune/blob/main/server/API.md) · [问题反馈](https://github.com/arctan303/FlareTune-Client/issues)
+
+Android 与 Windows 客户端均支持简体中文、English、繁體中文、日本語、한국어界面，**欢迎母语者提交翻译润色 Pull Request**。
 
 `main` 是唯一长期分支，欢迎通过临时分支提交 Pull Request。
 

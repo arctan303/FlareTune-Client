@@ -847,12 +847,12 @@ internal fun ShellMiniPlayer(
                 }
                 // Keep morphing cover crisp above the Search orb until landing, then reveal identical opaque disc underneath.
                 val morphFade = if (!wideStyle && pMorph > 0.001f) {
-                    1f - morphSmoothstep(0.90f, 0.98f, pMorph)
+                    1f - morphSmoothstep(0.90f, 0.97f, pMorph)
                 } else {
                     1f
                 }
                 translationY = if (!wideStyle && pMorph > 0.001f) {
-                    dropDistancePx * morphSmoothstep(0.14f, 0.92f, pMorph)
+                    dropDistancePx * morphSmoothstep(0.12f, 0.88f, pMorph)
                 } else {
                     0f
                 }
@@ -1224,16 +1224,17 @@ internal fun ShellMiniPlayer(
             val fullWidthPx = with(density) { maxWidth.toPx() }
             val fullHeightPx = with(density) { maxHeight.toPx() }
             val baseCoverPx = with(density) { 48.dp.toPx() }
-            val targetDiscPx = with(density) { 44.dp.toPx() }
+            val targetDiscDp = (searchMorphOrbSize - 10.dp).coerceAtLeast(36.dp)
+            val targetDiscPx = with(density) { targetDiscDp.toPx() }
             val restStartPadPx = with(density) { 10.dp.toPx() }
-            val coverEndPadPx = with(density) { ((searchMorphOrbSize - 44.dp) / 2).coerceAtLeast(4.dp).toPx() }
+            val coverEndPadPx = with(density) { ((searchMorphOrbSize - targetDiscDp) / 2).coerceAtLeast(4.dp).toPx() }
             val restCoverCornerPx = with(density) { 12.dp.toPx() }
-            val targetCoverCornerPx = with(density) { 22.dp.toPx() }
+            val targetCoverCornerPx = targetDiscPx * 0.5f
             val coverMorphShape = remember(searchMorphProgress, baseCoverPx, targetDiscPx, restCoverCornerPx, targetCoverCornerPx) {
                 object : Shape {
                     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
                         val p = searchMorphProgress().coerceIn(0f, 1f)
-                        val coverT = morphSmoothstep(0.06f, 0.88f, p)
+                        val coverT = morphSmoothstep(0.06f, 0.86f, p)
                         val curCoverPx = lerp(baseCoverPx, targetDiscPx, coverT)
                         val curScale = (curCoverPx / baseCoverPx).coerceAtLeast(0.05f)
                         val r = lerp(restCoverCornerPx, targetCoverCornerPx, morphSmoothstep(0.08f, 0.86f, p)) / curScale
@@ -1255,7 +1256,7 @@ internal fun ShellMiniPlayer(
                             return@graphicsLayer
                         }
                         val widthEase = morphSmoothstep(0.04f, 0.80f, p)
-                        val coverT = morphSmoothstep(0.06f, 0.88f, p)
+                        val coverT = morphSmoothstep(0.06f, 0.86f, p)
                         val curW = lerp(fullWidthPx, orbSizePx, widthEase)
                         val curH = lerp(fullHeightPx, orbSizePx, widthEase)
                         val curCoverPx = lerp(baseCoverPx, targetDiscPx, coverT)
@@ -1280,7 +1281,7 @@ internal fun ShellMiniPlayer(
                         val angle = searchMorphDiscAngleProvider()
                         val rem = ((angle % 360f) + 360f) % 360f
                         val signedAngle = if (rem > 180f) rem - 360f else rem
-                        rotationZ = signedAngle * morphSmoothstep(0.62f, 0.95f, p)
+                        rotationZ = signedAngle * morphSmoothstep(0.58f, 0.88f, p)
                         alpha = 1f
                     },
                 contentAlignment = Alignment.Center,
@@ -1298,7 +1299,7 @@ internal fun ShellMiniPlayer(
                 )
                 Box(
                     Modifier
-                        .size(9.dp)
+                        .size(9.25.dp)
                         .graphicsLayer {
                             val p = searchMorphProgress().coerceIn(0f, 1f)
                             val holeT = morphSmoothstep(0.56f, 0.92f, p)

@@ -116,7 +116,6 @@ internal fun SongActionsSheet(
     notice: ClientNotice?,
     onToggleFavorite: () -> Unit,
     onPlayNext: () -> Unit,
-    onEnqueue: () -> Unit,
     onAddToPlaylist: () -> Unit,
     onArtist: () -> Unit,
     onAlbum: () -> Unit,
@@ -133,8 +132,12 @@ internal fun SongActionsSheet(
     lyricTools: SongLyricTools? = null,
     onCopyId: (() -> Unit)? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
+    onPlay: (() -> Unit)? = null,
+    playNextEnabled: Boolean = true,
     onEditSongInfo: (() -> Unit)? = null,
     onSelectArtist: ((Artist) -> Unit)? = null,
+    playerOrientationLabel: Int? = null,
+    onTogglePlayerOrientation: (() -> Unit)? = null,
 ) {
     var showFavoriteGuidance by remember(song.id) { mutableStateOf(false) }
     var pendingAction by remember(song.id) { mutableStateOf<String?>(null) }
@@ -367,14 +370,25 @@ internal fun SongActionsSheet(
             horizontalArrangement = Arrangement.spacedBy(FlareTokens.SpaceMd),
             verticalAlignment = Alignment.Top,
         ) {
-            SongQuickActionTile(
-                label = stringResource(R.string.ft_library_quick_next),
-                icon = ClientIcons.Next,
-                enabled = !busy && localPlayable,
-                tag = "song_action_next",
-                onClick = onPlayNext,
-                modifier = Modifier.weight(1f),
-            )
+            if (playerOrientationLabel != null && onTogglePlayerOrientation != null) {
+                SongQuickActionTile(
+                    label = stringResource(playerOrientationLabel),
+                    icon = ClientIcons.ScreenRotation,
+                    enabled = !busy,
+                    tag = "song_action_player_orientation",
+                    onClick = onTogglePlayerOrientation,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                SongQuickActionTile(
+                    label = stringResource(R.string.ft_library_quick_next),
+                    icon = ClientIcons.Next,
+                    enabled = !busy && localPlayable && playNextEnabled,
+                    tag = "song_action_next",
+                    onClick = onPlayNext,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             SongQuickActionTile(
                 label = stringResource(if (favorite) R.string.ft_library_quick_favorited else R.string.ft_library_quick_favorite),
                 icon = if (favorite) ClientIcons.StarFilled else ClientIcons.Star,
@@ -394,7 +408,9 @@ internal fun SongActionsSheet(
                 modifier = Modifier.weight(1f),
             )
         }
-        LibraryActionRow(R.string.ft_library_enqueue, ClientIcons.Queue, !busy && localPlayable, "song_action_enqueue", onEnqueue)
+        onPlay?.let { playNow ->
+            LibraryActionRow(R.string.ft_play, ClientIcons.Play, !busy && localPlayable, "song_action_play", playNow)
+        }
         LibraryActionRow(R.string.ft_library_quick_playlist, ClientIcons.PlaylistAdd, !busy && online, "song_action_playlist", onAddToPlaylist)
         LibraryActionRow(
             R.string.ft_song_action_information, ClientIcons.Disc, !busy, "song_action_information",
