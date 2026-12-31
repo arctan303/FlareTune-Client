@@ -1430,6 +1430,7 @@ private fun ClassicArtworkCarousel(
         ),
         clipVerticalAllowance = 36.dp,
         clipHorizontalAllowance = if (modeKey == "mobile_song") 32.dp else 28.dp,
+        clipEdgeFeather = if (modeKey == "phone_landscape") 14.dp else 0.dp,
         clipWhenIdle = false,
         contentAlignment = Alignment.Center,
     ) { slotSong, isActiveSlot, isPreviewSlot ->
