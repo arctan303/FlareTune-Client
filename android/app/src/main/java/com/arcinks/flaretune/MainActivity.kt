@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
                     playlistPreferences = app.playlistPreferences,
                     listeningPreferencesStore = app.listeningPreferences,
                     appUpdater = app.appUpdater,
+                    serverCompatStore = app.serverCompatStore,
                     appUpdateInstaller = app.appUpdateInstaller,
                     appVersionName = BuildConfig.VERSION_NAME,
                     appLanguagePreferences = app.appLanguagePreferences,

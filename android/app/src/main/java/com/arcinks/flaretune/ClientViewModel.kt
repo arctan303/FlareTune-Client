@@ -49,6 +49,7 @@ class ClientViewModel(
     private val listeningPreferencesStore: JsonListeningPreferencesStore? = null,
     private val playEvents: PlayEventRepository? = null,
     private val browsingSnapshots: BrowsingSnapshotStore? = null,
+    private val serverCompatStore: ServerCompatStore? = null,
 ) : ViewModel(), ClientActions {
     private val navigation = ClientNavigationState(savedStateHandle)
     private var translationEnabled = false
@@ -87,6 +88,9 @@ class ClientViewModel(
         currentVersion = appVersionName,
         includePrereleases = includePrereleaseUpdates,
     )
+    private var activeServerVersion: String? = null
+    private var activeServerApiVersion: Int? = null
+    private var dismissedCompatCombo: String? = serverCompatStore?.readDismissedCombo()
     private var addingAccount = false
     private var activeLocalAccount: SavedAccountSummary? = null
     private var recoveryJob: Job? = null
@@ -314,6 +318,8 @@ class ClientViewModel(
             languageChangeToken = languageChangeToken,
             bluetoothLyricsMode = bluetoothLyricsMode,
             appUpdate = appUpdateState,
+            serverVersion = activeServerVersion,
+            serverCompatNotice = visibleCompatNotice(activeServerApiVersion, activeServerVersion),
             connectStep = connectStep,
             googleLoginEnabled = googleLoginEnabled,
             googleNativeLoginEnabled = googleNativeLoginEnabled,
@@ -452,6 +458,8 @@ class ClientViewModel(
     }
 
     private fun resetPrivateData(clearHistory: Boolean = true) {
+        activeServerVersion = null
+        activeServerApiVersion = null
         navigation.clear()
         favoriteOwner = null
         knownFavoriteSummary = null
@@ -852,6 +860,8 @@ class ClientViewModel(
             try {
                 val probe = connections.checkInstance(normalized)
                 if (probeTicket != instanceProbeRevision || viewTicket != identity) return@launch
+                activeServerVersion = probe.serverVersion
+                activeServerApiVersion = probe.clientApiVersion
                 mutable.value = mutable.value.copy(
                     instanceUrl = probe.origin,
                     connectStep = ConnectStep.CREDENTIALS,
@@ -859,6 +869,8 @@ class ClientViewModel(
                     googleNativeLoginEnabled = probe.googleNativeEnabled,
                     busy = false,
                     notice = null,
+                    serverVersion = probe.serverVersion,
+                    serverCompatNotice = visibleCompatNotice(probe.clientApiVersion, probe.serverVersion),
                 )
                 // The password form is ready immediately. A slow or unavailable optional Google
                 // capability endpoint must not keep the instance step busy or fail basic sign-in.
@@ -1002,11 +1014,7 @@ class ClientViewModel(
                 throw error
             } catch (error: Exception) {
                 val failure = (error as? ApiFailure)?.failure
-                if (failure in setOf(
-                    Failure.SERVER_UPGRADE_REQUIRED,
-                    Failure.SERVER_INCOMPATIBLE,
-                    Failure.CLIENT_UPDATE_REQUIRED,
-                )) {
+                if (failure == Failure.SERVER_UPGRADE_REQUIRED) {
                     if (explicitTicket == identity && activeLocalAccount?.accountKey == local.accountKey) {
                         mutable.value = mutable.value.copy(notice = notice(error))
                     }
@@ -1130,8 +1138,6 @@ class ClientViewModel(
                     if (!keepGoogleEnabled && failure !in setOf(
                         ClientNotice.NOT_READY,
                         ClientNotice.SERVER_UPGRADE_REQUIRED,
-                        ClientNotice.SERVER_INCOMPATIBLE,
-                        ClientNotice.CLIENT_UPDATE_REQUIRED,
                     )) {
                         probeGoogleStatusQuietly(mutable.value.instanceUrl)
                     }
@@ -1334,6 +1340,8 @@ class ClientViewModel(
         preserveCurrentUi: Boolean = false,
     ) {
         if (!enteringConnectionIsCurrent(connection, ticket)) return
+        activeServerVersion = connection.serverVersion
+        activeServerApiVersion = connection.serverApiVersion
         addingAccount = false
         val accountKey = SavedAccount.key(connection.network.address.origin, connection.auth.account.id)
         val accounts = startup?.accounts ?: runCatching { connections.savedAccounts }
@@ -1458,6 +1466,8 @@ class ClientViewModel(
             bluetoothLyricsMode = bluetoothLyricsMode,
             appUpdate = appUpdateState,
             homeHydrating = expectOnlineHydration,
+            serverVersion = activeServerVersion,
+            serverCompatNotice = visibleCompatNotice(activeServerApiVersion, activeServerVersion),
         )
         if (connection.auth.mustChangePassword) return
         try { connectPlayer(connection) } catch (error: Exception) {
@@ -1887,6 +1897,17 @@ class ClientViewModel(
         val next = transform(appUpdateState)
         appUpdateState = next
         mutable.value = mutable.value.copy(appUpdate = next)
+    }
+
+    private fun visibleCompatNotice(serverApiVersion: Int?, serverVersion: String?): ServerCompatNotice? =
+        serverApiVersion?.let { evaluateServerCompatibility(it, serverVersion) }
+            ?.takeIf { it.comboKey != dismissedCompatCombo }
+
+    override fun dismissServerCompatNotice() {
+        val current = mutable.value.serverCompatNotice ?: return
+        dismissedCompatCombo = current.comboKey
+        runCatching { serverCompatStore?.writeDismissedCombo(current.comboKey) }
+        mutable.value = mutable.value.copy(serverCompatNotice = null)
     }
 
     private fun resetAppUpdateInteraction() {
@@ -6089,8 +6110,6 @@ private fun notice(error: Exception): ClientNotice {
         Failure.INVALID_URL -> ClientNotice.INVALID_URL
         Failure.NOT_READY -> ClientNotice.NOT_READY
         Failure.SERVER_UPGRADE_REQUIRED -> ClientNotice.SERVER_UPGRADE_REQUIRED
-        Failure.SERVER_INCOMPATIBLE -> ClientNotice.SERVER_INCOMPATIBLE
-        Failure.CLIENT_UPDATE_REQUIRED -> ClientNotice.CLIENT_UPDATE_REQUIRED
         Failure.NETWORK -> ClientNotice.NETWORK
         Failure.INVALID_LOGIN -> ClientNotice.INVALID_LOGIN
         Failure.SESSION_EXPIRED, Failure.RETIRED -> ClientNotice.SESSION_EXPIRED

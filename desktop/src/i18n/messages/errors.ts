@@ -86,6 +86,7 @@ export const errorsMessages = {
   "该曲目当前不可播放": "This track is currently unavailable for playback",
   "请求失败，请稍后重试": "Request failed. Please try again later.",
   "请输入实例地址": "Enter an instance address",
+  "请求参数无效": "Invalid request parameters",
   "跳转播放进度失败": "Failed to seek playback position",
   "酷狗音乐": "KuGou Music",
   "重命名 / 编辑简介": "Rename / edit description",

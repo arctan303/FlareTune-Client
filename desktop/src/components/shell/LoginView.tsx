@@ -19,6 +19,8 @@ const SAME_PASSWORD_KEY: MessageKey = '新密码不能与临时密码相同';
 import { useAuthStore } from '../../stores/authStore';
 import { showToast } from '../../stores/toastStore';
 import { BrandMark } from '../common/BrandMark';
+import { ServerCompatNotice } from '../common/ServerCompatNotice';
+import { ClientUpdateControl } from '../common/ClientUpdateControl';
 
 const inputClass =
   'ft-login-input h-[46px] w-full rounded-xl border bg-ft-input pl-10 pr-3.5 text-ft-body text-ft-primary placeholder:text-ft-muted outline-none transition-all duration-150 disabled:opacity-60';
@@ -342,6 +344,7 @@ export function LoginView() {
 
         {/* Right elevated form card */}
         <section className="mx-auto w-full max-w-[420px] lg:mx-0">
+          <ServerCompatNotice variant="inline" />
           <div className="ft-login-card rounded-[20px] border border-ft-border p-7 backdrop-blur-md sm:p-8">
             <div key={formMode} className="ft-login-step-enter">
               {mustChangePassword ? (
@@ -409,7 +412,9 @@ export function LoginView() {
                       <div className="relative">
                         <Globe className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-ft-muted" />
                         <input
-                          type="url"
+                          type="text"
+                          inputMode="url"
+                          autoComplete="url"
                           required
                           autoFocus
                           spellCheck={false}
@@ -576,6 +581,7 @@ export function LoginView() {
               )}
             </div>
           </div>
+          <ClientUpdateControl variant="footer" />
         </section>
       </div>
     </div>

@@ -86,7 +86,7 @@ class LyricRequestLane internal constructor(
         } catch (error: ApiFailure) {
             if (error.failure in setOf(
                 Failure.NETWORK, Failure.NOT_READY, Failure.SESSION_EXPIRED, Failure.RETIRED,
-                Failure.SERVER_UPGRADE_REQUIRED, Failure.SERVER_INCOMPATIBLE, Failure.CLIENT_UPDATE_REQUIRED,
+                Failure.SERVER_UPGRADE_REQUIRED,
             )) {
                 throw error
             } else {

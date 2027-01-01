@@ -11,6 +11,7 @@ mod storage;
 mod taskbar;
 mod tray;
 mod ui_strings;
+mod updater;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -110,6 +111,7 @@ pub fn run() {
             app.manage(api_state.clone());
             app.manage(Arc::clone(&native_state));
             app.manage(playback_store);
+            app.manage(updater::UpdaterState::new());
 
             let audio_state = AudioState::new(
                 app.handle().clone(),
@@ -287,6 +289,10 @@ pub fn run() {
             audio::audio_set_cache_limit,
             // Storage / Portable mode info
             storage::app_get_storage_info,
+            // Windows Tier-2 updater
+            updater::updater_get_info,
+            updater::updater_download_update,
+            updater::updater_install_update,
             // Native playback session persistence
             playback_store::playback_state_load,
             playback_store::playback_state_save,
@@ -298,6 +304,7 @@ pub fn run() {
             native::lyrics_window_toggle,
             native::lyrics_window_set_click_through,
             native::lyrics_window_get_state,
+            native::lyrics_window_set_hit_rects,
             native::lyrics_emit_sync,
             native::lyrics_set_auto_hide_fullscreen,
             native::mini_window_toggle,

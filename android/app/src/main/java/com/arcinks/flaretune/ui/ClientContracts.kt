@@ -14,6 +14,7 @@ import com.arcinks.flaretune.data.AppUpdateRelease
 import com.arcinks.flaretune.data.ApiFailure
 import com.arcinks.flaretune.data.Failure
 import com.arcinks.flaretune.data.BluetoothLyricsMode
+import com.arcinks.flaretune.data.ServerCompatNotice
 import com.arcinks.flaretune.data.ListeningPreferences
 import com.arcinks.flaretune.data.ListeningPreferenceChange
 import com.arcinks.flaretune.data.PlayedCollectionType
@@ -227,6 +228,8 @@ data class ClientUiState(
     val googleNativeLoginEnabled: Boolean = false,
     val googleAuthLaunchUrl: String? = null,
     val appUpdate: AppUpdateState = AppUpdateState(),
+    val serverVersion: String? = null,
+    val serverCompatNotice: ServerCompatNotice? = null,
     val audioSettings: AudioPlaybackSettings = AudioPlaybackSettings(),
     val musicSources: List<MusicSource> = emptyList(),
     val listeningPreferences: ListeningPreferences = ListeningPreferences(),
@@ -355,6 +358,7 @@ interface ClientActions {
     fun startAppUpdateDownload() {}
     fun cancelAppUpdateDownload() {}
     fun installDownloadedAppUpdate() {}
+    fun dismissServerCompatNotice() {}
     fun updateDisplayName(displayName: String) {}
     fun setAccountAvatar(sourceUri: String) {}
     fun clearAccountAvatar() {}

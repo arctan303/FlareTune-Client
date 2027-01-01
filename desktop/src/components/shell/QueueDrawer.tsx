@@ -28,6 +28,14 @@ const ROW_STRIDE = 58;
 const OVERSCAN = 6;
 const EDGE_SCROLL_THRESHOLD = 48;
 const EDGE_SCROLL_MAX_SPEED = 16;
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function getFocusable(container: HTMLElement): HTMLElement[] {
+  return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    (el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true'
+  );
+}
 
 interface DragState {
   fromIndex: number;
@@ -79,6 +87,7 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
   const queueLengthRef = useRef(queue.length);
   queueLengthRef.current = queue.length;
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const drawerRef = useRef<HTMLElement | null>(null);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const scrollRafRef = useRef<number | null>(null);
@@ -177,6 +186,47 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
     dragStateRef.current = null;
     setDragState(null);
   }, []);
+
+  // Trap Tab focus inside the drawer and close on Escape when no nested modal is active
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (confirmClearOpen || saveOpen) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (dragStateRef.current) {
+          clearDrag();
+          return;
+        }
+        setQueueDrawerOpen(false);
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const node = drawerRef.current;
+      if (!node) return;
+      const items = getFocusable(node);
+      if (items.length === 0) {
+        e.preventDefault();
+        node.focus();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || active === node || !node.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !node.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [open, confirmClearOpen, saveOpen, setQueueDrawerOpen, clearDrag]);
 
   const updateDragPosition = useCallback((clientY: number) => {
     const active = dragStateRef.current;
@@ -327,24 +377,6 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
     }
   }, [dragState, queue, clearDrag]);
 
-  // Close on Escape when drawer is open (capture phase so underlying views/stage do not also close)
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (dragStateRef.current) {
-          e.stopPropagation();
-          clearDrag();
-          return;
-        }
-        e.stopPropagation();
-        setQueueDrawerOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, setQueueDrawerOpen, clearDrag]);
-
   useLayoutEffect(() => {
     const maxScrollTop = Math.max(0, queue.length * ROW_STRIDE - viewport.height);
     if (viewport.scrollTop > maxScrollTop) {
@@ -399,11 +431,14 @@ function QueueDrawerContent({ open, exiting }: { open: boolean; exiting: boolean
 
       {/* Right-side sliding frosted panel (compositor-driven @keyframes) */}
       <aside
+        ref={drawerRef}
         role="dialog"
         aria-modal={open}
+        data-ft-modal={open ? 'true' : undefined}
         aria-label={translate("播放队列")}
+        tabIndex={-1}
         data-theme={stageOpen ? 'dark' : undefined}
-        className={`absolute bottom-0 right-0 top-0 flex w-[clamp(320px,30vw,420px)] max-w-[90vw] flex-col border-l backdrop-blur-xl will-change-transform ${
+        className={`absolute bottom-0 right-0 top-0 flex w-[clamp(320px,30vw,420px)] max-w-[90vw] flex-col border-l outline-none backdrop-blur-xl will-change-transform ${
           stageOpen
             ? 'border-white/[0.12] bg-[rgba(18,18,22,0.62)] shadow-2xl'
             : 'border-ft-border-strong bg-[color-mix(in_srgb,var(--ft-bg-surface)_78%,transparent)] shadow-ft-popover'

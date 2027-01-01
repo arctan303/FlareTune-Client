@@ -114,9 +114,9 @@ class AppUpdateContractsTest {
 
     @Test
     fun browserOnlyRepositoryShowsReleaseAndRejectsDirectApkDownload(): Unit = runBlocking {
-        val releasesPage = "https://github.com/arctan303/FlareTune-Client/releases/tag/v1.0.0"
+        val releasesPage = "https://github.com/arctan303/FlareTune-Client/releases/tag/android-v1.0.0"
         val apkUrl = server.url("/app-release.apk").toString()
-        server.enqueue(MockResponse().setBody("""[{"tag_name":"v1.0.0","html_url":"$releasesPage",
+        server.enqueue(MockResponse().setBody("""[{"tag_name":"android-v1.0.0","html_url":"$releasesPage",
             "assets":[{"name":"app-release.apk","browser_download_url":"$apkUrl","size":42}]}]"""))
         val repo = GitHubAppUpdateRepository(
             cacheDir = tempFolder.newFolder("debug"),
@@ -148,22 +148,22 @@ class AppUpdateContractsTest {
         val releasesJson = """
             [
               {
-                "tag_name": "v0.1.0-dev.11",
+                "tag_name": "android-v0.1.0-dev.11",
                 "name": "Draft",
                 "draft": true,
                 "prerelease": true,
                 "body": "draft",
-                "html_url": "https://github.com/arctan303/FlareTune-Client/releases/tag/v0.1.0-dev.11",
+                "html_url": "https://github.com/arctan303/FlareTune-Client/releases/tag/android-v0.1.0-dev.11",
                 "assets": []
               },
               {
-                "tag_name": "v0.1.0-dev.10",
+                "tag_name": "android-v0.1.0-dev.10",
                 "name": "FlareTune v0.1.0-dev.10",
                 "draft": false,
                 "prerelease": true,
                 "published_at": "2026-11-17T00:00:00Z",
                 "body": "Google login + update checker",
-                "html_url": "https://github.com/arctan303/FlareTune-Client/releases/tag/v0.1.0-dev.10",
+                "html_url": "https://github.com/arctan303/FlareTune-Client/releases/tag/android-v0.1.0-dev.10",
                 "assets": [
                   {
                     "name": "checksums.txt",
@@ -179,13 +179,13 @@ class AppUpdateContractsTest {
                 ]
               },
               {
-                "tag_name": "v0.0.9",
+                "tag_name": "android-v0.0.9",
                 "name": "Stable 0.0.9",
                 "draft": false,
                 "prerelease": false,
                 "published_at": "2026-11-01T00:00:00Z",
                 "body": "Older stable",
-                "html_url": "https://github.com/arctan303/FlareTune-Client/releases/tag/v0.0.9",
+                "html_url": "https://github.com/arctan303/FlareTune-Client/releases/tag/android-v0.0.9",
                 "assets": []
               }
             ]
@@ -307,13 +307,13 @@ class AppUpdateContractsTest {
         val nullFieldsJson = """
             [
               {
-                "tag_name": "v0.2.0",
+                "tag_name": "android-v0.2.0",
                 "name": null,
                 "draft": false,
                 "prerelease": false,
                 "published_at": null,
                 "body": null,
-                "html_url": "https://github.com/arctan303/FlareTune-Client/releases/tag/v0.2.0",
+                "html_url": "https://github.com/arctan303/FlareTune-Client/releases/tag/android-v0.2.0",
                 "assets": [
                   {
                     "name": "app-release.apk",
@@ -340,7 +340,7 @@ class AppUpdateContractsTest {
         // Null name/body/digest fields must not turn into literal "null" strings.
         server.enqueue(MockResponse().setResponseCode(200).setBody(nullFieldsJson))
         val available = repo.checkLatest(includePrereleases = false, currentVersion = "0.1.0-dev.9") as AppUpdateCheckResult.Available
-        assertEquals("v0.2.0", available.release.releaseName)
+        assertEquals("android-v0.2.0", available.release.releaseName)
         assertEquals("", available.release.body)
         assertEquals("", available.release.publishedAt)
         assertNull(available.release.apkSha256)
@@ -418,7 +418,7 @@ class AppUpdateContractsTest {
             body = "Release notes",
             publishedAt = "2026-11-17T00:00:00Z",
             isPrerelease = true,
-            htmlUrl = "https://github.com/arctan303/FlareTune-Client/releases/tag/v0.1.0-dev.10",
+            htmlUrl = "https://github.com/arctan303/FlareTune-Client/releases/tag/android-v0.1.0-dev.10",
             apkDownloadUrl = "https://github.com/arctan303/FlareTune-Client/releases/download/v0.1.0-dev.10/app.apk",
             apkFileName = "app.apk",
             apkSizeBytes = 1024L,
@@ -558,6 +558,216 @@ class AppUpdateContractsTest {
             model.viewModelScope.cancel()
             Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun mirrorRepositoryPrefersOfficialMirrorAndOnlyFallsBackOnTransportOrShapeFailure(): Unit = runBlocking {
+        val sha = sha256Hex("expected-apk".toByteArray())
+        val mirrorApkUrl = server.url("/mirror-1.3.0.apk").toString()
+        val sourceApkUrl = "https://github.com/arctan303/FlareTune-Client/releases/download/android-v1.3.0/FlareTune-Android-1.3.0.apk"
+        val githubRepo = GitHubAppUpdateRepository(
+            cacheDir = tempFolder.newFolder("mirror-cache"),
+            expectedPackageName = "com.arcinks.flaretune",
+            currentVersionCode = 18L,
+            baseClient = baseClient,
+            releasesEndpoint = server.url("/gh-releases"),
+            extraTrustedHosts = setOf("localhost", "127.0.0.1", "file.arcinks.com"),
+            archiveValidator = { true },
+            supportsInAppDownload = true,
+        )
+        val mirrorRepo = MirrorFirstAppUpdateRepository(
+            github = githubRepo,
+            baseClient = baseClient,
+            latestEndpoint = server.url("/api/client/latest"),
+            extraTrustedHosts = setOf("localhost", "127.0.0.1"),
+            supportsInAppDownload = true,
+        )
+
+        // A. Valid newer mirror entry is returned directly without calling GitHub.
+        val mirrorJson = """
+            {"schema":1,"platforms":{"android":{
+              "version":"1.3.0","tag":"android-v1.3.0","releasedAt":"2026-12-31T12:00:00Z",
+              "notes":{"zh":"中文日志内容","en":"English notes"},
+              "assets":[{"platform":"android","kind":"apk","fileName":"FlareTune-Android-1.3.0.apk","size":11,"sha256":"$sha","url":"$mirrorApkUrl","sourceUrl":"$sourceApkUrl"}]
+            }}}
+        """.trimIndent()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(mirrorJson))
+        val found = mirrorRepo.checkLatest(false, "1.1.2") as AppUpdateCheckResult.Available
+        assertEquals("1.3.0", found.release.versionName)
+        assertEquals(mirrorApkUrl, found.release.apkDownloadUrl)
+        assertEquals(sourceApkUrl, found.release.fallbackApkDownloadUrl)
+        assertEquals(sha, found.release.apkSha256)
+        assertEquals("中文日志内容", found.release.notesFor("zh"))
+        assertEquals("English notes", found.release.notesFor("en"))
+        assertEquals(1, server.requestCount)
+
+        // B. Mirror "already up to date" is a valid answer and must NOT fall back to GitHub.
+        server.enqueue(MockResponse().setResponseCode(200).setBody(mirrorJson))
+        val upToDate = mirrorRepo.checkLatest(false, "1.3.0") as AppUpdateCheckResult.UpToDate
+        assertEquals("1.3.0", upToDate.latestRelease?.versionName)
+        assertEquals(2, server.requestCount)
+
+        // C. Explicit android: null on a valid manifest is also authoritative.
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"schema":1,"platforms":{"android":null,"windows":null}}"""))
+        assertEquals(AppUpdateCheckResult.NoReleaseFound, mirrorRepo.checkLatest(false, "1.3.0"))
+        assertEquals(3, server.requestCount)
+
+        // D. Mirror 503 falls back to GitHub which ONLY recognizes android-v* (never legacy v* or windows-v*).
+        server.enqueue(MockResponse().setResponseCode(503).setBody("mirror down"))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[
+                  {"tag_name":"v9.9.9","prerelease":false,"draft":false,"html_url":"https://github.com/arctan303/FlareTune-Client/releases/tag/v9.9.9","assets":[]},
+                  {"tag_name":"windows-v8.0.0","prerelease":false,"draft":false,"html_url":"https://github.com/arctan303/FlareTune-Client/releases/tag/windows-v8.0.0","assets":[]},
+                  {"tag_name":"android-v1.2.5","prerelease":false,"draft":false,"html_url":"https://github.com/arctan303/FlareTune-Client/releases/tag/android-v1.2.5","assets":[]}
+                ]""",
+            ),
+        )
+        val ghFallback = mirrorRepo.checkLatest(false, "1.1.2") as AppUpdateCheckResult.Available
+        assertEquals("1.2.5", ghFallback.release.versionName)
+        assertEquals("android-v1.2.5", ghFallback.release.tagName)
+        server.takeRequest(); server.takeRequest()
+
+        // E. Malformed mirror JSON or invalid/missing sha256 or untrusted asset host falls back to GitHub safely.
+        val badAssets = listOf(
+            """{"schema":1}""",
+            """{"schema":1,"platforms":{"android":{"version":"1.3.0","tag":"android-v1.3.0","assets":[{"platform":"android","kind":"apk","url":"$mirrorApkUrl","sha256":null}]}}}""",
+            """{"schema":1,"platforms":{"android":{"version":"1.3.0","tag":"android-v1.3.0","assets":[{"platform":"android","kind":"apk","url":"https://evil.example.com/a.apk","sha256":"$sha"}]}}}""",
+        )
+        for (bad in badAssets) {
+            val before = server.requestCount
+            server.enqueue(MockResponse().setResponseCode(200).setBody(bad))
+            server.enqueue(
+                MockResponse().setResponseCode(200).setBody(
+                    """[{"tag_name":"android-v1.2.0","prerelease":false,"draft":false,"html_url":"https://github.com/arctan303/FlareTune-Client/releases/tag/android-v1.2.0","assets":[]}]""",
+                ),
+            )
+            val result = mirrorRepo.checkLatest(false, "1.1.2") as AppUpdateCheckResult.Available
+            assertEquals("1.2.0", result.release.versionName)
+            server.takeRequest(); server.takeRequest()
+            assertEquals(before + 2, server.requestCount)
+        }
+        Unit
+    }
+
+    @Test
+    fun downloadApkRetriesFallbackSourceWhenPrimaryMirrorFailsIntegrityOrHttp(): Unit = runBlocking {
+        val apkBytes = "clean-github-apk-bytes".toByteArray()
+        val digest = sha256Hex(apkBytes)
+        val primaryUrl = server.url("/mirror-corrupt.apk").toString()
+        val fallbackUrl = server.url("/github-clean.apk").toString()
+        val repo = GitHubAppUpdateRepository(
+            cacheDir = tempFolder.newFolder("fallback-cache"),
+            expectedPackageName = "com.arcinks.flaretune",
+            currentVersionCode = 18L,
+            baseClient = baseClient,
+            releasesEndpoint = server.url("/releases"),
+            extraTrustedHosts = setOf("localhost", "127.0.0.1"),
+            archiveValidator = { it.length() == apkBytes.size.toLong() },
+            supportsInAppDownload = true,
+        )
+        val release = AppUpdateRelease(
+            tagName = "android-v1.2.0",
+            versionName = "1.2.0",
+            releaseName = "FlareTune Android 1.2.0",
+            body = "",
+            publishedAt = "",
+            isPrerelease = false,
+            htmlUrl = "https://github.com/arctan303/FlareTune-Client/releases/tag/android-v1.2.0",
+            apkDownloadUrl = primaryUrl,
+            apkFileName = "FlareTune-Android-1.2.0.apk",
+            apkSizeBytes = apkBytes.size.toLong(),
+            apkSha256 = digest,
+            fallbackApkDownloadUrl = fallbackUrl,
+        )
+
+        // Corrupted primary download (sha mismatch) automatically retries fallback URL.
+        server.enqueue(MockResponse().setResponseCode(200).setBody("corrupted-bytes"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(okio.Buffer().write(apkBytes)))
+        val file = repo.downloadApk(release) { _, _ -> }
+        assertEquals(digest, sha256Hex(file.readBytes()))
+        assertEquals("/mirror-corrupt.apk", server.takeRequest().path)
+        assertEquals("/github-clean.apk", server.takeRequest().path)
+
+        // Untrusted fallback host is rejected before opening any connection.
+        val untrusted = release.copy(apkDownloadUrl = null, fallbackApkDownloadUrl = "https://evil.example.com/a.apk")
+        val before = server.requestCount
+        val err = runCatching { repo.downloadApk(untrusted) { _, _ -> } }.exceptionOrNull() as AppUpdateFailure
+        assertEquals(AppUpdateError.NO_APK_ASSET, err.error)
+        assertEquals(before, server.requestCount)
+        Unit
+    }
+
+    @Test
+    fun mirrorRepositoryMergesGitHubPrereleasesWhenEnabledAndUsesPerPage50(): Unit = runBlocking {
+        assertTrue(GitHubAppUpdateRepository.DEFAULT_RELEASES_ENDPOINT.contains("per_page=50"))
+
+        val sha = sha256Hex("stable-mirror-apk".toByteArray())
+        val mirrorApkUrl = server.url("/mirror-1.2.0.apk").toString()
+        val ghApkUrl = server.url("/gh-1.3.0-beta.1.apk").toString()
+        val githubRepo = GitHubAppUpdateRepository(
+            cacheDir = tempFolder.newFolder("prerelease-merge-cache"),
+            expectedPackageName = "com.arcinks.flaretune",
+            currentVersionCode = 18L,
+            baseClient = baseClient,
+            releasesEndpoint = server.url("/gh-releases"),
+            extraTrustedHosts = setOf("localhost", "127.0.0.1", "file.arcinks.com"),
+            archiveValidator = { true },
+            supportsInAppDownload = true,
+        )
+        val mirrorRepo = MirrorFirstAppUpdateRepository(
+            github = githubRepo,
+            baseClient = baseClient,
+            latestEndpoint = server.url("/api/client/latest"),
+            extraTrustedHosts = setOf("localhost", "127.0.0.1"),
+            supportsInAppDownload = true,
+        )
+
+        val mirrorStable120 = """
+            {"schema":1,"platforms":{"android":{
+              "version":"1.2.0","tag":"android-v1.2.0","releasedAt":"2026-12-31T12:00:00Z",
+              "notes":{"zh":"稳定版","en":"Stable"},
+              "assets":[{"platform":"android","kind":"apk","fileName":"FlareTune-Android-1.2.0.apk","size":17,"sha256":"$sha","url":"$mirrorApkUrl"}]
+            }}}
+        """.trimIndent()
+        val ghPrerelease130Beta1 = """
+            [
+              {"tag_name":"v9.9.9-beta.1","prerelease":true,"draft":false,"html_url":"https://github.com/arctan303/FlareTune-Client/releases/tag/v9.9.9-beta.1","assets":[]},
+              {"tag_name":"android-v1.3.0-beta.1","prerelease":true,"draft":false,"html_url":"https://github.com/arctan303/FlareTune-Client/releases/tag/android-v1.3.0-beta.1","assets":[{"name":"app-release.apk","browser_download_url":"$ghApkUrl","size":42}]}
+            ]
+        """.trimIndent()
+
+        // 1. Prerelease higher than mirror stable -> picks GitHub android-v* prerelease (ignores legacy v* prerelease).
+        server.enqueue(MockResponse().setResponseCode(200).setBody(mirrorStable120))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(ghPrerelease130Beta1))
+        val pickedPre = mirrorRepo.checkLatest(includePrereleases = true, currentVersion = "1.2.0") as AppUpdateCheckResult.Available
+        assertEquals("1.3.0-beta.1", pickedPre.release.versionName)
+        assertTrue(pickedPre.release.isPrerelease)
+        server.takeRequest(); server.takeRequest()
+
+        // 2. Mirror stable higher than GitHub prerelease -> picks mirror stable (with mirror URL).
+        val mirrorStable130 = mirrorStable120.replace("1.2.0", "1.3.0")
+        server.enqueue(MockResponse().setResponseCode(200).setBody(mirrorStable130))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(ghPrerelease130Beta1))
+        val pickedStable = mirrorRepo.checkLatest(includePrereleases = true, currentVersion = "1.2.0") as AppUpdateCheckResult.Available
+        assertEquals("1.3.0", pickedStable.release.versionName)
+        assertFalse(pickedStable.release.isPrerelease)
+        server.takeRequest(); server.takeRequest()
+
+        // 3. Mirror empty platform + GitHub prerelease -> picks GitHub prerelease.
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"schema":1,"platforms":{"android":null}}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(ghPrerelease130Beta1))
+        val pickedFromEmptyMirror = mirrorRepo.checkLatest(includePrereleases = true, currentVersion = "1.2.0") as AppUpdateCheckResult.Available
+        assertEquals("1.3.0-beta.1", pickedFromEmptyMirror.release.versionName)
+        server.takeRequest(); server.takeRequest()
+
+        // 4. Mirror stable succeeds while GitHub fails -> falls back gracefully to mirror stable.
+        server.enqueue(MockResponse().setResponseCode(200).setBody(mirrorStable130))
+        server.enqueue(MockResponse().setResponseCode(503))
+        val pickedWhenGhDown = mirrorRepo.checkLatest(includePrereleases = true, currentVersion = "1.2.0") as AppUpdateCheckResult.Available
+        assertEquals("1.3.0", pickedWhenGhDown.release.versionName)
+        server.takeRequest(); server.takeRequest()
+        Unit
     }
 
     private fun dismissAppUpdateDownloadAndReopenCheck(model: ClientViewModel) {

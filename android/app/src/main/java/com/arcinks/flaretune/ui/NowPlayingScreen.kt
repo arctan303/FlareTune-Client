@@ -868,16 +868,15 @@ internal fun NowPlayingScreen(
                 val landscapeAnimatorsEnabled = remember(landscapeContext) { systemAnimatorsEnabled(landscapeContext) }
                 val translationMode = resolveUnifiedTranslationButtonMode(effectiveLyricState)
                 // Phone landscape is immersive (host window hides system bars), so the stage is composed against the
-                // full window. The visual frame is anchored optically: the cover's left edge and the trailing column
-                // edge (progress/time) sit the same 28dp (16dp base + one letter of breathing room) from the physical
-                // screen edges, kept symmetric without stretching the stage edge to edge. The cover intentionally runs
-                // under a mid-edge display cutout instead of reserving a full-height gutter for it; only a cutout on
-                // the trailing (end) side pushes the controls inward, since flipped landscape moves it next to them.
+                // full window. Keep symmetric 40dp horizontal margins and clear any display cutout (punch-hole camera)
+                // on either side so the playing cover and trailing controls stay completely unobstructed.
                 val landscapeCutoutPadding = WindowInsets.displayCutout.asPaddingValues()
+                val landscapeCutoutStart = landscapeCutoutPadding.calculateStartPadding(layoutDirection)
                 val landscapeCutoutEnd = landscapeCutoutPadding.calculateEndPadding(layoutDirection)
-                val landscapeEdge = 28.dp
-                val landscapeEndPadding = landscapeEdge + landscapeCutoutEnd
-                val landscapeWidth = (maxWidth - landscapeEdge - landscapeEndPadding).coerceAtLeast(0.dp)
+                val landscapeEdge = 40.dp
+                val landscapeStartPadding = maxOf(landscapeEdge, landscapeCutoutStart + 14.dp)
+                val landscapeEndPadding = maxOf(landscapeEdge, landscapeCutoutEnd + 14.dp)
+                val landscapeWidth = (maxWidth - landscapeStartPadding - landscapeEndPadding).coerceAtLeast(0.dp)
                 val landscapeHeight = maxHeight
                 val landscapeControlScale = (landscapeHeight.value / 390f).coerceIn(0.92f, 1.0f)
                 val landscapeLyricScale = (landscapeHeight.value / 390f).coerceIn(0.86f, 0.95f)
@@ -901,7 +900,7 @@ internal fun NowPlayingScreen(
                     ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isSheetSettled)
                     Box(
                         Modifier.fillMaxSize()
-                            .padding(start = landscapeEdge, end = landscapeEndPadding, top = 12.dp, bottom = 10.dp),
+                            .padding(start = landscapeStartPadding, end = landscapeEndPadding, top = 12.dp, bottom = 10.dp),
                     ) {
                         Row(
                             Modifier.fillMaxSize(),

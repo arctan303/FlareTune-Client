@@ -22,11 +22,13 @@ vi.mock('../../lib/ipc', () => ({
       syncListener = null;
     };
   },
+  listenLyricsTextHover: async () => () => {},
   listenLyricsUnlockHover: async () => () => {},
   listenLyricsWindowState: async () => () => {},
   lyricsWindowGetState: async () => ({ visible: true, clickThrough: false }),
   lyricsWindowSetClickThrough: (params: { enabled: boolean }) =>
     lyricsWindowSetClickThrough(params),
+  lyricsWindowSetHitRects: async () => undefined,
   lyricsWindowToggle: async () => undefined,
   openMainLyricsSettings: async () => undefined,
   requestLyricsSync: () => requestLyricsSync(),

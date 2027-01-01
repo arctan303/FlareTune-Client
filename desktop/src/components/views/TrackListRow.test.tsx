@@ -71,6 +71,8 @@ describe('TrackListRow', () => {
   const toggleFavoriteMock = vi.fn().mockResolvedValue(true);
   const handleTrackClickMock = vi.fn().mockResolvedValue(undefined);
   const playNextInQueueMock = vi.fn();
+  const openArtistMock = vi.fn();
+  const openAlbumMock = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -88,10 +90,12 @@ describe('TrackListRow', () => {
     useNavStore.setState({
       multiSelectActive: false,
       selectedTrackIds: [],
+      openArtist: openArtistMock,
+      openAlbum: openAlbumMock,
     });
   });
 
-  it('renders table layout with plain non-clickable album/artist text and Kugou hover-replace 3 buttons', async () => {
+  it('renders table layout with clickable artist/album links and Kugou hover-replace 3 buttons', async () => {
     const user = userEvent.setup();
     render(
       <TrackListRow
@@ -102,10 +106,17 @@ describe('TrackListRow', () => {
       />
     );
 
-    expect(screen.queryByRole('button', { name: '我很忙' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '周杰伦' })).not.toBeInTheDocument();
-    const albumTexts = screen.getAllByText('我很忙');
-    expect(albumTexts.length).toBeGreaterThanOrEqual(1);
+    const artistBtn = screen.getByRole('button', { name: '周杰伦' });
+    const albumBtns = screen.getAllByRole('button', { name: '我很忙' });
+    expect(albumBtns.length).toBeGreaterThanOrEqual(1);
+
+    await user.click(artistBtn);
+    expect(openArtistMock).toHaveBeenCalledWith('art_1', 'r2');
+    expect(handleTrackClickMock).not.toHaveBeenCalled();
+
+    await user.click(albumBtns[0]);
+    expect(openAlbumMock).toHaveBeenCalledWith('alb_1');
+    expect(handleTrackClickMock).not.toHaveBeenCalled();
 
     const playNextBtn = screen.getByRole('button', { name: '下一首播放' });
     await user.click(playNextBtn);
@@ -118,12 +129,60 @@ describe('TrackListRow', () => {
     expect(handleTrackClickMock).not.toHaveBeenCalled();
 
     expect(screen.getByRole('button', { name: '青花瓷 更多操作' })).toBeInTheDocument();
+  });
 
-    // Clicking artist or album text directly plays the track
+  it('passes null source when opening a grouped artist id', async () => {
+    const user = userEvent.setup();
+    render(
+      <TrackListRow
+        track={{ ...sampleTrack, artistId: 'art_grp_1' }}
+        layout="compact"
+      />
+    );
+
+    await user.click(screen.getByRole('button', { name: '周杰伦' }));
+    expect(openArtistMock).toHaveBeenCalledWith('art_grp_1', null);
+    expect(handleTrackClickMock).not.toHaveBeenCalled();
+  });
+
+  it('renders plain non-clickable artist/album text when target ids are missing', async () => {
+    const user = userEvent.setup();
+    render(
+      <TrackListRow
+        track={{ ...sampleTrack, artistId: null, albumId: null }}
+        layout="table"
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: '周杰伦' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '我很忙' })).not.toBeInTheDocument();
+
     await user.click(screen.getByText('周杰伦'));
+    expect(openArtistMock).not.toHaveBeenCalled();
     expect(handleTrackClickMock).toHaveBeenCalledTimes(1);
-    await user.click(albumTexts[0]);
+
+    await user.click(screen.getAllByText('我很忙')[0]);
+    expect(openAlbumMock).not.toHaveBeenCalled();
     expect(handleTrackClickMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps artist/album non-clickable during multi-select mode', async () => {
+    const user = userEvent.setup();
+    const toggleSelectTrackMock = vi.fn();
+    useNavStore.setState({
+      multiSelectActive: true,
+      selectedTrackIds: [],
+      toggleSelectTrack: toggleSelectTrackMock,
+    });
+
+    render(<TrackListRow track={sampleTrack} layout="table" />);
+
+    expect(screen.queryByRole('button', { name: '周杰伦' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '我很忙' })).not.toBeInTheDocument();
+
+    await user.click(screen.getByText('周杰伦'));
+    expect(openArtistMock).not.toHaveBeenCalled();
+    expect(toggleSelectTrackMock).toHaveBeenCalledWith(sampleTrack);
   });
 
   it('keeps favorited star styled with rose-500 inside the hidden-at-rest hover overlay', () => {

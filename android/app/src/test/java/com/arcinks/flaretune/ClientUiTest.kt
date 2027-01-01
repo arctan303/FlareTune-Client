@@ -1284,8 +1284,8 @@ class ClientUiTest {
         val lyricsBounds = rule.onNodeWithTag("player_lyrics_list").fetchSemanticsNode().boundsInRoot
         val leftFrame = visibleArtLeft - root.left
         val rightFrame = root.right - lyricsBounds.right
-        assertEquals(28f, leftFrame, 2f)
-        assertEquals(28f, rightFrame, 2f)
+        assertEquals(40f, leftFrame, 2f)
+        assertEquals(40f, rightFrame, 2f)
         assertTrue(
             "visual frame should be optically symmetric: left=$leftFrame right=$rightFrame",
             kotlin.math.abs(leftFrame - rightFrame) <= 2f,
@@ -1324,8 +1324,8 @@ class ClientUiTest {
         val visibleArtLeft = art.left + art.width * (1f - CLASSIC_PLAYING_ARTWORK_SCALE) / 2f
         // The trailing column used to be capped at 500dp, which pulled its right edge off the 28dp frame on wide
         // phone-landscape windows; the frame must stay symmetric at any width.
-        assertEquals(28f, visibleArtLeft - root.left, 2f)
-        assertEquals(28f, root.right - lyricsBounds.right, 2f)
+        assertEquals(40f, visibleArtLeft - root.left, 2f)
+        assertEquals(40f, root.right - lyricsBounds.right, 2f)
     }
 
     @Test fun queuePanelCentersCurrentTrackOnOpen() {

@@ -27,6 +27,16 @@
   简体中文 · <a href="README.en.md">English</a>
 </p>
 
+## 最新客户端下载
+
+| 平台 | 一键下载最新版 | 备用入口 |
+| --- | --- | --- |
+| **Windows 安装版** | [下载 NSIS 安装包](https://flaretune.arcinks.com/dl/windows) | [官网下载页](https://flaretune.arcinks.com/download/) |
+| **Windows 便携版** | [下载便携 ZIP](https://flaretune.arcinks.com/dl/windows-portable) | [官网下载页](https://flaretune.arcinks.com/download/) |
+| **Android 正式版** | [下载签名 APK](https://flaretune.arcinks.com/dl/android) | [官网下载页](https://flaretune.arcinks.com/download/) |
+
+> 永久直链始终指向官网镜像中该平台最新正式版；历史旧版本（含早期混合版本 `v1.1.2`）请前往 [GitHub Releases](https://github.com/arctan303/FlareTune-Client/releases)。自新版本起 Android 与 Windows 独立发版，命名分别为 `FlareTune Android X.Y.Z`（`android-vX.Y.Z`）与 `FlareTune Windows X.Y.Z`（`windows-vX.Y.Z`）。
+
 <br>
 
 <p align="center">
@@ -62,9 +72,9 @@
 
 ## 开始使用
 
-1. 前往 [Releases](https://github.com/arctan303/FlareTune-Client/releases) 下载对应平台安装包：
-   - **Windows**：下载 `FlareTune-Desktop-*-setup.exe`（安装版）或 `FlareTune-Desktop-*-windows-x64-portable.zip`（免安装便携版）。首版暂未代码签名，若遇 SmartScreen 提示可核对同目录 `.sha256` 后点击「更多信息 → 仍要运行」。
-   - **Android**：下载最新正式签名 `FlareTune-Android-*.apk` 并安装。
+1. 从上方「最新客户端下载」表或 [官网下载页](https://flaretune.arcinks.com/download/) 获取对应平台安装包（也可在客户端登录页点击「检查更新」）：
+   - **Windows**：下载 `FlareTune-Windows-*-setup.exe`（安装版，旧版文件名为 `FlareTune-Desktop-*`）或 `FlareTune-Windows-*-windows-x64-portable.zip`（免安装便携版）。暂未代码签名，若遇 SmartScreen 提示可核对 `.sha256` 后点击「更多信息 → 仍要运行」。
+   - **Android**：下载最新正式签名 `FlareTune-Android-*.apk` 并安装。客户端与服务端版本解耦：仅在服务端 `major.minor` 代际与适配版本不同时给出可关闭提示，不会强制拦截登录或使用。
 2. 打开应用，输入你的 FlareTune 实例 HTTPS 根地址并登录。
 3. 直接开始听歌。
 

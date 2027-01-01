@@ -194,6 +194,7 @@ export const shellMessages = {
   "解除鼠标穿透失败": "Failed to disable click-through",
   "设置": "Settings",
   "设置新密码": "Set a new password",
+  "账号": "Account",
   "账号与资料": "Account & profile",
   "资料库": "Library",
   "跟随系统": "Follow system",

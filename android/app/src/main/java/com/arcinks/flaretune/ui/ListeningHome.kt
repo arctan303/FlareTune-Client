@@ -283,7 +283,12 @@ internal fun HomeScreen(
                                     artworkStage = artworkStage,
                                     layout = continueShelfLayout,
                                     onPlaySong = { indexInContinue ->
-                                        actions.playSongs(state.continueSongs, indexInContinue)
+                                        val tappedSong = state.continueSongs.getOrNull(indexInContinue)
+                                        if (tappedSong != null && tappedSong.id == state.currentSongId) {
+                                            actions.togglePlay()
+                                        } else {
+                                            actions.playSongs(state.continueSongs, indexInContinue)
+                                        }
                                     },
                                     onOpenPlaylist = actions::openPlaylist,
                                     onOpenArtist = actions::openArtist,

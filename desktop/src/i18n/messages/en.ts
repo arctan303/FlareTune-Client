@@ -4,6 +4,7 @@ import { dialogsMessages } from './dialogs';
 import { componentsMessages } from './components';
 import { errorsMessages } from './errors';
 import { coreMessages } from './core';
+import { updateMessages } from './update';
 
 export const en = {
   ...shellMessages,
@@ -12,6 +13,7 @@ export const en = {
   ...componentsMessages,
   ...errorsMessages,
   ...coreMessages,
+  ...updateMessages,
 } as const;
 
 export type MessageKey = keyof typeof en;

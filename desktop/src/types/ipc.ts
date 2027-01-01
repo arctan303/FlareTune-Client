@@ -661,6 +661,13 @@ export interface LyricsUnlockHoverEvent {
   hovered: boolean;
 }
 
+export interface LyricsHitRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface MiniWindowState {
   visible: boolean;
   expanded: boolean;

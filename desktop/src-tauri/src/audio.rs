@@ -1262,7 +1262,7 @@ fn run_audio_engine(
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(STREAM_READ_IDLE_TIMEOUT)
         .pool_idle_timeout(Duration::from_secs(90))
-        .user_agent("FlareTune-Desktop/0.1.0")
+        .user_agent(format!("FlareTune-Desktop/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .expect("failed to build audio stream HTTP client");
 

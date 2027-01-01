@@ -275,7 +275,7 @@ export function LibraryView() {
         ) : entries.length === 0 && libraryError ? (
           <ErrorState
             title={translate("资料库加载失败")}
-            description={libraryError.message || translate("请稍后重试")}
+            description={describeError(libraryError, "请稍后重试")}
             onRetry={() => void loadAll()}
           />
         ) : entries.length === 0 ? (

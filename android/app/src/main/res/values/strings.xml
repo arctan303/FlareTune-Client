@@ -53,8 +53,6 @@
     <string name="ft_notice_invalid_url">Enter the HTTPS root address of your FlareTune instance.</string>
     <string name="ft_notice_not_ready">This instance is not ready. Finish setup or maintenance on the web, then try again.</string>
     <string name="ft_notice_server_upgrade_required">This server is upgrading or needs a database upgrade. Ask your administrator to finish the upgrade, then try again.</string>
-    <string name="ft_notice_server_incompatible">Incompatible server version. FlareTune v1.1.1 requires a FlareTune v1.1.x server. Ask your administrator to upgrade the server.</string>
-    <string name="ft_notice_client_update_required">This server requires a newer FlareTune app. Update the app to the latest version and try again.</string>
     <string name="ft_notice_network">Could not reach the instance. Check your connection and try again.</string>
     <string name="ft_notice_invalid_login">The username or password is incorrect.</string>
     <string name="ft_notice_session_expired">Your session has ended. Sign in again to continue.</string>
@@ -425,4 +423,9 @@
     <string name="ft_settings_group_lyrics_display">Lyrics &amp; display</string>
     <string name="ft_player_landscape_mode">Landscape player</string>
     <string name="ft_player_exit_landscape">Return to portrait</string>
+    <string name="ft_compat_server_newer">This server uses a newer API than this app. You can keep using it, or update the app for the best experience.</string>
+    <string name="ft_compat_server_older">This server is older than this app, so some newer features may be unavailable. You can upgrade the server when convenient.</string>
+    <string name="ft_compat_upgrade_server_guide">Upgrade server guide</string>
+    <string name="ft_compat_unknown_version">Unknown</string>
+    <string name="ft_settings_server_version">Server version</string>
 </resources>

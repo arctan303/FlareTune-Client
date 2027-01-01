@@ -24,9 +24,11 @@ export const CrossfadeCover: React.FC<CrossfadeCoverProps> = ({
   useLocale();
   const normalizedSrc = src || null;
   const [activeSrc, setActiveSrc] = useState<string | null>(normalizedSrc);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const [prevSrc, setPrevSrc] = useState<string | null>(null);
   const [incomingLoaded, setIncomingLoaded] = useState(true);
   const clearTimerRef = useRef<number | null>(null);
+  const effectiveActiveSrc = activeSrc && activeSrc !== failedSrc ? activeSrc : null;
 
   useEffect(() => {
     if (normalizedSrc === activeSrc) return;
@@ -36,8 +38,9 @@ export const CrossfadeCover: React.FC<CrossfadeCoverProps> = ({
       clearTimerRef.current = null;
     }
 
-    setPrevSrc(activeSrc);
+    setPrevSrc(effectiveActiveSrc);
     setActiveSrc(normalizedSrc);
+    setFailedSrc(null);
     setIncomingLoaded(!normalizedSrc);
 
     if (!normalizedSrc) {
@@ -67,10 +70,22 @@ export const CrossfadeCover: React.FC<CrossfadeCoverProps> = ({
     }, 240);
   };
 
+  const handleError = () => {
+    setFailedSrc(activeSrc);
+    setIncomingLoaded(true);
+    if (clearTimerRef.current !== null) {
+      window.clearTimeout(clearTimerRef.current);
+    }
+    clearTimerRef.current = window.setTimeout(() => {
+      setPrevSrc(null);
+      clearTimerRef.current = null;
+    }, 240);
+  };
+
   return (
     <div className={`relative h-full w-full overflow-hidden ${className}`}>
       {/* Fallback layer when neither image is available */}
-      {!activeSrc && !prevSrc && fallback}
+      {!effectiveActiveSrc && !prevSrc && fallback}
 
       {/* Previous cover kept underneath during crossfade */}
       {prevSrc && (
@@ -78,18 +93,19 @@ export const CrossfadeCover: React.FC<CrossfadeCoverProps> = ({
           src={prevSrc}
           alt=""
           aria-hidden="true"
+          onError={() => setPrevSrc(null)}
           className={`absolute inset-0 ${imgClassName}`}
         />
       )}
 
       {/* Active / incoming cover */}
-      {activeSrc ? (
+      {effectiveActiveSrc ? (
         <img
-          key={activeSrc}
-          src={activeSrc}
+          key={effectiveActiveSrc}
+          src={effectiveActiveSrc}
           alt={alt}
           onLoad={handleLoad}
-          onError={handleLoad}
+          onError={handleError}
           className={`absolute inset-0 transition-opacity duration-[220ms] ease-out ${imgClassName} ${
             incomingLoaded ? 'opacity-100' : 'opacity-0'
           }`}

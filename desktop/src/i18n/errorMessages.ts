@@ -17,7 +17,8 @@ export const ERROR_CODE_KEYS: Record<string, MessageKey> = {
   RATE_LIMITED: '尝试次数过多，请稍后再试',
   GOOGLE_LOGIN_FAILED: 'Google 登录失败，请重试',
   GOOGLE_SESSION_MISSING: '登录会话已失效，请重新发起 Google 登录',
-  INVALID_REQUEST: '请输入实例地址',
+  INSTANCE_URL_REQUIRED: '请输入实例地址',
+  INVALID_REQUEST: '请求参数无效',
   API_ERROR: '请求失败，请稍后重试',
   AUDIO_CACHE_ERROR: '音频缓存异常，请重试',
   AUDIO_DECODE_ERROR: '音频解码失败，请尝试其他音源',
@@ -36,6 +37,17 @@ export const ERROR_CODE_KEYS: Record<string, MessageKey> = {
   UNSUPPORTED: '当前不支持此操作',
   WINDOW_ERROR: '窗口操作失败',
   WINDOW_NOT_FOUND: '目标窗口不存在',
+  UPDATER_INVALID_SHA256: '此版本暂不支持应用内自动更新，请前往下载页手动获取。',
+  UPDATER_UNTRUSTED_URL: '此版本暂不支持应用内自动更新，请前往下载页手动获取。',
+  UPDATER_SHA256_MISMATCH: '安装包校验失败，已自动删除临时文件，请重试或前往下载页下载。',
+  UPDATER_DOWNLOAD_FAILED: '更新下载失败，请重试或前往下载页手动下载。',
+  UPDATER_TOO_MANY_REDIRECTS: '更新下载失败，请重试或前往下载页手动下载。',
+  UPDATER_DOWNLOAD_TOO_LARGE: '更新下载失败，请重试或前往下载页手动下载。',
+  UPDATER_LAUNCH_FAILED: '启动更新失败，已为您打开安装包所在目录以便手动处理。',
+  UPDATER_EXTRACT_FAILED: '启动更新失败，已为您打开安装包所在目录以便手动处理。',
+  UPDATER_ZIP_INVALID: '启动更新失败，已为您打开安装包所在目录以便手动处理。',
+  UPDATER_ZIP_SLIP: '安装包校验失败，已自动删除临时文件，请重试或前往下载页下载。',
+  UPDATER_PAYLOAD_INVALID: '启动更新失败，已为您打开安装包所在目录以便手动处理。',
   IPC_ERROR: GENERIC_ERROR_KEY,
   UNKNOWN_ERROR: GENERIC_ERROR_KEY,
 };
@@ -73,12 +85,13 @@ export function localizeError(
     messageKey === '请求失败（{p0}）' && typeof raw.status === 'number'
       ? { p0: raw.status }
       : undefined;
+  const preserveDetail = !mapped || code === 'IPC_ERROR' || code === 'UNKNOWN_ERROR';
   return {
     code,
     message: t(messageKey, params),
     messageKey,
     params,
     status: raw.status,
-    detail: raw.message && !mapped ? raw.message : undefined,
+    detail: raw.message && preserveDetail ? raw.message : undefined,
   };
 }

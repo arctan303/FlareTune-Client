@@ -382,6 +382,57 @@ private fun ClientAppContent(
             feedbackNonce++
         }
     }
+    var compatUpdateCheckPending by remember { mutableStateOf(false) }
+    val compatCheckingText = stringResource(R.string.ft_settings_update_checking)
+    val compatUpToDateText = stringResource(R.string.ft_settings_update_up_to_date)
+    val compatNoReleaseText = stringResource(R.string.ft_settings_update_none)
+    val compatFailedText = appUpdateErrorMessage(state.appUpdate.errorKind)
+    val triggerCompatClientUpdateCheck: () -> Unit = {
+        val update = state.appUpdate
+        val hasPendingDialog = update.availableRelease != null && (
+            update.status == AppUpdateStatus.AVAILABLE ||
+                update.status == AppUpdateStatus.DOWNLOADING ||
+                update.status == AppUpdateStatus.READY_TO_INSTALL ||
+                update.status == AppUpdateStatus.INSTALL_PERMISSION_REQUIRED
+            )
+        when {
+            hasPendingDialog -> actions.openAppUpdateDialog()
+            update.status == AppUpdateStatus.CHECKING -> {
+                compatUpdateCheckPending = true
+                showFeedback(compatCheckingText)
+            }
+            else -> {
+                compatUpdateCheckPending = true
+                showFeedback(compatCheckingText)
+                actions.checkForAppUpdate()
+            }
+        }
+    }
+    LaunchedEffect(compatUpdateCheckPending, state.appUpdate.status, state.appUpdate.errorKind) {
+        if (!compatUpdateCheckPending) return@LaunchedEffect
+        when (state.appUpdate.status) {
+            AppUpdateStatus.CHECKING -> Unit
+            AppUpdateStatus.UP_TO_DATE -> {
+                compatUpdateCheckPending = false
+                showFeedback(compatUpToDateText)
+            }
+            AppUpdateStatus.NO_RELEASE_FOUND -> {
+                compatUpdateCheckPending = false
+                showFeedback(compatNoReleaseText)
+            }
+            AppUpdateStatus.FAILED -> {
+                compatUpdateCheckPending = false
+                showFeedback(compatFailedText)
+            }
+            AppUpdateStatus.AVAILABLE,
+            AppUpdateStatus.DOWNLOADING,
+            AppUpdateStatus.READY_TO_INSTALL,
+            AppUpdateStatus.INSTALL_PERMISSION_REQUIRED,
+            AppUpdateStatus.IDLE -> {
+                compatUpdateCheckPending = false
+            }
+        }
+    }
     var lastHandledFeedbackId by rememberSaveable { mutableLongStateOf(0L) }
     val pendingPlaybackFeedback = state.playbackFeedback
     val pendingFeedbackMessage = pendingPlaybackFeedback?.let { event ->
@@ -439,7 +490,15 @@ private fun ClientAppContent(
     val orientationContext = LocalContext.current
     val isPhoneDevice = isPhoneDisplay(orientationContext, configuration)
     val isPhoneLandscape = isPhoneLandscapeDisplay(orientationContext, configuration)
-    LaunchedEffect(state.screen, state.playback.current?.id, playerOverlayVisible, lyricWorkbenchSongKey != null, isPhoneDevice, isPhoneLandscape) {
+    LaunchedEffect(
+        state.screen,
+        state.playback.current?.id,
+        playerOverlayVisible,
+        lyricWorkbenchSongKey != null,
+        lyricTimelineSongKey != null,
+        isPhoneDevice,
+        isPhoneLandscape,
+    ) {
         if (isPhoneLandscape) {
             lyricTimelineSongKey = null
             lyricWorkbenchSongKey = null
@@ -449,21 +508,32 @@ private fun ClientAppContent(
                 state.screen != ClientScreen.LIBRARY ||
                 state.playback.current == null ||
                 !playerOverlayVisible ||
-                lyricWorkbenchSongKey != null
+                lyricWorkbenchSongKey != null ||
+                lyricTimelineSongKey != null
             )
         ) {
             manualLandscapeLocked = false
         }
     }
     val orientationHostView = LocalView.current
-    LaunchedEffect(manualLandscapeLocked, isPhoneDevice, orientationHostView) {
+    LaunchedEffect(
+        manualLandscapeLocked,
+        isPhoneDevice,
+        orientationHostView,
+        playerOverlayVisible,
+        lyricWorkbenchSongKey != null,
+        lyricTimelineSongKey != null,
+    ) {
         val activity = orientationHostView.context as? ComponentActivity ?: return@LaunchedEffect
         val inMultiWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && activity.isInMultiWindowMode
-        val desired = when {
-            !isPhoneDevice || inMultiWindow -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            manualLandscapeLocked -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        }
+        val desired = resolveDesiredPhoneOrientation(
+            isPhoneDevice = isPhoneDevice,
+            inMultiWindow = inMultiWindow,
+            manualLandscapeLocked = manualLandscapeLocked,
+            playerOverlayVisible = playerOverlayVisible,
+            lyricWorkbenchActive = lyricWorkbenchSongKey != null,
+            lyricTimelineActive = lyricTimelineSongKey != null,
+        )
         if (activity.requestedOrientation != desired) {
             activity.requestedOrientation = desired
         }
@@ -772,7 +842,11 @@ private fun ClientAppContent(
                 ) {
                 when (screen) {
                     ClientScreen.RESTORING -> RestoringScreen(suppressedBySplash = splashVisible)
-                    ClientScreen.CONNECT -> ConnectionScreen(state, actions)
+                    ClientScreen.CONNECT -> ConnectionScreen(
+                        state = state,
+                        actions = actions,
+                        onCheckCompatClientUpdate = triggerCompatClientUpdateCheck,
+                    )
                     ClientScreen.CHANGE_PASSWORD -> PasswordScreen(state, actions)
                     ClientScreen.LIBRARY -> {
                         val lastLibraryState = remember { mutableStateOf(state, referentialEqualityPolicy()) }
@@ -816,6 +890,7 @@ private fun ClientAppContent(
                                 onExpandDragStart = onExpandDragStart,
                                 onExpandDragDelta = onExpandDragDelta,
                                 onExpandDragEnd = onExpandDragEnd,
+                                onCheckCompatClientUpdate = triggerCompatClientUpdateCheck,
                             ) }
                         }
                     }
@@ -975,6 +1050,7 @@ private fun ClientAppContent(
                     )
                 }
             }
+            AppUpdateDialogHost(state = state.appUpdate, actions = actions)
             if (state.screen == ClientScreen.LIBRARY && panel == PlayerPanel.QUEUE) {
                 var queueReorderOwned by remember { mutableStateOf(false) }
                 FlareModalSheet(
@@ -2215,8 +2291,6 @@ internal fun clientNoticeMessageRes(notice: ClientNotice): Int = when (notice) {
     ClientNotice.INVALID_URL -> R.string.ft_notice_invalid_url
     ClientNotice.NOT_READY -> R.string.ft_notice_not_ready
     ClientNotice.SERVER_UPGRADE_REQUIRED -> R.string.ft_notice_server_upgrade_required
-    ClientNotice.SERVER_INCOMPATIBLE -> R.string.ft_notice_server_incompatible
-    ClientNotice.CLIENT_UPDATE_REQUIRED -> R.string.ft_notice_client_update_required
     ClientNotice.NETWORK -> R.string.ft_notice_network
     ClientNotice.INVALID_LOGIN -> R.string.ft_notice_invalid_login
     ClientNotice.SESSION_EXPIRED -> R.string.ft_notice_session_expired
@@ -2259,6 +2333,20 @@ internal fun Notice(notice: ClientNotice, modifier: Modifier = Modifier) {
         color = if (informational) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
         modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite }.testTag("notice_" + notice.name),
     )
+}
+
+internal fun resolveDesiredPhoneOrientation(
+    isPhoneDevice: Boolean,
+    inMultiWindow: Boolean,
+    manualLandscapeLocked: Boolean,
+    playerOverlayVisible: Boolean,
+    lyricWorkbenchActive: Boolean,
+    lyricTimelineActive: Boolean,
+): Int = when {
+    !isPhoneDevice || inMultiWindow -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+    manualLandscapeLocked -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+    playerOverlayVisible && !lyricWorkbenchActive && !lyricTimelineActive -> ActivityInfo.SCREEN_ORIENTATION_USER
+    else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
 }
 
 internal fun formatTime(milliseconds: Long): String {
