@@ -33,6 +33,7 @@ import type {
   LyricsCandidatesResponse,
   LyricsPreviewResponse,
   PlayStatsResponse,
+  LyricsHitRect,
   LyricsResponse,
   LyricsSyncEvent,
   LyricsUnlockHoverEvent,
@@ -110,6 +111,30 @@ export function normalizeIpcError(err: unknown): LocalizedError {
   return localizeError({ code: 'UNKNOWN_ERROR' });
 }
 
+// Auth / probe / session commands handle 401 themselves (wrong password, wrong current password,
+// failed login, login-page instance probe, or session bootstrap already handled by callers).
+const UNAUTHENTICATED_401_COMMANDS = new Set([
+  'api_login',
+  'api_logout',
+  'api_change_password',
+  'api_google_exchange',
+  'api_check_instance',
+  'api_get_session',
+  'api_get_cached_session',
+]);
+
+let sessionUnauthorizedHandler: (() => void) | null = null;
+
+/** Registered by authStore so real mid-session HTTP 401 responses return the app to the login page. */
+export function setSessionUnauthorizedHandler(handler: (() => void) | null): void {
+  sessionUnauthorizedHandler = handler;
+}
+
+export function isSessionUnauthorizedError(cmd: string, err: unknown): boolean {
+  if (UNAUTHENTICATED_401_COMMANDS.has(cmd)) return false;
+  return normalizeIpcError(err).status === 401;
+}
+
 async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   if (!isTauriRuntime()) {
     // Browser preview (`npm run dev`): commands without an explicit preview stub
@@ -122,6 +147,7 @@ async function safeInvoke<T>(cmd: string, args?: Record<string, unknown>): Promi
   try {
     return await invoke<T>(cmd, args);
   } catch (err) {
+    if (isSessionUnauthorizedError(cmd, err)) sessionUnauthorizedHandler?.();
     throw normalizeIpcError(err);
   }
 }
@@ -150,11 +176,12 @@ export async function apiLogout(): Promise<void> {
 export interface InstanceStatus {
   state: string;
   serverVersion?: string | null;
+  clientApiVersion?: number | null;
 }
 
 export async function apiCheckInstance(baseUrl: string): Promise<InstanceStatus> {
   if (!isTauriRuntime()) {
-    return { state: 'ready', serverVersion: null };
+    return { state: 'ready', serverVersion: null, clientApiVersion: null };
   }
   return safeInvoke<InstanceStatus>('api_check_instance', { baseUrl });
 }
@@ -1029,6 +1056,11 @@ export async function lyricsWindowGetState(): Promise<LyricsWindowState> {
   return safeInvoke<LyricsWindowState>('lyrics_window_get_state', {});
 }
 
+export async function lyricsWindowSetHitRects(rects: LyricsHitRect[]): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return safeInvoke<void>('lyrics_window_set_hit_rects', { rects });
+}
+
 export async function windowGetNativePrefs(): Promise<NativePrefs> {
   if (!isTauriRuntime()) {
     return { closeToTray: true, autoHideFullscreen: true };
@@ -1274,6 +1306,13 @@ export async function listenLyricsUnlockHover(
   return listen<LyricsUnlockHoverEvent>('lyrics://unlock-hover', (ev) => handler(ev.payload));
 }
 
+export async function listenLyricsTextHover(
+  handler: (event: LyricsUnlockHoverEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<LyricsUnlockHoverEvent>('lyrics://text-hover', (ev) => handler(ev.payload));
+}
+
 export async function listenMiniWindowState(
   handler: (event: MiniWindowState) => void
 ): Promise<UnlistenFn> {
@@ -1409,4 +1448,61 @@ export async function playbackStateSave(state: PersistedPlaybackStore): Promise<
     return;
   }
   await safeInvoke<void>('playback_state_save', { state });
+}
+
+// --- Windows Tier-2 Updater Commands ---
+
+export type InstallKind = 'installer' | 'portable';
+
+export interface UpdaterInfo {
+  installKind: InstallKind;
+}
+
+export interface UpdaterDownloadRequest {
+  version: string;
+  kind: InstallKind;
+  fileName: string;
+  sha256: string;
+  url?: string;
+  sourceUrl?: string;
+}
+
+export interface UpdaterDownloadResponse {
+  version: string;
+  kind: InstallKind;
+  fileName: string;
+  sha256: string;
+  size: number;
+}
+
+export interface UpdaterProgressEvent {
+  stage: 'downloading' | 'verifying' | 'extracting' | 'ready' | 'installing' | 'failed';
+  loaded: number;
+  total: number | null;
+}
+
+export async function updaterGetInfo(): Promise<UpdaterInfo> {
+  if (!isTauriRuntime()) {
+    return { installKind: 'installer' };
+  }
+  return safeInvoke<UpdaterInfo>('updater_get_info');
+}
+
+export async function updaterDownloadUpdate(
+  request: UpdaterDownloadRequest
+): Promise<UpdaterDownloadResponse> {
+  return safeInvoke<UpdaterDownloadResponse>('updater_download_update', { request });
+}
+
+export async function updaterInstallUpdate(): Promise<void> {
+  return safeInvoke<void>('updater_install_update');
+}
+
+export async function listenUpdaterProgress(
+  handler: (event: UpdaterProgressEvent) => void
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<UpdaterProgressEvent>('updater://progress', (ev) => {
+    if (ev.payload) handler(ev.payload);
+  });
 }

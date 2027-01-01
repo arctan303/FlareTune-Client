@@ -21,6 +21,7 @@ import {
   cancelGoogleLoopbackListener,
   normalizeIpcError,
   openExternalUrl,
+  setSessionUnauthorizedHandler,
   startGoogleLoopbackListener,
   type GoogleLoginStatus,
 } from '../lib/ipc';
@@ -28,6 +29,13 @@ import { t, type MessageKey } from '../i18n';
 import type { LocalizedError } from '../i18n/errorMessages';
 import { GENERIC_ERROR_KEY } from '../i18n/keys';
 import { clearBrowsingSnapshot } from '../lib/browsingSnapshot';
+import {
+  ADAPTED_CLIENT_API_VERSION,
+  compatComboKey,
+  readDismissedCompatCombo,
+  resolveServerApiVersion,
+  writeDismissedCompatCombo,
+} from '../core/versionCompat';
 import type { SessionUser } from '../types/ipc';
 import { useEntityCacheStore } from './entityCacheStore';
 import { showToast } from './toastStore';
@@ -126,6 +134,11 @@ interface AuthStoreState {
   googleLoading: boolean;
   googleAwaiting: boolean;
   pendingGoogleOrigin: string;
+  serverVersion: string | null;
+  serverApiVersion: number | null;
+  dismissedCompatCombo: string | null;
+  refreshServerVersion: () => Promise<void>;
+  dismissCompatBanner: () => void;
   initSession: () => Promise<void>;
   handleSessionExpired: () => void;
   checkInstance: (baseUrl: string) => Promise<LocalizedError | null>;
@@ -157,6 +170,9 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
   googleLoading: false,
   googleAwaiting: Boolean(initialPendingGoogle),
   pendingGoogleOrigin: initialPendingGoogle?.origin ?? '',
+  serverVersion: null,
+  serverApiVersion: null,
+  dismissedCompatCombo: readDismissedCompatCombo(),
 
   handleSessionExpired: () => {
     const prev = get();
@@ -171,6 +187,8 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
       user: null,
       initializing: false,
       error: null,
+      serverVersion: null,
+      serverApiVersion: null,
     });
     showToast('info', '登录已过期，请重新登录');
   },
@@ -204,7 +222,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         break;
       } catch (err) {
         const normalized = normalizeIpcError(err);
-        const isUnmanagedRace = normalized.message.includes('state not managed');
+        const isUnmanagedRace = normalized.detail?.includes('state not managed') ?? false;
         if (isUnmanagedRace && attempt < maxAttempts - 1) {
           await new Promise((resolve) => window.setTimeout(resolve, 100));
           continue;
@@ -234,6 +252,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
           user: session.user,
           initializing: false,
         });
+        void get().refreshServerVersion();
         return;
       } catch (err) {
         const normalized = normalizeIpcError(err);
@@ -265,10 +284,17 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
 
   checkInstance: async (baseUrl) => {
     const cleanedUrl = normalizeInstanceOrigin(baseUrl);
-    if (!cleanedUrl) return authError('INVALID_REQUEST', '请输入实例地址');
+    if (!cleanedUrl) return authError('INSTANCE_URL_REQUIRED', '请输入实例地址');
     try {
       const status = await apiCheckInstance(cleanedUrl);
-      if (status.state === 'ready') return null;
+      if (status.state === 'ready') {
+        set({
+          serverVersion: status.serverVersion ?? null,
+          serverApiVersion: resolveServerApiVersion(status.clientApiVersion),
+        });
+        return null;
+      }
+      set({ serverVersion: null, serverApiVersion: null });
       if (status.state === 'recovery_required') {
         return authError('RECOVERY_REQUIRED', '实例处于恢复模式，请先完成升级或恢复');
       }
@@ -277,6 +303,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
       }
       return authError('INSTANCE_UNAVAILABLE', '实例暂不可用（{p0}）', { p0: status.state });
     } catch (err) {
+      set({ serverVersion: null, serverApiVersion: null });
       const normalized = normalizeIpcError(err);
       return normalized.messageKey === GENERIC_ERROR_KEY && normalized.code === 'UNKNOWN_ERROR'
         ? authError('CONNECTION_FAILED', '无法连接实例')
@@ -284,13 +311,44 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
     }
   },
 
+  refreshServerVersion: async () => {
+    const baseUrl = get().baseUrl;
+    if (!baseUrl) return;
+    try {
+      const status = await apiCheckInstance(baseUrl);
+      if (get().baseUrl === baseUrl && status.state === 'ready') {
+        set({
+          serverVersion: status.serverVersion ?? null,
+          serverApiVersion: resolveServerApiVersion(status.clientApiVersion),
+        });
+      }
+    } catch {
+      // Version probing is soft and never affects login, playback or session state.
+    }
+  },
+
+  dismissCompatBanner: () => {
+    const serverApiVersion = get().serverApiVersion;
+    if (serverApiVersion === null) return;
+    const combo = compatComboKey(serverApiVersion, ADAPTED_CLIENT_API_VERSION);
+    writeDismissedCompatCombo(combo);
+    set({ dismissedCompatCombo: combo });
+  },
+
+
   login: async (baseUrl, username, password) => {
     const cleanedUrl = normalizeInstanceOrigin(baseUrl);
     if (!cleanedUrl) {
-      set({ loading: false, error: authError('INVALID_REQUEST', '请输入实例地址') });
+      set({ loading: false, error: authError('INSTANCE_URL_REQUIRED', '请输入实例地址') });
       return false;
     }
-    set({ loading: true, error: null, baseUrl: cleanedUrl });
+    set({
+      loading: true,
+      error: null,
+      baseUrl: cleanedUrl,
+      serverVersion: null,
+      serverApiVersion: null,
+    });
     try {
       const session = await apiLogin({
         baseUrl: cleanedUrl,
@@ -309,6 +367,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         loading: false,
         error: null,
       });
+      if (session.authenticated) void get().refreshServerVersion();
       return session.authenticated;
     } catch (err) {
       set({
@@ -330,6 +389,8 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         user: null,
         loading: false,
         error: null,
+        serverVersion: null,
+        serverApiVersion: null,
       });
       return true;
     } catch (err) {
@@ -360,6 +421,8 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         googleAwaiting: false,
         googleLoading: false,
         pendingGoogleOrigin: '',
+        serverVersion: null,
+        serverApiVersion: null,
       });
     }
   },
@@ -533,6 +596,7 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
         googleProbeFailed: false,
         error: null,
       });
+      if (session.authenticated) void get().refreshServerVersion();
       return session.authenticated;
     } catch (err) {
       const normalized = normalizeIpcError(err);
@@ -569,3 +633,11 @@ export const useAuthStore = create<AuthStoreState>((set, get) => ({
     });
   },
 }));
+
+// A genuine HTTP 401 from an authenticated business request means the server session is gone.
+// Return to the login page (where client update checks remain available). Auth/probe endpoints
+// and local "not connected" errors without HTTP status 401 never trigger this.
+setSessionUnauthorizedHandler(() => {
+  const state = useAuthStore.getState();
+  if (state.authenticated) state.handleSessionExpired();
+});

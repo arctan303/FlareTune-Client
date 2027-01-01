@@ -197,6 +197,8 @@ export function TrackListRow({
   const multiSelectActive = useNavStore((s) => s.multiSelectActive);
   const isSelected = useNavStore((s) => s.selectedTrackIds.includes(track.id));
   const toggleSelectTrack = useNavStore((s) => s.toggleSelectTrack);
+  const openArtist = useNavStore((s) => s.openArtist);
+  const openAlbum = useNavStore((s) => s.openAlbum);
 
   const showSourceBadgesPref = useShowSourceBadges();
   const playable = isTrackPlayable(track);
@@ -363,9 +365,42 @@ export function TrackListRow({
     </div>
   ) : null;
 
-  const artistLink = <span className="truncate">{displayArtistName(track.artist, translate("未知歌手"))}</span>;
+  const artistName = displayArtistName(track.artist, translate("未知歌手"));
+  const artistLink =
+    track.artistId && !multiSelectActive ? (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          openArtist(
+            track.artistId!,
+            track.artistId!.startsWith('art_grp_') ? null : track.source ?? null
+          );
+        }}
+        className="truncate text-left transition-colors hover:text-ft-primary hover:underline focus-visible:text-ft-primary focus-visible:underline focus-visible:outline-none"
+      >
+        {artistName}
+      </button>
+    ) : (
+      <span className="truncate">{artistName}</span>
+    );
 
-  const albumLink = track.album ? <span className="truncate">{track.album}</span> : null;
+  const albumLink = track.album ? (
+    track.albumId && !multiSelectActive ? (
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          openAlbum(track.albumId!);
+        }}
+        className="truncate text-left transition-colors hover:text-ft-primary hover:underline focus-visible:text-ft-primary focus-visible:underline focus-visible:outline-none"
+      >
+        {track.album}
+      </button>
+    ) : (
+      <span className="truncate">{track.album}</span>
+    )
+  ) : null;
 
   const moreMenu = (
     <CascadeMenu

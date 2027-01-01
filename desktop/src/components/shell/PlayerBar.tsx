@@ -624,7 +624,7 @@ export const PlayerBar = React.memo(function PlayerBar() {
   return (
     <footer
       onClick={handleFooterClick}
-      className={`relative z-20 shrink-0 border-t border-ft-border bg-ft-bar backdrop-blur-xl transition-colors duration-200 ${
+      className={`relative z-20 shrink-0 border-t border-ft-border bg-ft-bar shadow-[var(--ft-shadow-card)] backdrop-blur-xl transition-colors duration-200 ${
         track ? 'cursor-pointer' : ''
       }`}
     >

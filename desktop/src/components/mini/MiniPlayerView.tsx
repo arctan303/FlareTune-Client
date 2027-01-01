@@ -315,10 +315,8 @@ export function MiniPlayerView() {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, input, [data-no-drag="true"]')) return;
-    if (e.detail >= 2) {
-      void handleRestoreMain();
-      return;
-    }
+    // Let native dblclick handle restore without starting a native window drag on the 2nd click.
+    if (e.detail >= 2) return;
     void windowStartDragging();
   };
 
@@ -471,16 +469,18 @@ export function MiniPlayerView() {
         </div>
       )}
 
-      {/* Floating zero-footprint restore button (shown on hover/focus) */}
-      <button
-        type="button"
-        onClick={() => void handleRestoreMain()}
-        title={translate("还原主窗口")}
-        aria-label={translate("还原主窗口")}
-        className="absolute right-1.5 top-1.5 z-20 flex h-5 w-5 items-center justify-center rounded-md bg-ft-popover/85 text-ft-muted opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-150 hover:bg-ft-hover hover:text-ft-primary group-hover/mini:opacity-100 focus-visible:opacity-100"
-      >
-        <Maximize2 className="h-3 w-3" />
-      </button>
+      {/* Floating restore button in expanded mode (top-right area is clear) */}
+      {expanded && (
+        <button
+          type="button"
+          onClick={() => void handleRestoreMain()}
+          title={translate("还原主窗口")}
+          aria-label={translate("还原主窗口")}
+          className="absolute right-1.5 top-1.5 z-20 flex h-5 w-5 items-center justify-center rounded-md bg-ft-popover/85 text-ft-muted opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-150 hover:bg-ft-hover hover:text-ft-primary group-hover/mini:opacity-100 focus-visible:opacity-100"
+        >
+          <Maximize2 className="h-3 w-3" />
+        </button>
+      )}
 
       {/* Shared Top Bar: anchored coordinates & dimensions (zero displacement/zoom on expand) */}
       <div className="relative z-10 flex h-[72px] shrink-0 items-center gap-2.5 px-3">
@@ -573,6 +573,16 @@ export function MiniPlayerView() {
               className="flex h-7 w-7 items-center justify-center rounded-full text-ft-secondary transition-colors hover:bg-ft-hover hover:text-ft-primary"
             >
               <MiniNextIcon className="h-4 w-4" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleRestoreMain()}
+              title={translate("还原主窗口")}
+              aria-label={translate("还原主窗口")}
+              className="ml-0.5 flex h-6 w-6 items-center justify-center rounded-md text-ft-muted transition-colors hover:bg-ft-hover hover:text-ft-primary"
+            >
+              <Maximize2 className="h-3 w-3" />
             </button>
           </div>
         )}

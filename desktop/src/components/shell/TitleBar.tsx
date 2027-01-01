@@ -7,8 +7,6 @@ import {
   ExternalLink,
   Loader2,
   LogOut,
-  Minimize2,
-  Minus,
   Monitor,
   Moon,
   PictureInPicture2,
@@ -16,20 +14,16 @@ import {
   RotateCw,
   Search,
   Settings,
-  Square,
   Sun,
   X,
 } from 'lucide-react';
 import {
   miniWindowToggle,
-  windowClose,
-  windowMinimize,
-  windowToggleMaximize,
+  openExternalUrl,
 } from '../../lib/ipc';
 import { resolveMediaUrl } from '../../lib/media';
 import { runGlobalRefresh } from '../../lib/refreshCoordinator';
 import { isTypingShortcutTarget } from '../../core/shortcuts';
-import { useWindowMaximized } from '../../hooks/useWindowMaximized';
 import { useAuthStore } from '../../stores/authStore';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useNavStore } from '../../stores/navStore';
@@ -38,6 +32,7 @@ import { usePlaylistStore } from '../../stores/playlistStore';
 import { useThemeStore, type ThemeMode } from '../../stores/themeStore';
 import { usePresence } from '../../hooks/usePresence';
 import { ConfirmDialog } from '../common/Modal';
+import { WindowControls } from '../common/WindowControls';
 
 function formatInstanceHost(baseUrl: string): string {
   try {
@@ -50,7 +45,6 @@ function formatInstanceHost(baseUrl: string): string {
 
 export function TitleBar() {
   const translate = useT();
-  const [maximized, setMaximized] = useWindowMaximized();
   const [accountOpen, setAccountOpen] = useState(false);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
   const [searchFocused, setSearchFocused] = useState(false);
@@ -61,6 +55,8 @@ export function TitleBar() {
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   const authenticated = useAuthStore((s) => s.authenticated);
+  const mustChangePassword = useAuthStore((s) => s.mustChangePassword);
+  const sessionReady = authenticated && !mustChangePassword;
   const user = useAuthStore((s) => s.user);
   const baseUrl = useAuthStore((s) => s.baseUrl);
   const logout = useAuthStore((s) => s.logout);
@@ -118,7 +114,7 @@ export function TitleBar() {
 
   // Global keyboard shortcuts: Ctrl+K (focus search), Alt+Left / Alt+Right (history back/forward)
   useEffect(() => {
-    if (!authenticated) return;
+    if (!sessionReady) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (document.querySelector('[data-ft-modal="true"]')) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -153,7 +149,7 @@ export function TitleBar() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [authenticated, goBack, goForward]);
+  }, [sessionReady, goBack, goForward]);
 
   // Close account popover on outside click or Escape
   useEffect(() => {
@@ -173,11 +169,6 @@ export function TitleBar() {
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [accountOpen]);
-
-  const handleToggleMaximize = async () => {
-    const next = await windowToggleMaximize();
-    setMaximized(next);
-  };
 
   const handleRefresh = () => {
     // Trigger the active view's real reload; the spinner reflects actual store loading
@@ -219,12 +210,12 @@ export function TitleBar() {
   return (
     <header
       className={`relative z-40 flex h-14 shrink-0 items-center pl-5 pr-0 transition-colors duration-200 ${
-        authenticated ? 'bg-ft-base' : 'bg-transparent'
+        sessionReady ? 'bg-ft-base' : 'bg-transparent'
       }`}
     >
       {/* Left: Minimal Brand when unauthenticated, or History Navigation aligned with content when authenticated */}
       <div className="flex h-full shrink-0 items-center gap-2">
-        {!authenticated ? (
+        {!sessionReady ? (
           <div data-tauri-drag-region className="h-full w-12 select-none" />
         ) : (
           <div className="flex items-center gap-1">
@@ -269,7 +260,7 @@ export function TitleBar() {
       </div>
 
       {/* Center-Left Golden C-Position: Persistent Global Search Bar (single input entry, no decorative left magnifier) */}
-      {authenticated && (
+      {sessionReady && (
         <form
           onSubmit={handleSearchSubmit}
           className="ml-3 flex w-full max-w-[360px] items-center"
@@ -281,14 +272,12 @@ export function TitleBar() {
               value={query}
               onFocus={() => {
                 setSearchFocused(true);
-                if (route.kind !== 'search') {
-                  setPrimaryTab('search');
-                }
               }}
               onBlur={() => setSearchFocused(false)}
               onChange={(e) => {
-                setQuery(e.target.value);
-                if (route.kind !== 'search') {
+                const next = e.target.value;
+                setQuery(next);
+                if (next.trim().length > 0 && route.kind !== 'search') {
                   setPrimaryTab('search');
                 }
               }}
@@ -311,7 +300,7 @@ export function TitleBar() {
               </button>
             ) : (
               !searchFocused && (
-                <kbd className="pointer-events-none mr-1 shrink-0 rounded border border-ft-border bg-ft-input px-1.5 py-0.5 font-sans text-[11px] leading-none text-ft-muted">
+                <kbd className="pointer-events-none mr-1 shrink-0 rounded border border-ft-border bg-ft-input px-1.5 py-0.5 font-mono text-[11px] leading-none text-ft-muted">
                   Ctrl+K
                 </kbd>
               )
@@ -341,7 +330,7 @@ export function TitleBar() {
 
       {/* Right: Account Capsule + Settings Gear + Divider + Native Window Controls */}
       <div className="flex h-full shrink-0 items-center">
-        {!authenticated && (
+        {!sessionReady && (
           <div className="mr-1.5 flex items-center gap-1">
             <button
               type="button"
@@ -355,7 +344,7 @@ export function TitleBar() {
             <div className="mx-1 h-4 w-px bg-ft-border" />
           </div>
         )}
-        {authenticated && user && (
+        {sessionReady && user && (
           <div className="mr-1.5 flex items-center gap-1">
             {/* Account capsule + popover */}
             <div ref={accountMenuRef} className="relative">
@@ -465,17 +454,18 @@ export function TitleBar() {
                     </button>
 
                     {user.role === 'admin' && baseUrl && (
-                      <a
-                        href={`${baseUrl.replace(/\/+$/, '')}/settings`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={() => setAccountOpen(false)}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAccountOpen(false);
+                          void openExternalUrl(`${baseUrl.replace(/\/+$/, '')}/settings`);
+                        }}
                         role="menuitem"
                         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-ft-nav text-ft-primary transition-colors hover:bg-ft-hover"
                       >
                         <ExternalLink className="h-3.5 w-3.5 text-ft-secondary" />
                         <span>{translate("打开管理后台")}</span>
-                      </a>
+                      </button>
                     )}
                   </div>
 
@@ -529,32 +519,7 @@ export function TitleBar() {
         )}
 
         {/* Native Windows Controls */}
-        <div className="flex items-center gap-0.5 pr-2">
-          <button
-            type="button"
-            onClick={() => void windowMinimize()}
-            aria-label={translate("最小化")}
-            className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
-          >
-            <Minus className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleToggleMaximize()}
-            aria-label={maximized ? translate("还原窗口") : translate("最大化")}
-            className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-hover hover:text-ft-primary"
-          >
-            {maximized ? <Minimize2 className="h-3 w-3" /> : <Square className="h-3 w-3" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => void windowClose()}
-            aria-label={translate("关闭窗口")}
-            className="flex h-8 w-11 items-center justify-center rounded-lg text-ft-secondary transition-colors duration-150 hover:bg-ft-danger hover:text-ft-danger-fg"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <WindowControls />
       </div>
 
       <ConfirmDialog

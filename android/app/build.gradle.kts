@@ -62,8 +62,8 @@ android {
         minSdk = 23
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 18
-        versionName = "1.1.2"
+        versionCode = 19
+        versionName = "1.1.3"
         manifestPlaceholders["googleCallbackScheme"] = "flaretune"
         buildConfigField("String", "GOOGLE_CALLBACK_SCHEME", "\"flaretune\"")
         buildConfigField("boolean", "IS_DEBUG_PACKAGE", "false")

@@ -20,6 +20,7 @@ import { LibraryView } from '../views/LibraryView';
 import { SearchView } from '../views/SearchView';
 import { SettingsView } from '../views/SettingsView';
 import { Modal } from '../common/Modal';
+import { ServerCompatNotice } from '../common/ServerCompatNotice';
 import { MultiSelectBar } from './MultiSelectBar';
 import { Sidebar } from './Sidebar';
 import { TitleBar } from './TitleBar';
@@ -245,6 +246,7 @@ export function LibraryShell() {
 
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <TitleBar />
+        <ServerCompatNotice />
 
         <main className="relative flex flex-1 flex-col overflow-hidden bg-ft-base transition-colors duration-200">
           <div

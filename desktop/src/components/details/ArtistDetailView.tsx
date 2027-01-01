@@ -322,7 +322,17 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   // =========================================================================
   if (subView === 'songs' && detail) {
     return (
-      <div className="flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary">
+      <div className="relative flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary">
+        {loading && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute right-5 top-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-ft-border bg-ft-popover/90 px-3 py-1.5 text-ft-meta font-medium text-ft-primary shadow-sm backdrop-blur-md"
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-ft-accent" />
+            <span>{translate("刷新中…")}</span>
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto px-6 py-5">
           <div className="mx-auto max-w-[960px] pb-16">
             {/* Proposal A: concise single-line merged header (reuses global TitleBar ← for back) */}
@@ -406,7 +416,17 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   // =========================================================================
   if (subView === 'albums' && detail) {
     return (
-      <div className="flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary">
+      <div className="relative flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary">
+        {loading && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute right-5 top-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-ft-border bg-ft-popover/90 px-3 py-1.5 text-ft-meta font-medium text-ft-primary shadow-sm backdrop-blur-md"
+          >
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-ft-accent" />
+            <span>{translate("刷新中…")}</span>
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto px-7 py-5">
           <div className="w-full pb-16">
             <div className="mb-5 flex items-end justify-between gap-3">
@@ -502,6 +522,16 @@ export const ArtistDetailView: React.FC<ArtistDetailViewProps> = ({
   // =========================================================================
   return (
     <div className="relative flex h-full flex-col overflow-hidden bg-ft-base text-ft-primary transition-colors duration-200">
+      {loading && detail && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute right-5 top-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-ft-border bg-ft-popover/90 px-3 py-1.5 text-ft-meta font-medium text-ft-primary shadow-sm backdrop-blur-md"
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-ft-accent" />
+          <span>{translate("刷新中…")}</span>
+        </div>
+      )}
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto">
         {loading && !detail ? (

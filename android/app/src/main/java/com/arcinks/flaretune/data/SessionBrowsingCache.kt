@@ -7,7 +7,6 @@ import com.arcinks.flaretune.model.Artist
 import com.arcinks.flaretune.model.ArtistDetail
 import com.arcinks.flaretune.model.ArtistGroup
 import com.arcinks.flaretune.model.PersonalLibrary
-import com.arcinks.flaretune.model.PlayStats
 import com.arcinks.flaretune.model.PlaylistDetail
 import com.arcinks.flaretune.model.PlaylistSummary
 import com.arcinks.flaretune.model.Song
@@ -39,8 +38,6 @@ internal data class SessionBrowsingCache(
     val continueListeningPlaylists: List<PlaylistSummary> = emptyList(),
     val continueListeningArtists: List<Artist> = emptyList(),
     val continueListeningUpdatedAtMs: Long? = null,
-    val homePlayStats: PlayStats? = null,
-    val playStats: PlayStats? = null,
     val accountHistory: AccountHistory? = null,
     val historyCatalogRevision: Long? = null,
     val observedSync: AccountSyncState? = null,

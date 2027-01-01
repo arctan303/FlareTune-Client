@@ -225,6 +225,7 @@ internal fun ListeningShell(
     onExpandDragStart: () -> Unit = {},
     onExpandDragDelta: (Float) -> Float = { 0f },
     onExpandDragEnd: (Float) -> Unit = {},
+    onCheckCompatClientUpdate: () -> Unit = {},
 ) {
     var historyOpen by rememberSaveable { mutableStateOf(false) }
     var historyTabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -649,6 +650,23 @@ internal fun ListeningShell(
                     },
             ) {
             CompositionLocalProvider(LocalBackdropFreezeProvider provides tabBackdropFreeze) {
+            Column(Modifier.fillMaxSize()) {
+            val compatNotice = state.serverCompatNotice
+            val tabTopInset = if (compatNotice != null) 8.dp else topInset
+            if (compatNotice != null) {
+                ServerCompatNoticeCard(
+                    notice = compatNotice,
+                    appLanguage = state.appLanguage,
+                    onDismiss = actions::dismissServerCompatNotice,
+                    onCheckClientUpdate = onCheckCompatClientUpdate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = topInset, start = 16.dp, end = 16.dp, bottom = 4.dp)
+                        .widthIn(max = 560.dp)
+                        .align(Alignment.CenterHorizontally),
+                )
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
             MainDestination.entries.forEach { tab ->
                 if (tab == state.destination || visitedTabs[tab] == true) {
                     key(tab) {
@@ -720,32 +738,15 @@ internal fun ListeningShell(
                         ) {
                             when (tab) {
                                 MainDestination.HOME -> {
-                                    val openHomeFavoritesFallback: () -> Unit = remember(actions) {
-                                        {
-                                            homeSubpage = HomeSubpage.FAVORITES
-                                            actions.refreshFavorites()
-                                        }
-                                    }
-                                    val openHomeHistory: () -> Unit = remember {
-                                        {
-                                            historyTabIndex = 0
-                                            historyOpen = true
-                                        }
-                                    }
                                     val openHomeSongs: () -> Unit = remember(actions) {
                                         { actions.prepareSongCatalog(); homeSubpage = HomeSubpage.ALL_SONGS }
                                     }
-                                    val latestOpenQueue by rememberUpdatedState(openQueue)
-                                    val openHomeQueue: () -> Unit = remember { { latestOpenQueue() } }
                                     HomeScreen(
                                         state = rememberHomeFeedUiState(state),
                                         actions = actions,
                                         loader = imageLoader,
-                                        openFavoritesFallback = openHomeFavoritesFallback,
-                                        openHistory = openHomeHistory,
-                                        openQueue = openHomeQueue,
                                         openAllSongs = openHomeSongs,
-                                        topInset = topInset,
+                                        topInset = tabTopInset,
                                         bottomInset = contentBottomInset,
                                         scrollToTopNonce = homeScrollNonce,
                                     )
@@ -756,7 +757,7 @@ internal fun ListeningShell(
                                     loader = imageLoader,
                                     openAllSongs = { homeSubpage = HomeSubpage.ALL_SONGS },
                                     openAllAlbums = { homeSubpage = HomeSubpage.ALL_ALBUMS },
-                                    topInset = topInset,
+                                    topInset = tabTopInset,
                                     bottomInset = contentBottomInset,
                                     scrollToTopNonce = discoverScrollNonce,
                                 )
@@ -768,7 +769,7 @@ internal fun ListeningShell(
                                         state = state,
                                         actions = actions,
                                         loader = imageLoader,
-                                        topInset = topInset,
+                                        topInset = tabTopInset,
                                         bottomInset = if (collapseMiniIntoSearchOrb) compactNavOnlyBottomInset else contentBottomInset,
                                         scrollToTopNonce = searchScrollNonce,
                                         isActiveTab = isActiveTab,
@@ -779,7 +780,7 @@ internal fun ListeningShell(
                                     state = state,
                                     actions = actions,
                                     loader = imageLoader,
-                                    topInset = topInset,
+                                    topInset = tabTopInset,
                                     bottomInset = contentBottomInset,
                                     scrollToTopNonce = libraryScrollNonce,
                                 )
@@ -787,6 +788,8 @@ internal fun ListeningShell(
                         }
                     }
                 }
+            }
+            }
             }
             }
             }

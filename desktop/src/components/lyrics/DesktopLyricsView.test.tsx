@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LyricsSyncEvent } from '../../types/ipc';
 import { useLyricsSettingsStore } from '../../stores/lyricsSettingsStore';
 
 let syncListener: ((payload: LyricsSyncEvent) => void) | null = null;
+let textHoverListener: ((payload: { hovered: boolean }) => void) | null = null;
+const setHitRectsMock = vi.fn(async () => undefined);
 
 vi.mock('../../lib/ipc', () => ({
   emitMediaKeyAction: async () => undefined,
@@ -15,10 +17,17 @@ vi.mock('../../lib/ipc', () => ({
       syncListener = null;
     };
   },
+  listenLyricsTextHover: async (cb: (payload: { hovered: boolean }) => void) => {
+    textHoverListener = cb;
+    return () => {
+      textHoverListener = null;
+    };
+  },
   listenLyricsUnlockHover: async () => () => {},
   listenLyricsWindowState: async () => () => {},
   lyricsWindowGetState: async () => ({ visible: true, clickThrough: false }),
   lyricsWindowSetClickThrough: async () => undefined,
+  lyricsWindowSetHitRects: (...args: unknown[]) => setHitRectsMock(...(args as [])),
   lyricsWindowToggle: async () => undefined,
   openMainLyricsSettings: async () => undefined,
   requestLyricsSync: async () => undefined,
@@ -61,6 +70,8 @@ function makeSyncEvent(overrides: Partial<LyricsSyncEvent> = {}): LyricsSyncEven
 describe('DesktopLyricsView', () => {
   beforeEach(() => {
     syncListener = null;
+    textHoverListener = null;
+    setHitRectsMock.mockClear();
     useLyricsSettingsStore.getState().resetDefaults();
     useLyricsSettingsStore.getState().setLayout('double');
     useLyricsSettingsStore.getState().setShowTranslation(false);
@@ -123,6 +134,36 @@ describe('DesktopLyricsView', () => {
     expect(rows[0].getAttribute('data-lyric-render-mode')).toBe('word');
   });
 
+  it('shows single-layer hover mask with direct drag and flat toolbar (no pill mask or drag handle)', async () => {
+    const { container } = render(<DesktopLyricsView />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    act(() => {
+      syncListener?.(makeSyncEvent());
+    });
+
+    const main = container.querySelector('main') as HTMLElement;
+    expect(main).toBeTruthy();
+    expect(main.className).toContain('bg-transparent');
+    expect(main.className).toContain('border-transparent');
+    expect(main.className).not.toContain('backdrop-blur-md');
+
+    act(() => {
+      textHoverListener?.({ hovered: true });
+    });
+
+    expect(main.className).toContain('bg-zinc-950/60');
+    expect(main.className).toContain('border-white/15');
+    expect(main.className).toContain('cursor-move');
+    expect(main.className).not.toContain('backdrop-blur-md');
+    expect(container.querySelector('[title="拖动歌词窗口"]')).toBeNull();
+    expect(container.querySelector('.rounded-full.bg-zinc-900\\/90')).toBeNull();
+    expect(screen.getByRole('button', { name: '上一首' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '关闭桌面歌词' })).toBeInTheDocument();
+  });
+
   it('keeps both lyric rows intact during interlude and shows countdown on its own dedicated row', async () => {
     render(<DesktopLyricsView />);
     await act(async () => {
@@ -154,5 +195,104 @@ describe('DesktopLyricsView', () => {
       syncListener?.(makeSyncEvent({ lineIndex: 0, isInterlude: false }));
     });
     expect(countdown.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('expands single-layer mask exclusively on lyrics://text-hover and never flickers off on click, blur, or DOM mouseleave', async () => {
+    vi.useFakeTimers();
+    try {
+      const { container } = render(<DesktopLyricsView />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      act(() => {
+        syncListener?.(makeSyncEvent());
+      });
+
+      const main = container.querySelector('main') as HTMLElement;
+      expect(main.className).toContain('bg-transparent');
+      expect(setHitRectsMock).toHaveBeenCalled();
+
+      act(() => {
+        textHoverListener?.({ hovered: true });
+      });
+      expect(main.className).toContain('bg-zinc-950/60');
+
+      // Clicking, dragging, window blur, and DOM mouseleave must NOT collapse the mask
+      fireEvent.mouseDown(main, { button: 0 });
+      fireEvent.blur(window);
+      fireEvent.mouseLeave(document);
+      fireEvent.mouseLeave(main);
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+
+      expect(main.className).toContain('bg-zinc-950/60');
+      expect(main.className).not.toContain('bg-transparent');
+
+      // Only Rust emitting hovered: false collapses the mask
+      act(() => {
+        textHoverListener?.({ hovered: false });
+      });
+      expect(main.className).toContain('bg-transparent');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses Range.getClientRects() with tight 4px pad for lyric text and uses 8px edge / 14px corner resize handles', async () => {
+    const origCreateRange = document.createRange;
+    const mockRect = {
+      left: 100,
+      top: 50,
+      right: 260,
+      bottom: 84,
+      width: 160,
+      height: 34,
+      x: 100,
+      y: 50,
+      toJSON: () => ({}),
+    } as DOMRect;
+    const selectNodeContents = vi.fn();
+    const getClientRects = vi.fn(() => [mockRect] as unknown as DOMRectList);
+    const detach = vi.fn();
+
+    document.createRange = vi.fn(() => ({
+      selectNodeContents,
+      getClientRects,
+      detach,
+    })) as unknown as typeof document.createRange;
+
+    try {
+      const { container } = render(<DesktopLyricsView />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      act(() => {
+        syncListener?.(makeSyncEvent({ syncMode: 'line', text: '素胚勾勒出青花', nextText: null }));
+      });
+
+      expect(getClientRects).toHaveBeenCalled();
+      const calls = setHitRectsMock.mock.calls as unknown[][];
+      const lastCall = (calls[calls.length - 1]?.[0] ?? []) as Array<{
+        x: number;
+        y: number;
+        width: number;
+        height: number;
+      }>;
+      expect(lastCall.length).toBeGreaterThan(0);
+      // 100 - 4 = 96, 50 - 4 = 46, (260 + 4) - 96 = 168, (84 + 4) - 46 = 42
+      expect(lastCall).toContainEqual({ x: 96, y: 46, width: 168, height: 42 });
+
+      // Edge resize handles are 8px (h-2/w-2) and corner handles are 14px (h-3.5 w-3.5)
+      const handles = Array.from(container.querySelectorAll('[data-no-drag="true"]'));
+      expect(handles.some((el) => el.className.includes('h-2') && el.className.includes('cursor-ns-resize'))).toBe(true);
+      expect(handles.some((el) => el.className.includes('w-2') && el.className.includes('cursor-ew-resize'))).toBe(true);
+      expect(handles.some((el) => el.className.includes('h-3.5') && el.className.includes('w-3.5'))).toBe(true);
+    } finally {
+      document.createRange = origCreateRange;
+    }
   });
 });

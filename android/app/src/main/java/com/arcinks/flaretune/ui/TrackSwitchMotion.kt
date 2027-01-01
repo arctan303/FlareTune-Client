@@ -36,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -761,11 +763,42 @@ private data class VisibleTrackSlot<T>(
     val offset: () -> Float,
 )
 
-/**
- * Shared horizontal carousel viewport used by both the MiniPlayer song card and Full-Screen Artwork.
- * Renders only the single active slot when idle, adjacent peek slots during finger scrubbing, and
- * seamless continuity across manual swipe releases or programmatic track changes.
- */
+private class CarouselFeatherBrushCache {
+    private var widthPx: Float = -1f
+    private var featherPx: Float = -1f
+    var leftBrush: Brush? = null
+        private set
+    var rightBrush: Brush? = null
+        private set
+    var resolvedFeatherPx: Float = 0f
+        private set
+
+    fun resolve(width: Float, feather: Float): Boolean {
+        if (width <= 1f || feather <= 0.5f) return false
+        val resolved = feather.coerceAtMost(width / 2f)
+        if (leftBrush != null && rightBrush != null &&
+            abs(widthPx - width) < 0.5f &&
+            abs(featherPx - resolved) < 0.5f
+        ) {
+            return true
+        }
+        leftBrush = Brush.horizontalGradient(
+            colors = listOf(Color.Transparent, Color.Black),
+            startX = 0f,
+            endX = resolved,
+        )
+        rightBrush = Brush.horizontalGradient(
+            colors = listOf(Color.Black, Color.Transparent),
+            startX = width - resolved,
+            endX = width,
+        )
+        widthPx = width
+        featherPx = resolved
+        resolvedFeatherPx = resolved
+        return true
+    }
+}
+
 private class CarouselEdgeFadeBrushCache {
     var widthPx: Float = -1f
     var leftPx: Float = -1f
@@ -811,6 +844,11 @@ private class CarouselEdgeFadeBrushCache {
     }
 }
 
+/**
+ * Shared horizontal carousel viewport used by both the MiniPlayer song card and Full-Screen Artwork.
+ * Renders only the single active slot when idle, adjacent peek slots during finger scrubbing, and
+ * seamless continuity across manual swipe releases or programmatic track changes.
+ */
 @Composable
 internal fun <T> TrackCarouselViewport(
     controller: TrackCarouselController<T>,
@@ -826,6 +864,7 @@ internal fun <T> TrackCarouselViewport(
     clipWhenIdle: Boolean = true,
     edgeFadeStart: Dp = 0.dp,
     edgeFadeEnd: Dp = 0.dp,
+    clipEdgeFeather: Dp = 0.dp,
     contentAlignment: Alignment = Alignment.Center,
     canShowPreviousPreview: () -> Boolean = { true },
     slotContent: @Composable (slot: T, isActiveSlot: Boolean, isPreviewSlot: Boolean) -> Unit,
@@ -849,8 +888,10 @@ internal fun <T> TrackCarouselViewport(
         }
     }
     val shouldClip = clipWhenIdle || isTransitioning
-    val applyEdgeFade = isTransitioning && (edgeFadeStart > 0.dp || edgeFadeEnd > 0.dp)
+    val applyEdgeFade = isTransitioning &&
+        (edgeFadeStart > 0.dp || edgeFadeEnd > 0.dp || clipEdgeFeather > 0.dp)
     val edgeFadeCache = remember { CarouselEdgeFadeBrushCache() }
+    val featherCache = remember { CarouselFeatherBrushCache() }
     // Only triggers recomposition when drag direction crosses +/-0.5px, never per frame.
     val peekSide by remember(controller) {
         derivedStateOf {
@@ -889,6 +930,30 @@ internal fun <T> TrackCarouselViewport(
                             val maskBrush = edgeFadeCache.resolve(size.width, leftPx, rightPx)
                             if (maskBrush != null) {
                                 drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
+                            }
+                            // The offscreen layer crops the sliding slots at the viewport bounds (the allowance clip
+                            // below only widens the non-offscreen case), so feather the content inside the viewport
+                            // edges: the cut line fades out instead of ending in a hard vertical slice. Only active
+                            // while transitioning, so a resting cover shows no edge treatment.
+                            if (featherCache.resolve(size.width, clipEdgeFeather.toPx())) {
+                                val totalH = size.height
+                                val feather = featherCache.resolvedFeatherPx
+                                val leftBrush = featherCache.leftBrush
+                                val rightBrush = featherCache.rightBrush
+                                if (leftBrush != null && rightBrush != null) {
+                                    drawRect(
+                                        brush = leftBrush,
+                                        topLeft = Offset.Zero,
+                                        size = Size(feather, totalH),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                    drawRect(
+                                        brush = rightBrush,
+                                        topLeft = Offset(size.width - feather, 0f),
+                                        size = Size(feather, totalH),
+                                        blendMode = BlendMode.DstIn,
+                                    )
+                                }
                             }
                         }
                 } else if (shouldClip) {

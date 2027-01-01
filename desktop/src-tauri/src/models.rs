@@ -590,6 +590,15 @@ pub struct LyricsUnlockHoverEvent {
     pub hovered: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LyricsHitRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MiniWindowState {
@@ -641,6 +650,8 @@ pub struct WindowBounds {
     pub height: u32,
     #[serde(default = "default_scale_factor")]
     pub scale_factor: f64,
+    #[serde(default)]
+    pub maximized: bool,
 }
 
 fn default_scale_factor() -> f64 {

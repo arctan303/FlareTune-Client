@@ -16,7 +16,13 @@ import okhttp3.Request
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
-data class ActiveConnection(val network: SessionNetwork, val api: AccountApi, @Volatile var auth: AuthSession)
+data class ActiveConnection(
+    val network: SessionNetwork,
+    val api: AccountApi,
+    @Volatile var auth: AuthSession,
+    @Volatile var serverVersion: String? = null,
+    @Volatile var serverApiVersion: Int = DEFAULT_CLIENT_API_VERSION,
+)
 
 data class InstanceProbeResult(
     val origin: String,
@@ -24,6 +30,7 @@ data class InstanceProbeResult(
     val googleNativeEnabled: Boolean = false,
     val serverVersion: String? = null,
     val minClientVersion: String? = null,
+    val clientApiVersion: Int = DEFAULT_CLIENT_API_VERSION,
 )
 
 interface Connections {
@@ -152,7 +159,8 @@ class ConnectionManager(
     }
 
     private fun commit(ticket: Long, network: SessionNetwork, api: FlareTuneApi, auth: AuthSession,
-        restored: SavedAccount? = null): ActiveConnection = synchronized(lock) {
+        restored: SavedAccount? = null, serverVersion: String? = null,
+        serverApiVersion: Int = DEFAULT_CLIENT_API_VERSION): ActiveConnection = synchronized(lock) {
         if (ticket != generation || !network.isActive) { network.retire(); throw ApiFailure(Failure.RETIRED) }
         // A valid cookie for a different server account is still an identity failure.
         if (restored != null && restored.accountId != auth.account.id)
@@ -175,7 +183,7 @@ class ConnectionManager(
         addReturnKey = null
         val updatedAuth = auth.copy(account = account.copy(avatarUrl = resolvedAvatar))
         network.bindAccount(account.id)
-        ActiveConnection(network, api, updatedAuth).also { current = it }
+        ActiveConnection(network, api, updatedAuth, serverVersion, serverApiVersion).also { current = it }
     }
 
     override fun updateActiveAccountProfile(
@@ -226,6 +234,7 @@ class ConnectionManager(
                     googleNativeEnabled = status.googleNativeEnabled,
                     serverVersion = status.serverVersion,
                     minClientVersion = status.minClientVersion,
+                    clientApiVersion = status.clientApiVersion,
                 )
             } finally {
                 network.retire()
@@ -264,8 +273,8 @@ class ConnectionManager(
             val network = newNetwork(normalized)
             try {
                 val api = FlareTuneApi(network)
-                api.checkReady()
-                commit(ticket, network, api, signIn(api))
+                val ready = api.checkReady()
+                commit(ticket, network, api, signIn(api), serverVersion = ready.serverVersion, serverApiVersion = ready.clientApiVersion)
             } catch (error: Exception) {
                 network.retire()
                 synchronized(lock) {
@@ -359,10 +368,10 @@ class ConnectionManager(
         val network = newNetwork(InstanceAddress.parse(saved.origin), cookie)
         try {
             val api = FlareTuneApi(network)
-            api.checkReady()
+            val ready = api.checkReady()
             val auth = (api.observeSession(saved.accountId) ?: throw ApiFailure(Failure.SESSION_EXPIRED))
                 .also(api::installObservedSession)
-            commit(ticket, network, api, auth, saved)
+            commit(ticket, network, api, auth, saved, serverVersion = ready.serverVersion, serverApiVersion = ready.clientApiVersion)
         } catch (error: Exception) {
             network.retire()
             synchronized(lock) {

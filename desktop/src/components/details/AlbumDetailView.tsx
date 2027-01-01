@@ -1,7 +1,7 @@
 import { compareByLocale, useLocale, useT } from '../../i18n';
 import { describeError } from '../../i18n/errorMessages';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Disc3 } from 'lucide-react';
+import { Disc3, Loader2 } from 'lucide-react';
 import { apiGetAlbum, normalizeIpcError } from '../../lib/ipc';
 import { shuffleTracks } from '../../core/playbackModes';
 import {
@@ -226,7 +226,17 @@ export const AlbumDetailView: React.FC<AlbumDetailViewProps> = ({ albumId }) => 
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-ft-base text-ft-primary transition-colors duration-200">
+    <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-ft-base text-ft-primary transition-colors duration-200">
+      {loading && detail && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute right-5 top-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-ft-border bg-ft-popover/90 px-3 py-1.5 text-ft-meta font-medium text-ft-primary shadow-sm backdrop-blur-md"
+        >
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-ft-accent" />
+          <span>{translate("刷新中…")}</span>
+        </div>
+      )}
       {loading && !detail ? (
         <div className="flex w-full animate-pulse flex-col gap-8 p-8 lg:flex-row">
           <div className="mx-auto h-60 w-60 shrink-0 rounded-2xl bg-ft-elevated lg:mx-0" />

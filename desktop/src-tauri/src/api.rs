@@ -237,7 +237,7 @@ impl ApiState {
             .timeout(Duration::from_secs(60))
             .pool_idle_timeout(Duration::from_secs(90))
             .tcp_keepalive(Some(Duration::from_secs(60)))
-            .user_agent("FlareTune-Desktop/0.1.0")
+            .user_agent(format!("FlareTune-Desktop/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .expect("failed to build reqwest client");
 
@@ -1089,6 +1089,7 @@ pub async fn api_get_session(
 pub struct InstanceStatus {
     pub state: String,
     pub server_version: Option<String>,
+    pub client_api_version: Option<u32>,
 }
 
 /// Validate an instance root URL against `/api/instance/status` before attempting login.
@@ -1117,9 +1118,15 @@ pub async fn api_check_instance(
         .get("serverVersion")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let client_api_version = data
+        .get("clientApiVersion")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&n| n >= 1);
     Ok(InstanceStatus {
         state: state_str,
         server_version,
+        client_api_version,
     })
 }
 

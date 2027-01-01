@@ -69,7 +69,20 @@ internal fun RestoringScreen(suppressedBySplash: Boolean = false) {
 }
 
 @Composable
-internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
+internal fun ConnectionScreen(
+    state: ClientUiState,
+    actions: ClientActions,
+    onCheckCompatClientUpdate: (() -> Unit)? = null,
+) {
+    val handleCompatUpdateCheck: () -> Unit = onCheckCompatClientUpdate ?: {
+        val pending = state.appUpdate.availableRelease != null && (
+            state.appUpdate.status == AppUpdateStatus.AVAILABLE ||
+                state.appUpdate.status == AppUpdateStatus.DOWNLOADING ||
+                state.appUpdate.status == AppUpdateStatus.READY_TO_INSTALL ||
+                state.appUpdate.status == AppUpdateStatus.INSTALL_PERMISSION_REQUIRED
+            )
+        if (pending) actions.openAppUpdateDialog() else actions.checkForAppUpdate()
+    }
     var url by rememberSaveable(state.instanceUrl, state.addingAccount) {
         mutableStateOf(state.instanceUrl)
     }
@@ -175,25 +188,43 @@ internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
                             onCancelAddAccount = actions::cancelAddAccount,
                             modifier = Modifier.weight(1f),
                         )
-                        ConnectionFormCard(
-                            url = url,
-                            onUrlChange = { url = it },
-                            username = username,
-                            onUsernameChange = { username = it },
-                            password = password,
-                            onPasswordChange = { password = it },
-                            showPassword = showPassword,
-                            onTogglePassword = { showPassword = !showPassword },
-                            state = state,
-                            canCheckInstance = canCheckInstance,
-                            onCheckInstance = checkInstance,
-                            canSubmitLogin = canSubmitLogin,
-                            onSubmitLogin = submitLogin,
-                            actions = actions,
-                            onRemoveRestricted = { pendingRemoveRestricted = it },
-                            contentPadding = 24.dp,
+                        Column(
                             modifier = Modifier.widthIn(min = 360.dp, max = 440.dp).weight(1f, fill = false),
-                        )
+                        ) {
+                            state.serverCompatNotice?.let { compat ->
+                                ServerCompatNoticeCard(
+                                    notice = compat,
+                                    appLanguage = state.appLanguage,
+                                    onDismiss = actions::dismissServerCompatNotice,
+                                    onCheckClientUpdate = handleCompatUpdateCheck,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                                )
+                            }
+                            ConnectionFormCard(
+                                url = url,
+                                onUrlChange = { url = it },
+                                username = username,
+                                onUsernameChange = { username = it },
+                                password = password,
+                                onPasswordChange = { password = it },
+                                showPassword = showPassword,
+                                onTogglePassword = { showPassword = !showPassword },
+                                state = state,
+                                canCheckInstance = canCheckInstance,
+                                onCheckInstance = checkInstance,
+                                canSubmitLogin = canSubmitLogin,
+                                onSubmitLogin = submitLogin,
+                                actions = actions,
+                                onRemoveRestricted = { pendingRemoveRestricted = it },
+                                contentPadding = 24.dp,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            LoginClientUpdateFooter(
+                                state = state,
+                                actions = actions,
+                                modifier = Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp),
+                            )
+                        }
                     }
                 }
             } else {
@@ -250,6 +281,15 @@ internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
                                 modifier = Modifier.padding(top = 12.dp, bottom = 20.dp),
                             )
                         }
+                        state.serverCompatNotice?.let { compat ->
+                            ServerCompatNoticeCard(
+                                notice = compat,
+                                appLanguage = state.appLanguage,
+                                onDismiss = actions::dismissServerCompatNotice,
+                                onCheckClientUpdate = handleCompatUpdateCheck,
+                                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                            )
+                        }
                         ConnectionFormCard(
                             url = url,
                             onUrlChange = { url = it },
@@ -268,6 +308,11 @@ internal fun ConnectionScreen(state: ClientUiState, actions: ClientActions) {
                             onRemoveRestricted = { pendingRemoveRestricted = it },
                             contentPadding = 20.dp,
                             modifier = Modifier.fillMaxWidth(),
+                        )
+                        LoginClientUpdateFooter(
+                            state = state,
+                            actions = actions,
+                            modifier = Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp),
                         )
                     }
                 }
@@ -402,7 +447,6 @@ private fun ConnectionFormCard(
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 0.dp,
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
         val forwardSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1 else 1
         AnimatedContent(
             targetState = state.connectStep,
@@ -623,7 +667,6 @@ private fun ConnectionFormCard(
                     }
                 }
             }
-        }
         }
     }
 }

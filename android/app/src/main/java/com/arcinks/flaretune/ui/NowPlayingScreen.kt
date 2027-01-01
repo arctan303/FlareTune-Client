@@ -43,6 +43,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -77,6 +79,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -864,17 +867,32 @@ internal fun NowPlayingScreen(
                 val landscapeContext = LocalContext.current
                 val landscapeAnimatorsEnabled = remember(landscapeContext) { systemAnimatorsEnabled(landscapeContext) }
                 val translationMode = resolveUnifiedTranslationButtonMode(effectiveLyricState)
-                val landscapeControlScale = (screenMaxHeight.value / 390f).coerceIn(0.84f, 0.96f)
-                val landscapeLyricScale = (screenMaxHeight.value / 390f).coerceIn(0.76f, 0.90f)
+                // Phone landscape is immersive (host window hides system bars), so the stage is composed against the
+                // full window. Keep symmetric 40dp horizontal margins and clear any display cutout (punch-hole camera)
+                // on either side so the playing cover and trailing controls stay completely unobstructed.
+                val landscapeCutoutPadding = WindowInsets.displayCutout.asPaddingValues()
+                val landscapeCutoutStart = landscapeCutoutPadding.calculateStartPadding(layoutDirection)
+                val landscapeCutoutEnd = landscapeCutoutPadding.calculateEndPadding(layoutDirection)
+                val landscapeEdge = 40.dp
+                val landscapeStartPadding = maxOf(landscapeEdge, landscapeCutoutStart + 14.dp)
+                val landscapeEndPadding = maxOf(landscapeEdge, landscapeCutoutEnd + 14.dp)
+                val landscapeWidth = (maxWidth - landscapeStartPadding - landscapeEndPadding).coerceAtLeast(0.dp)
+                val landscapeHeight = maxHeight
+                val landscapeControlScale = (landscapeHeight.value / 390f).coerceIn(0.92f, 1.0f)
+                val landscapeLyricScale = (landscapeHeight.value / 390f).coerceIn(0.86f, 0.95f)
                 val landscapeButtonSize = (48.dp * landscapeControlScale).coerceAtLeast(48.dp)
                 val landscapeTranslateSlotWidth = 36.dp * landscapeControlScale
                 val landscapeMoreSlotWidth = 24.dp * landscapeControlScale
                 val landscapeTrailingGap = (landscapeButtonSize - (landscapeTranslateSlotWidth + landscapeMoreSlotWidth) / 2f)
                     .coerceAtLeast(10.dp * landscapeControlScale)
                 val artSize = minOf(
-                    (screenMaxHeight - 28.dp).coerceAtLeast(160.dp),
-                    ((screenMaxWidth - 76.dp) * 0.40f).coerceAtLeast(160.dp),
-                ).coerceIn(160.dp, 320.dp)
+                    (landscapeHeight - 22.dp).coerceAtLeast(180.dp),
+                    ((landscapeWidth - 24.dp) * 0.44f).coerceAtLeast(180.dp),
+                ).coerceAtLeast(180.dp)
+                // The cover is laid out at its full resting scale (artSize) but the rendered artwork rests at
+                // CLASSIC_PLAYING_ARTWORK_SCALE centered inside that slot. Shift the slot left by that inset so the
+                // visible cover's left edge (not the invisible slot edge) lands on the 28dp frame while playing.
+                val landscapeArtVisibleInset = artSize * ((1f - CLASSIC_PLAYING_ARTWORK_SCALE) / 2f)
                 val isPhoneLandscapeExpanded by remember(unifiedMode, expandProgress) {
                     derivedStateOf { !unifiedMode || expandProgress() >= 0.999f }
                 }
@@ -882,11 +900,10 @@ internal fun NowPlayingScreen(
                     ClassicPlayerBackdrop(song, imageLoader, atmospheric, animateBreath = isSheetSettled)
                     Box(
                         Modifier.fillMaxSize()
-                            .windowInsetsPadding(safeInsets)
-                            .padding(start = 12.dp, end = 22.dp, top = 10.dp, bottom = 10.dp),
+                            .padding(start = landscapeStartPadding, end = landscapeEndPadding, top = 12.dp, bottom = 10.dp),
                     ) {
                         Row(
-                            Modifier.fillMaxSize().padding(start = 52.dp),
+                            Modifier.fillMaxSize(),
                             horizontalArrangement = Arrangement.spacedBy(24.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -904,12 +921,13 @@ internal fun NowPlayingScreen(
                                 unifiedMode = unifiedMode,
                                 modeKey = "phone_landscape",
                                 swipeEnabled = sheetVisible && isPhoneLandscapeExpanded,
-                                modifier = Modifier.size(artSize),
+                                modifier = Modifier.size(artSize).offset(x = -landscapeArtVisibleInset),
                             )
+                            // No width cap here: in phone landscape the trailing column's right edge is the stage's
+                            // right visual boundary, so it must stay on the 28dp frame at any landscape width.
                             Column(
                                 Modifier.weight(1f)
                                     .fillMaxHeight()
-                                    .widthIn(max = 500.dp)
                                     .padding(top = 4.dp, bottom = 2.dp),
                             ) {
                                 // Fixed top metadata row (never shifts on instrumental/no-lyrics tracks).
@@ -1032,21 +1050,43 @@ internal fun NowPlayingScreen(
                                 )
                             }
                         }
-                        ClassicGlyphButton(
-                            icon = ClientIcons.ChevronLeft,
-                            description = stringResource(
-                                if (onExitLandscape != null) R.string.ft_player_exit_landscape else R.string.ft_close,
-                            ),
-                            onClick = { onExitLandscape?.invoke() ?: closeAnimated() },
-                            interactive = sheetVisible,
-                            iconSize = 22.dp,
-                            buttonSize = 48.dp,
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .then(headerRevealModifier)
-                                .testTag("player_landscape_back"),
-                        )
                     }
+                    // A corner-only vignette keeps the bare chevron legible over arbitrary artwork without a visible
+                    // container bubble; it fades to fully transparent well before the stage's content edges.
+                    Box(
+                        Modifier
+                            .align(Alignment.TopStart)
+                            .size(104.dp)
+                            .then(headerRevealModifier)
+                            .drawBehind {
+                                drawRect(
+                                    brush = Brush.radialGradient(
+                                        colorStops = arrayOf(
+                                            0f to Color.Black.copy(alpha = 0.48f),
+                                            0.45f to Color.Black.copy(alpha = 0.22f),
+                                            1f to Color.Transparent,
+                                        ),
+                                        center = Offset.Zero,
+                                        radius = size.maxDimension,
+                                    ),
+                                )
+                            },
+                    )
+                    ClassicGlyphButton(
+                        icon = ClientIcons.ChevronLeft,
+                        description = stringResource(
+                            if (onExitLandscape != null) R.string.ft_player_exit_landscape else R.string.ft_close,
+                        ),
+                        onClick = { onExitLandscape?.invoke() ?: closeAnimated() },
+                        interactive = sheetVisible,
+                        iconSize = 22.dp,
+                        buttonSize = 48.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(start = 2.dp, top = 8.dp)
+                            .then(headerRevealModifier)
+                            .testTag("player_landscape_back"),
+                    )
                 }
             } else if (twoColumns) {
                 Box(toolBackdropSourceModifier) {
@@ -1389,6 +1429,7 @@ private fun ClassicArtworkCarousel(
         ),
         clipVerticalAllowance = 36.dp,
         clipHorizontalAllowance = if (modeKey == "mobile_song") 32.dp else 28.dp,
+        clipEdgeFeather = if (modeKey == "phone_landscape") 14.dp else 0.dp,
         clipWhenIdle = false,
         contentAlignment = Alignment.Center,
     ) { slotSong, isActiveSlot, isPreviewSlot ->

@@ -3,17 +3,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   Languages,
-  Minimize2,
-  Minus,
-  Square,
   Subtitles,
   Volume1,
   Volume2,
   VolumeX,
-  X,
 } from 'lucide-react';
-import { windowClose, windowMinimize, windowToggleMaximize } from '../../lib/ipc';
-import { useWindowMaximized } from '../../hooks/useWindowMaximized';
 import {
   isInteractiveShortcutTarget,
   isTypingShortcutTarget,
@@ -25,6 +19,7 @@ import { usePlaylistStore } from '../../stores/playlistStore';
 import type { CascadeMenuItem } from '../common/CascadeMenu';
 import { ConfirmDialog } from '../common/Modal';
 import { ScrubBar } from '../common/ScrubBar';
+import { WindowControls } from '../common/WindowControls';
 import { rescrapeTrackLyrics } from '../../lib/lyricsActions';
 import { FluidLyricsStage } from './FluidLyricsStage';
 import { LyricsWorkbenchBar } from './LyricsWorkbenchBar';
@@ -61,7 +56,6 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
   const playlists = usePlaylistStore((s) => s.playlists);
 
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [maximized, setMaximized] = useWindowMaximized();
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [rescrapeConfirmOpen, setRescrapeConfirmOpen] = useState(false);
   const [lyricBusy, setLyricBusy] = useState(false);
@@ -111,11 +105,6 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
       }
     };
   }, []);
-
-  const handleToggleMaximize = useCallback(async () => {
-    const next = await windowToggleMaximize();
-    setMaximized(next);
-  }, [setMaximized]);
 
   const revealControls = useCallback(() => {
     setControlsVisible(true);
@@ -448,36 +437,7 @@ export function ImmersiveStage({ isActive, exiting = false }: ImmersiveStageProp
             <div className="mx-1 h-4 w-px bg-white/15" aria-hidden="true" />
           </div>
 
-          <div className="flex items-center gap-0.5 pr-2">
-            <button
-              type="button"
-              onClick={() => void windowMinimize()}
-              aria-label={translate("最小化")}
-              className="flex h-8 w-11 items-center justify-center rounded-lg text-white/80 transition-colors duration-160 hover:bg-white/[0.1] hover:text-white"
-            >
-              <Minus className="h-[17px] w-[17px]" strokeWidth={2.2} />
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleToggleMaximize()}
-              aria-label={maximized ? translate("还原窗口") : translate("最大化")}
-              className="flex h-8 w-11 items-center justify-center rounded-lg text-white/80 transition-colors duration-160 hover:bg-white/[0.1] hover:text-white"
-            >
-              {maximized ? (
-                <Minimize2 className="h-[15px] w-[15px]" strokeWidth={2.2} />
-              ) : (
-                <Square className="h-[15px] w-[15px]" strokeWidth={2.2} />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => void windowClose()}
-              aria-label={translate("关闭窗口")}
-              className="flex h-8 w-11 items-center justify-center rounded-lg text-white/80 transition-colors duration-160 hover:bg-red-600/90 hover:text-white"
-            >
-              <X className="h-[17px] w-[17px]" strokeWidth={2.2} />
-            </button>
-          </div>
+          <WindowControls variant="stage" />
         </div>
       </div>
 

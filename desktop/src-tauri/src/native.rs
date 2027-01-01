@@ -10,7 +10,8 @@ use tauri::{
 };
 
 use crate::models::{
-    IpcError, LyricsSyncEvent, LyricsUnlockHoverEvent, LyricsWindowState, MediaKeyEvent,
+    IpcError, LyricsHitRect, LyricsSyncEvent, LyricsUnlockHoverEvent, LyricsWindowState,
+    MediaKeyEvent,
     MicaResult, MiniWindowState, NativePrefs, PlaybackStatus, UnifiedTrack, WindowBounds,
     WindowBoundsStore,
 };
@@ -73,6 +74,8 @@ pub struct NativeState {
     lyrics_click_through: AtomicBool,
     lyrics_unlock_hovered: AtomicBool,
     lyrics_fullscreen_hidden: AtomicBool,
+    lyrics_hover_expanded: AtomicBool,
+    lyrics_hit_rects: Mutex<Vec<LyricsHitRect>>,
     lyrics_visibility_lock: Mutex<()>,
     mini_visible: AtomicBool,
     mini_expanded: AtomicBool,
@@ -107,6 +110,8 @@ impl NativeState {
             lyrics_click_through: AtomicBool::new(false),
             lyrics_unlock_hovered: AtomicBool::new(false),
             lyrics_fullscreen_hidden: AtomicBool::new(false),
+            lyrics_hover_expanded: AtomicBool::new(false),
+            lyrics_hit_rects: Mutex::new(Vec::new()),
             lyrics_visibility_lock: Mutex::new(()),
             mini_visible: AtomicBool::new(false),
             mini_expanded: AtomicBool::new(false),
@@ -201,6 +206,7 @@ impl NativeState {
         if !visible {
             self.lyrics_fullscreen_hidden.store(false, Ordering::Release);
             self.lyrics_unlock_hovered.store(false, Ordering::Release);
+            self.lyrics_hover_expanded.store(false, Ordering::Release);
         }
         let state = self.lyrics_state();
         if let Some(handles) = self.tray_handles.lock().as_ref() {
@@ -212,6 +218,7 @@ impl NativeState {
 
     pub fn set_lyrics_click_through(&self, enabled: bool) -> LyricsWindowState {
         self.lyrics_click_through.store(enabled, Ordering::Release);
+        self.lyrics_hover_expanded.store(false, Ordering::Release);
         if !enabled {
             self.lyrics_unlock_hovered.store(false, Ordering::Release);
         }
@@ -248,9 +255,8 @@ impl NativeState {
         cvar.notify_all();
     }
 
-    fn should_poll_unlock_hotzone(&self) -> bool {
+    fn should_poll_lyrics_cursor(&self) -> bool {
         self.lyrics_visible.load(Ordering::Acquire)
-            && self.lyrics_click_through.load(Ordering::Acquire)
             && !self.lyrics_fullscreen_hidden.load(Ordering::Acquire)
     }
 
@@ -377,6 +383,18 @@ impl NativeState {
         self.smtc.set_playback(app, status, position_sec, duration_sec);
     }
 
+    fn schedule_bounds_persist(self: &Arc<Self>) {
+        let gen = self.bounds_save_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let state_clone = Arc::clone(self);
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            if state_clone.bounds_save_gen.load(Ordering::Acquire) == gen {
+                let snapshot = state_clone.bounds.lock().clone();
+                persist_json(&state_clone.bounds_file, &snapshot);
+            }
+        });
+    }
+
     /// Record a window's latest geometry and debounce-persist to `window_bounds.json`.
     pub fn record_window_bounds(self: &Arc<Self>, kind: ManagedWindowKind, bounds: WindowBounds) {
         if !is_plausible_bounds(&bounds) {
@@ -390,15 +408,29 @@ impl NativeState {
                 ManagedWindowKind::Mini => store.mini = Some(bounds),
             }
         }
-        let gen = self.bounds_save_gen.fetch_add(1, Ordering::AcqRel) + 1;
-        let state_clone = Arc::clone(self);
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(350)).await;
-            if state_clone.bounds_save_gen.load(Ordering::Acquire) == gen {
-                let snapshot = state_clone.bounds.lock().clone();
-                persist_json(&state_clone.bounds_file, &snapshot);
+        self.schedule_bounds_persist();
+    }
+
+    fn set_window_maximized_in_memory(&self, kind: ManagedWindowKind, maximized: bool) -> bool {
+        if kind != ManagedWindowKind::Main {
+            return false;
+        }
+        let mut store = self.bounds.lock();
+        if let Some(existing) = store.main.as_mut() {
+            if existing.maximized != maximized {
+                existing.maximized = maximized;
+                return true;
             }
-        });
+        }
+        false
+    }
+
+    /// Update only the `maximized` flag for the main window without overwriting its normal
+    /// position, size, or scale factor.
+    pub fn record_window_maximized(self: &Arc<Self>, kind: ManagedWindowKind, maximized: bool) {
+        if self.set_window_maximized_in_memory(kind, maximized) {
+            self.schedule_bounds_persist();
+        }
     }
 
     pub fn saved_bounds(&self, kind: ManagedWindowKind) -> Option<WindowBounds> {
@@ -491,9 +523,63 @@ pub fn show_window_no_activate(window: &WebviewWindow) -> Result<(), IpcError> {
     Ok(())
 }
 
-/// Toggle only `WS_EX_TRANSPARENT` for the desktop lyrics window on Windows without
-/// mutating `WS_EX_LAYERED` (which tao's `set_ignore_cursor_events` modifies and can blank
-/// DirectComposition transparent WebView2 surfaces).
+/// Lightweight toggle for `WS_EX_LAYERED | WS_EX_TRANSPARENT` only, without calling
+/// `ShowWindow`, `SWP_SHOWWINDOW`, or touching Z-order. Used by the cursor watcher thread
+/// for smooth, flicker-free dynamic click-through in unlocked mode.
+/// On Windows, `WS_EX_TRANSPARENT` alone does NOT pass clicks through on a DWM-transparent
+/// window created without `WS_EX_LAYERED` (which is how `tao` creates `.transparent(true)` windows).
+fn set_lyrics_passthrough_style(window: &WebviewWindow, enabled: bool) -> Result<(), IpcError> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+            SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_LAYERED,
+            WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        };
+
+        let raw_hwnd = window.hwnd().map_err(|e| {
+            IpcError::new("WINDOW_ERROR", format!("Failed getting lyrics hwnd: {e}"))
+        })?;
+        let hwnd = HWND(raw_hwnd.0);
+        unsafe {
+            let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let base = ex_style | (WS_EX_NOACTIVATE.0 as i32) | (WS_EX_TOOLWINDOW.0 as i32);
+            let passthrough_bits = (WS_EX_LAYERED.0 as i32) | (WS_EX_TRANSPARENT.0 as i32);
+            let target = if enabled {
+                base | passthrough_bits
+            } else {
+                base & !passthrough_bits
+            };
+            if target != ex_style {
+                let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, target);
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE
+                        | SWP_NOSIZE
+                        | SWP_NOZORDER
+                        | SWP_NOACTIVATE
+                        | SWP_FRAMECHANGED,
+                );
+            }
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        window.set_ignore_cursor_events(enabled).map_err(|e| {
+            IpcError::new("WINDOW_ERROR", format!("Failed setting click-through: {e}"))
+        })
+    }
+}
+
+/// Toggle `WS_EX_LAYERED | WS_EX_TRANSPARENT` for the desktop lyrics window on Windows
+/// (matching tao's `IGNORE_CURSOR_EVENT` flag pair) while keeping `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`.
 pub fn apply_lyrics_click_through_style(
     window: &WebviewWindow,
     enabled: bool,
@@ -505,7 +591,7 @@ pub fn apply_lyrics_click_through_style(
         use windows::Win32::UI::WindowsAndMessaging::{
             GetWindowLongW, SetWindowLongW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST,
             SET_WINDOW_POS_FLAGS, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            SWP_SHOWWINDOW, SW_SHOWNOACTIVATE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
             WS_EX_TRANSPARENT,
         };
 
@@ -515,12 +601,13 @@ pub fn apply_lyrics_click_through_style(
         let hwnd = HWND(raw_hwnd.0);
         unsafe {
             let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-            let mut target = ex_style | (WS_EX_NOACTIVATE.0 as i32) | (WS_EX_TOOLWINDOW.0 as i32);
-            if enabled {
-                target |= WS_EX_TRANSPARENT.0 as i32;
+            let base = ex_style | (WS_EX_NOACTIVATE.0 as i32) | (WS_EX_TOOLWINDOW.0 as i32);
+            let passthrough_bits = (WS_EX_LAYERED.0 as i32) | (WS_EX_TRANSPARENT.0 as i32);
+            let target = if enabled {
+                base | passthrough_bits
             } else {
-                target &= !(WS_EX_TRANSPARENT.0 as i32);
-            }
+                base & !passthrough_bits
+            };
             if target != ex_style {
                 let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, target);
             }
@@ -617,6 +704,106 @@ pub fn point_in_unlock_hotzone(
     px >= zone_left && px <= zone_right && py >= zone_top && py <= zone_bottom
 }
 
+/// Pure geometric check for whether physical cursor `(px, py)` falls inside a window rect.
+pub fn point_in_window_rect(
+    px: i32,
+    py: i32,
+    rect_left: i32,
+    rect_top: i32,
+    rect_right: i32,
+    rect_bottom: i32,
+) -> bool {
+    px >= rect_left && px <= rect_right && py >= rect_top && py <= rect_bottom
+}
+
+#[cfg(target_os = "windows")]
+fn query_cursor_in_lyrics_window(window: &WebviewWindow) -> Option<bool> {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+
+    let raw_hwnd = window.hwnd().ok()?;
+    let hwnd = HWND(raw_hwnd.0);
+
+    let mut pt = POINT::default();
+    let mut rect = RECT::default();
+    unsafe {
+        GetCursorPos(&mut pt).ok()?;
+        GetWindowRect(hwnd, &mut rect).ok()?;
+    }
+
+    Some(point_in_window_rect(
+        pt.x,
+        pt.y,
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+    ))
+}
+
+#[cfg(target_os = "windows")]
+fn is_left_mouse_button_down() -> bool {
+    extern "system" {
+        fn GetAsyncKeyState(v_key: i32) -> i16;
+    }
+    const VK_LBUTTON: i32 = 0x01;
+    unsafe { (GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000) != 0 }
+}
+
+/// Pure geometric check for whether physical cursor `(px, py)` falls inside any of the
+/// logical-pixel lyric hit rectangles reported by the frontend (relative to the window origin).
+/// Used purely for `WS_EX_TRANSPARENT` dynamic click-through — NEVER for `SetWindowRgn` clipping.
+pub fn point_in_hit_rects(
+    px: i32,
+    py: i32,
+    rect_left: i32,
+    rect_top: i32,
+    scale_factor: f64,
+    rects: &[LyricsHitRect],
+) -> bool {
+    let scale = if scale_factor.is_finite() && scale_factor > 0.25 {
+        scale_factor
+    } else {
+        1.0
+    };
+    let lx = (px - rect_left) as f64 / scale;
+    let ly = (py - rect_top) as f64 / scale;
+    rects.iter().any(|r| {
+        r.width.is_finite()
+            && r.height.is_finite()
+            && r.width > 0.0
+            && r.height > 0.0
+            && lx >= r.x
+            && lx <= r.x + r.width
+            && ly >= r.y
+            && ly <= r.y + r.height
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn query_cursor_in_lyrics_hit_rects(
+    window: &WebviewWindow,
+    rects: &[LyricsHitRect],
+) -> Option<bool> {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+
+    let raw_hwnd = window.hwnd().ok()?;
+    let hwnd = HWND(raw_hwnd.0);
+    let scale = window.scale_factor().unwrap_or(1.0);
+
+    let mut pt = POINT::default();
+    let mut rect = RECT::default();
+    unsafe {
+        GetCursorPos(&mut pt).ok()?;
+        GetWindowRect(hwnd, &mut rect).ok()?;
+    }
+
+    Some(point_in_hit_rects(
+        pt.x, pt.y, rect.left, rect.top, scale, rects,
+    ))
+}
+
 #[cfg(target_os = "windows")]
 fn query_cursor_in_lyrics_hotzone(window: &WebviewWindow, was_hovered: bool) -> Option<bool> {
     use windows::Win32::Foundation::{HWND, POINT, RECT};
@@ -670,10 +857,10 @@ fn is_fullscreen_app_active() -> bool {
 }
 
 /// Start background threads for:
-/// 1. 40ms `GetCursorPos` unlock hotzone polling (parked on Condvar with 0% CPU when not `visible && locked`)
+/// 1. 30ms `GetCursorPos` unlock hotzone / text-hover polling (parked on Condvar with 0% CPU when not `visible && !fullscreen_hidden`)
 /// 2. 1.5s `SHQueryUserNotificationState` fullscreen/game auto-hide watcher
 pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
-    // 1. Unlock hotzone watcher (Windows only)
+    // 1. Unlock hotzone & dynamic click-through watcher (Windows only)
     #[cfg(target_os = "windows")]
     {
         let app_hover = app.clone();
@@ -681,9 +868,13 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
         let _ = std::thread::Builder::new()
             .name("flaretune-lyrics-hotzone".into())
             .spawn(move || {
+                let mut outside_since: Option<std::time::Instant> = None;
+                const COLLAPSE_LEAVE_GRACE: Duration = Duration::from_millis(220);
+
                 loop {
-                    // Park silently while lyrics is not visible + locked
-                    if !native_hover.should_poll_unlock_hotzone() {
+                    // Park silently while lyrics is hidden or auto-hidden by fullscreen
+                    if !native_hover.should_poll_lyrics_cursor() {
+                        outside_since = None;
                         if native_hover
                             .lyrics_unlock_hovered
                             .swap(false, Ordering::AcqRel)
@@ -694,9 +885,19 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                                 LyricsUnlockHoverEvent { hovered: false },
                             );
                         }
+                        if native_hover
+                            .lyrics_hover_expanded
+                            .swap(false, Ordering::AcqRel)
+                        {
+                            let _ = app_hover.emit_to(
+                                "lyrics",
+                                "lyrics://text-hover",
+                                LyricsUnlockHoverEvent { hovered: false },
+                            );
+                        }
                         let (lock, cvar) = &*native_hover.hover_wake;
                         let mut guard = lock.lock();
-                        if !native_hover.should_poll_unlock_hotzone() {
+                        if !native_hover.should_poll_lyrics_cursor() {
                             // Bounded wait is a safety net in addition to the lock-protected
                             // wakeup, so a missed notification can never park this thread forever.
                             let _ = cvar.wait_for(&mut guard, Duration::from_millis(500));
@@ -704,46 +905,116 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                         continue;
                     }
 
+                    let mut emit_unlock_hover: Option<bool> = None;
+                    let mut emit_text_hover: Option<bool> = None;
+
                     if let Some(window) = app_hover.get_webview_window("lyrics") {
-                        let was_hovered =
-                            native_hover.lyrics_unlock_hovered.load(Ordering::Acquire);
-                        if let Some(in_zone) = query_cursor_in_lyrics_hotzone(&window, was_hovered)
-                        {
-                            if in_zone && !was_hovered {
-                                native_hover
-                                    .lyrics_unlock_hovered
-                                    .store(true, Ordering::Release);
-                                let _ = apply_lyrics_click_through_style(
-                                    &window,
-                                    false,
-                                    native_hover.lyrics_visible.load(Ordering::Acquire),
-                                );
-                                let _ = app_hover.emit_to(
-                                    "lyrics",
-                                    "lyrics://unlock-hover",
-                                    LyricsUnlockHoverEvent { hovered: true },
-                                );
-                            } else if !in_zone && was_hovered {
-                                native_hover
-                                    .lyrics_unlock_hovered
-                                    .store(false, Ordering::Release);
-                                if native_hover.lyrics_click_through.load(Ordering::Acquire) {
-                                    let _ = apply_lyrics_click_through_style(
-                                        &window,
-                                        true,
-                                        native_hover.lyrics_visible.load(Ordering::Acquire),
-                                    );
+                        // Serialize state reads and Win32 style updates with lock/visibility toggles
+                        // so a stale unlocked tick can never clear WS_EX_TRANSPARENT after locking.
+                        let _vis_guard = native_hover.lyrics_visibility_lock.lock();
+                        if !native_hover.should_poll_lyrics_cursor() {
+                            outside_since = None;
+                        } else {
+                            let visible = native_hover.lyrics_visible.load(Ordering::Acquire);
+                            let locked = native_hover.lyrics_click_through.load(Ordering::Acquire);
+
+                            if locked {
+                                outside_since = None;
+                                // Locked mode: keep existing top-center unlock capsule hotzone logic
+                                let was_hovered =
+                                    native_hover.lyrics_unlock_hovered.load(Ordering::Acquire);
+                                if let Some(in_zone) =
+                                    query_cursor_in_lyrics_hotzone(&window, was_hovered)
+                                {
+                                    if in_zone && !was_hovered {
+                                        native_hover
+                                            .lyrics_unlock_hovered
+                                            .store(true, Ordering::Release);
+                                        let _ = apply_lyrics_click_through_style(
+                                            &window,
+                                            false,
+                                            visible,
+                                        );
+                                        emit_unlock_hover = Some(true);
+                                    } else if !in_zone && was_hovered {
+                                        native_hover
+                                            .lyrics_unlock_hovered
+                                            .store(false, Ordering::Release);
+                                        let _ = apply_lyrics_click_through_style(
+                                            &window,
+                                            true,
+                                            visible,
+                                        );
+                                        emit_unlock_hover = Some(false);
+                                    } else if !in_zone && !was_hovered {
+                                        // Idempotent guard: ensure locked mode never permanently
+                                        // loses WS_EX_LAYERED | WS_EX_TRANSPARENT.
+                                        let _ = set_lyrics_passthrough_style(&window, true);
+                                    }
                                 }
-                                let _ = app_hover.emit_to(
-                                    "lyrics",
-                                    "lyrics://unlock-hover",
-                                    LyricsUnlockHoverEvent { hovered: false },
-                                );
+                            } else {
+                                // Unlocked mode: Kugou-style pure WS_EX_LAYERED | WS_EX_TRANSPARENT dynamic click-through.
+                                // Rust's Win32 cursor watcher is the sole source of truth for expansion/collapse.
+                                // set_lyrics_passthrough_style checks target != ex_style before calling SetWindowLongW,
+                                // so calling it directly ensures tao can never silently clear click-through after resize/move.
+                                let expanded =
+                                    native_hover.lyrics_hover_expanded.load(Ordering::Acquire);
+                                if expanded {
+                                    let _ = set_lyrics_passthrough_style(&window, false);
+                                    if !is_left_mouse_button_down()
+                                        && query_cursor_in_lyrics_window(&window) == Some(false)
+                                    {
+                                        let now = std::time::Instant::now();
+                                        let since = *outside_since.get_or_insert(now);
+                                        if now.duration_since(since) >= COLLAPSE_LEAVE_GRACE {
+                                            outside_since = None;
+                                            native_hover
+                                                .lyrics_hover_expanded
+                                                .store(false, Ordering::Release);
+                                            let _ = set_lyrics_passthrough_style(&window, true);
+                                            emit_text_hover = Some(false);
+                                        }
+                                    } else {
+                                        outside_since = None;
+                                    }
+                                } else {
+                                    outside_since = None;
+                                    let rects = native_hover.lyrics_hit_rects.lock().clone();
+                                    if rects.is_empty() {
+                                        let _ = set_lyrics_passthrough_style(&window, true);
+                                    } else if query_cursor_in_lyrics_hit_rects(&window, &rects)
+                                        == Some(true)
+                                        && !is_left_mouse_button_down()
+                                    {
+                                        let _ = set_lyrics_passthrough_style(&window, false);
+                                        native_hover
+                                            .lyrics_hover_expanded
+                                            .store(true, Ordering::Release);
+                                        emit_text_hover = Some(true);
+                                    } else {
+                                        let _ = set_lyrics_passthrough_style(&window, true);
+                                    }
+                                }
                             }
                         }
                     }
 
-                    std::thread::sleep(Duration::from_millis(40));
+                    if let Some(hovered) = emit_unlock_hover {
+                        let _ = app_hover.emit_to(
+                            "lyrics",
+                            "lyrics://unlock-hover",
+                            LyricsUnlockHoverEvent { hovered },
+                        );
+                    }
+                    if let Some(hovered) = emit_text_hover {
+                        let _ = app_hover.emit_to(
+                            "lyrics",
+                            "lyrics://text-hover",
+                            LyricsUnlockHoverEvent { hovered },
+                        );
+                    }
+
+                    std::thread::sleep(Duration::from_millis(30));
                 }
             });
     }
@@ -765,6 +1036,7 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                 // Serialize visibility changes with toggle_lyrics_window_internal so this
                 // thread can never resurrect a lyrics window right after the user closed it.
                 let mut wake_hover = false;
+                let mut emit_collapse_hover = false;
                 {
                     let _vis_guard = native.lyrics_visibility_lock.lock();
                     let visible = native.lyrics_visible.load(Ordering::Acquire);
@@ -776,11 +1048,12 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                                 .lyrics_fullscreen_hidden
                                 .store(false, Ordering::Release);
                             if visible {
+                                emit_collapse_hover = native
+                                    .lyrics_hover_expanded
+                                    .swap(false, Ordering::AcqRel);
                                 if let Some(win) = app.get_webview_window("lyrics") {
                                     let _ = show_window_no_activate(&win);
-                                    let locked =
-                                        native.lyrics_click_through.load(Ordering::Acquire);
-                                    let _ = apply_lyrics_click_through_style(&win, locked, true);
+                                    let _ = apply_lyrics_click_through_style(&win, true, true);
                                 }
                                 wake_hover = true;
                             }
@@ -789,6 +1062,9 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                         native
                             .lyrics_fullscreen_hidden
                             .store(true, Ordering::Release);
+                        emit_collapse_hover = native
+                            .lyrics_hover_expanded
+                            .swap(false, Ordering::AcqRel);
                         if let Some(win) = app.get_webview_window("lyrics") {
                             let _ = hide_window_force(&win);
                         }
@@ -797,13 +1073,22 @@ pub fn start_native_watchers(app: AppHandle, native: Arc<NativeState>) {
                         native
                             .lyrics_fullscreen_hidden
                             .store(false, Ordering::Release);
+                        emit_collapse_hover = native
+                            .lyrics_hover_expanded
+                            .swap(false, Ordering::AcqRel);
                         if let Some(win) = app.get_webview_window("lyrics") {
                             let _ = show_window_no_activate(&win);
-                            let locked = native.lyrics_click_through.load(Ordering::Acquire);
-                            let _ = apply_lyrics_click_through_style(&win, locked, true);
+                            let _ = apply_lyrics_click_through_style(&win, true, true);
                         }
                         wake_hover = true;
                     }
+                }
+                if emit_collapse_hover {
+                    let _ = app.emit_to(
+                        "lyrics",
+                        "lyrics://text-hover",
+                        LyricsUnlockHoverEvent { hovered: false },
+                    );
                 }
                 if wake_hover {
                     native.wake_hover_watcher();
@@ -867,6 +1152,7 @@ pub fn default_lyrics_bounds(
         width: w,
         height: h,
         scale_factor: scale,
+        maximized: false,
     }
 }
 
@@ -894,6 +1180,7 @@ pub fn default_mini_bounds(
         width: w,
         height: h,
         scale_factor: scale,
+        maximized: false,
     }
 }
 
@@ -933,7 +1220,65 @@ fn collect_monitor_work_areas(window: &WebviewWindow) -> (Vec<WorkAreaRect>, Opt
     (monitors, primary)
 }
 
-/// Restore saved geometry for `lyrics` or `mini`, falling back to primary monitor safe bounds if off-screen.
+fn sanitize_scale_factor(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.25 {
+        scale
+    } else {
+        1.0
+    }
+}
+
+/// Validate saved window bounds against online monitors and adjust dimensions/position for
+/// the target monitor's DPI `scale_factor` and work area.
+pub fn resolve_bounds_for_monitor(
+    bounds: &WindowBounds,
+    monitors: &[WorkAreaRect],
+) -> Option<WindowBounds> {
+    if !is_plausible_bounds(bounds) || monitors.is_empty() {
+        return None;
+    }
+    let cx = bounds.x + (bounds.width as i32) / 2;
+    let cy = bounds.y + (bounds.height as i32) / 2;
+
+    let monitor = monitors.iter().find(|m| {
+        let right = m.x + m.width as i32;
+        let bottom = m.y + m.height as i32;
+        cx >= m.x && cx <= right && cy >= m.y && cy <= bottom
+    })?;
+
+    let saved_scale = sanitize_scale_factor(bounds.scale_factor);
+    let monitor_scale = sanitize_scale_factor(monitor.scale_factor);
+
+    let (raw_w, raw_h) = if (saved_scale - monitor_scale).abs() > 0.01 {
+        let ratio = monitor_scale / saved_scale;
+        (
+            ((bounds.width as f64) * ratio).round() as u32,
+            ((bounds.height as f64) * ratio).round() as u32,
+        )
+    } else {
+        (bounds.width, bounds.height)
+    };
+
+    let width = raw_w.clamp(100, monitor.width.max(100));
+    let height = raw_h.clamp(40, monitor.height.max(40));
+
+    let max_x = monitor.x + (monitor.width as i32 - width as i32).max(0);
+    let max_y = monitor.y + (monitor.height as i32 - height as i32).max(0);
+    let x = bounds.x.clamp(monitor.x, max_x);
+    let y = bounds.y.clamp(monitor.y, max_y);
+
+    Some(WindowBounds {
+        x,
+        y,
+        width,
+        height,
+        scale_factor: monitor_scale,
+        maximized: bounds.maximized,
+    })
+}
+
+/// Restore saved geometry for `main`, `lyrics`, or `mini`, validating against monitor work areas
+/// and DPI scale factor, and re-applying maximized state for `main` after restoring normal bounds.
 pub fn restore_window_bounds(
     window: &WebviewWindow,
     native: &NativeState,
@@ -941,29 +1286,36 @@ pub fn restore_window_bounds(
 ) {
     let (monitors, primary) = collect_monitor_work_areas(window);
     let saved = native.saved_bounds(kind);
+    let should_maximize =
+        matches!(kind, ManagedWindowKind::Main) && saved.map(|b| b.maximized).unwrap_or(false);
 
-    let target = match saved {
-        Some(b) if is_bounds_visible_on_monitors(&b, &monitors) => Some(b),
-        _ => primary.and_then(|p| match kind {
-            ManagedWindowKind::Main => None,
-            ManagedWindowKind::Lyrics => Some(default_lyrics_bounds(
-                &p,
-                LYRICS_DEFAULT_WIDTH,
-                LYRICS_DEFAULT_HEIGHT,
-            )),
-            ManagedWindowKind::Mini => Some(default_mini_bounds(
-                &p,
-                MINI_WIDTH_LOGICAL as u32,
-                MINI_COMPACT_HEIGHT_LOGICAL as u32,
-            )),
-        }),
-    };
+    let target = saved
+        .and_then(|b| resolve_bounds_for_monitor(&b, &monitors))
+        .or_else(|| {
+            primary.and_then(|p| match kind {
+                ManagedWindowKind::Main => None,
+                ManagedWindowKind::Lyrics => Some(default_lyrics_bounds(
+                    &p,
+                    LYRICS_DEFAULT_WIDTH,
+                    LYRICS_DEFAULT_HEIGHT,
+                )),
+                ManagedWindowKind::Mini => Some(default_mini_bounds(
+                    &p,
+                    MINI_WIDTH_LOGICAL as u32,
+                    MINI_COMPACT_HEIGHT_LOGICAL as u32,
+                )),
+            })
+        });
 
     if let Some(bounds) = target {
         if matches!(kind, ManagedWindowKind::Lyrics | ManagedWindowKind::Main) {
             let _ = window.set_size(PhysicalSize::new(bounds.width, bounds.height));
         }
         let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+    }
+
+    if should_maximize {
+        let _ = window.maximize();
     }
 }
 
@@ -982,9 +1334,10 @@ pub fn attach_bounds_persistence(
             if !win_clone.is_visible().unwrap_or(false) {
                 return;
             }
-            // Maximized bounds cover the full screen including the taskbar; persisting them
-            // as normal bounds would restore a window larger than the work area on next launch.
+            // Maximized bounds cover the full screen including the taskbar; only record
+            // `maximized = true` so the saved normal position/size remain intact.
             if win_clone.is_maximized().unwrap_or(false) {
+                native.record_window_maximized(kind, true);
                 return;
             }
             if let (Ok(pos), Ok(size)) = (win_clone.outer_position(), win_clone.outer_size()) {
@@ -997,6 +1350,7 @@ pub fn attach_bounds_persistence(
                         width: size.width,
                         height: size.height,
                         scale_factor: scale,
+                        maximized: false,
                     },
                 );
             }
@@ -1116,18 +1470,15 @@ pub fn toggle_lyrics_window_internal(
                 }
             };
 
-            // Update logical state before touching Win32/tao so background watchers
-            // immediately observe the intended visibility.
-            let next = state.set_lyrics_visible(true);
+            // Reset hover state and start collapsed with WS_EX_TRANSPARENT enabled before
+            // waking the cursor watcher so blank areas pass clicks through immediately from ms 0.
             restore_window_bounds(&window, state, ManagedWindowKind::Lyrics);
             if let Err(err) = show_window_no_activate(&window) {
-                let reverted = state.set_lyrics_visible(current);
-                let _ = app.emit("lyrics://window-state", reverted);
                 return Err(err);
             }
-            let locked = state.lyrics_click_through.load(Ordering::Acquire);
-            let _ = apply_lyrics_click_through_style(&window, locked, true);
-            next
+            state.lyrics_hover_expanded.store(false, Ordering::Release);
+            let _ = apply_lyrics_click_through_style(&window, true, true);
+            state.set_lyrics_visible(true)
         }
     };
 
@@ -1140,16 +1491,34 @@ pub fn set_lyrics_click_through_internal(
     state: &NativeState,
     enabled: bool,
 ) -> Result<LyricsWindowState, IpcError> {
-    if let Some(window) = app.get_webview_window("lyrics") {
-        let is_visible = state.lyrics_visible.load(Ordering::Acquire);
-        apply_lyrics_click_through_style(&window, enabled, is_visible)?;
-    }
+    let next_state = {
+        let _vis_guard = state.lyrics_visibility_lock.lock();
+        let prev_enabled = state.lyrics_click_through.load(Ordering::Acquire);
+        // Update logical lock state before applying Win32 styles so the cursor watcher
+        // always observes the new lock state under the same mutex.
+        let next = state.set_lyrics_click_through(enabled);
+        if let Some(window) = app.get_webview_window("lyrics") {
+            let keep_visible = state.lyrics_visible.load(Ordering::Acquire)
+                && !state.lyrics_fullscreen_hidden.load(Ordering::Acquire);
+            // Both locked mode and freshly unlocked (collapsed) mode start with WS_EX_TRANSPARENT
+            // so non-text blank areas never block clicks before the cursor enters lyric text.
+            if let Err(err) = apply_lyrics_click_through_style(&window, true, keep_visible) {
+                let _ = state.set_lyrics_click_through(prev_enabled);
+                return Err(err);
+            }
+        }
+        next
+    };
 
-    let next_state = state.set_lyrics_click_through(enabled);
     if !enabled {
         let _ = app.emit_to(
             "lyrics",
             "lyrics://unlock-hover",
+            LyricsUnlockHoverEvent { hovered: false },
+        );
+        let _ = app.emit_to(
+            "lyrics",
+            "lyrics://text-hover",
             LyricsUnlockHoverEvent { hovered: false },
         );
     }
@@ -1794,18 +2163,28 @@ pub async fn lyrics_set_auto_hide_fullscreen(
         let native_bg = Arc::clone(state.inner());
         let _ = tauri::async_runtime::spawn_blocking(move || {
             let mut wake_hover = false;
+            let mut emit_collapse_hover = false;
             {
                 let _vis_guard = native_bg.lyrics_visibility_lock.lock();
                 if native_bg.lyrics_fullscreen_hidden.swap(false, Ordering::AcqRel)
                     && native_bg.lyrics_visible.load(Ordering::Acquire)
                 {
+                    emit_collapse_hover = native_bg
+                        .lyrics_hover_expanded
+                        .swap(false, Ordering::AcqRel);
                     if let Some(win) = app_bg.get_webview_window("lyrics") {
                         let _ = show_window_no_activate(&win);
-                        let locked = native_bg.lyrics_click_through.load(Ordering::Acquire);
-                        let _ = apply_lyrics_click_through_style(&win, locked, true);
+                        let _ = apply_lyrics_click_through_style(&win, true, true);
                     }
                     wake_hover = true;
                 }
+            }
+            if emit_collapse_hover {
+                let _ = app_bg.emit_to(
+                    "lyrics",
+                    "lyrics://text-hover",
+                    LyricsUnlockHoverEvent { hovered: false },
+                );
             }
             if wake_hover {
                 native_bg.wake_hover_watcher();
@@ -1873,6 +2252,28 @@ pub fn window_set_close_to_tray(
 }
 
 #[tauri::command]
+pub fn lyrics_window_set_hit_rects(
+    state: State<'_, Arc<NativeState>>,
+    rects: Vec<LyricsHitRect>,
+) -> Result<(), IpcError> {
+    let clamped: Vec<LyricsHitRect> = rects
+        .into_iter()
+        .filter(|r| {
+            r.x.is_finite()
+                && r.y.is_finite()
+                && r.width.is_finite()
+                && r.height.is_finite()
+                && r.width > 0.0
+                && r.height > 0.0
+        })
+        .take(64)
+        .collect();
+    *state.lyrics_hit_rects.lock() = clamped;
+    state.wake_hover_watcher();
+    Ok(())
+}
+
+#[tauri::command]
 pub fn window_get_native_prefs(
     state: State<'_, Arc<NativeState>>,
 ) -> Result<NativePrefs, IpcError> {
@@ -1882,6 +2283,46 @@ pub fn window_get_native_prefs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_rect_hit_test_matches_inclusive_bounds() {
+        assert!(point_in_window_rect(100, 200, 100, 200, 500, 360));
+        assert!(point_in_window_rect(500, 360, 100, 200, 500, 360));
+        assert!(point_in_window_rect(300, 280, 100, 200, 500, 360));
+        assert!(!point_in_window_rect(99, 280, 100, 200, 500, 360));
+        assert!(!point_in_window_rect(300, 361, 100, 200, 500, 360));
+    }
+
+    #[test]
+    fn hit_rects_match_logical_bounds_and_dpi_scaling() {
+        let rects = vec![
+            LyricsHitRect {
+                x: 120.0,
+                y: 40.0,
+                width: 240.0,
+                height: 36.0,
+            },
+            LyricsHitRect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 10.0,
+            },
+        ];
+        // Empty slice never hits
+        assert!(!point_in_hit_rects(150, 50, 0, 0, 1.0, &[]));
+        // Scale 1.0 at origin (100, 200)
+        assert!(point_in_hit_rects(220, 240, 100, 200, 1.0, &rects));
+        assert!(point_in_hit_rects(460, 276, 100, 200, 1.0, &rects));
+        assert!(!point_in_hit_rects(219, 240, 100, 200, 1.0, &rects));
+        assert!(!point_in_hit_rects(220, 277, 100, 200, 1.0, &rects));
+        // Zero-width rect is ignored
+        assert!(!point_in_hit_rects(100, 205, 100, 200, 1.0, &rects));
+        // Scale 1.5 DPI: logical (120..360, 40..76) -> physical offset (180..540, 60..114)
+        assert!(point_in_hit_rects(280, 260, 100, 200, 1.5, &rects));
+        assert!(point_in_hit_rects(640, 314, 100, 200, 1.5, &rects));
+        assert!(!point_in_hit_rects(279, 260, 100, 200, 1.5, &rects));
+    }
 
     #[test]
     fn unlock_hotzone_hits_top_center_and_respects_hysteresis() {
@@ -1918,6 +2359,7 @@ mod tests {
             width: 960,
             height: 160,
             scale_factor: 1.0,
+            maximized: false,
         };
         assert!(is_bounds_visible_on_monitors(&valid, &[primary]));
 
@@ -1928,6 +2370,7 @@ mod tests {
             width: 960,
             height: 160,
             scale_factor: 1.0,
+            maximized: false,
         };
         assert!(!is_bounds_visible_on_monitors(&unplugged, &[primary]));
 
@@ -1938,8 +2381,165 @@ mod tests {
             width: 960,
             height: 160,
             scale_factor: 1.0,
+            maximized: false,
         };
         assert!(!is_bounds_visible_on_monitors(&minimized, &[primary]));
+    }
+
+    #[test]
+    fn window_bounds_deserializes_legacy_json_without_maximized() {
+        let legacy = r#"{"x":120,"y":80,"width":1280,"height":800,"scaleFactor":1.25}"#;
+        let parsed: WindowBounds = serde_json::from_str(legacy).expect("legacy JSON should parse");
+        assert_eq!(parsed.x, 120);
+        assert_eq!(parsed.y, 80);
+        assert_eq!(parsed.width, 1280);
+        assert_eq!(parsed.height, 800);
+        assert_eq!(parsed.scale_factor, 1.25);
+        assert!(!parsed.maximized);
+
+        let legacy_no_scale = r#"{"x":10,"y":20,"width":900,"height":600}"#;
+        let parsed_no_scale: WindowBounds =
+            serde_json::from_str(legacy_no_scale).expect("legacy JSON without scaleFactor should parse");
+        assert_eq!(parsed_no_scale.scale_factor, 1.0);
+        assert!(!parsed_no_scale.maximized);
+    }
+
+    #[test]
+    fn window_bounds_maximized_round_trips_and_preserves_normal_geometry() {
+        let original = WindowBounds {
+            x: 160,
+            y: 100,
+            width: 1200,
+            height: 760,
+            scale_factor: 1.5,
+            maximized: true,
+        };
+        let store = WindowBoundsStore {
+            main: Some(original),
+            lyrics: None,
+            mini: None,
+        };
+        let json = serde_json::to_string(&store).expect("serialize WindowBoundsStore");
+        let decoded: WindowBoundsStore =
+            serde_json::from_str(&json).expect("deserialize WindowBoundsStore");
+        assert_eq!(decoded.main, Some(original));
+
+        // Verify record_window_maximized only flips the flag and never overwrites normal geometry.
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "flaretune-bounds-test-{}",
+            std::process::id()
+        ));
+        let state = Arc::new(NativeState::new(tmp_dir.clone()));
+        let normal = WindowBounds {
+            x: 200,
+            y: 120,
+            width: 1100,
+            height: 720,
+            scale_factor: 1.25,
+            maximized: false,
+        };
+        state.bounds.lock().main = Some(normal);
+
+        assert!(state.set_window_maximized_in_memory(ManagedWindowKind::Main, true));
+        assert!(!state.set_window_maximized_in_memory(ManagedWindowKind::Main, true));
+        assert!(!state.set_window_maximized_in_memory(ManagedWindowKind::Lyrics, true));
+        let after = state.saved_bounds(ManagedWindowKind::Main).unwrap();
+        assert!(after.maximized);
+        assert_eq!(after.x, normal.x);
+        assert_eq!(after.y, normal.y);
+        assert_eq!(after.width, normal.width);
+        assert_eq!(after.height, normal.height);
+        assert_eq!(after.scale_factor, normal.scale_factor);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn resolve_bounds_for_monitor_handles_dpi_scaling_and_clamping() {
+        let monitor_1x = WorkAreaRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+            scale_factor: 1.0,
+        };
+        let monitor_15x = WorkAreaRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1040,
+            scale_factor: 1.5,
+        };
+
+        // Same DPI keeps exact bounds and preserves maximized flag
+        let saved_same = WindowBounds {
+            x: 100,
+            y: 80,
+            width: 1280,
+            height: 800,
+            scale_factor: 1.0,
+            maximized: true,
+        };
+        assert_eq!(
+            resolve_bounds_for_monitor(&saved_same, &[monitor_1x]),
+            Some(saved_same)
+        );
+
+        // Downscale 2.0 -> 1.0 halves physical width/height
+        let saved_2x = WindowBounds {
+            x: 200,
+            y: 100,
+            width: 2400,
+            height: 1600,
+            scale_factor: 2.0,
+            maximized: false,
+        };
+        let resolved_down = resolve_bounds_for_monitor(&saved_2x, &[monitor_1x]).unwrap();
+        assert_eq!(resolved_down.width, 1200);
+        assert_eq!(resolved_down.height, 800);
+        assert_eq!(resolved_down.scale_factor, 1.0);
+        assert_eq!(resolved_down.x, 200);
+        assert_eq!(resolved_down.y, 100);
+
+        // Upscale 1.0 -> 1.5 scales width/height and clamps to monitor work area
+        let saved_1x_large = WindowBounds {
+            x: 400,
+            y: 200,
+            width: 1400,
+            height: 800,
+            scale_factor: 1.0,
+            maximized: true,
+        };
+        let resolved_up = resolve_bounds_for_monitor(&saved_1x_large, &[monitor_15x]).unwrap();
+        assert_eq!(resolved_up.width, 1920); // 1400 * 1.5 = 2100, clamped to 1920
+        assert_eq!(resolved_up.height, 1040); // 800 * 1.5 = 1200, clamped to 1040
+        assert_eq!(resolved_up.x, 0);
+        assert_eq!(resolved_up.y, 0);
+        assert_eq!(resolved_up.scale_factor, 1.5);
+        assert!(resolved_up.maximized);
+
+        // Off-screen monitor returns None
+        let offscreen = WindowBounds {
+            x: 2500,
+            y: 200,
+            width: 1000,
+            height: 700,
+            scale_factor: 1.0,
+            maximized: false,
+        };
+        assert_eq!(resolve_bounds_for_monitor(&offscreen, &[monitor_1x]), None);
+
+        // Right/bottom edge overflow gets clamped back inside the work area
+        let overflow = WindowBounds {
+            x: 1300,
+            y: 600,
+            width: 900,
+            height: 600,
+            scale_factor: 1.0,
+            maximized: false,
+        };
+        let resolved_clamped = resolve_bounds_for_monitor(&overflow, &[monitor_1x]).unwrap();
+        assert_eq!(resolved_clamped.x, 1920 - 900);
+        assert_eq!(resolved_clamped.y, 1040 - 600);
     }
 
     #[test]

@@ -86,11 +86,14 @@ class ClientApplication : Application() {
     val historyExtras by lazy { com.arcinks.flaretune.data.ListeningHistoryExtrasRepository(com.arcinks.flaretune.data.JsonListeningHistoryExtrasStore(listeningLocalStorage), scope) }
     val playbackCheckpointStore by lazy { com.arcinks.flaretune.data.JsonPlaybackCheckpointStore(listeningLocalStorage) }
     val browsingSnapshotStore by lazy { com.arcinks.flaretune.data.BrowsingSnapshotStore(listeningLocalStorage) }
-    val appUpdater by lazy {
+    private val updateBaseClient by lazy { okhttp3.OkHttpClient() }
+    private val githubAppUpdater by lazy {
         GitHubAppUpdateRepository(
             cacheDir = cacheDir,
             expectedPackageName = packageName,
             currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
+            baseClient = updateBaseClient,
+            extraTrustedHosts = setOf("file.arcinks.com"),
             supportsInAppDownload = !BuildConfig.IS_DEBUG_PACKAGE,
             archiveValidator = GitHubAppUpdateRepository.androidArchiveValidator(
                 context = this,
@@ -99,6 +102,15 @@ class ClientApplication : Application() {
             ),
         )
     }
+    val appUpdater by lazy {
+        com.arcinks.flaretune.data.MirrorFirstAppUpdateRepository(
+            github = githubAppUpdater,
+            baseClient = updateBaseClient,
+            extraTrustedHosts = setOf("file.arcinks.com"),
+            supportsInAppDownload = !BuildConfig.IS_DEBUG_PACKAGE,
+        )
+    }
+    val serverCompatStore by lazy { com.arcinks.flaretune.data.AndroidServerCompatStore(this) }
     val appUpdateInstaller by lazy { AndroidAppUpdateInstaller(this) }
     val appLanguagePreferences by lazy { com.arcinks.flaretune.data.AndroidAppLanguagePreferences(this) }
     val playbackRuntime by lazy { PlaybackRuntime(this, queueRepository, playEvents, lyricRequests = lyricRequestLane) }

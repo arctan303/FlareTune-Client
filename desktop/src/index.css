@@ -45,7 +45,8 @@
   --ft-track-fill: #f4f4f5;
   --ft-slider-thumb-bg: #f4f4f5;
   --ft-slider-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-  --ft-shadow-popover: 0 16px 44px rgba(0, 0, 0, 0.58);
+  --ft-shadow-popover: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 16px 44px rgba(0, 0, 0, 0.58);
+  --ft-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.04);
   --ft-danger: #f87171;
   --ft-danger-bg: rgba(248, 113, 113, 0.14);
   --ft-danger-hover: #fca5a5;
@@ -88,7 +89,8 @@
   --ft-track-fill: #18181b;
   --ft-slider-thumb-bg: #18181b;
   --ft-slider-thumb-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
-  --ft-shadow-popover: 0 14px 36px rgba(15, 23, 42, 0.14);
+  --ft-shadow-popover: 0 14px 36px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --ft-shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 4px 14px -4px rgba(15, 23, 42, 0.06);
   --ft-danger: #dc2626;
   --ft-danger-bg: rgba(220, 38, 38, 0.08);
   --ft-danger-hover: #b91c1c;
@@ -116,6 +118,7 @@
     --ft-font-sans: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif;
     --ft-font-display: 'Segoe UI Variable', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans SC', system-ui, sans-serif;
     --ft-font-lyrics: 'Microsoft YaHei UI', 'PingFang SC', 'Segoe UI', system-ui, sans-serif;
+    --ft-font-mono: 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
   }
 
   /* Locale-specific glyph fallbacks for CJK scripts; consumed by both CSS and Tailwind utilities. */
@@ -142,13 +145,6 @@
     letter-spacing: 0.01em;
   }
 
-  :root[data-locale='ja'] .text-ft-page,
-  :root[data-locale='ja'] .text-ft-section,
-  :root[data-locale='ko'] .text-ft-page,
-  :root[data-locale='ko'] .text-ft-section {
-    letter-spacing: 0.01em;
-  }
-
   html,
   body,
   #root {
@@ -166,6 +162,31 @@
   * {
     box-sizing: border-box;
   }
+}
+
+/* Unified font-mono token, tightened page/section headings & weight hierarchy */
+:root {
+  --ft-font-mono: 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
+}
+
+.font-mono {
+  font-family: var(--ft-font-mono);
+}
+
+.text-ft-page,
+.text-ft-section {
+  letter-spacing: -0.02em;
+}
+
+.text-ft-page {
+  font-weight: 600;
+}
+
+:root[data-locale='ja'] .text-ft-page,
+:root[data-locale='ja'] .text-ft-section,
+:root[data-locale='ko'] .text-ft-page,
+:root[data-locale='ko'] .text-ft-section {
+  letter-spacing: 0.01em;
 }
 
 /* Subtle custom scrollbars for quiet shell */
@@ -938,6 +959,7 @@ input[type='range'].ft-slider:hover::-webkit-slider-thumb {
 .ft-login-card {
   background: color-mix(in srgb, var(--ft-bg-surface) 95%, transparent);
   box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.04),
     0 24px 56px -12px rgba(0, 0, 0, 0.52),
     0 2px 8px rgba(0, 0, 0, 0.28);
 }

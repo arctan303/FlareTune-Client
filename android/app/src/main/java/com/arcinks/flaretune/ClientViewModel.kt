@@ -49,6 +49,7 @@ class ClientViewModel(
     private val listeningPreferencesStore: JsonListeningPreferencesStore? = null,
     private val playEvents: PlayEventRepository? = null,
     private val browsingSnapshots: BrowsingSnapshotStore? = null,
+    private val serverCompatStore: ServerCompatStore? = null,
 ) : ViewModel(), ClientActions {
     private val navigation = ClientNavigationState(savedStateHandle)
     private var translationEnabled = false
@@ -87,6 +88,9 @@ class ClientViewModel(
         currentVersion = appVersionName,
         includePrereleases = includePrereleaseUpdates,
     )
+    private var activeServerVersion: String? = null
+    private var activeServerApiVersion: Int? = null
+    private var dismissedCompatCombo: String? = serverCompatStore?.readDismissedCombo()
     private var addingAccount = false
     private var activeLocalAccount: SavedAccountSummary? = null
     private var recoveryJob: Job? = null
@@ -211,7 +215,6 @@ class ClientViewModel(
     private var accountSyncJob: Job? = null
     private var homeRefreshJob: Job? = null
     private var homeRefreshRun: LibraryRefresh? = null
-    private var homeStatsJob: Job? = null
     private var lastSyncAttemptAtMs = 0L
     private var accountSyncEpoch = 0
     private val attemptedCatalogSlices = mutableMapOf<String, Int>()
@@ -264,7 +267,6 @@ class ClientViewModel(
     private var activeQueueOriginType: String = "queue"
     private var activeQueueOriginLabel: String = ""
     private var snapshotNonce: Long = 0L
-    private var homeHistoryPreviewLocked = false
     private var confirmedSearchHistory = SearchHistorySnapshot()
     private val pendingSearchHistoryEdits = linkedMapOf<Long, (SearchHistorySnapshot) -> SearchHistorySnapshot>()
     private var nextSearchHistoryEdit = 0L
@@ -316,6 +318,8 @@ class ClientViewModel(
             languageChangeToken = languageChangeToken,
             bluetoothLyricsMode = bluetoothLyricsMode,
             appUpdate = appUpdateState,
+            serverVersion = activeServerVersion,
+            serverCompatNotice = visibleCompatNotice(activeServerApiVersion, activeServerVersion),
             connectStep = connectStep,
             googleLoginEnabled = googleLoginEnabled,
             googleNativeLoginEnabled = googleNativeLoginEnabled,
@@ -443,7 +447,6 @@ class ClientViewModel(
         accountSyncJob?.cancel(); accountSyncJob = null
         homeRefreshJob?.cancel(); homeRefreshJob = null
         homeRefreshRun = null
-        homeStatsJob?.cancel(); homeStatsJob = null
         lastSyncAttemptAtMs = 0
         accountSyncEpoch = 0
         attemptedCatalogSlices.clear()
@@ -455,6 +458,8 @@ class ClientViewModel(
     }
 
     private fun resetPrivateData(clearHistory: Boolean = true) {
+        activeServerVersion = null
+        activeServerApiVersion = null
         navigation.clear()
         favoriteOwner = null
         knownFavoriteSummary = null
@@ -462,7 +467,6 @@ class ClientViewModel(
         accountHistory = null
         continueBatch = null
         playingOrigin = PlayingOrigin()
-        homeHistoryPreviewLocked = false
         playlistsLoadedOnce = false
         favoritesLoadedOnce = false
         confirmedSearchHistory = SearchHistorySnapshot()
@@ -598,7 +602,6 @@ class ClientViewModel(
         }
         viewModelScope.launch {
             player.state.collect { snapshot ->
-                if (snapshot.playing) homeHistoryPreviewLocked = true
                 val effective = effectivePlaybackSnapshot(snapshot)
                 val claimedQueue = observeLocalCheckpointPlayback(snapshot)
                 mutable.value = mutable.value.copy(
@@ -857,6 +860,8 @@ class ClientViewModel(
             try {
                 val probe = connections.checkInstance(normalized)
                 if (probeTicket != instanceProbeRevision || viewTicket != identity) return@launch
+                activeServerVersion = probe.serverVersion
+                activeServerApiVersion = probe.clientApiVersion
                 mutable.value = mutable.value.copy(
                     instanceUrl = probe.origin,
                     connectStep = ConnectStep.CREDENTIALS,
@@ -864,6 +869,8 @@ class ClientViewModel(
                     googleNativeLoginEnabled = probe.googleNativeEnabled,
                     busy = false,
                     notice = null,
+                    serverVersion = probe.serverVersion,
+                    serverCompatNotice = visibleCompatNotice(probe.clientApiVersion, probe.serverVersion),
                 )
                 // The password form is ready immediately. A slow or unavailable optional Google
                 // capability endpoint must not keep the instance step busy or fail basic sign-in.
@@ -1007,11 +1014,7 @@ class ClientViewModel(
                 throw error
             } catch (error: Exception) {
                 val failure = (error as? ApiFailure)?.failure
-                if (failure in setOf(
-                    Failure.SERVER_UPGRADE_REQUIRED,
-                    Failure.SERVER_INCOMPATIBLE,
-                    Failure.CLIENT_UPDATE_REQUIRED,
-                )) {
+                if (failure == Failure.SERVER_UPGRADE_REQUIRED) {
                     if (explicitTicket == identity && activeLocalAccount?.accountKey == local.accountKey) {
                         mutable.value = mutable.value.copy(notice = notice(error))
                     }
@@ -1135,8 +1138,6 @@ class ClientViewModel(
                     if (!keepGoogleEnabled && failure !in setOf(
                         ClientNotice.NOT_READY,
                         ClientNotice.SERVER_UPGRADE_REQUIRED,
-                        ClientNotice.SERVER_INCOMPATIBLE,
-                        ClientNotice.CLIENT_UPDATE_REQUIRED,
                     )) {
                         probeGoogleStatusQuietly(mutable.value.instanceUrl)
                     }
@@ -1339,6 +1340,8 @@ class ClientViewModel(
         preserveCurrentUi: Boolean = false,
     ) {
         if (!enteringConnectionIsCurrent(connection, ticket)) return
+        activeServerVersion = connection.serverVersion
+        activeServerApiVersion = connection.serverApiVersion
         addingAccount = false
         val accountKey = SavedAccount.key(connection.network.address.origin, connection.auth.account.id)
         val accounts = startup?.accounts ?: runCatching { connections.savedAccounts }
@@ -1463,6 +1466,8 @@ class ClientViewModel(
             bluetoothLyricsMode = bluetoothLyricsMode,
             appUpdate = appUpdateState,
             homeHydrating = expectOnlineHydration,
+            serverVersion = activeServerVersion,
+            serverCompatNotice = visibleCompatNotice(activeServerApiVersion, activeServerVersion),
         )
         if (connection.auth.mustChangePassword) return
         try { connectPlayer(connection) } catch (error: Exception) {
@@ -1892,6 +1897,17 @@ class ClientViewModel(
         val next = transform(appUpdateState)
         appUpdateState = next
         mutable.value = mutable.value.copy(appUpdate = next)
+    }
+
+    private fun visibleCompatNotice(serverApiVersion: Int?, serverVersion: String?): ServerCompatNotice? =
+        serverApiVersion?.let { evaluateServerCompatibility(it, serverVersion) }
+            ?.takeIf { it.comboKey != dismissedCompatCombo }
+
+    override fun dismissServerCompatNotice() {
+        val current = mutable.value.serverCompatNotice ?: return
+        dismissedCompatCombo = current.comboKey
+        runCatching { serverCompatStore?.writeDismissedCombo(current.comboKey) }
+        mutable.value = mutable.value.copy(serverCompatNotice = null)
     }
 
     private fun resetAppUpdateInteraction() {
@@ -2532,9 +2548,7 @@ class ClientViewModel(
         continueBatch = history
         val state = mutable.value
         val mix = buildContinueListeningMix(history, state.playlists, accountSyncClock(), metadataOnly = true)
-        homeHistoryPreviewLocked = true
         mutable.value = state.copy(
-            homeHistoryPreviewSong = state.playHistory.firstOrNull(),
             continueListeningSongs = mix.songs,
             continueListeningPlaylists = mix.playlists,
             continueListeningArtists = mix.artists,
@@ -2631,7 +2645,7 @@ class ClientViewModel(
         loadMusicSources()
         loadHomeLibrarySongs()
         if (refreshFavoritesOnHome) refreshFavorites()
-        if (fullStats) refreshPlayStats() else refreshHomeStats()
+        if (fullStats) refreshPlayStats()
         refreshArtistGroups()
         loadDiscovery(force = false, revalidate = true)
     }
@@ -3715,7 +3729,6 @@ class ClientViewModel(
     }
 
     private fun beginPlaybackCommand(): Long {
-        homeHistoryPreviewLocked = true
         initialCheckpointSyncCompleted = true
         queueRestoreRevision++
         queueRestoreJob?.cancel()
@@ -3735,13 +3748,10 @@ class ClientViewModel(
             val stored = entry.toSong()
             (historySongs[entry.id] ?: live[entry.id])?.let { songContext(it, stored, preserveCover = false) } ?: stored
         }
-        val preview = snapshot.homeHistoryPreviewSong?.let { current -> rendered.find { it.id == current.id } }
-            ?: rendered.firstOrNull().takeUnless { homeHistoryPreviewLocked }
         mutable.value = snapshot.copy(
             playHistoryPlayedAt = playedAt,
             accountHistorySynced = accountHistory != null,
             playHistory = rendered,
-            homeHistoryPreviewSong = preview,
         )
         updateHistoryNotice()
         renderHistoryExtras()
@@ -4200,7 +4210,6 @@ class ClientViewModel(
         if (homeListeningLoaded) return
         homeListeningLoaded = true
         updateSearchHistory { store, key -> store.load(key) }
-        if (mutable.value.homePlayStats == null) refreshHomeStats()
         loadDiscovery(false)
     }
 
@@ -4844,35 +4853,6 @@ class ClientViewModel(
             }
         }
     }
-    private fun refreshHomeStats() {
-        val connection = current() ?: return
-        if (!online(connection)) return
-        val existing = homeStatsJob?.takeIf { it.isActive }
-        if (existing != null) {
-            LibraryRefresh.run.get()?.joinExisting(LibraryRefreshSection.LISTENING, existing)
-            return
-        }
-        val ticket = identity
-        mutable.value = mutable.value.copy(statsLoading = true, statsNotice = null)
-        homeStatsJob = launchRefreshWork(LibraryRefreshSection.LISTENING) {
-            try {
-                val stats = withContext(ioDispatcher) { connection.api.playStats(limit = 50, summaryOnly = true) }
-                if (!valid(ticket, connection)) return@launchRefreshWork
-                val state = mutable.value
-                mutable.value = state.copy(homePlayStats = stats,
-                    playStats = state.playStats?.takeUnless(PlayStats::summaryOnly) ?: stats)
-                cacheBrowsing(connection) { it.copy(homePlayStats = stats) }
-            } catch (error: Exception) {
-                if (error is CancellationException) throw error
-                if (valid(ticket, connection)) mutable.value = mutable.value.copy(statsNotice = browseNotice(connection, error))
-            } finally {
-                if (valid(ticket, connection)) {
-                    if (statsJob?.isActive != true) mutable.value = mutable.value.copy(statsLoading = false)
-                }
-            }
-        }
-    }
-
     override fun refreshPlayStats() {
         val connection = current() ?: return
         if (!online(connection)) return
@@ -4888,8 +4868,7 @@ class ClientViewModel(
             try {
                 val stats = withContext(ioDispatcher) { connection.api.playStats(limit = 50) }
                 if (valid(ticket, connection) && revision == statsRevision) {
-                    mutable.value = mutable.value.copy(playStats = stats, homePlayStats = stats, statsLoading = false)
-                    cacheBrowsing(connection) { it.copy(homePlayStats = stats) }
+                    mutable.value = mutable.value.copy(playStats = stats, statsLoading = false)
                 }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -6131,8 +6110,6 @@ private fun notice(error: Exception): ClientNotice {
         Failure.INVALID_URL -> ClientNotice.INVALID_URL
         Failure.NOT_READY -> ClientNotice.NOT_READY
         Failure.SERVER_UPGRADE_REQUIRED -> ClientNotice.SERVER_UPGRADE_REQUIRED
-        Failure.SERVER_INCOMPATIBLE -> ClientNotice.SERVER_INCOMPATIBLE
-        Failure.CLIENT_UPDATE_REQUIRED -> ClientNotice.CLIENT_UPDATE_REQUIRED
         Failure.NETWORK -> ClientNotice.NETWORK
         Failure.INVALID_LOGIN -> ClientNotice.INVALID_LOGIN
         Failure.SESSION_EXPIRED, Failure.RETIRED -> ClientNotice.SESSION_EXPIRED

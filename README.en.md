@@ -27,6 +27,16 @@
   <a href="README.md">简体中文</a> · English
 </p>
 
+## Latest Client Downloads
+
+| Platform | Direct link to latest | Backup |
+| --- | --- | --- |
+| **Windows Installer** | [Download NSIS installer](https://flaretune.arcinks.com/dl/windows) | [Official download page](https://flaretune.arcinks.com/en/download/) |
+| **Windows Portable** | [Download portable ZIP](https://flaretune.arcinks.com/dl/windows-portable) | [Official download page](https://flaretune.arcinks.com/en/download/) |
+| **Android Release** | [Download signed APK](https://flaretune.arcinks.com/dl/android) | [Official download page](https://flaretune.arcinks.com/en/download/) |
+
+> These permanent links always point to the latest mirrored release of each platform. For legacy releases (including mixed tag `v1.1.2` and earlier), see [GitHub Releases](https://github.com/arctan303/FlareTune-Client/releases). Starting with the new independent release line, tags are `android-vX.Y.Z` and `windows-vX.Y.Z` (titles `FlareTune Android X.Y.Z` and `FlareTune Windows X.Y.Z`, no `v` elsewhere).
+
 <br>
 
 <p align="center">
@@ -62,9 +72,9 @@
 
 ## Quick Start
 
-1. Download the build for your platform from [Releases](https://github.com/arctan303/FlareTune-Client/releases):
-   - **Windows**: `FlareTune-Desktop-*-setup.exe` (installer) or `FlareTune-Desktop-*-windows-x64-portable.zip` (portable). Initial releases are unsigned—if SmartScreen prompts, verify the matching `.sha256` checksum and click **More info → Run anyway**.
-   - **Android**: Latest signed `FlareTune-Android-*.apk`.
+1. Download the build for your platform from the table above or the [official download page](https://flaretune.arcinks.com/en/download/) (or tap **Check for updates** on the app sign-in screen):
+   - **Windows**: `FlareTune-Windows-*-setup.exe` (installer; earlier builds were named `FlareTune-Desktop-*`) or `FlareTune-Windows-*-windows-x64-portable.zip` (portable). Builds are currently unsigned—if SmartScreen prompts, verify the `.sha256` checksum and click **More info → Run anyway**.
+   - **Android**: Latest signed `FlareTune-Android-*.apk`. Client and server versions are decoupled: only a `major.minor` generation difference from the adapted server version shows a dismissible notice, never a hard lock or forced logout.
 2. Open the app, enter your FlareTune instance HTTPS root URL, and sign in.
 3. Start listening.
 

@@ -21,9 +21,12 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
+import com.arcinks.flaretune.data.AppLanguage
 import com.arcinks.flaretune.data.AppUpdateError
 import com.arcinks.flaretune.data.AppUpdateRelease
 import com.arcinks.flaretune.data.SavedAccountSummary
+import com.arcinks.flaretune.data.ServerCompatNotice
+import com.arcinks.flaretune.data.ServerVersionDirection
 import com.arcinks.flaretune.model.Album
 import com.arcinks.flaretune.model.Song
 import com.arcinks.flaretune.ui.AppUpdateState
@@ -34,8 +37,10 @@ import com.arcinks.flaretune.ui.ClientScreen
 import com.arcinks.flaretune.ui.ClientUiState
 import com.arcinks.flaretune.ui.LibraryTab
 import com.arcinks.flaretune.ui.MainDestination
+import com.arcinks.flaretune.ui.isChineseAppLanguage
 import com.arcinks.flaretune.ui.theme.FlareTuneTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -360,5 +365,99 @@ class AppUpdateUiTest {
         rule.onNodeWithTag("app_update_dismiss_button").performClick()
         rule.waitForIdle()
         assertTrue(dismissCalls >= 1)
+    }
+
+    @Test
+    fun compatBannerIsChineseHelperRespectsAppLanguageOverSystemLocale() {
+        assertTrue(isChineseAppLanguage(AppLanguage.ZH_CN, Locale.ENGLISH))
+        assertTrue(isChineseAppLanguage(AppLanguage.ZH_HANT, Locale.JAPANESE))
+        assertFalse(isChineseAppLanguage(AppLanguage.EN, Locale.SIMPLIFIED_CHINESE))
+        assertFalse(isChineseAppLanguage(AppLanguage.JA, Locale.SIMPLIFIED_CHINESE))
+        assertFalse(isChineseAppLanguage(AppLanguage.KO, Locale.SIMPLIFIED_CHINESE))
+        assertTrue(isChineseAppLanguage(AppLanguage.SYSTEM, Locale.SIMPLIFIED_CHINESE))
+        assertFalse(isChineseAppLanguage(AppLanguage.SYSTEM, Locale.ENGLISH))
+    }
+
+    @Test
+    fun mainCompatBannerSitsInNormalFlowAndShowsFeedbackOnCheckUpdate() {
+        var checkCalls = 0
+        var uiState by mutableStateOf(
+            ClientUiState(
+                screen = ClientScreen.LIBRARY,
+                destination = MainDestination.HOME,
+                instanceUrl = "https://music.example.com",
+                username = "alice",
+                accountName = "Alice",
+                savedAccounts = accounts,
+                songs = listOf(track),
+                serverCompatNotice = ServerCompatNotice(
+                    serverApiVersion = 2,
+                    adaptedApiVersion = 1,
+                    direction = ServerVersionDirection.SERVER_NEWER,
+                    serverVersion = "2.0.0",
+                ),
+                appUpdate = AppUpdateState(currentVersion = "1.1.2", status = AppUpdateStatus.IDLE),
+            ),
+        )
+        val actions = object : BaseFakeUpdateUiActions() {
+            override fun checkForAppUpdate() {
+                checkCalls++
+                uiState = uiState.copy(appUpdate = uiState.appUpdate.copy(status = AppUpdateStatus.UP_TO_DATE))
+            }
+        }
+
+        rule.setContent {
+            FlareTuneTheme {
+                ClientApp(state = uiState, actions = actions)
+            }
+        }
+
+        rule.onNodeWithTag("server_compat_banner").assertIsDisplayed()
+        val bannerBounds = rule.onNodeWithTag("server_compat_banner").fetchSemanticsNode().boundsInRoot
+        val accountMenuBounds = rule.onNodeWithTag("account_menu").fetchSemanticsNode().boundsInRoot
+        assertTrue(
+            "Compat banner should sit above home header in normal layout flow without overlapping (banner bottom=${bannerBounds.bottom}, header top=${accountMenuBounds.top})",
+            bannerBounds.bottom <= accountMenuBounds.top + 1f,
+        )
+
+        rule.onNodeWithTag("server_compat_action").performClick()
+        rule.waitForIdle()
+        assertEquals(1, checkCalls)
+        val upToDateText = rule.activity.resources.getString(R.string.ft_settings_update_up_to_date)
+        rule.onNodeWithText(upToDateText).assertIsDisplayed()
+    }
+
+    @Test
+    fun loginScreenPlacesCompatBannerAboveFormAndUpdateFooterBelowForm() {
+        val state = ClientUiState(
+            screen = ClientScreen.CONNECT,
+            instanceUrl = "https://music.example.com",
+            serverCompatNotice = ServerCompatNotice(
+                serverApiVersion = 2,
+                adaptedApiVersion = 1,
+                direction = ServerVersionDirection.SERVER_NEWER,
+                serverVersion = "2.0.0",
+            ),
+            appUpdate = AppUpdateState(currentVersion = "1.1.2", status = AppUpdateStatus.IDLE),
+        )
+
+        rule.setContent {
+            FlareTuneTheme {
+                ClientApp(state = state, actions = BaseFakeUpdateUiActions())
+            }
+        }
+
+        val bannerBounds = rule.onNodeWithTag("server_compat_banner").fetchSemanticsNode().boundsInRoot
+        val submitBounds = rule.onNodeWithTag("connect_check").fetchSemanticsNode().boundsInRoot
+        val footerBounds = rule.onNodeWithTag("connect_update_footer").fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "Compat banner must be above the login form",
+            bannerBounds.bottom <= submitBounds.top,
+        )
+        assertTrue(
+            "Update footer must be below the login form",
+            submitBounds.bottom <= footerBounds.top,
+        )
     }
 }

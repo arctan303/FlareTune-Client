@@ -3,6 +3,7 @@ import { localizeError } from './i18n/errorMessages';
 import { useEffect, useRef, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { Loader2 } from 'lucide-react';
+import { ClientUpdateModal } from './components/common/ClientUpdateModal';
 import { ContextMenuHost, openContextMenu } from './components/common/ContextMenuHost';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { ShortcutsHelpDialog } from './components/common/ShortcutsHelpDialog';
@@ -172,7 +173,7 @@ function MainWindowApp() {
 
   const micaApplied = useThemeStore((s) => s.micaApplied);
   const initTheme = useThemeStore((s) => s.initTheme);
-  const stagePresence = usePresence(authenticated && stageOpen, 320);
+  const stagePresence = usePresence(sessionReady && stageOpen, 320);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const [shortcutsHelpOpen, setShortcutsHelpOpen] = useState(false);
 
@@ -187,81 +188,23 @@ function MainWindowApp() {
   // GPU/CPU power-saving hook (stops FFT + rAF when hidden/minimized/stage closed)
   const isStageActive = useGpuPowerSave();
 
-  // Suppress the WebView2 browser context menu and browser accelerators (F5 reload clears
-  // in-memory Zustand state, Ctrl+P prints, F12 opens devtools). Editable fields get a small
-  // native-style edit menu instead of the browser menu.
+  // Global playback & app keyboard shortcuts (browser contextmenu / F5 / F12 / Ctrl+R
+  // suppression lives at the App root so all 3 windows are covered).
   useEffect(() => {
-    const onContextMenu = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      const editable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
-      if (editable) {
-        e.preventDefault();
-        const input = target as HTMLInputElement | HTMLTextAreaElement;
-        const hasSelection =
-          input.selectionStart !== null &&
-          input.selectionEnd !== null &&
-          input.selectionStart !== input.selectionEnd;
-        openContextMenu(
-          e.clientX,
-          e.clientY,
-          [
-            {
-              id: 'cut',
-              label: translate("剪切"),
-              disabled: !hasSelection || input.readOnly || input.disabled,
-              onSelect: () => document.execCommand('cut'),
-            },
-            {
-              id: 'copy',
-              label: translate("复制"),
-              disabled: !hasSelection,
-              onSelect: () => document.execCommand('copy'),
-            },
-            {
-              id: 'paste',
-              label: translate("粘贴"),
-              disabled: input.readOnly || input.disabled,
-              onSelect: () => document.execCommand('paste'),
-            },
-            {
-              id: 'select-all',
-              label: translate("全选"),
-              onSelect: () => input.select(),
-            },
-          ],
-          { ariaLabelKey: "编辑菜单" }
-        );
-        return;
-      }
-      e.preventDefault();
-    };
     const onKeyDown = (e: KeyboardEvent) => {
-      const key = e.key.toLowerCase();
-      if (key === 'f5' || key === 'f12') {
-        e.preventDefault();
-        return;
-      }
-      if (e.ctrlKey && e.shiftKey && (key === 'i' || key === 'j' || key === 'c')) {
-        e.preventDefault();
-        return;
-      }
-      if (e.ctrlKey && !e.altKey && (key === 'r' || key === 'p' || key === 's' || key === 'u')) {
-        e.preventDefault();
-        return;
-      }
-
       const hasOpenModal = Boolean(document.querySelector('[data-ft-modal="true"]'));
       const action = routeGlobalShortcut(e, { hasOpenModal });
       if (!action) return;
       if (action === 'open-search') return; // TitleBar owns search focus
       // The full-screen stage has its own Space handler (it also reveals controls).
       if (action === 'toggle-play' && usePlayerStore.getState().stageOpen) return;
+      const auth = useAuthStore.getState();
+      if (!auth.authenticated || auth.mustChangePassword) return;
       if (action === 'toggle-shortcuts-help') {
         e.preventDefault();
         setShortcutsHelpOpen((open) => !open);
         return;
       }
-      if (!useAuthStore.getState().authenticated) return;
       const player = usePlayerStore.getState();
       switch (action) {
         // Playback transport actions have obvious on-screen landing (player bar, lyrics,
@@ -332,10 +275,8 @@ function MainWindowApp() {
           break;
       }
     };
-    document.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('keydown', onKeyDown, true);
     return () => {
-      document.removeEventListener('contextmenu', onContextMenu);
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, []);
@@ -394,7 +335,7 @@ function MainWindowApp() {
 
   // Cross-window jump: desktop lyrics gear button opens Settings -> Desktop Lyrics
   useEffect(() => {
-    if (!authenticated) return;
+    if (!sessionReady) return;
     let active = true;
     let unlisten: (() => void) | null = null;
     void listenOpenLyricsSettings(() => {
@@ -415,7 +356,7 @@ function MainWindowApp() {
       active = false;
       unlisten?.();
     };
-  }, [authenticated]);
+  }, [sessionReady]);
 
   const authBaseUrl = useAuthStore((s) => s.baseUrl);
   const authAccountId = useAuthStore((s) => s.user?.accountId ?? null);
@@ -464,7 +405,7 @@ function MainWindowApp() {
 
   // Periodic 1s ticker for 10s auto-admit & 30s valid-listen tracking while playing
   useEffect(() => {
-    if (!authenticated) return;
+    if (!sessionReady) return;
     const timer = window.setInterval(() => {
       const st = usePlayerStore.getState();
       if (st.status === 'playing') {
@@ -479,7 +420,7 @@ function MainWindowApp() {
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [authenticated]);
+  }, [sessionReady]);
 
   // Subscribe to Rust Tauri events (`audio://state`, `audio://fft`, `native://media-key`, `lyrics://window-state`)
   useEffect(() => {
@@ -652,7 +593,7 @@ function MainWindowApp() {
       </div>
 
       {/* Android Pad-style black dim scrim behind the rising full-screen player sheet (alpha 0 -> 0.36) */}
-      {authenticated && stagePresence.mounted && (
+      {sessionReady && stagePresence.mounted && (
         <div
           aria-hidden="true"
           className={`pointer-events-none fixed inset-0 z-[39] bg-black/35 will-change-[opacity] ${
@@ -661,26 +602,27 @@ function MainWindowApp() {
         />
       )}
 
-      {authenticated && stagePresence.mounted && (
+      {sessionReady && stagePresence.mounted && (
         <ImmersiveStage
           isActive={isStageActive || stagePresence.exiting}
           exiting={stagePresence.exiting}
         />
       )}
 
-      {authenticated && <LyricsSyncBridge />}
+      {sessionReady && <LyricsSyncBridge />}
 
       <PlaybackErrorBridge />
 
       <ToastViewport />
 
-      {authenticated && <QueueDrawer />}
+      {sessionReady && <QueueDrawer />}
 
       {!stageOpen && <WindowResizeGrip />}
 
       <ContextMenuHost />
 
       <ShortcutsHelpDialog open={shortcutsHelpOpen} onClose={() => setShortcutsHelpOpen(false)} />
+      <ClientUpdateModal />
     </div>
   );
 }
@@ -693,6 +635,76 @@ export default function App() {
   useEffect(() => {
     if (kind === 'main') void pushNativeUiStrings();
   }, [kind, locale]);
+
+  // Suppress the WebView2 browser context menu and browser accelerators across all windows
+  // (main, mini, lyrics). Editable fields in the main window get a compact edit menu.
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      const editable = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+      if (editable && kind === 'main') {
+        e.preventDefault();
+        const input = target as HTMLInputElement | HTMLTextAreaElement;
+        const hasSelection =
+          input.selectionStart !== null &&
+          input.selectionEnd !== null &&
+          input.selectionStart !== input.selectionEnd;
+        openContextMenu(
+          e.clientX,
+          e.clientY,
+          [
+            {
+              id: 'cut',
+              label: translate("剪切"),
+              disabled: !hasSelection || input.readOnly || input.disabled,
+              onSelect: () => document.execCommand('cut'),
+            },
+            {
+              id: 'copy',
+              label: translate("复制"),
+              disabled: !hasSelection,
+              onSelect: () => document.execCommand('copy'),
+            },
+            {
+              id: 'paste',
+              label: translate("粘贴"),
+              disabled: input.readOnly || input.disabled,
+              onSelect: () => document.execCommand('paste'),
+            },
+            {
+              id: 'select-all',
+              label: translate("全选"),
+              onSelect: () => input.select(),
+            },
+          ],
+          { ariaLabelKey: "编辑菜单" }
+        );
+        return;
+      }
+      e.preventDefault();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      const key = e.key.toLowerCase();
+      if (key === 'f5' || key === 'f12') {
+        e.preventDefault();
+        return;
+      }
+      if (e.ctrlKey && e.shiftKey && (key === 'i' || key === 'j' || key === 'c')) {
+        e.preventDefault();
+        return;
+      }
+      if (e.ctrlKey && !e.altKey && (key === 'r' || key === 'p' || key === 's' || key === 'u')) {
+        e.preventDefault();
+      }
+    };
+    document.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [kind]);
+
   return (
     <ErrorBoundary>
       {kind === 'lyrics' ? (

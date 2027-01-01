@@ -464,11 +464,15 @@ internal fun SettingsScreen(
         )
     }
 
-    val dialogRelease = state.appUpdate.availableRelease
-    if (state.appUpdate.dialogVisible && dialogRelease != null) {
+}
+
+@Composable
+internal fun AppUpdateDialogHost(state: AppUpdateState, actions: ClientActions) {
+    val dialogRelease = state.availableRelease
+    if (state.dialogVisible && dialogRelease != null) {
         AppUpdateDialog(
-            state = state.appUpdate,
-            fallbackVersionName = versionName,
+            state = state,
+            fallbackVersionName = BuildConfig.VERSION_NAME.ifBlank { "FlareTune" },
             release = dialogRelease,
             onDismiss = actions::dismissAppUpdateDialog,
             onDownload = actions::startAppUpdateDownload,
@@ -533,7 +537,7 @@ private fun EditNicknameDialog(
 }
 
 @Composable
-private fun appUpdateStatusSubtitle(state: AppUpdateState): String? {
+internal fun appUpdateStatusSubtitle(state: AppUpdateState): String? {
     val latestVersion = state.availableRelease?.versionName.orEmpty()
     return when (state.status) {
         AppUpdateStatus.IDLE -> null
@@ -556,7 +560,7 @@ private fun appUpdateStatusSubtitle(state: AppUpdateState): String? {
 }
 
 @Composable
-private fun appUpdateErrorMessage(error: AppUpdateError?): String = when (error) {
+internal fun appUpdateErrorMessage(error: AppUpdateError?): String = when (error) {
     AppUpdateError.REPOSITORY_UNAVAILABLE -> stringResource(R.string.ft_settings_update_error_unavailable)
     AppUpdateError.NO_APK_ASSET -> stringResource(R.string.ft_settings_update_error_no_apk)
     AppUpdateError.INTEGRITY_MISMATCH -> stringResource(R.string.ft_settings_update_error_integrity)
@@ -1708,6 +1712,12 @@ private fun SettingsDetailPane(
                     icon = ClientIcons.Settings,
                     title = stringResource(R.string.ft_settings_version),
                     subtitle = resolvedVersionName,
+                )
+                SettingsDivider()
+                SettingsInfoRow(
+                    icon = ClientIcons.Globe,
+                    title = stringResource(R.string.ft_settings_server_version),
+                    subtitle = state.serverVersion ?: stringResource(R.string.ft_compat_unknown_version),
                 )
                 SettingsDivider()
                 SettingsSwitchRow(

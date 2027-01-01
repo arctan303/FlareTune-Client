@@ -36,6 +36,7 @@ const ipc = vi.hoisted(() => ({
   apiLogout: vi.fn(),
   cancelGoogleLoopbackListener: vi.fn(),
   openExternalUrl: vi.fn(),
+  setSessionUnauthorizedHandler: vi.fn(),
   startGoogleLoopbackListener: vi.fn(),
 }));
 

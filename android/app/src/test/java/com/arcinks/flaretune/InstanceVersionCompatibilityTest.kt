@@ -104,34 +104,31 @@ class InstanceVersionCompatibilityTest {
     }
 
     @Test
-    fun legacyServerMissingOrOlderVersionMapsToServerIncompatible() {
-        val client = api("1.1.0")
+    fun legacyMissingOrOlderServerVersionsNeverHardBlock() {
+        val client = api("1.1.3")
 
-        // 1.0.4 server response has no serverVersion field
+        // Old server response without serverVersion field: soft pass with null metadata.
         server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready","schemaVersion":1,"targetVersion":1}}"""))
-        val missingErr = assertThrows(ApiFailure::class.java) { client.checkReady() }
-        assertEquals(Failure.SERVER_INCOMPATIBLE, missingErr.failure)
+        assertEquals(null, client.checkReady().serverVersion)
 
-        // Explicit 1.0.x serverVersion
+        // Older minor generation.
         server.enqueue(
             jsonResponse("""{"ok":true,"data":{"state":"ready","schemaVersion":1,"targetVersion":1,"serverVersion":"1.0.4"}}"""),
         )
-        val olderMinorErr = assertThrows(ApiFailure::class.java) { client.checkReady() }
-        assertEquals(Failure.SERVER_INCOMPATIBLE, olderMinorErr.failure)
+        assertEquals("1.0.4", client.checkReady().serverVersion)
 
-        // Explicit 0.9.9 serverVersion
+        // Older major generation.
         server.enqueue(
             jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"0.9.9"}}"""),
         )
-        val olderMajorErr = assertThrows(ApiFailure::class.java) { client.checkReady() }
-        assertEquals(Failure.SERVER_INCOMPATIBLE, olderMajorErr.failure)
+        assertEquals("0.9.9", client.checkReady().serverVersion)
     }
 
     @Test
-    fun legacyCsrf403OnWriteMapsToServerIncompatibleWhileRegularForbiddenRemainsForbidden() {
+    fun writeForbiddenMapsToForbidden() {
         val client = api("1.1.0")
 
-        // 1.0.4 write request fails with 403 Invalid CSRF token
+        // 403 on write request (including legacy CSRF or role check) maps to FORBIDDEN
         server.enqueue(
             jsonResponse(
                 """{"ok":false,"error":"FORBIDDEN","message":"Invalid CSRF token"}""",
@@ -139,10 +136,9 @@ class InstanceVersionCompatibilityTest {
             ),
         )
         val csrfErr = assertThrows(ApiFailure::class.java) { client.logout() }
-        assertEquals(Failure.SERVER_INCOMPATIBLE, csrfErr.failure)
+        assertEquals(Failure.FORBIDDEN, csrfErr.failure)
         assertEquals(403, csrfErr.httpStatus)
 
-        // Regular 403 on write request (e.g. origin or role check) remains FORBIDDEN
         server.enqueue(
             jsonResponse(
                 """{"ok":false,"error":"FORBIDDEN","message":"Administrator role required"}""",
@@ -152,7 +148,6 @@ class InstanceVersionCompatibilityTest {
         val roleErr = assertThrows(ApiFailure::class.java) { client.logout() }
         assertEquals(Failure.FORBIDDEN, roleErr.failure)
 
-        // GET 403 never triggers legacy CSRF mismatch
         server.enqueue(
             jsonResponse(
                 """{"ok":false,"error":"FORBIDDEN","message":"Invalid CSRF token"}""",
@@ -164,33 +159,72 @@ class InstanceVersionCompatibilityTest {
     }
 
     @Test
-    fun higherMinClientVersionOrNewerServerGenerationMapsToClientUpdateRequired() {
+    fun higherMinClientVersionOrNewerServerGenerationIsSoftAllowed() {
         val client = api("1.1.0")
 
-        // Same generation server but higher minClientVersion
         server.enqueue(
             jsonResponse(
-                """{"ok":true,"data":{"state":"ready","schemaVersion":2,"targetVersion":2,"serverVersion":"1.1.2","minClientVersion":"1.1.1"}}""",
+                """{"ok":true,"data":{"state":"ready","schemaVersion":2,"targetVersion":2,"serverVersion":"1.1.2","minClientVersion":"9.9.9"}}""",
             ),
         )
-        val patchMinErr = assertThrows(ApiFailure::class.java) { client.checkReady() }
-        assertEquals(Failure.CLIENT_UPDATE_REQUIRED, patchMinErr.failure)
+        assertEquals("1.1.2", client.checkReady().serverVersion)
 
-        // Newer minor generation server with minClientVersion
         server.enqueue(
             jsonResponse(
                 """{"ok":true,"data":{"state":"ready","schemaVersion":3,"targetVersion":3,"serverVersion":"1.2.0","minClientVersion":"1.2.0"}}""",
             ),
         )
-        val minorMinErr = assertThrows(ApiFailure::class.java) { client.checkReady() }
-        assertEquals(Failure.CLIENT_UPDATE_REQUIRED, minorMinErr.failure)
+        assertEquals("1.2.0", client.checkReady().serverVersion)
 
-        // Newer minor generation server even without minClientVersion
         server.enqueue(
-            jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"1.2.0"}}"""),
+            jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"1.3.0"}}"""),
         )
-        val newerGenErr = assertThrows(ApiFailure::class.java) { client.checkReady() }
-        assertEquals(Failure.CLIENT_UPDATE_REQUIRED, newerGenErr.failure)
+        assertEquals("1.3.0", client.checkReady().serverVersion)
+    }
+
+    @Test
+    fun clientApiVersionParsesOptionalPositiveIntAndDefaultsToOne() {
+        val client = api("1.2.0")
+
+        // Missing field (e.g. existing 1.1.2 server) defaults to 1
+        server.enqueue(jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.2"}}"""))
+        assertEquals(1, client.checkReady().clientApiVersion)
+
+        // Invalid values (null, 0, negative, string, fractional, boolean) default to 1
+        for (raw in listOf("null", "0", "-3", "\"2\"", "1.5", "true")) {
+            server.enqueue(
+                jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"1.1.2","clientApiVersion":$raw}}"""),
+            )
+            assertEquals("raw=$raw should default to 1", 1, client.checkReady().clientApiVersion)
+        }
+
+        // Valid positive integer is preserved
+        server.enqueue(
+            jsonResponse("""{"ok":true,"data":{"state":"ready","serverVersion":"2.0.0","clientApiVersion":2}}"""),
+        )
+        assertEquals(2, client.checkReady().clientApiVersion)
+    }
+
+    @Test
+    fun softCompatComparesHiddenClientApiVersionAndUsesApiComboKey() {
+        assertEquals(null, evaluateServerCompatibility(null))
+        assertEquals(null, evaluateServerCompatibility(0))
+        assertEquals(null, evaluateServerCompatibility(-1))
+        assertEquals(null, evaluateServerCompatibility(ADAPTED_CLIENT_API_VERSION))
+
+        val newer = evaluateServerCompatibility(ADAPTED_CLIENT_API_VERSION + 1, serverVersion = "2.0.0")!!
+        assertEquals(ServerVersionDirection.SERVER_NEWER, newer.direction)
+        assertEquals("${ADAPTED_CLIENT_API_VERSION + 1}::$ADAPTED_CLIENT_API_VERSION", newer.comboKey)
+        assertEquals("2.0.0", newer.serverVersion)
+
+        val older = evaluateServerCompatibility(1, serverVersion = "1.1.2", adaptedApiVersion = 2)!!
+        assertEquals(ServerVersionDirection.SERVER_OLDER, older.direction)
+        assertEquals("1::2", older.comboKey)
+
+        // Missing serverApiVersion defaults to 1, which is older than adapted=2
+        val missingWithNewerClient = evaluateServerCompatibility(null, adaptedApiVersion = 2)!!
+        assertEquals(ServerVersionDirection.SERVER_OLDER, missingWithNewerClient.direction)
+        assertEquals("1::2", missingWithNewerClient.comboKey)
     }
 
     @Test
@@ -207,16 +241,17 @@ class InstanceVersionCompatibilityTest {
             assertEquals("1.1.0", result.minClientVersion)
         }
 
-        // ConnectionManager.checkInstance forwards version metadata and enforces compatibility
+        // ConnectionManager.checkInstance forwards version metadata without version hard locks
         val manager = ConnectionManager(MemorySessions(), base)
         server.enqueue(
             jsonResponse(
-                """{"ok":true,"data":{"state":"ready","schemaVersion":2,"targetVersion":2,"serverVersion":"1.1.0","minClientVersion":"1.1.0"}}""",
+                """{"ok":true,"data":{"state":"ready","schemaVersion":2,"targetVersion":2,"serverVersion":"1.1.0","minClientVersion":"1.1.0","clientApiVersion":3}}""",
             ),
         )
         val probe = manager.checkInstance(server.url("/").toString())
         assertEquals("1.1.0", probe.serverVersion)
         assertEquals("1.1.0", probe.minClientVersion)
+        assertEquals(3, probe.clientApiVersion)
 
         server.enqueue(
             jsonResponse("""{"ok":true,"data":{"state":"upgrade_required","schemaVersion":1,"targetVersion":2,"serverVersion":"1.1.0"}}"""),
@@ -228,18 +263,10 @@ class InstanceVersionCompatibilityTest {
     }
 
     @Test
-    fun newVersionNoticesResolveToDedicatedStringResources() {
+    fun serverUpgradeNoticeResolvesToDedicatedStringResource() {
         assertEquals(
             R.string.ft_notice_server_upgrade_required,
             clientNoticeMessageRes(ClientNotice.SERVER_UPGRADE_REQUIRED),
-        )
-        assertEquals(
-            R.string.ft_notice_server_incompatible,
-            clientNoticeMessageRes(ClientNotice.SERVER_INCOMPATIBLE),
-        )
-        assertEquals(
-            R.string.ft_notice_client_update_required,
-            clientNoticeMessageRes(ClientNotice.CLIENT_UPDATE_REQUIRED),
         )
     }
 }

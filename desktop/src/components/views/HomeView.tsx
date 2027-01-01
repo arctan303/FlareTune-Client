@@ -4,12 +4,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
-  Disc,
   ListMusic,
   Music,
   RefreshCw,
   User,
 } from 'lucide-react';
+import {
+  buildContinueListening,
+  type ContinueListeningEntry,
+} from '../../lib/continueListening';
 import {
   isTrackPlayable,
   listHasMixedSources,
@@ -17,20 +20,15 @@ import {
   resolvePlaylistCoverUrl,
 } from '../../lib/media';
 import {
-  buildAlbumMenuItems,
   buildArtistMenuItems,
   buildTrackMenuItems,
 } from '../../lib/menuBuilders';
+import { useAuthStore } from '../../stores/authStore';
 import { useLibraryStore } from '../../stores/libraryStore';
 import { useNavStore } from '../../stores/navStore';
 import { usePlayerStore } from '../../stores/playerStore';
 import { usePlaylistStore } from '../../stores/playlistStore';
-import type {
-  HistoryArtistItem,
-  HistoryCollectionItem,
-  HistoryTrackItem,
-  UnifiedTrack,
-} from '../../types/ipc';
+import type { UnifiedTrack } from '../../types/ipc';
 import { openContextMenu } from '../common/ContextMenuHost';
 import { CoverImage } from '../common/CoverImage';
 import { ErrorState } from '../common/ErrorState';
@@ -38,34 +36,30 @@ import { FavoriteCoverArt } from '../common/FavoriteCoverArt';
 import { SectionHeading } from '../common/SectionHeading';
 import { SongColumnShelf } from '../common/SongColumnShelf';
 
-type ContinueListeningEntry =
-  | { kind: 'track'; key: string; playedAt: number; track: HistoryTrackItem }
-  | { kind: 'artist'; key: string; playedAt: number; artist: HistoryArtistItem }
-  | { kind: 'album'; key: string; playedAt: number; collection: HistoryCollectionItem }
-  | { kind: 'playlist'; key: string; playedAt: number; collection: HistoryCollectionItem };
-
-function parsePlayedAt(value: number | string | null | undefined): number {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
-  if (typeof value === 'string') {
-    const asNum = Number(value);
-    if (Number.isFinite(asNum)) return asNum;
-    const parsed = Date.parse(value);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }
-  return 0;
-}
-
 function useHorizontalScroll(depKey: number) {
   const ref = useRef<HTMLDivElement | null>(null);
-  const [state, setState] = useState({ canScrollLeft: false, canScrollRight: false });
+  const [state, setState] = useState({
+    canScrollLeft: false,
+    canScrollRight: false,
+    clientWidth: 0,
+  });
 
   const update = useCallback(() => {
     const el = ref.current;
     if (!el) return;
     const maxScroll = el.scrollWidth - el.clientWidth;
-    setState({
-      canScrollLeft: el.scrollLeft > 4,
-      canScrollRight: maxScroll > 4 && el.scrollLeft < maxScroll - 4,
+    setState((prev) => {
+      const canScrollLeft = el.scrollLeft > 4;
+      const canScrollRight = maxScroll > 4 && el.scrollLeft < maxScroll - 4;
+      const clientWidth = el.clientWidth;
+      if (
+        prev.canScrollLeft === canScrollLeft &&
+        prev.canScrollRight === canScrollRight &&
+        prev.clientWidth === clientWidth
+      ) {
+        return prev;
+      }
+      return { canScrollLeft, canScrollRight, clientWidth };
     });
   }, []);
 
@@ -79,10 +73,23 @@ function useHorizontalScroll(depKey: number) {
   }, [depKey, update]);
 
   const scrollByAmount = useCallback((delta: number) => {
-    ref.current?.scrollBy({ left: delta, behavior: 'smooth' });
+    const el = ref.current;
+    if (!el) return;
+    el.scrollBy({ left: delta, behavior: 'smooth' });
   }, []);
 
   return { ref, state, update, scrollByAmount };
+}
+
+const CONTINUE_TILE_GAP = 12;
+const CONTINUE_TILE_SIZE = 136;
+
+function computeContinueVisibleCols(containerWidth: number): number {
+  if (containerWidth <= 0) return 6;
+  return Math.max(
+    1,
+    Math.floor((containerWidth + CONTINUE_TILE_GAP) / (CONTINUE_TILE_SIZE + CONTINUE_TILE_GAP))
+  );
 }
 
 function ContinueListeningSkeleton() {
@@ -95,12 +102,13 @@ function ContinueListeningSkeleton() {
     >
       <div
         aria-hidden="true"
-        className="grid auto-cols-[minmax(138px,148px)] grid-flow-col grid-rows-2 gap-4"
+        className="grid gap-3"
+        style={{ gridTemplateColumns: `repeat(auto-fill, ${CONTINUE_TILE_SIZE}px)` }}
       >
         {Array.from({ length: 12 }, (_, idx) => (
           <div
             key={idx}
-            className="aspect-square w-full animate-pulse rounded-xl border border-ft-border bg-ft-elevated"
+            className="aspect-square w-[136px] animate-pulse rounded-xl border border-ft-border bg-ft-elevated"
           />
         ))}
       </div>
@@ -152,12 +160,13 @@ export function HomeView() {
   const currentTrackId = usePlayerStore((s) => s.track?.id);
   const handleTrackClick = usePlayerStore((s) => s.handleTrackClick);
 
+  const accountId = useAuthStore((s) => s.user?.accountId ?? null);
+
   const favoritePlaylistId = usePlaylistStore((s) => s.favoritePlaylistId);
   const playlists = usePlaylistStore((s) => s.playlists);
 
   const setPrimaryTab = useNavStore((s) => s.setPrimaryTab);
   const openArtist = useNavStore((s) => s.openArtist);
-  const openAlbum = useNavStore((s) => s.openAlbum);
   const openPlaylist = useNavStore((s) => s.openPlaylist);
 
   useEffect(() => {
@@ -179,35 +188,66 @@ export function HomeView() {
     tracksLoading,
   ]);
 
+  const playlistIds = useMemo(
+    () => new Set(playlists.filter((p) => (p.songCount ?? 0) > 0).map((p) => String(p.id))),
+    [playlists]
+  );
+
+  // Freeze/snapshot the computed continueBatch on Home mount / account switch / first
+  // history load (or explicit retry) so clicking a song tile does NOT reshuffle in-place.
+  const [frozenBatch, setFrozenBatch] = useState<ContinueListeningEntry[]>(() =>
+    history
+      ? buildContinueListening({
+          tracks: history.tracks,
+          artists: history.artists,
+          collections: history.collections,
+          playlistIds,
+        })
+      : []
+  );
+  const snapshotRef = useRef<{ accountId: string | null; historyLoaded: boolean }>({
+    accountId,
+    historyLoaded: Boolean(history),
+  });
+
+  useEffect(() => {
+    if (snapshotRef.current.accountId !== accountId) {
+      snapshotRef.current = { accountId, historyLoaded: false };
+      setFrozenBatch([]);
+    }
+    if (!history) {
+      snapshotRef.current.historyLoaded = false;
+      return;
+    }
+    if (!snapshotRef.current.historyLoaded) {
+      snapshotRef.current.historyLoaded = true;
+      setFrozenBatch(
+        buildContinueListening({
+          tracks: history.tracks,
+          artists: history.artists,
+          collections: history.collections,
+          playlistIds,
+        })
+      );
+    }
+  }, [accountId, history, playlistIds]);
+
   const continueItems = useMemo<ContinueListeningEntry[]>(() => {
-    const entries: ContinueListeningEntry[] = [];
-    for (const t of history?.tracks ?? []) {
-      entries.push({
-        kind: 'track',
-        key: `track:${t.id}`,
-        playedAt: parsePlayedAt(t.playedAt),
-        track: t,
-      });
-    }
-    for (const a of history?.artists ?? []) {
-      entries.push({
-        kind: 'artist',
-        key: `artist:${a.id}:${a.source ?? ''}`,
-        playedAt: parsePlayedAt(a.playedAt),
-        artist: a,
-      });
-    }
-    for (const c of history?.collections ?? []) {
-      entries.push({
-        kind: c.kind === 'album' ? 'album' : 'playlist',
-        key: `${c.kind}:${c.id}`,
-        playedAt: parsePlayedAt(c.playedAt),
-        collection: c,
-      });
-    }
-    entries.sort((a, b) => b.playedAt - a.playedAt);
-    return entries.slice(0, 27);
-  }, [history]);
+    const latestTracks = new Map((history?.tracks ?? []).map((t) => [t.id, t]));
+    return frozenBatch.flatMap<ContinueListeningEntry>((entry) => {
+      if (entry.kind === 'track') {
+        const track = latestTracks.get(entry.track.id) ?? entry.track;
+        return isTrackPlayable(track) ? [{ ...entry, track }] : [];
+      }
+      if (entry.kind === 'playlist') {
+        const exists = playlists.some(
+          (p) => String(p.id) === String(entry.collection.id) && (p.songCount ?? 0) > 0
+        );
+        return exists ? [entry] : [];
+      }
+      return [entry];
+    });
+  }, [frozenBatch, history?.tracks, playlists]);
 
   const continueTracks = useMemo(
     () =>
@@ -220,11 +260,16 @@ export function HomeView() {
     [continueItems]
   );
 
-  // "Continue listening" single-track tiles restore their recent context (A1) with the
-  // exact occurrence in the playable list. Shared by tile click and menu "播放".
+  // "Continue listening" single-track tiles toggle play/pause when clicking the active track,
+  // otherwise play it with the playable continueTracks queue. Shared by click and menu "播放".
   const handleContinueTrackPlay = useCallback(
     (target: UnifiedTrack) => {
       if (!isTrackPlayable(target)) return;
+      const player = usePlayerStore.getState();
+      if (player.track?.id === target.id) {
+        void player.togglePlayPause();
+        return;
+      }
       void handleTrackClick(target, continueTracks, undefined, { collection: true });
     },
     [continueTracks, handleTrackClick]
@@ -236,11 +281,20 @@ export function HomeView() {
   const showLibrarySourceBadge = sourcesCount >= 2 && listHasMixedSources(librarySlice);
 
   const continueScroll = useHorizontalScroll(continueItems.length);
+  const continueVisibleCols = computeContinueVisibleCols(continueScroll.state.clientWidth);
+  const continueGridCols =
+    continueItems.length <= continueVisibleCols
+      ? Math.max(1, continueItems.length)
+      : Math.max(continueVisibleCols, Math.ceil(continueItems.length / 2));
+  const continueScrollStep = Math.max(
+    256,
+    continueVisibleCols * (CONTINUE_TILE_SIZE + CONTINUE_TILE_GAP)
+  );
   const continueEdgeMask =
     continueScroll.state.canScrollLeft && continueScroll.state.canScrollRight
-      ? 'linear-gradient(to right, transparent 0, black 28px, black calc(100% - 44px), transparent 100%)'
+      ? 'linear-gradient(to right, transparent 0, black 28px, black calc(100% - 48px), transparent 100%)'
       : continueScroll.state.canScrollRight
-        ? 'linear-gradient(to right, black 0, black calc(100% - 44px), transparent 100%)'
+        ? 'linear-gradient(to right, black 0, black calc(100% - 48px), transparent 100%)'
         : continueScroll.state.canScrollLeft
           ? 'linear-gradient(to right, transparent 0, black 28px, black 100%)'
           : undefined;
@@ -253,10 +307,13 @@ export function HomeView() {
             inline
             title={translate("收听记录加载失败")}
             description={describeError(historyError, "请稍后重试")}
-            onRetry={() => void fetchHistory()}
+            onRetry={() => {
+              snapshotRef.current.historyLoaded = false;
+              void fetchHistory();
+            }}
           />
         )}
-        {/* Continue Listening: 2-row square cover tile grid (cap 27, clean title only + 6px white dot) */}
+        {/* Continue Listening: fixed 136px row-first square cover tile grid (cap 27, peeks at right edge) */}
         {continueItems.length === 0 && (historyLoading || (!history && !historyError)) ? (
           <section className="space-y-4">
             <SectionHeading title={translate("继续收听")} />
@@ -265,63 +322,189 @@ export function HomeView() {
         ) : continueItems.length > 0 && (
           <section className="space-y-4">
             <SectionHeading title={translate("继续收听")} />
-            <div className="group/continue relative">
+            <div className="group/continue relative -mr-8">
               <div
                 ref={continueScroll.ref}
                 onScroll={continueScroll.update}
-                className="no-scrollbar overflow-x-auto scroll-smooth"
+                className="no-scrollbar overflow-x-auto overflow-y-hidden py-1 scroll-smooth"
                 style={
                   continueEdgeMask
                     ? { maskImage: continueEdgeMask, WebkitMaskImage: continueEdgeMask }
                     : undefined
                 }
               >
-                <div className="grid auto-cols-[minmax(138px,148px)] grid-flow-col grid-rows-2 gap-4">
+                <div
+                  className="grid gap-3 pr-8"
+                  style={{ gridTemplateColumns: `repeat(${continueGridCols}, ${CONTINUE_TILE_SIZE}px)` }}
+                >
                   {continueItems.map((entry) => {
-                    if (entry.kind === 'track') {
-                      const t = entry.track;
-                      const playable = isTrackPlayable(t);
-                      const isCurrent = currentTrackId === t.id;
-                      const cover = resolveMediaUrl(t.coverUrl);
-                      const title = t.displayTitle || t.title;
+                      if (entry.kind === 'track') {
+                        const t = entry.track;
+                        const playable = isTrackPlayable(t);
+                        const isCurrent = currentTrackId === t.id;
+                        const cover = resolveMediaUrl(t.coverUrl);
+                        const title = t.displayTitle || t.title;
+                        return (
+                          <div
+                            key={entry.key}
+                            role="button"
+                            tabIndex={playable ? 0 : -1}
+                            aria-disabled={!playable || undefined}
+                            onClick={() => {
+                              if (!playable) return;
+                              handleContinueTrackPlay(t);
+                            }}
+                            onKeyDown={(e) => {
+                              if (!playable) return;
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleContinueTrackPlay(t);
+                              }
+                            }}
+                            onContextMenu={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              openContextMenu(
+                                e.clientX,
+                                e.clientY,
+                                buildTrackMenuItems(t, {
+                                  contextQueue: continueTracks,
+                                  includePlayNow: true,
+                                  onPlayNow: (track) => handleContinueTrackPlay(track),
+                                }),
+                                { ariaLabelKey: "{p0} 歌曲选项", ariaLabelParams: { p0: (title) } }
+                              );
+                            }}
+                            className={`group/tile relative aspect-square w-full min-w-0 overflow-hidden rounded-xl border border-ft-border bg-ft-surface text-left transition-transform duration-150 ${
+                              playable
+                                ? 'cursor-pointer hover:scale-[1.015] active:scale-[0.98]'
+                                : 'cursor-default opacity-55'
+                            }`}
+                          >
+                            {cover ? (
+                              <CoverImage
+                                src={cover}
+                                alt={title}
+                                loading="lazy"
+                                iconClassName="h-8 w-8"
+                                className="h-full w-full object-cover transition-transform duration-300 group-hover/tile:scale-105"
+                              />
+                            ) : (
+                              <div className="flex h-full w-full items-center justify-center bg-ft-elevated text-ft-muted">
+                                <Music className="h-8 w-8" />
+                              </div>
+                            )}
+
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0"
+                              style={{
+                                background:
+                                  'linear-gradient(180deg, rgba(0,0,0,0.02) 38%, rgba(0,0,0,0.78) 100%)',
+                              }}
+                            />
+
+                            {/* Bottom-left single-line title + active indicator when currently playing */}
+                            <div className="absolute inset-x-0 bottom-0 p-2.5">
+                              <div className="flex items-center gap-1.5">
+                                {isCurrent && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-ft-accent shadow"
+                                  />
+                                )}
+                                <span
+                                  className={`truncate text-ft-nav leading-snug drop-shadow-[0_1px_4px_rgba(0,0,0,0.55)] ${
+                                    isCurrent ? 'font-bold text-ft-accent' : 'font-semibold text-white'
+                                  }`}
+                                >
+                                  {title}
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      const isArtist = entry.kind === 'artist';
+                      const matchedPlaylist = !isArtist
+                        ? playlists.find((p) => p.id === entry.collection.id)
+                        : undefined;
+                      const isFavPlaylist =
+                        !isArtist &&
+                        (entry.collection.id === favoritePlaylistId ||
+                          matchedPlaylist?.kind === 'favorite');
+                      const title = isArtist
+                        ? entry.artist.name
+                        : isFavPlaylist
+                          ? translate("我的收藏")
+                          : entry.collection.title || entry.collection.name || entry.collection.id;
+                      const cover = isFavPlaylist
+                        ? null
+                        : isArtist
+                          ? resolveMediaUrl(entry.artist.coverUrl)
+                          : resolveMediaUrl(entry.collection.coverUrl) ||
+                            (matchedPlaylist ? resolvePlaylistCoverUrl(matchedPlaylist) : null);
+
+                      const handleOpenDetail = () => {
+                        if (isArtist) {
+                          const isGroup = entry.artist.id.startsWith('art_grp_');
+                          openArtist(entry.artist.id, isGroup ? null : entry.artist.source ?? null);
+                        } else {
+                          openPlaylist(entry.collection.id);
+                        }
+                      };
+
                       return (
                         <div
                           key={entry.key}
                           role="button"
-                          tabIndex={playable ? 0 : -1}
-                          aria-disabled={!playable || undefined}
-                          onClick={() => {
-                            if (!playable) return;
-                            handleContinueTrackPlay(t);
-                          }}
+                          tabIndex={0}
+                          onClick={handleOpenDetail}
                           onKeyDown={(e) => {
-                            if (!playable) return;
                             if (e.key === 'Enter' || e.key === ' ') {
                               e.preventDefault();
-                              handleContinueTrackPlay(t);
+                              handleOpenDetail();
                             }
                           }}
                           onContextMenu={(e) => {
                             e.preventDefault();
                             e.stopPropagation();
-                            openContextMenu(
-                              e.clientX,
-                              e.clientY,
-                              buildTrackMenuItems(t, {
-                                contextQueue: continueTracks,
-                                includePlayNow: true,
-                                onPlayNow: (track) => handleContinueTrackPlay(track),
-                              }),
-                              { ariaLabelKey: "{p0} 歌曲选项", ariaLabelParams: { p0: (title) } }
-                            );
+                            if (isArtist) {
+                              const isGroup = entry.artist.id.startsWith('art_grp_');
+                              openContextMenu(
+                                e.clientX,
+                                e.clientY,
+                                buildArtistMenuItems({
+                                  id: entry.artist.id,
+                                  name: entry.artist.name,
+                                  source: entry.artist.source,
+                                  coverUrl: entry.artist.coverUrl,
+                                  isGroup,
+                                }),
+                                { ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (title) } }
+                              );
+                            } else {
+                              openContextMenu(
+                                e.clientX,
+                                e.clientY,
+                                [
+                                  {
+                                    id: 'open-playlist',
+                                    label: translate("查看歌单"),
+                                    icon: <ListMusic className="h-4 w-4" />,
+                                    onSelect: () => openPlaylist(entry.collection.id),
+                                  },
+                                ],
+                                { ariaLabelKey: "{p0} 歌单选项", ariaLabelParams: { p0: (title) } }
+                              );
+                            }
                           }}
-                          className={`group/tile relative aspect-square w-full overflow-hidden rounded-xl border border-ft-border bg-ft-surface text-left transition-transform duration-150 ${
-                            playable
-                              ? 'cursor-pointer hover:scale-[1.015] active:scale-[0.98]'
-                              : 'cursor-default opacity-55'
-                          }`}
+                          className="group/tile relative aspect-square w-full min-w-0 cursor-pointer overflow-hidden rounded-xl border border-ft-border bg-ft-surface text-left transition-transform duration-150 hover:scale-[1.015] active:scale-[0.98]"
                         >
-                          {cover ? (
+                          {isFavPlaylist ? (
+                            <FavoriteCoverArt iconClassName="h-12 w-12" />
+                          ) : cover ? (
                             <CoverImage
                               src={cover}
                               alt={title}
@@ -331,7 +514,11 @@ export function HomeView() {
                             />
                           ) : (
                             <div className="flex h-full w-full items-center justify-center bg-ft-elevated text-ft-muted">
-                              <Music className="h-8 w-8" />
+                              {isArtist ? (
+                                <User className="h-8 w-8" />
+                              ) : (
+                                <ListMusic className="h-8 w-8" />
+                              )}
                             </div>
                           )}
 
@@ -340,169 +527,28 @@ export function HomeView() {
                             className="pointer-events-none absolute inset-0"
                             style={{
                               background:
-                                'linear-gradient(180deg, rgba(0,0,0,0.02) 44%, rgba(0,0,0,0.82) 100%)',
+                                'linear-gradient(180deg, rgba(0,0,0,0.02) 38%, rgba(0,0,0,0.78) 100%)',
                             }}
                           />
 
-                          {/* Bottom-left concise title + 6px white dot when currently playing */}
                           <div className="absolute inset-x-0 bottom-0 p-2.5">
-                            <div className="flex items-center gap-1.5">
-                              {isCurrent && (
-                                <span
-                                  aria-hidden="true"
-                                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-white shadow"
-                                />
-                              )}
-                              <span className="line-clamp-2 text-ft-nav font-semibold leading-snug text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="truncate text-ft-nav font-semibold leading-snug text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.55)]">
                                 {title}
                               </span>
+                              <ChevronRight className="h-4 w-4 shrink-0 text-white/85 transition-transform duration-150 group-hover/tile:translate-x-0.5" />
                             </div>
                           </div>
                         </div>
                       );
-                    }
-
-                    const isArtist = entry.kind === 'artist';
-                    const isAlbum = entry.kind === 'album';
-                    const matchedPlaylist =
-                      !isArtist && !isAlbum
-                        ? playlists.find((p) => p.id === entry.collection.id)
-                        : undefined;
-                    const isFavPlaylist =
-                      !isArtist &&
-                      !isAlbum &&
-                      (entry.collection.id === favoritePlaylistId ||
-                        matchedPlaylist?.kind === 'favorite');
-                    const title = isArtist
-                      ? entry.artist.name
-                      : isFavPlaylist
-                        ? translate("我的收藏")
-                        : entry.collection.title || entry.collection.name || entry.collection.id;
-                    const cover = isFavPlaylist
-                      ? null
-                      : isArtist
-                        ? resolveMediaUrl(entry.artist.coverUrl)
-                        : resolveMediaUrl(entry.collection.coverUrl) ||
-                          (matchedPlaylist ? resolvePlaylistCoverUrl(matchedPlaylist) : null);
-
-                    const handleOpenDetail = () => {
-                      if (isArtist) {
-                        const isGroup = entry.artist.id.startsWith('art_grp_');
-                        openArtist(entry.artist.id, isGroup ? null : entry.artist.source ?? null);
-                      } else if (isAlbum) {
-                        openAlbum(entry.collection.id);
-                      } else {
-                        openPlaylist(entry.collection.id);
-                      }
-                    };
-
-                    return (
-                      <div
-                        key={entry.key}
-                        role="button"
-                        tabIndex={0}
-                        onClick={handleOpenDetail}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            handleOpenDetail();
-                          }
-                        }}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          if (isArtist) {
-                            const isGroup = entry.artist.id.startsWith('art_grp_');
-                            openContextMenu(
-                              e.clientX,
-                              e.clientY,
-                              buildArtistMenuItems({
-                                id: entry.artist.id,
-                                name: entry.artist.name,
-                                source: entry.artist.source,
-                                coverUrl: entry.artist.coverUrl,
-                                isGroup,
-                              }),
-                              { ariaLabelKey: "{p0} 歌手选项", ariaLabelParams: { p0: (title) } }
-                            );
-                          } else if (isAlbum) {
-                            openContextMenu(
-                              e.clientX,
-                              e.clientY,
-                              buildAlbumMenuItems({
-                                id: entry.collection.id,
-                                title,
-                                artist: entry.collection.artist,
-                              }),
-                              { ariaLabelKey: "{p0} 专辑选项", ariaLabelParams: { p0: (title) } }
-                            );
-                          } else {
-                            openContextMenu(
-                              e.clientX,
-                              e.clientY,
-                              [
-                                {
-                                  id: 'open-playlist',
-                                  label: translate("查看歌单"),
-                                  icon: <ListMusic className="h-4 w-4" />,
-                                  onSelect: () => openPlaylist(entry.collection.id),
-                                },
-                              ],
-                              { ariaLabelKey: "{p0} 歌单选项", ariaLabelParams: { p0: (title) } }
-                            );
-                          }
-                        }}
-                        className="group/tile relative aspect-square w-full cursor-pointer overflow-hidden rounded-xl border border-ft-border bg-ft-surface text-left transition-transform duration-150 hover:scale-[1.015] active:scale-[0.98]"
-                      >
-                        {isFavPlaylist ? (
-                          <FavoriteCoverArt iconClassName="h-12 w-12" />
-                        ) : cover ? (
-                          <CoverImage
-                            src={cover}
-                            alt={title}
-                            loading="lazy"
-                            iconClassName="h-8 w-8"
-                            className="h-full w-full object-cover transition-transform duration-300 group-hover/tile:scale-105"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center bg-ft-elevated text-ft-muted">
-                            {isArtist ? (
-                              <User className="h-8 w-8" />
-                            ) : isAlbum ? (
-                              <Disc className="h-8 w-8" />
-                            ) : (
-                              <ListMusic className="h-8 w-8" />
-                            )}
-                          </div>
-                        )}
-
-                        <div
-                          aria-hidden="true"
-                          className="pointer-events-none absolute inset-0"
-                          style={{
-                            background:
-                              'linear-gradient(180deg, rgba(0,0,0,0.02) 44%, rgba(0,0,0,0.82) 100%)',
-                          }}
-                        />
-
-                        <div className="absolute inset-x-0 bottom-0 p-2.5">
-                          <div className="flex items-center gap-0.5">
-                            <span className="line-clamp-2 text-ft-nav font-semibold leading-snug text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.65)]">
-                              {title}
-                            </span>
-                            <ChevronRight className="h-4 w-4 shrink-0 text-white/85 transition-transform duration-150 group-hover/tile:translate-x-0.5" />
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                    })}
                 </div>
               </div>
 
               {continueScroll.state.canScrollLeft && (
                 <button
                   type="button"
-                  onClick={() => continueScroll.scrollByAmount(-352)}
+                  onClick={() => continueScroll.scrollByAmount(-continueScrollStep)}
                   aria-label={translate("向左滚动继续收听")}
                   className="absolute left-1 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-ft-border-strong bg-ft-popover text-ft-primary opacity-0 shadow-ft-popover backdrop-blur-md transition-all duration-150 hover:scale-105 group-hover/continue:opacity-100 focus:opacity-100"
                 >
@@ -513,9 +559,9 @@ export function HomeView() {
               {continueScroll.state.canScrollRight && (
                 <button
                   type="button"
-                  onClick={() => continueScroll.scrollByAmount(352)}
+                  onClick={() => continueScroll.scrollByAmount(continueScrollStep)}
                   aria-label={translate("向右滚动继续收听")}
-                  className="absolute right-1 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-ft-border-strong bg-ft-popover text-ft-primary opacity-0 shadow-ft-popover backdrop-blur-md transition-all duration-150 hover:scale-105 group-hover/continue:opacity-100 focus:opacity-100"
+                  className="absolute right-3 top-1/2 z-10 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full border border-ft-border-strong bg-ft-popover text-ft-primary opacity-0 shadow-ft-popover backdrop-blur-md transition-all duration-150 hover:scale-105 group-hover/continue:opacity-100 focus:opacity-100"
                 >
                   <ChevronRight className="h-5 w-5" />
                 </button>

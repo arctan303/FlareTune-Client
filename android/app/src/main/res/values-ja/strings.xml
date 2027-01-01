@@ -53,8 +53,6 @@
     <string name="ft_notice_invalid_url">FlareTune インスタンスの HTTPS ルートアドレスを入力してください。</string>
     <string name="ft_notice_not_ready">このインスタンスは準備できていません。ウェブでセットアップまたはメンテナンスを完了してから再試行してください。</string>
     <string name="ft_notice_server_upgrade_required">サーバーはアップグレード中、またはデータベースのアップグレードが必要です。管理者がアップグレードを完了してから再試行してください。</string>
-    <string name="ft_notice_server_incompatible">サーバーのバージョンに互換性がありません。このクライアント v1.1.1 には FlareTune サーバー v1.1.x が必要です。サーバーを v1.1.x にアップグレードしてください。</string>
-    <string name="ft_notice_client_update_required">このサーバーにはより新しい FlareTune アプリが必要です。アプリを最新バージョンに更新してから再試行してください。</string>
     <string name="ft_notice_network">インスタンスに接続できませんでした。接続を確認して再試行してください。</string>
     <string name="ft_notice_invalid_login">ユーザー名またはパスワードが正しくありません。</string>
     <string name="ft_notice_session_expired">セッションが切れました。続行するには再度ログインしてください。</string>
@@ -421,4 +419,9 @@
     <string name="ft_settings_group_lyrics_display">歌詞と画面</string>
     <string name="ft_player_landscape_mode">横画面プレーヤー</string>
     <string name="ft_player_exit_landscape">縦画面に戻る</string>
+    <string name="ft_compat_server_newer">サーバーのインターフェースがこのアプリより新しいため、より良い体験のためにアプリの更新をおすすめします。このまま利用を続けることもできます。</string>
+    <string name="ft_compat_server_older">サーバーのバージョンが古いため、一部の新機能が利用できない場合があります。都合のよいときにサーバーをアップグレードしてください。</string>
+    <string name="ft_compat_upgrade_server_guide">サーバーアップグレードガイド</string>
+    <string name="ft_compat_unknown_version">不明</string>
+    <string name="ft_settings_server_version">サーバーバージョン</string>
 </resources>

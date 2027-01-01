@@ -9,7 +9,6 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {
-  GripHorizontal,
   Lock,
   Pause,
   Play,
@@ -26,10 +25,12 @@ import {
   emitMediaKeyAction,
   isTauriRuntime,
   listenLyricsSync,
+  listenLyricsTextHover,
   listenLyricsUnlockHover,
   listenLyricsWindowState,
   lyricsWindowGetState,
   lyricsWindowSetClickThrough,
+  lyricsWindowSetHitRects,
   lyricsWindowToggle,
   openMainLyricsSettings,
   requestLyricsSync,
@@ -213,7 +214,6 @@ interface DesktopLyricRowProps {
   activeColor: string;
   inactiveColor: string;
   align: HorizontalAlign;
-  onTextHover?: () => void;
 }
 
 /**
@@ -238,7 +238,6 @@ function DesktopLyricRow({
   activeColor,
   inactiveColor,
   align,
-  onTextHover,
 }: DesktopLyricRowProps) {
   useLocale();
   const { containerRef, contentRef, overflowPx } = useHorizontalOverflow<HTMLDivElement>([
@@ -275,7 +274,7 @@ function DesktopLyricRow({
       className={`relative flex w-full overflow-hidden px-1 py-0.5 ${justifyClass}`}
       style={buildEdgeFadeMaskStyle(scrollOffsetPx, overflowPx)}
     >
-      <div key={rowKey} className="ft-lyric-line-enter shrink-0 px-3" onMouseEnter={onTextHover}>
+      <div key={rowKey} data-lyrics-hit={text.trim() ? 'true' : undefined} className="ft-lyric-line-enter shrink-0 px-3">
         <div
           ref={contentRef}
           className={`inline-flex shrink-0 whitespace-nowrap leading-[1.24] tracking-normal will-change-transform transition-opacity duration-200 ${
@@ -352,7 +351,6 @@ interface DesktopInterludeCountdownProps {
   align: HorizontalAlign;
   colorPreset: LyricsColorPresetId;
   activeColor: string;
-  onHover?: () => void;
 }
 
 /**
@@ -369,7 +367,6 @@ function DesktopInterludeCountdown({
   align,
   colorPreset,
   activeColor,
-  onHover,
 }: DesktopInterludeCountdownProps) {
   useLocale();
   const accentBg = useMemo(
@@ -390,7 +387,7 @@ function DesktopInterludeCountdown({
     >
       <div
         data-playing={visible && playing ? 'true' : 'false'}
-        onMouseEnter={visible ? onHover : undefined}
+        data-lyrics-hit={visible ? 'true' : undefined}
         className={`ft-desktop-interlude-dots px-1.5 py-0.5 ${
           visible ? 'pointer-events-auto' : 'pointer-events-none'
         }`}
@@ -431,7 +428,6 @@ interface ProgressSyncedLineProps {
   color: string;
   strokeStyle: CSSProperties;
   align: HorizontalAlign;
-  onTextHover?: () => void;
 }
 
 /**
@@ -446,7 +442,6 @@ function ProgressSyncedLine({
   color,
   strokeStyle,
   align,
-  onTextHover,
 }: ProgressSyncedLineProps) {
   useLocale();
   const { containerRef, contentRef, overflowPx } = useHorizontalOverflow<HTMLSpanElement>([
@@ -472,7 +467,7 @@ function ProgressSyncedLine({
       className={`relative flex w-full overflow-hidden px-0.5 py-0.5 ${justifyClass}`}
       style={buildEdgeFadeMaskStyle(scrollOffsetPx, overflowPx)}
     >
-      <div key={lineKey} className="ft-lyric-line-enter shrink-0 px-3" onMouseEnter={onTextHover}>
+      <div key={lineKey} data-lyrics-hit={text.trim() ? 'true' : undefined} className="ft-lyric-line-enter shrink-0 px-3">
         <span
           ref={contentRef}
           className="inline-block shrink-0 whitespace-nowrap font-semibold leading-snug tracking-normal will-change-transform"
@@ -492,14 +487,14 @@ function ProgressSyncedLine({
 }
 
 const RESIZE_HANDLES: Array<{ dir: WindowResizeDirection; className: string }> = [
-  { dir: 'North', className: 'top-0 left-3 right-3 h-1.5 cursor-ns-resize' },
-  { dir: 'South', className: 'bottom-0 left-3 right-3 h-1.5 cursor-ns-resize' },
-  { dir: 'West', className: 'left-0 top-3 bottom-3 w-1.5 cursor-ew-resize' },
-  { dir: 'East', className: 'right-0 top-3 bottom-3 w-1.5 cursor-ew-resize' },
-  { dir: 'NorthWest', className: 'top-0 left-0 h-3 w-3 cursor-nwse-resize' },
-  { dir: 'NorthEast', className: 'top-0 right-0 h-3 w-3 cursor-nesw-resize' },
-  { dir: 'SouthWest', className: 'bottom-0 left-0 h-3 w-3 cursor-nesw-resize' },
-  { dir: 'SouthEast', className: 'bottom-0 right-0 h-3 w-3 cursor-nwse-resize' },
+  { dir: 'North', className: 'top-0 left-3.5 right-3.5 h-2 cursor-ns-resize' },
+  { dir: 'South', className: 'bottom-0 left-3.5 right-3.5 h-2 cursor-ns-resize' },
+  { dir: 'West', className: 'left-0 top-3.5 bottom-3.5 w-2 cursor-ew-resize' },
+  { dir: 'East', className: 'right-0 top-3.5 bottom-3.5 w-2 cursor-ew-resize' },
+  { dir: 'NorthWest', className: 'top-0 left-0 h-3.5 w-3.5 cursor-nwse-resize' },
+  { dir: 'NorthEast', className: 'top-0 right-0 h-3.5 w-3.5 cursor-nesw-resize' },
+  { dir: 'SouthWest', className: 'bottom-0 left-0 h-3.5 w-3.5 cursor-nesw-resize' },
+  { dir: 'SouthEast', className: 'bottom-0 right-0 h-3.5 w-3.5 cursor-nwse-resize' },
 ];
 
 export function DesktopLyricsView() {
@@ -507,14 +502,14 @@ export function DesktopLyricsView() {
   const [sync, setSync] = useState<LyricsSyncEvent>(DEFAULT_SYNC);
   const [visible, setVisible] = useState(true);
   const [hovered, setHovered] = useState(false);
-  const [interacting, setInteracting] = useState(false);
   const [locked, setLocked] = useState(false);
+  const lockedRef = useRef(locked);
+  lockedRef.current = locked;
   const [unlockHovered, setUnlockHovered] = useState(false);
   const [currentTimeSec, setCurrentTimeSec] = useState(0);
   const [retryingLyrics, setRetryingLyrics] = useState(false);
 
   const resizeIdleTimerRef = useRef<number | null>(null);
-  const hoverLeaveTimerRef = useRef<number | null>(null);
   const retryResetTimerRef = useRef<number | null>(null);
   const retryingRef = useRef(false);
   const retryReadyForResultRef = useRef(false);
@@ -610,12 +605,7 @@ export function DesktopLyricsView() {
         setVisible(st.visible);
         setLocked(st.clickThrough);
         if (!st.visible || st.clickThrough) {
-          if (hoverLeaveTimerRef.current !== null) {
-            window.clearTimeout(hoverLeaveTimerRef.current);
-            hoverLeaveTimerRef.current = null;
-          }
           setHovered(false);
-          setInteracting(false);
         }
         if (!st.visible || !st.clickThrough) {
           setUnlockHovered(false);
@@ -635,6 +625,17 @@ export function DesktopLyricsView() {
         return;
       }
       unlisteners.push(u3);
+
+      const u4 = await listenLyricsTextHover((ev) => {
+        if (active && !lockedRef.current) {
+          setHovered(ev.hovered);
+        }
+      });
+      if (!active) {
+        u4();
+        return;
+      }
+      unlisteners.push(u4);
 
       void requestLyricsSync();
     };
@@ -687,26 +688,6 @@ export function DesktopLyricsView() {
     await emitMediaKeyAction('next');
   };
 
-  const cancelHoverLeave = useCallback(() => {
-    if (hoverLeaveTimerRef.current !== null) {
-      window.clearTimeout(hoverLeaveTimerRef.current);
-      hoverLeaveTimerRef.current = null;
-    }
-  }, []);
-
-  const enterHover = useCallback(() => {
-    cancelHoverLeave();
-    if (!locked && visible) setHovered(true);
-  }, [cancelHoverLeave, locked, visible]);
-
-  const scheduleHoverLeave = useCallback(() => {
-    cancelHoverLeave();
-    hoverLeaveTimerRef.current = window.setTimeout(() => {
-      setHovered(false);
-      hoverLeaveTimerRef.current = null;
-    }, 600);
-  }, [cancelHoverLeave]);
-
   // Ask the main window to force-reload lyrics; stay busy until a terminal sync
   // state arrives or the fallback timeout elapses.
   const handleRetryLyrics = async () => {
@@ -750,7 +731,6 @@ export function DesktopLyricsView() {
   const handleSetLocked = async (enabled: boolean) => {
     setLocked(enabled);
     if (enabled) {
-      cancelHoverLeave();
       setHovered(false);
     } else {
       setUnlockHovered(false);
@@ -777,27 +757,22 @@ export function DesktopLyricsView() {
   }, [fontSize, hasTwoRows, visible, syncWindowHeightToIdeal]);
 
   const markResizing = useCallback(() => {
-    cancelHoverLeave();
-    setInteracting(true);
     if (resizeIdleTimerRef.current !== null) {
       window.clearTimeout(resizeIdleTimerRef.current);
     }
     resizeIdleTimerRef.current = window.setTimeout(() => {
       isUserResizingRef.current = false;
-      setInteracting(false);
       resizeIdleTimerRef.current = null;
       const maxIdealH = computeIdealWindowHeight(MAX_LYRICS_FONT_SIZE, hasTwoRowsRef.current);
       if (window.innerHeight > maxIdealH + 8) {
         syncWindowHeightToIdeal(fontSizeRef.current, hasTwoRowsRef.current);
       }
     }, 260);
-  }, [cancelHoverLeave, syncWindowHeightToIdeal]);
+  }, [syncWindowHeightToIdeal]);
 
   const handleClose = async () => {
-    cancelHoverLeave();
     setVisible(false);
     setHovered(false);
-    setInteracting(false);
     setUnlockHovered(false);
     await lyricsWindowToggle({ visible: false });
   };
@@ -876,8 +851,7 @@ export function DesktopLyricsView() {
     return [0, 0, 0];
   }, [interludeWindow, currentTimeSec, sync.isInterlude, sync.interludeProgress]);
 
-  // Reset hover with a 600ms grace delay when cursor briefly crosses the edge,
-  // keep the bounding backdrop visible during resize gestures, and auto-scale
+  // Keep the bounding backdrop visible during resize gestures and auto-scale
   // font size when the window height changes (width-only resize keeps fontSize).
   useEffect(() => {
     let active = true;
@@ -898,8 +872,6 @@ export function DesktopLyricsView() {
         setFontSize(next);
       }
     };
-    window.addEventListener('blur', scheduleHoverLeave);
-    document.addEventListener('mouseleave', scheduleHoverLeave);
     window.addEventListener('resize', handleWindowResize);
     let unlistenResize: (() => void) | null = null;
     if (isTauriRuntime()) {
@@ -915,25 +887,147 @@ export function DesktopLyricsView() {
     }
     return () => {
       active = false;
-      window.removeEventListener('blur', scheduleHoverLeave);
-      document.removeEventListener('mouseleave', scheduleHoverLeave);
       window.removeEventListener('resize', handleWindowResize);
       unlistenResize?.();
-      cancelHoverLeave();
       if (resizeIdleTimerRef.current !== null) {
         window.clearTimeout(resizeIdleTimerRef.current);
         resizeIdleTimerRef.current = null;
       }
     };
-  }, [cancelHoverLeave, markResizing, scheduleHoverLeave, setFontSize]);
+  }, [markResizing, setFontSize]);
 
-  const isUnlockedActive = hovered || interacting;
+  // Hover expansion/collapse is driven solely by Rust's Win32 cursor watcher
+  // (lyrics://text-hover) so clicks, drags, resizes, and window blur never flicker it off.
+  const isUnlockedActive = hovered;
+
+  // Periodically report visible lyric hit rectangles (logical px + tight 4px pad)
+  // for pure WS_EX_TRANSPARENT hit testing in collapsed unlocked mode.
+  const lastHitRectsKeyRef = useRef('');
+  useEffect(() => {
+    if (!visible || locked) {
+      if (lastHitRectsKeyRef.current !== '') {
+        lastHitRectsKeyRef.current = '';
+        void lyricsWindowSetHitRects([]);
+      }
+      return;
+    }
+
+    const pushClippedRect = (
+      out: { x: number; y: number; width: number; height: number }[],
+      r: DOMRectReadOnly,
+      pad: number,
+      maxW: number,
+      maxH: number
+    ) => {
+      if (r.width <= 0 || r.height <= 0) return;
+      const x = Math.max(0, Math.floor(r.left - pad));
+      const y = Math.max(0, Math.floor(r.top - pad));
+      const right = maxW > 0 ? Math.min(maxW, Math.ceil(r.right + pad)) : Math.ceil(r.right + pad);
+      const bottom = maxH > 0 ? Math.min(maxH, Math.ceil(r.bottom + pad)) : Math.ceil(r.bottom + pad);
+      const width = right - x;
+      const height = bottom - y;
+      if (width > 0 && height > 0) {
+        out.push({ x, y, width, height });
+      }
+    };
+
+    const collectTextRects = (el: HTMLElement): DOMRectReadOnly[] => {
+      if (
+        typeof document.createRange !== 'function' ||
+        typeof document.createTreeWalker !== 'function'
+      ) {
+        return [];
+      }
+      const textRects: DOMRectReadOnly[] = [];
+      const range = document.createRange();
+      if (typeof range.getClientRects !== 'function') {
+        range.detach?.();
+        return [];
+      }
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let node: Node | null = walker.nextNode();
+      while (node) {
+        const value = node.textContent;
+        if (value && value.trim().length > 0) {
+          const parentEl = node.parentElement;
+          // Skip aria-hidden duplicate karaoke overlay spans to avoid duplicate glyph rects.
+          if (parentEl && parentEl.getAttribute('aria-hidden') === 'true') {
+            node = walker.nextNode();
+            continue;
+          }
+          try {
+            range.selectNodeContents(node);
+            const clientRects = range.getClientRects();
+            for (let i = 0; i < clientRects.length; i++) {
+              const cr = clientRects[i];
+              if (cr.width > 0 && cr.height > 0) {
+                textRects.push(cr);
+              }
+            }
+          } catch {
+            // Fall back to element bounding rect if range measurement fails.
+          }
+        }
+        node = walker.nextNode();
+      }
+      range.detach?.();
+      return textRects;
+    };
+
+    const collectAndSend = () => {
+      const nodes = document.querySelectorAll<HTMLElement>('[data-lyrics-hit="true"]');
+      const pad = 4;
+      const maxW = window.innerWidth || 0;
+      const maxH = window.innerHeight || 0;
+      const rects: { x: number; y: number; width: number; height: number }[] = [];
+      for (const el of nodes) {
+        // Non-text interactive controls (retry button, interlude countdown dots)
+        // always use their element box; lyric text elements prefer tight Range glyph boxes.
+        const isNonTextControl =
+          el.tagName === 'BUTTON' || el.getAttribute('role') === 'status';
+        const textRects = isNonTextControl ? [] : collectTextRects(el);
+        if (textRects.length > 0) {
+          for (const tr of textRects) {
+            pushClippedRect(rects, tr, pad, maxW, maxH);
+          }
+        } else {
+          pushClippedRect(rects, el.getBoundingClientRect(), pad, maxW, maxH);
+        }
+      }
+      const key = `${window.devicePixelRatio}|${rects
+        .map((r) => `${r.x},${r.y},${r.width},${r.height}`)
+        .join(';')}`;
+      if (key === lastHitRectsKeyRef.current) return;
+      lastHitRectsKeyRef.current = key;
+      void lyricsWindowSetHitRects(rects);
+    };
+
+    collectAndSend();
+    const timer = window.setInterval(collectAndSend, 150);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [
+    visible,
+    locked,
+    sync.trackId,
+    sync.lineIndex,
+    sync.text,
+    sync.nextText,
+    sync.translation,
+    sync.isInterlude,
+    sync.lyricsStatus,
+    layout,
+    fontSize,
+    align,
+    showTranslation,
+  ]);
   const showUnlockedChrome = visible && !locked && isUnlockedActive;
   const showTopChrome = showUnlockedChrome || (locked && unlockHovered);
   const containerSurfaceClass = !visible
     ? 'opacity-0 pointer-events-none bg-transparent border-transparent'
     : !locked && isUnlockedActive
-      ? 'bg-zinc-950/55 backdrop-blur-md border-white/15'
+      ? 'bg-zinc-950/60 border-white/15 cursor-move'
       : 'bg-transparent border-transparent';
 
   const hasEmptyState =
@@ -1013,10 +1107,6 @@ export function DesktopLyricsView() {
 
   return (
     <main
-      onMouseMove={() => {
-        if (hovered || interacting) cancelHoverLeave();
-      }}
-      onMouseLeave={scheduleHoverLeave}
       onMouseDown={handleBackgroundMouseDown}
       className={`relative flex h-full w-full select-none flex-col items-center justify-center overflow-visible rounded-xl border px-6 pb-2.5 pt-9 ${
         visible ? 'transition-colors duration-200' : ''
@@ -1058,7 +1148,7 @@ export function DesktopLyricsView() {
             type="button"
             data-no-drag="true"
             onClick={() => void handleSetLocked(false)}
-            className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-zinc-900/92 px-3 text-[11px] font-medium text-zinc-100 shadow-xl backdrop-blur-xl transition-colors hover:border-white/35 hover:bg-zinc-800/95"
+            className="flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-zinc-900/90 px-3 text-[11px] font-medium text-zinc-100 shadow-xl transition-colors hover:border-white/35 hover:bg-zinc-800/95"
           >
             <Unlock className="h-3 w-3 text-cyan-300" />
             <span>{translate("解锁歌词")}</span>
@@ -1076,19 +1166,7 @@ export function DesktopLyricsView() {
             showUnlockedChrome ? 'opacity-100' : 'pointer-events-none opacity-0'
           }`}
         >
-          <div className="flex w-fit items-center gap-1 rounded-full border border-white/12 bg-zinc-900/88 px-2 py-1 shadow-xl backdrop-blur-xl">
-            <div
-              onMouseDown={(e) => {
-                e.stopPropagation();
-                markResizing();
-                void windowStartDragging().finally(() => markResizing());
-              }}
-              title={translate("拖动歌词窗口")}
-              className="flex h-6 cursor-move items-center px-1 text-zinc-400 hover:text-zinc-200"
-            >
-              <GripHorizontal className="h-3.5 w-3.5" />
-            </div>
-
+          <div className="flex w-fit items-center gap-1 px-1 py-0.5">
             <button
               type="button"
               onClick={() => void handlePrev()}
@@ -1104,7 +1182,7 @@ export function DesktopLyricsView() {
               onClick={() => void handleTogglePlay()}
               title={sync.isPlaying ? translate("暂停") : translate("播放")}
               aria-label={sync.isPlaying ? translate("暂停") : translate("播放")}
-              className="flex h-6 w-6 items-center justify-center rounded-full bg-white/12 text-white transition-colors hover:bg-white/20"
+              className="flex h-6 w-6 items-center justify-center rounded-full bg-white/15 text-white transition-colors hover:bg-white/25"
             >
               {sync.isPlaying ? (
                 <Pause className="h-3.5 w-3.5 fill-current" />
@@ -1123,7 +1201,7 @@ export function DesktopLyricsView() {
               <SkipForward className="h-3.5 w-3.5 fill-current" />
             </button>
 
-            <div className="mx-0.5 h-3.5 w-px bg-white/12" />
+            <div className="mx-0.5 h-3.5 w-px bg-white/15" />
 
             <button
               type="button"
@@ -1166,7 +1244,6 @@ export function DesktopLyricsView() {
         align={resolvedAlign}
         colorPreset={colorPreset}
         activeColor={activeColor}
-        onHover={enterHover}
       />
 
       {/* Main Lyric Content */}
@@ -1186,7 +1263,6 @@ export function DesktopLyricsView() {
               activeColor={activeColor}
               inactiveColor={inactiveColor}
               align={topAlign}
-              onTextHover={enterHover}
             />
             <DesktopLyricRow
               text={bottomRowText}
@@ -1201,7 +1277,6 @@ export function DesktopLyricsView() {
               activeColor={activeColor}
               inactiveColor={inactiveColor}
               align={bottomAlign}
-              onTextHover={enterHover}
             />
           </>
         ) : (
@@ -1218,7 +1293,6 @@ export function DesktopLyricsView() {
             activeColor={activeColor}
             inactiveColor={inactiveColor}
             align={resolvedAlign}
-            onTextHover={enterHover}
           />
         )}
 
@@ -1233,7 +1307,6 @@ export function DesktopLyricsView() {
               color={inactiveColor}
               strokeStyle={SECONDARY_STROKE_STYLE}
               align={resolvedAlign}
-              onTextHover={enterHover}
             />
           </div>
         )}
@@ -1244,10 +1317,11 @@ export function DesktopLyricsView() {
             <button
               type="button"
               data-no-drag="true"
+              data-lyrics-hit="true"
               onClick={() => void handleRetryLyrics()}
               disabled={retryingLyrics}
               aria-busy={retryingLyrics || undefined}
-              className="pointer-events-auto flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-zinc-900/88 px-3 text-[11px] font-medium text-zinc-100 shadow-xl backdrop-blur-xl transition-colors hover:border-white/35 hover:bg-zinc-800/95 disabled:opacity-70"
+              className="pointer-events-auto flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/20 bg-zinc-900/90 px-3 text-[11px] font-medium text-zinc-100 shadow-xl transition-colors hover:border-white/35 hover:bg-zinc-800/95 disabled:opacity-70"
             >
               <RefreshCw className={`h-3 w-3 ${retryingLyrics ? 'animate-spin' : ''}`} />
               <span>{retryingLyrics ? translate("正在重试…") : translate("重试加载歌词")}</span>
@@ -1259,7 +1333,7 @@ export function DesktopLyricsView() {
         {layout === 'double' && trackCaption && (
           <div className={`w-full overflow-hidden ${translationAlignClass}`}>
             <span
-              onMouseEnter={enterHover}
+              data-lyrics-hit="true"
               className="inline-block max-w-full truncate px-3 font-semibold leading-snug tracking-normal opacity-[0.88]"
               style={{
                 fontFamily: LYRICS_FONT_FAMILY,
